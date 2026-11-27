@@ -1,0 +1,148 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.java-version-mismatch-mc-1-12.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Wrong Java version for Minecraft 1.12",
+    "description": "Minecraft 1.12 and earlier run on Java 8. Running 1.12 on an older Java produces UnsupportedClassVersionError or an immediate exit with no crash report. This checks the Java actually in use and reports the mismatch — installing a runtime is deliberately left to you.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "java",
+      "version-mismatch",
+      "mc-1.12"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "e38cf970fb000efdec360c8e5232a96a980e13bb8c16edc0b6788ac05e83202ae485fac28782d78bdd1056ce33a517afdd7213887e56c7e163ecccb503618d0c",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "e38cf970fb000efdec360c8e5232a96a980e13bb8c16edc0b6788ac05e83202ae485fac28782d78bdd1056ce33a517afdd7213887e56c7e163ecccb503618d0c",
+      "certificate": ""
+    },
+    "content_hash": "sha256:c57b993ef7f77554e65571f79d381da87993978762d71ab096bd8387e1537aa2"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'UnsupportedClassVersionError'",
+      "CHECK_STRING crash_log CONTAINS 'has been compiled by a more recent version'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: Wrong Java version for Minecraft 1.12"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_JAVA_VERSION",
+        "args": {
+          "mc_version": "1.12"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "java_ok"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Minecraft 1.12 requires Java 8. If the game will not start, install Java 8 and point the launcher profile at it."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "Wrong Java version for Minecraft 1.12 complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Nothing was changed; no rollback needed"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_JAVA_VERSION",
+        "args": {
+          "mc_version": "1.12"
+        },
+        "capture": "java_final",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

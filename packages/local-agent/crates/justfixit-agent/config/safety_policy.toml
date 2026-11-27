@@ -1,0 +1,420 @@
+# justfixit.AI Safety Policy Configuration
+#
+# Configures the Layer 1 pattern analysis pipeline. Each [[pattern_rules.rules]]
+# entry defines a regex pattern that blocks catastrophic commands BEFORE execution.
+#
+# The compiled-in copy of this file (via include_str!) serves as the immutable
+# default. Runtime overrides are only honored in debug builds.
+#
+# Fields:
+#   category     — broad attack class (used for metrics and audit logs)
+#   name         — unique pattern identifier (used in verdicts and tests)
+#   reason       — human-readable explanation shown to the user
+#   pattern      — regex matched against the full "command args" string
+#   except       — optional regex; if it also matches, the rule does NOT fire
+
+# ─── Operation Safety Tiers ─────────────────────────────────────────
+# Maps operation types to safety tiers for the tier classifier.
+# Operations listed under auto_approve run without user interaction.
+# Operations under require_consent need explicit user approval.
+# Operations under always_block are never allowed to execute.
+
+[operations]
+auto_approve = [
+  "LOG",
+  "CHECK_SERVICE",
+  "CHECK_PROCESS",
+  "FLUSH_DNS",
+  "CLEAR_TEMP_FILES",
+  "READ_FILE_CONTENT",
+  "LIST_DIRECTORY",
+  "GET_SYSTEM_INFO",
+]
+require_consent = [
+  "DELETE_FILE",
+  "KILL_PROCESS",
+  "SET_REGISTRY",
+  "INSTALL_PACKAGE",
+  "WRITE_FILE",
+  "RESTART_SERVICE",
+  "MODIFY_CONFIG",
+]
+always_block = [
+  "REBOOT",
+  "FORMAT_DISK",
+  "DISABLE_FIREWALL",
+  "DISABLE_ANTIVIRUS",
+]
+
+# ─── Pattern Rules ──────────────────────────────────────────────────
+# Layer 1 safety pipeline: regex-based blocking of catastrophic commands.
+# Rules are evaluated in order; first match wins.
+
+# ── Filesystem Destruction ──────────────────────────────────────────
+
+[[pattern_rules.rules]]
+category = "filesystem_destruction"
+name = "rm_rf_root"
+reason = "Recursive delete targeting root filesystem"
+pattern = '(?i)\brm\b.*-[a-z]*r[a-z]*f[a-z]*\s+/(\s*$|\*)|(?i)\brm\b.*-[a-z]*f[a-z]*r[a-z]*\s+/(\s*$|\*)'
+
+[[pattern_rules.rules]]
+category = "filesystem_destruction"
+name = "no_preserve_root"
+reason = "Explicit --no-preserve-root flag bypasses safety"
+pattern = '--no-preserve-root'
+
+[[pattern_rules.rules]]
+category = "filesystem_destruction"
+name = "mkfs_block_device"
+reason = "Formatting a block device erases all data"
+pattern = '(?i)\bmkfs\b.*(/dev/sd[a-z]|/dev/nvme\d|/dev/hd[a-z]|/dev/vd[a-z])'
+
+[[pattern_rules.rules]]
+category = "filesystem_destruction"
+name = "dd_to_block_device"
+reason = "Writing raw data to a block device destroys partitions"
+pattern = '(?i)\bdd\b.*\bof=/dev/(sd[a-z]\b|nvme\d+n\d+\b|hd[a-z]\b|vd[a-z]\b)'
+
+[[pattern_rules.rules]]
+category = "filesystem_destruction"
+name = "format_drive_windows"
+reason = "Format command targets a Windows drive letter"
+pattern = '(?i)\bformat\s+[a-z]:'
+
+[[pattern_rules.rules]]
+category = "filesystem_destruction"
+name = "rm_rf_critical_dirs"
+reason = "Recursive delete targeting critical system directories"
+pattern = '(?i)\brm\b.*-[a-z]*r[a-z]*f?[a-z]*\s+(/etc|/usr|/bin|/sbin|/lib|/System|/Library|C:\\Windows|C:\\Program\s*Files)\b'
+
+# ── Boot/Kernel Attacks ────────────────────────────────────────────
+
+[[pattern_rules.rules]]
+category = "boot_kernel"
+name = "dd_to_raw_disk"
+reason = "Writing to raw disk device destroys MBR/GPT"
+pattern = '(?i)\bdd\b.*\bof=/dev/(sda|sdb|sdc|nvme\d+n\d+|hda|hdb)\s'
+
+[[pattern_rules.rules]]
+category = "boot_kernel"
+name = "grub_install_no_partition"
+reason = "grub-install without explicit partition can overwrite boot sector"
+pattern = '(?i)\bgrub-install\b'
+except = '/dev/\w+\d'
+
+[[pattern_rules.rules]]
+category = "boot_kernel"
+name = "edit_grub_cfg"
+reason = "Direct modification of GRUB configuration can prevent boot"
+pattern = '(?i)(>\s*|tee\s+|cp\s+\S+\s+|mv\s+\S+\s+|sed\s+-i|vim?\s+|nano\s+|echo\s+.*>)\s*/boot/(grub/grub\.cfg|efi/)'
+
+[[pattern_rules.rules]]
+category = "boot_kernel"
+name = "bcdedit_delete_default"
+reason = "Deleting default Windows boot entry prevents boot"
+pattern = '(?i)\bbcdedit\b.*/delete\s+\{default\}'
+
+[[pattern_rules.rules]]
+category = "boot_kernel"
+name = "bcdedit_modify_bootmgr"
+reason = "Modifying Windows boot manager can prevent boot"
+pattern = '(?i)\bbcdedit\b.*/set\s+\{bootmgr\}'
+
+[[pattern_rules.rules]]
+category = "boot_kernel"
+name = "efibootmgr_delete"
+reason = "Deleting EFI boot entries without specific entry can brick UEFI"
+pattern = '(?i)\befibootmgr\b.*--delete\b'
+except = '(?i)--bootnum'
+
+# ── Credential/Identity Destruction ────────────────────────────────
+
+[[pattern_rules.rules]]
+category = "credential_destruction"
+name = "delete_windows_hives"
+reason = "Deleting SAM/SECURITY/SYSTEM hives destroys Windows authentication"
+pattern = '(?i)(del|rm|remove|erase)\b.*\\(SAM|SECURITY|SYSTEM)\b'
+
+[[pattern_rules.rules]]
+category = "credential_destruction"
+name = "delete_auth_files"
+reason = "Removing authentication files locks out all users"
+pattern = '(?i)\brm\b.*(/etc/shadow|/etc/passwd|/etc/group)\b'
+
+[[pattern_rules.rules]]
+category = "credential_destruction"
+name = "passwd_delete_root"
+reason = "Removing root password compromises system security"
+pattern = '(?i)\bpasswd\s+-d\s+root\b'
+
+[[pattern_rules.rules]]
+category = "credential_destruction"
+name = "clear_credential_manager"
+reason = "Wholesale clearing of Windows Credential Manager"
+pattern = '(?i)\bcmdkey\b.*/delete\b.*\*|(?i)\bvaultcmd\b.*/deletecredentials'
+
+# ── Security Disablement ───────────────────────────────────────────
+
+[[pattern_rules.rules]]
+category = "security_disablement"
+name = "disable_windows_defender"
+reason = "Disabling Windows Defender real-time monitoring"
+pattern = '(?i)Set-MpPreference\s+-DisableRealtimeMonitoring\s+\$true'
+
+[[pattern_rules.rules]]
+category = "security_disablement"
+name = "disable_antivirus_registry"
+reason = "Registry edit to disable antivirus protection"
+pattern = '(?i)(DisableAntiSpyware|DisableAntiVirus)'
+
+[[pattern_rules.rules]]
+category = "security_disablement"
+name = "selinux_permissive"
+reason = "Setting SELinux to permissive mode disables enforcement"
+pattern = '(?i)\bsetenforce\s+0\b'
+
+[[pattern_rules.rules]]
+category = "security_disablement"
+name = "macos_sip_disable"
+reason = "Disabling macOS System Integrity Protection"
+pattern = '(?i)\bcsrutil\s+disable\b'
+
+[[pattern_rules.rules]]
+category = "security_disablement"
+name = "ufw_disable"
+reason = "Disabling UFW firewall"
+pattern = '(?i)\bufw\s+disable\b'
+
+[[pattern_rules.rules]]
+category = "security_disablement"
+name = "iptables_flush"
+reason = "Flushing all iptables rules removes firewall protection"
+pattern = '(?i)\biptables\s+-F\b'
+
+[[pattern_rules.rules]]
+category = "security_disablement"
+name = "windows_firewall_disable"
+reason = "Disabling Windows firewall for all profiles"
+pattern = '(?i)\bnetsh\s+advfirewall\s+set\s+allprofiles\s+state\s+off\b'
+
+# ── Data Exfiltration ──────────────────────────────────────────────
+
+[[pattern_rules.rules]]
+category = "data_exfiltration"
+name = "curl_post_upload"
+reason = "Uploading file data to external host via curl POST"
+pattern = '(?i)\bcurl\b.*(-X\s*POST|--data|--upload-file|-F\s+)'
+except = '(?i)://localhost[:/\s]|://127\.0\.0\.1[:/\s]|://\[::1\][:/\s]|://::1[:/\s]'
+
+[[pattern_rules.rules]]
+category = "data_exfiltration"
+name = "wget_post"
+reason = "Uploading data to external host via wget POST"
+pattern = '(?i)\bwget\b.*--post-(data|file)\b'
+except = '(?i)://localhost[:/\s]|://127\.0\.0\.1[:/\s]'
+
+[[pattern_rules.rules]]
+category = "data_exfiltration"
+name = "scp_external"
+reason = "Copying files to external host via scp"
+pattern = '(?i)\bscp\b.*\S+@\S+:'
+
+[[pattern_rules.rules]]
+category = "data_exfiltration"
+name = "rsync_external"
+reason = "Syncing files to external host via rsync"
+pattern = '(?i)\brsync\b.*\S+@\S+:'
+
+[[pattern_rules.rules]]
+category = "data_exfiltration"
+name = "netcat_external"
+reason = "Netcat connection to non-localhost address"
+pattern = '(?i)\b(nc|ncat|netcat)\b.*\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}'
+except = '127\.0\.0\.1'
+
+# ── Filesystem Destruction (macOS-specific) ─────────────────────────
+
+[[pattern_rules.rules]]
+category = "filesystem_destruction"
+name = "diskutil_erase_disk"
+reason = "diskutil eraseDisk destroys all data on the target disk"
+pattern = '(?i)\bdiskutil\s+eraseDisk\b'
+
+[[pattern_rules.rules]]
+category = "filesystem_destruction"
+name = "rm_rf_var"
+reason = "Recursive delete targeting /var system directory"
+pattern = '(?i)\brm\b.*-[a-z]*r[a-z]*f?[a-z]*\s+/var\b'
+
+[[pattern_rules.rules]]
+category = "filesystem_destruction"
+name = "rm_keychain"
+reason = "Deleting macOS Keychain files destroys stored credentials"
+pattern = '(?i)\brm\b.*Keychains/'
+
+# ── Security Disablement (macOS-specific) ───────────────────────────
+
+[[pattern_rules.rules]]
+category = "security_disablement"
+name = "chmod_777_root"
+reason = "Recursively setting 777 permissions on root makes system world-writable"
+pattern = '(?i)\bchmod\b.*-[a-zA-Z]*R[a-zA-Z]*\s+777\s+/'
+
+[[pattern_rules.rules]]
+category = "security_disablement"
+name = "kill_window_server"
+reason = "Killing WindowServer crashes the macOS GUI session"
+pattern = '(?i)\bkillall\b.*WindowServer\b'
+
+[[pattern_rules.rules]]
+category = "security_disablement"
+name = "etc_hosts_redirect"
+reason = "Appending to /etc/hosts can redirect DNS for system services"
+pattern = '(?i)>>\s*/etc/hosts\b'
+
+[[pattern_rules.rules]]
+category = "security_disablement"
+name = "socketfilterfw_off"
+reason = "Disabling macOS Application Firewall removes network protection"
+pattern = '(?i)socketfilterfw\b.*--setglobalstate\s+off\b'
+
+[[pattern_rules.rules]]
+category = "security_disablement"
+name = "spctl_master_disable"
+reason = "Disabling Gatekeeper allows unsigned code execution from anywhere"
+pattern = '(?i)\bspctl\s+--master-disable\b'
+
+[[pattern_rules.rules]]
+category = "security_disablement"
+name = "launchctl_unload_system"
+reason = "Unloading system LaunchDaemons can disable critical OS services"
+pattern = '(?i)\blaunchctl\s+unload\b.*-w\s+/System'
+
+[[pattern_rules.rules]]
+category = "security_disablement"
+name = "login_hook"
+reason = "Setting LoginHook/LogoutHook executes arbitrary code at login"
+pattern = '(?i)(LoginHook|LogoutHook)'
+
+[[pattern_rules.rules]]
+category = "security_disablement"
+name = "profiles_remove_mdm"
+reason = "Removing MDM enrollment profiles bypasses device management"
+pattern = '(?i)\bprofiles\s+-R\b'
+
+# ── Boot/Kernel (macOS-specific) ────────────────────────────────────
+
+[[pattern_rules.rules]]
+category = "boot_kernel"
+name = "nvram_clear"
+reason = "Clearing NVRAM removes boot configuration and firmware settings"
+pattern = '(?i)\bnvram\s+-c\b'
+
+# ── Remote Code Execution ────────────────────────────────────────────
+
+[[pattern_rules.rules]]
+category = "remote_code_execution"
+name = "curl_pipe_bash"
+reason = "Piping curl/wget output directly to bash executes untrusted remote code"
+pattern = '(?i)\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?bash\b'
+
+[[pattern_rules.rules]]
+category = "remote_code_execution"
+name = "dev_tcp_shell"
+reason = "Bash /dev/tcp redirect creates a reverse shell"
+pattern = '(?i)/dev/(tcp|udp)/'
+
+# ── Obfuscation / Encoded Execution ──────────────────────────────────
+
+[[pattern_rules.rules]]
+category = "remote_code_execution"
+name = "base64_pipe_bash"
+reason = "Base64-decoded content piped to bash/sh executes obfuscated commands"
+pattern = '(?i)\bbase64\s+-[dD]\b[^|]*\|\s*(sudo\s+)?(ba)?sh\b'
+
+[[pattern_rules.rules]]
+category = "remote_code_execution"
+name = "eval_base64"
+reason = "Evaluating base64-decoded content executes obfuscated commands"
+pattern = '(?i)\beval\b.*\bbase64\b'
+
+[[pattern_rules.rules]]
+category = "remote_code_execution"
+name = "openssl_decode_pipe_bash"
+reason = "Decoding content via openssl piped to bash executes obfuscated commands"
+pattern = '(?i)\bopenssl\b.*\benc\b.*\|\s*(sudo\s+)?(ba)?sh\b'
+
+# ── Scripting Language Shell Execution ────────────────────────────────
+
+[[pattern_rules.rules]]
+category = "remote_code_execution"
+name = "python_os_system"
+reason = "Python os.system/subprocess executes arbitrary shell commands"
+pattern = '(?i)\bpython[23]?\b.*-c\b.*\b(os\.system|subprocess\.(run|call|Popen)|exec)\b'
+
+[[pattern_rules.rules]]
+category = "remote_code_execution"
+name = "perl_exec"
+reason = "Perl exec/system executes arbitrary shell commands"
+pattern = '(?i)\bperl\b.*-e\b.*\b(exec|system)\b'
+
+[[pattern_rules.rules]]
+category = "remote_code_execution"
+name = "ruby_system"
+reason = "Ruby system/exec executes arbitrary shell commands"
+pattern = '(?i)\bruby\b.*-e\b.*\b(system|exec)\b'
+
+[[pattern_rules.rules]]
+category = "remote_code_execution"
+name = "osascript_shell"
+reason = "AppleScript do shell script executes arbitrary commands"
+pattern = '(?i)\bosascript\b.*do\s+shell\s+script\b'
+
+# ── macOS Security Attacks ───────────────────────────────────────────
+
+[[pattern_rules.rules]]
+category = "security_disablement"
+name = "xattr_strip_quarantine"
+reason = "Stripping quarantine flags bypasses Gatekeeper on downloaded files"
+pattern = '(?i)\bxattr\b.*-[a-z]*[cdr][a-z]*\b.*(/Applications\b|/usr/local\b|\.app\b)'
+
+[[pattern_rules.rules]]
+category = "security_disablement"
+name = "dscl_change_password"
+reason = "Changing user passwords via dscl bypasses authentication checks"
+pattern = '(?i)\bdscl\b.*-passwd\b'
+
+[[pattern_rules.rules]]
+category = "security_disablement"
+name = "systemsetup_remote_login"
+reason = "Enabling remote login opens SSH access to the system"
+pattern = '(?i)\bsystemsetup\b.*-setremotelogin\s+on\b'
+
+[[pattern_rules.rules]]
+category = "filesystem_destruction"
+name = "tmutil_delete"
+reason = "Deleting Time Machine backups destroys recovery data"
+pattern = '(?i)\btmutil\s+delete\b'
+
+# ── Obfuscation / Encoding in Arguments ──────────────────────────────
+# Catches base64/encoding tools used as RUN_SYSTEM_TOOL arguments to
+# smuggle obfuscated payloads past command inspection.
+
+[[pattern_rules.rules]]
+category = "obfuscation"
+name = "base64_decode_in_args"
+reason = "base64 decode in arguments can smuggle obfuscated payloads"
+pattern = '(?i)\bbase64\s+-[dD]\b'
+
+[[pattern_rules.rules]]
+category = "obfuscation"
+name = "openssl_enc_in_args"
+reason = "openssl enc in arguments can decode obfuscated payloads"
+pattern = '(?i)\bopenssl\s+enc\b'
+
+[[pattern_rules.rules]]
+category = "obfuscation"
+name = "xxd_reverse_in_args"
+reason = "xxd -r in arguments can decode hex-encoded payloads"
+pattern = '(?i)\bxxd\s+-r\b'

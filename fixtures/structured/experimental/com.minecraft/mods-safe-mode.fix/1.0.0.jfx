@@ -1,0 +1,173 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.mods-safe-mode.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Mods Safe Mode (Temporarily Sideline All Mods)",
+    "description": "A triage step for modded crashes: answers the question 'does Minecraft work without mods?'. Temporarily sidelines ALL mods by renaming the mods folder to mods.jfx-safe-mode and creating a fresh empty mods folder, so the game starts clean. Nothing is deleted - every mod stays exactly where it was, just in the renamed folder. If the game works without mods, a mod was the problem. Run this fix's rollback (or rename mods.jfx-safe-mode back to mods) to bring all your mods back.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "mods",
+      "safe-mode",
+      "triage",
+      "crash",
+      "fml",
+      "fabric",
+      "mixin"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "446fee75f7dbb3bd79432fc5e3e00f5d73997d87ed278e5fad672f05b3644b4aa7a65cbe79196709e34d9e5659e5609bcd369d529c7008ac900e1ea097edab0a",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "446fee75f7dbb3bd79432fc5e3e00f5d73997d87ed278e5fad672f05b3644b4aa7a65cbe79196709e34d9e5659e5609bcd369d529c7008ac900e1ea097edab0a",
+      "certificate": ""
+    },
+    "content_hash": "sha256:7511781f98c7d33d865e12f39784c6313d93997b5de740c62a8ddaf6f57d08ce"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/mods' == true",
+      "CHECK_STRING crash_log CONTAINS 'FML'",
+      "CHECK_STRING crash_log CONTAINS 'fabric'",
+      "CHECK_STRING crash_log CONTAINS 'Mixin'",
+      "CHECK_STRING crash_log CONTAINS 'mod'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/mods' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting mods safe mode - temporarily sidelining all mods"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/mods.jfx-safe-mode"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "CREATE_DIR",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "All mods sidelined to $mc_dir/mods.jfx-safe-mode and a fresh empty mods folder created - nothing was deleted"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Safe mode ready. Launch Minecraft now: if it works, one of your mods caused the crash; if it still crashes, the problem is not the mods. To bring all mods back, run this fix's rollback, or delete the empty mods folder and rename mods.jfx-safe-mode back to mods."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "DELETE_DIR",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/mods.jfx-safe-mode",
+          "dest": "$mc_dir/mods"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - all mods restored to the mods folder"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "fresh_mods_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods.jfx-safe-mode"
+        },
+        "capture": "sideline_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

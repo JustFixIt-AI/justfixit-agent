@@ -1,0 +1,171 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.server-resource-pack-cache.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clear Corrupt Server Resource Pack Cache",
+    "description": "Resolves 'Failed to download resource pack' errors when joining multiplayer servers, caused by a corrupt or bloated server-resource-packs cache folder where Minecraft stores packs sent by servers. Sets the cache aside by renaming server-resource-packs to server-resource-packs.old-backup, then creates a fresh empty folder so servers can send their packs again cleanly. Nothing is deleted; server packs re-download automatically the next time each server is joined, which may take a moment on first join.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "server-resource-packs",
+      "resource-pack",
+      "multiplayer",
+      "download-failed",
+      "cache",
+      "corrupt"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "2209a6e7d0d2d48eace3e65c3474c1b1d763ffdee9eae8526ad688a808a5865eb1b4d1fc4c5ad934e56849f4ac732a3d8b148f9b813669ca2c368ab9871f190f",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "2209a6e7d0d2d48eace3e65c3474c1b1d763ffdee9eae8526ad688a808a5865eb1b4d1fc4c5ad934e56849f4ac732a3d8b148f9b813669ca2c368ab9871f190f",
+      "certificate": ""
+    },
+    "content_hash": "sha256:3515f9ba957c4a7e1112998b4f0adaac6a0fd41f7b15a36b858bec8a2ea8415c"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/server-resource-packs' == true",
+      "CHECK_STRING latest_log CONTAINS 'Failed to download resource pack'",
+      "CHECK_STRING latest_log CONTAINS 'server-resource-packs'",
+      "CHECK_STRING crash_log CONTAINS 'server-resource-packs'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/server-resource-packs' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting server resource pack cache fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/server-resource-packs"
+        },
+        "capture": "server_packs_dir_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/server-resource-packs",
+          "dest": "$mc_dir/server-resource-packs.old-backup"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "CREATE_DIR",
+        "args": {
+          "path": "$mc_dir/server-resource-packs"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Old server pack cache moved to server-resource-packs.old-backup and a fresh empty cache folder created - nothing was deleted. Servers will re-send their packs on next join."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Join your server again - it will re-send its resource pack automatically (the first join may take a little longer while it downloads). Once everything works, you can delete $mc_dir/server-resource-packs.old-backup yourself to free the space."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "DELETE_DIR",
+        "args": {
+          "path": "$mc_dir/server-resource-packs"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/server-resource-packs.old-backup",
+          "dest": "$mc_dir/server-resource-packs"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - original server-resource-packs cache restored"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/server-resource-packs"
+        },
+        "capture": "fresh_cache_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/server-resource-packs.old-backup"
+        },
+        "capture": "cache_backup_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

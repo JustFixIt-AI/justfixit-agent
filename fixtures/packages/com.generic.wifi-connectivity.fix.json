@@ -1,0 +1,190 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.wifi-connectivity.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix WiFi Connectivity",
+    "description": "Resets the Windows WiFi adapter, flushes DNS, resets Winsock catalog, and renews DHCP lease. Resolves issues where WiFi shows connected but has no internet, frequent disconnections, limited connectivity warnings, or failure to obtain an IP address. This is a comprehensive network stack reset.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "network",
+    "risk_level": "medium",
+    "estimated_time_minutes": 5,
+    "requires_reboot": true,
+    "tags": [
+      "wifi",
+      "wireless",
+      "network",
+      "connectivity",
+      "internet",
+      "adapter",
+      "disconnect"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_NETWORK connectivity '8.8.8.8' == false",
+      "CHECK_DNS resolves 'www.google.com' == false",
+      "CHECK_SERVICE status 'WlanSvc' == 'running'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_SERVICE status 'WlanSvc' == 'running'"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting WiFi connectivity fix'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Network will be temporarily disconnected during this repair'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'int ip reset'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 4,
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'winsock reset'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'int ip reset'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "op": "RUN_SYSTEM_TOOL 'ipconfig' '/release'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 7,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "op": "RUN_SYSTEM_TOOL 'ipconfig' '/renew'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 9,
+        "op": "RESTART_SERVICE 'WlanSvc'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 10,
+        "op": "RESTART_SERVICE 'Dnscache'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 11,
+        "op": "WAIT 10",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 12,
+        "op": "VERIFY CHECK_NETWORK connectivity '8.8.8.8' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 13,
+        "op": "LOG 'WiFi connectivity fix completed'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_NETWORK connectivity '8.8.8.8' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'WiFi has been reset. A reboot is recommended for full effect.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RESTART_SERVICE 'WlanSvc'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RESTART_SERVICE 'Dnscache'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'int ip reset'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Rollback complete - WiFi adapter and services restarted'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_NETWORK connectivity '8.8.8.8' == true",
+      "CHECK_DNS resolves 'www.google.com' == true",
+      "CHECK_SERVICE status 'WlanSvc' == 'running'"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "bddd888e97793bfe8352c9b401ebdb326371752f2512bd94136ff845ca42c340ad37da0469e97f135bf04e67c12bb106eb941d03c376dd57736ab2ebf5278e0a",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "bddd888e97793bfe8352c9b401ebdb326371752f2512bd94136ff845ca42c340ad37da0469e97f135bf04e67c12bb106eb941d03c376dd57736ab2ebf5278e0a",
+      "certificate": ""
+    },
+    "content_hash": "sha256:80cc5c1e8a24b162bef45c488e07cbc4473de5763df03df21b0198afa374a341",
+    "signature_format": "ed25519"
+  }
+}

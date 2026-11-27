@@ -1,0 +1,184 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.render-distance-reduce.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Reduce View Distance to Fix Chunk Lag",
+    "description": "Helps when Minecraft lags or freezes while far-away land loads, especially on older computers or big modpacks. Adds two lines to the end of Minecraft's settings file (options.txt) that lower the view distance to 8 chunks and the simulation distance to 8 chunks, so the game draws and simulates less of the world at once. Everything else about the game stays exactly the same. Your old settings file is backed up to options.txt.jfx-backup in the same folder and can be fully restored.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "options.txt",
+      "performance",
+      "render-distance",
+      "simulation-distance",
+      "chunks",
+      "lag"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "0383acac2aef3d8aa3c8b143a7cc0a5e292942a883271d6f772df83ada67ba51b20c97c8c777da84c1fdc5e6669fe841487641c4c77d89a3eb6f38433cb9bb02",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "0383acac2aef3d8aa3c8b143a7cc0a5e292942a883271d6f772df83ada67ba51b20c97c8c777da84c1fdc5e6669fe841487641c4c77d89a3eb6f38433cb9bb02",
+      "certificate": ""
+    },
+    "content_hash": "sha256:a97bc1658053096662f5c95d39ebce93f824e2c53b4a02cd274d7aa45ea6358d"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+      "CHECK_STRING crash_log CONTAINS 'far chunks lag'",
+      "CHECK_STRING crash_log CONTAINS 'render distance'",
+      "CHECK_STRING crash_log CONTAINS 'chunks loading slowly'",
+      "CHECK_STRING latest_log CONTAINS 'Can't keep up'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting Reduce View Distance to Fix Chunk Lag fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "options_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "opts",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt",
+          "dest": "$mc_dir/options.txt.jfx-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "WRITE_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt",
+          "content": "$opts\nrenderDistance:8\nsimulationDistance:8"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "View distance reduced to 8 chunks and simulation distance to 8 chunks. Your old settings were backed up to $mc_dir/options.txt.jfx-backup."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft - the world will draw slightly less far away but load and run much more smoothly. To restore your old view distance, this fix can be rolled back, or copy options.txt.jfx-backup over options.txt while Minecraft is closed."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt.jfx-backup",
+          "dest": "$mc_dir/options.txt"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - options.txt restored from options.txt.jfx-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt.jfx-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "new_opts",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_STRING",
+        "args": {
+          "var": "$new_opts",
+          "contains": "renderDistance:8"
+        },
+        "capture": "setting_applied",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

@@ -1,0 +1,167 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.mod-wrong-version-replace.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Replace Mods Built for the Wrong Minecraft Version",
+    "description": "Fixes startup failures like 'requires minecraft version' or ModLoadingException caused by mods that were built for a different Minecraft version than the one installed. Backs up the whole mods folder to .jfx-backups/mod-wrong-version inside the Minecraft folder, then looks up each mismatched mod on Modrinth and swaps it for a build that matches your Minecraft version and mod loader. Requires an internet connection to download the matching versions. The original mismatched files are kept next to the new ones with a .disabled ending - nothing is deleted.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "mods",
+      "version-mismatch",
+      "modrinth",
+      "fabric",
+      "forge",
+      "modloadingexception"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "42d70bc81116b7ee040e94d37915cca756e8ea96dd82e7cced059fde39b3a4d0578378412b989297d64f036722f83cd0aca7faab77e09f64b107d516193d750a",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "42d70bc81116b7ee040e94d37915cca756e8ea96dd82e7cced059fde39b3a4d0578378412b989297d64f036722f83cd0aca7faab77e09f64b107d516193d750a",
+      "certificate": ""
+    },
+    "content_hash": "sha256:af867e3e5894b65cfef387ab73788aa1de8ea4c0c21cd80c67dc1af3494ec75c"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/mods' == true",
+      "CHECK_STRING crash_log CONTAINS 'requires minecraft version'",
+      "CHECK_STRING crash_log CONTAINS 'ModLoadingException'",
+      "CHECK_STRING crash_log CONTAINS 'Mod requires'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/mods' == true",
+    "CHECK_DISK space '$MC_DIR' 500",
+    "CHECK_NETWORK available == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting wrong-version mod replacement"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "mc_version",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "loader",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.jfx-backups/mod-wrong-version"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "REPLACE_MISMATCHED_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods",
+          "loader": "$loader",
+          "mc_version": "$mc_version"
+        },
+        "capture": "replaced",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Replaced mismatched mods: $replaced. The old files were kept with a .disabled ending - nothing was deleted."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft to confirm the mods now load. If you ever want an old mod file back, remove the .disabled ending from it in $mc_dir/mods. A full copy of the original mods folder is at $mc_dir/.jfx-backups/mod-wrong-version."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback guidance: your original mod files were not deleted - they are still in $mc_dir/mods with a .disabled ending. To undo the replacement, delete the newly downloaded mod files and remove the .disabled ending from the originals. A full pre-fix copy of the mods folder is at $mc_dir/.jfx-backups/mod-wrong-version."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/.jfx-backups/mod-wrong-version"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "capture": "final_mod_list",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

@@ -1,0 +1,2 @@
+[12:00:00] [main/INFO]: Starting minecraft server version 1.21.4
+[12:00:03] [Server thread/ERROR]: Ambiguous plugin name 'LuckPerms' for files 'plugins/LuckPerms-Bukkit-5.5.71.jar' and 'plugins/update/LuckPerms-Bukkit-5.5.53.jar' in 'plugins'

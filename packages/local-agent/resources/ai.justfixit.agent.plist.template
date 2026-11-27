@@ -1,0 +1,45 @@
+<!-- TEMPLATE: Do not install directly. Use launchd-install.sh which expands ${HOME}. -->
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>ai.justfixit.agent</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>${HOME}/.justfixit/bin/justfixit-agent</string>
+    <string>--daemon</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>${HOME}/.justfixit/logs/agent.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>${HOME}/.justfixit/logs/agent.err</string>
+
+  <key>WorkingDirectory</key>
+  <string>${HOME}/.justfixit</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>JUSTFIXIT_HOME</key>
+    <string>${HOME}/.justfixit</string>
+  </dict>
+
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>

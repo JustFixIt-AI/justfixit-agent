@@ -1,0 +1,183 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.resourcepack-dangling-reference.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Dangling Resource Pack References in options.txt",
+    "description": "Resolves 'Removed resource pack' and 'Unknown pack' log spam or crashes in the resource pack menu, caused by options.txt still listing packs that were deleted from the resourcepacks folder. Backs up options.txt to options.txt.jfx-backup in the same folder, then appends clean empty resourcePacks and incompatibleResourcePacks entries - Minecraft uses the last occurrence of each setting, so all other settings are preserved unchanged. All resource packs become disabled after the fix: re-enable the packs you still want in Options > Resource Packs. No pack files are deleted.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "resource-pack",
+      "resourcepacks",
+      "options.txt",
+      "removed-resource-pack",
+      "unknown-pack",
+      "menu-crash"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "d071f326fd3f567f63fb36dbba639b06a946c59b1e010aa17c8712f7a492eb087c81e179830529bcc432b7084686a1ef7fe59bcb682cf58504ecd1112891620d",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "d071f326fd3f567f63fb36dbba639b06a946c59b1e010aa17c8712f7a492eb087c81e179830529bcc432b7084686a1ef7fe59bcb682cf58504ecd1112891620d",
+      "certificate": ""
+    },
+    "content_hash": "sha256:f4e67fc16539aa04fe08debd1b9228618d7d6839cf8bd72396c9af6e75c3cf51"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+      "CHECK_STRING latest_log CONTAINS 'Removed resource pack'",
+      "CHECK_STRING latest_log CONTAINS 'Unknown pack'",
+      "CHECK_STRING crash_log CONTAINS 'Unknown pack'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting dangling resource pack reference fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "options_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "opts",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt",
+          "dest": "$mc_dir/options.txt.jfx-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "WRITE_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt",
+          "content": "$opts\nresourcePacks:[]\nincompatibleResourcePacks:[]"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Resource pack list reset to empty in options.txt. Your original settings file was backed up to $mc_dir/options.txt.jfx-backup. All other settings are preserved - Minecraft reads the last occurrence of each setting."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft and open Options > Resource Packs to re-enable the packs you still want - all packs are currently disabled. No pack files were deleted; they are still in the resourcepacks folder."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt.jfx-backup",
+          "dest": "$mc_dir/options.txt"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - options.txt restored from options.txt.jfx-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt.jfx-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "new_opts",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_STRING",
+        "args": {
+          "var": "$new_opts",
+          "contains": "resourcePacks:[]"
+        },
+        "capture": "reset_line_present",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

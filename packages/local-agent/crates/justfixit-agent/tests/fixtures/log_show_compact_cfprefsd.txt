@@ -1,0 +1,12 @@
+Timestamp               Ty Process[PID:TID]
+2026-10-03 15:01:00.489 E  cfprefsd[420:5d96a1] [com.apple.defaults:cfprefsd] Couldn't open <private> due to No such file or directory
+2026-10-03 15:01:00.489 E  cfprefsd[420:5d96a1] [com.apple.defaults:cfprefsd] Couldn't open <private> due to No such file or directory
+2026-10-03 15:01:00.489 E  cfprefsd[618:5d95b0] [com.apple.defaults:cfprefsd] Couldn't open <private> due to No such file or directory
+2026-10-03 15:01:18.339 E  cfprefsd[618:5d995b] [com.apple.defaults:cfprefsd] rejecting read of CFPDSource<0x78e5115220> (Domain: com.apple.triald, User: s{10}n, ByHost: No, Dirty: No) from process biomesyncd[47401] because accessing these preferences requires user-preference-read or file-read-data sandbox access
+2026-10-03 15:01:18.655 E  cfprefsd[618:5d995b] [com.apple.defaults:cfprefsd] rejecting read of CFPDSource<0x78e5115220> (Domain: com.apple.triald, User: s{10}n, ByHost: No, Dirty: No) from process duetexpertd[28202] because accessing these preferences requires user-preference-read or file-read-data sandbox access
+2026-10-03 15:07:13.711 E  cfprefsd[618:5db78f] [com.apple.defaults:cfprefsd] rejecting write of key(s) <private> in CFPDSource<0x78e51d8320> (Domain: com.apple.messages.commsafety, User: s{10}n, ByHost: No, Dirty: No) from process imagent[716] because setting these preferences requires user-preference-write or file-write-data sandbox access
+2026-10-03 16:53:34.209 E  Google Drive[66819:30066f] [com.apple.WebKit:ProcessSuspension] WebContent[66823] 0x10d050100 - [sessionID=9223372036854775810] WebProcess::markAllLayersVolatile: Failed to mark layers as volatile for webPageID=7
+2026-10-03 16:53:23.913 E  kernel[0:5ee164] (Sandbox) 1 duplicate report for Sandbox: WindowServer(417) deny(1) system-info vfs.disk-space
+2026-10-03 16:56:03.529 E  homeenergyd[55150:5f6392] [com.apple.coredata:error] CoreData: warning: XPC Store Server - Migration keys have been removed from {
+    NSInferMappingModelAutomaticallyOption = 1;
+    NSMigratePersistentStoresAutomaticallyOption = 1;

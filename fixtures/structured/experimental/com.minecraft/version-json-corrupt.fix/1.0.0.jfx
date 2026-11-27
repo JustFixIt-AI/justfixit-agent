@@ -1,0 +1,171 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.version-json-corrupt.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Corrupt Version Manifest (version .json)",
+    "description": "Fixes launch failures like 'Couldn't load version' or JsonSyntaxException caused by a corrupt version manifest file in the versions folder, usually after an interrupted download or update. Backs up the corrupt .json file to a .corrupt-backup sibling in the same folder, then removes it so the launcher downloads a fresh copy on the next start. Requires an internet connection for the launcher to re-download the file; no worlds, mods, or settings are touched.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "versions",
+      "json",
+      "corrupt",
+      "launcher",
+      "jsonsyntaxexception",
+      "launch-failure"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "5eacac4ba07a024573fd9cd04f314e86e1652333a7cdf5d272eb6d66d6420c9fa6ab5aa028aa5988f0ee0f5f27fada843c5490c3db3c446c722e2cf5d0d0800a",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "5eacac4ba07a024573fd9cd04f314e86e1652333a7cdf5d272eb6d66d6420c9fa6ab5aa028aa5988f0ee0f5f27fada843c5490c3db3c446c722e2cf5d0d0800a",
+      "certificate": ""
+    },
+    "content_hash": "sha256:2ed25efe67ee280590982356c895dc977f4c87cb719df5e0f17038199ed71822"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'Couldn't load version'",
+      "CHECK_STRING crash_log CONTAINS 'JsonSyntaxException'",
+      "CHECK_STRING crash_log CONTAINS 'MalformedJsonException'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_DISK space '$MC_DIR' 50",
+    "CHECK_NETWORK available == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupt version manifest fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "mc_version",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/versions/$mc_version/$mc_version.json"
+        },
+        "capture": "manifest_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/versions/$mc_version/$mc_version.json",
+          "dest": "$mc_dir/versions/$mc_version/$mc_version.json.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/versions/$mc_version/$mc_version.json"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Corrupt version manifest removed. A backup is at $mc_dir/versions/$mc_version/$mc_version.json.corrupt-backup. The launcher will download a fresh copy on next start."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Make sure you are connected to the internet, then open the launcher and press Play - it will re-download the version files automatically before starting the game."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/versions/$mc_version/$mc_version.json.corrupt-backup",
+          "dest": "$mc_dir/versions/$mc_version/$mc_version.json"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - version manifest restored from .corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/versions/$mc_version/$mc_version.json.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/versions/$mc_version/$mc_version.json"
+        },
+        "capture": "corrupt_file_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

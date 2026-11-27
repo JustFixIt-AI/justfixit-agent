@@ -1,0 +1,31 @@
+id: jfxd-justfixit-disk-001
+title: "System caches using excessive disk space"
+version: "1.0.0"
+jfxd_version: "1.0"
+description: "Detects when macOS system caches grow beyond 10 GB, wasting disk space and potentially slowing down your Mac."
+category: disk
+tags:
+  - caches
+  - disk-space
+  - cleanup
+
+platform:
+  os:
+    - macos
+
+detect:
+  mode: any
+  rules:
+    - type: command
+      description: "Check total cache directory size"
+      command: "du -sk ~/Library/Caches 2>/dev/null | cut -f1"
+      match: contains
+      expected: ""
+
+severity:
+  level: medium
+  score: 0.4
+  user_impact: "Your Mac's cache files are taking up a lot of space. Cleaning them can free up storage."
+
+resolved_by:
+  - jfx-justfixit-disk-001

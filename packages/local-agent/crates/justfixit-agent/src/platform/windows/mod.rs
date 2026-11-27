@@ -1,0 +1,275 @@
+//! Windows-specific platform implementation.
+//!
+//! Provides:
+//!   - Service management via `sc.exe` / `net` commands
+//!   - VSS (Volume Shadow Copy) snapshot creation and rollback
+//!   - WMI diagnostics (20+ WMI classes)
+//!   - Windows service lifecycle (install, uninstall, run as service)
+//!   - Registry access via `reg.exe`
+//!
+//! Compile-gated with `#[cfg(target_os = "windows")]` in parent `mod.rs`.
+
+pub mod service;
+pub mod vss;
+pub mod wmi_diag;
+
+use super::PlatformError;
+use crate::{ServiceInfo, ServiceStatus};
+use tracing::{info, warn};
+
+// ---------------------------------------------------------------------------
+// Service management
+// ---------------------------------------------------------------------------
+
+/// List Windows services by querying `sc query type=service state=all`.
+pub fn list_services() -> Vec<ServiceInfo> {
+  let output = std::process::Command::new("sc")
+    .args(["query", "type=service", "state=all"])
+    .output();
+
+  match output {
+    Ok(o) if o.status.success() => {
+      let text = String::from_utf8_lossy(&o.stdout);
+      parse_sc_query_output(&text)
+    }
+    Ok(o) => {
+      warn!(status = %o.status, "sc query failed");
+      vec![]
+    }
+    Err(e) => {
+      warn!(error = %e, "failed to run sc query");
+      vec![]
+    }
+  }
+}
+
+/// Check if a Windows service is running.
+pub fn is_service_running(name: &str) -> bool {
+  let output = std::process::Command::new("sc")
+    .args(["query", name])
+    .output();
+
+  match output {
+    Ok(o) if o.status.success() => {
+      let text = String::from_utf8_lossy(&o.stdout);
+      text.contains("RUNNING")
+    }
+    _ => false,
+  }
+}
+
+/// Restart a Windows service via `net stop` / `net start`.
+pub async fn restart_service(name: &str) -> Result<(), PlatformError> {
+  info!(service = %name, "restarting Windows service");
+
+  // Stop the service
+  let stop = tokio::process::Command::new("net")
+    .args(["stop", name])
+    .output()
+    .await
+    .map_err(|e| PlatformError::ServiceFailed(e.to_string()))?;
+
+  if !stop.status.success() {
+    let stderr = String::from_utf8_lossy(&stop.stderr);
+    warn!(service = %name, stderr = %stderr, "net stop failed (may already be stopped)");
+  }
+
+  // Start the service
+  let start = tokio::process::Command::new("net")
+    .args(["start", name])
+    .output()
+    .await
+    .map_err(|e| PlatformError::ServiceFailed(e.to_string()))?;
+
+  if !start.status.success() {
+    let stderr = String::from_utf8_lossy(&start.stderr);
+    return Err(PlatformError::ServiceFailed(format!(
+      "net start {} failed: {}",
+      name, stderr
+    )));
+  }
+
+  Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// VSS Snapshots
+// ---------------------------------------------------------------------------
+
+/// Create a Volume Shadow Copy via `vssadmin create shadow /for=C:`.
+pub async fn create_snapshot(description: &str) -> Result<String, PlatformError> {
+  info!(description = %description, "creating VSS snapshot");
+
+  let output = tokio::process::Command::new("vssadmin")
+    .args(["create", "shadow", "/for=C:"])
+    .output()
+    .await
+    .map_err(|e| PlatformError::SnapshotFailed(e.to_string()))?;
+
+  if !output.status.success() {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "vssadmin create failed: {}",
+      super::command_failure_detail(output.status.code(), &output.stdout, &output.stderr)
+    )));
+  }
+
+  // Parse the shadow copy ID from output
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  let shadow_id = parse_vss_shadow_id(&stdout)
+    .ok_or_else(|| PlatformError::SnapshotFailed("could not parse shadow copy ID".into()))?;
+
+  info!(shadow_id = %shadow_id, "VSS snapshot created");
+  Ok(shadow_id)
+}
+
+/// Roll back files from a VSS shadow copy, restoring `changed_paths`.
+///
+/// FIX-G (`docs/audits/2026-06-06-W1-verification/05-local-agent-runtime-safety.md`,
+/// defect #1): this previously located the shadow copy, logged a warning, and
+/// returned `Ok(())` WITHOUT calling `vss::rollback_vss_snapshot` — reporting a
+/// false "restored" success. It now resolves the shadow copy's device object
+/// and actually invokes the VSS file-level restore for each changed path.
+///
+/// Orchestration is delegated to the platform-neutral
+/// [`super::vss_rollback::resolve_and_restore`] (unit-tested on non-Windows).
+pub async fn rollback_snapshot_paths(
+  platform_id: &str,
+  changed_paths: &[String],
+) -> Result<(), PlatformError> {
+  info!(
+    shadow_id = %platform_id,
+    paths = changed_paths.len(),
+    "rolling back VSS snapshot (file-level restore)"
+  );
+
+  super::vss_rollback::resolve_and_restore(
+    platform_id,
+    changed_paths,
+    || async {
+      let snaps = vss::list_vss_snapshots().await?;
+      Ok(
+        snaps
+          .into_iter()
+          .map(|s| super::vss_rollback::ShadowCopyRef {
+            shadow_copy_id: s.shadow_copy_id,
+            device_object: s.device_object,
+          })
+          .collect(),
+      )
+    },
+    |shadow_id, device_object, paths| async move {
+      // FIX-G: actually invoke the real VSS restore (was skipped).
+      vss::rollback_vss_snapshot(&shadow_id, &device_object, &paths).await
+    },
+  )
+  .await
+}
+
+/// Back-compat shim: roll back with no specific paths.
+///
+/// VSS restore is file-level; with no `changed_paths` there is nothing to copy
+/// back, so this resolves/validates the shadow copy and returns. Callers that
+/// modified files MUST use [`rollback_snapshot_paths`].
+pub async fn rollback_snapshot(platform_id: &str) -> Result<(), PlatformError> {
+  rollback_snapshot_paths(platform_id, &[]).await
+}
+
+/// Delete a VSS shadow copy.
+pub async fn delete_snapshot(platform_id: &str) -> Result<(), PlatformError> {
+  info!(shadow_id = %platform_id, "deleting VSS snapshot");
+
+  let output = tokio::process::Command::new("vssadmin")
+    .args([
+      "delete",
+      "shadows",
+      &format!("/shadow={}", platform_id),
+      "/quiet",
+    ])
+    .output()
+    .await
+    .map_err(|e| PlatformError::SnapshotFailed(e.to_string()))?;
+
+  if !output.status.success() {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "vssadmin delete failed: {}",
+      super::command_failure_detail(output.status.code(), &output.stdout, &output.stderr)
+    )));
+  }
+
+  Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Registry
+// ---------------------------------------------------------------------------
+
+/// Set a registry value via `reg add`.
+pub fn set_registry_value(key: &str, value_name: &str, value: &str) -> Result<(), PlatformError> {
+  info!(key = %key, value_name = %value_name, "setting registry value");
+
+  let output = std::process::Command::new("reg")
+    .args(["add", key, "/v", value_name, "/d", value, "/f"])
+    .output()
+    .map_err(|e| PlatformError::CommandFailed(e.to_string()))?;
+
+  if !output.status.success() {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    return Err(PlatformError::CommandFailed(format!(
+      "reg add failed: {}",
+      stderr
+    )));
+  }
+
+  Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Parsers
+// ---------------------------------------------------------------------------
+
+fn parse_sc_query_output(output: &str) -> Vec<ServiceInfo> {
+  let mut services = Vec::new();
+  let mut current_name: Option<String> = None;
+  let mut current_status = ServiceStatus::Unknown;
+
+  for line in output.lines() {
+    let line = line.trim();
+    if let Some(name) = line.strip_prefix("SERVICE_NAME:") {
+      // Emit previous service
+      if let Some(name) = current_name.take() {
+        services.push(ServiceInfo {
+          name,
+          status: current_status.clone(),
+        });
+      }
+      current_name = Some(name.trim().to_string());
+      current_status = ServiceStatus::Unknown;
+    } else if line.contains("STATE") {
+      if line.contains("RUNNING") {
+        current_status = ServiceStatus::Running;
+      } else if line.contains("STOPPED") {
+        current_status = ServiceStatus::Stopped;
+      }
+    }
+  }
+
+  // Final service
+  if let Some(name) = current_name {
+    services.push(ServiceInfo {
+      name,
+      status: current_status,
+    });
+  }
+
+  services
+}
+
+fn parse_vss_shadow_id(output: &str) -> Option<String> {
+  // Look for "Shadow Copy ID:" line
+  for line in output.lines() {
+    if let Some(rest) = line.strip_prefix("   Shadow Copy ID:") {
+      return Some(rest.trim().to_string());
+    }
+  }
+  None
+}

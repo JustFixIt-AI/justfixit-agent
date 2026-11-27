@@ -1,0 +1,53 @@
+---- Minecraft Crash Report ----
+// Oops.
+
+Time: 2026-03-19 22:14:33
+Description: Initializing game
+
+org.spongepowered.asm.mixin.throwables.MixinApplyError: Mixin [iris.mixins.json:MixinModelViewBobbing] from phase [DEFAULT] in config [iris.mixins.json] FAILED during APPLY
+	at org.spongepowered.asm.mixin.transformer.MixinProcessor.handleMixinError(MixinProcessor.java:838)
+	at org.spongepowered.asm.mixin.transformer.MixinProcessor.handleMixinApplyError(MixinProcessor.java:791)
+	at org.spongepowered.asm.mixin.transformer.MixinProcessor.applyMixins(MixinProcessor.java:720)
+	at org.spongepowered.asm.mixin.transformer.MixinProcessor.applyMixins(MixinProcessor.java:680)
+	at org.spongepowered.asm.mixin.transformer.MixinTransformer.transformClass(MixinTransformer.java:250)
+	at org.spongepowered.asm.mixin.transformer.MixinTransformer.transformClassBytes(MixinTransformer.java:178)
+	at net.fabricmc.loader.impl.launch.knot.KnotClassDelegate.getPostMixinClassByteArray(KnotClassDelegate.java:430)
+	at net.fabricmc.loader.impl.launch.knot.KnotClassDelegate.tryLoadClass(KnotClassDelegate.java:324)
+	at net.fabricmc.loader.impl.launch.knot.KnotClassLoader.loadClass(KnotClassLoader.java:151)
+	at java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:520)
+	at net.minecraft.client.main.Main.main(Main.java:211)
+	at net.fabricmc.loader.impl.game.minecraft.MinecraftGameProvider.launch(MinecraftGameProvider.java:481)
+	at net.fabricmc.loader.impl.launch.knot.Knot.launch(Knot.java:74)
+	at net.fabricmc.loader.impl.launch.knot.KnotClient.main(KnotClient.java:23)
+Caused by: org.spongepowered.asm.mixin.injection.throwables.InvalidInjectionException: Critical injection failure: @Inject annotation on method handleViewBobbing could not find target method net/minecraft/client/render/GameRenderer.bobView(Lnet/minecraft/client/util/math/MatrixStack;F)V in net.minecraft.client.render.GameRenderer [PREINJECT Applicator Phase -> iris.mixins.json:MixinModelViewBobbing -> Apply Injections -> -> Inject -> iris.mixins.json:MixinModelViewBobbing->@Inject::handleViewBobbing(Lnet/minecraft/client/util/math/MatrixStack;FLorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V]
+	at org.spongepowered.asm.mixin.injection.struct.InjectionInfo.postInject(InjectionInfo.java:468)
+	at org.spongepowered.asm.mixin.transformer.MixinTargetContext.applyInjections(MixinTargetContext.java:1378)
+	at org.spongepowered.asm.mixin.transformer.MixinApplicatorStandard.applyInjections(MixinApplicatorStandard.java:1052)
+	at org.spongepowered.asm.mixin.transformer.MixinApplicatorStandard.applyMixin(MixinApplicatorStandard.java:400)
+	at org.spongepowered.asm.mixin.transformer.MixinApplicatorStandard.apply(MixinApplicatorStandard.java:325)
+	at org.spongepowered.asm.mixin.transformer.MixinProcessor.applyMixins(MixinProcessor.java:711)
+	... 11 more
+
+-- System Details --
+Details:
+	Minecraft Version: 1.20.4
+	Minecraft Version ID: 1.20.4
+	Operating System: Windows 10 (amd64) version 10.0
+	Java Version: 17.0.9, Microsoft
+	Java VM Version: OpenJDK 64-Bit Server VM (mixed mode), Microsoft
+	Memory: 1248012480 bytes (1190 MB) / 2147483648 bytes (2048 MB) used, 58.0% full
+	CPUs: 8
+	JVM Flags: 4 total; -Xmx2G -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1NewSizePercent=20
+	Fabric Loader: 0.15.7
+	Fabric Mods:
+		sodium: Sodium 0.5.8
+		iris: Iris 1.7.0
+		lithium: Lithium 0.12.1
+		sodium-extra: Sodium Extra 0.5.4
+		create: Create 0.5.1-f-build.1418+mc1.20.4
+		jei: Just Enough Items 17.3.0.49
+	Launched Version: fabric-loader-0.15.7-1.20.4
+	Backend library: LWJGL version 3.3.3-SNAPSHOT
+	Backend API: NVIDIA GeForce RTX 3070 GL version 4.6.0 NVIDIA 546.33
+	Is Modded: Definitely; Client brand changed to 'fabric'
+	Type: Client (map_client.txt)

@@ -1,0 +1,183 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.apple.macos-security.audit",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "macOS Security Audit",
+    "description": "Audits the four critical macOS security settings: FileVault disk encryption (off on ~50% of Macs), firewall (disabled by default on ~60% of Macs), Gatekeeper app verification, and System Integrity Protection (SIP). Also checks for unknown configuration profiles that may indicate adware. This is a report-only package for v1 — enabling FileVault and firewall requires user authentication, so findings are reported with instructions for the user to act on.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "security",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "security",
+      "filevault",
+      "firewall",
+      "gatekeeper",
+      "sip",
+      "audit",
+      "encryption",
+      "profiles",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "b60bafbce1789715c7e9afa180caeeb4edd29e0824e5f54fb117770dd3ddb35a08cc3cf5b867ca0db3377af98182fdb8963ceda335d99777dd165be72c1a780e",
+      "certificate": "test-certificate-vendor-macos-security-audit"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "b60bafbce1789715c7e9afa180caeeb4edd29e0824e5f54fb117770dd3ddb35a08cc3cf5b867ca0db3377af98182fdb8963ceda335d99777dd165be72c1a780e",
+      "certificate": "test-certificate-platform-macos-security-audit"
+    },
+    "content_hash": "sha256:12b4cdaf08ad53d410fde4f57c43f94651e6d9bd6bbac2bd4bac5535c6b8ae27"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'fdesetup status 2>/dev/null' CHECK_OUTPUT contains 'Off'",
+      "RUN_COMMAND '/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null' CHECK_OUTPUT contains 'disabled'",
+      "RUN_COMMAND 'spctl --status 2>/dev/null' CHECK_OUTPUT contains 'disabled'",
+      "RUN_COMMAND 'csrutil status 2>/dev/null' CHECK_OUTPUT contains 'disabled'",
+      "RUN_COMMAND 'profiles list 2>/dev/null | grep -v \"There are no\" | wc -l' CHECK_OUTPUT > 1"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting macOS Security Audit'",
+      "LOG 'Checking FileVault, firewall, Gatekeeper, SIP, and configuration profiles'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG '=== FileVault (Disk Encryption) ==='",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'fdesetup status 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Recommendation: If FileVault is OFF, enable it via System Settings > Privacy & Security > FileVault. This encrypts your entire disk and protects data if your Mac is lost or stolen.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "LOG '=== Firewall ==='",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "action": "RUN_COMMAND '/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 6,
+        "action": "LOG 'Recommendation: If the firewall is disabled, enable it via System Settings > Network > Firewall. Apple ships with the firewall OFF by default.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "action": "LOG '=== Gatekeeper (App Verification) ==='",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "action": "RUN_COMMAND 'spctl --status 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 9,
+        "action": "LOG 'Recommendation: Gatekeeper should show \"assessments enabled\". If disabled, re-enable via: sudo spctl --master-enable'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 10,
+        "action": "LOG '=== System Integrity Protection (SIP) ==='",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 11,
+        "action": "RUN_COMMAND 'csrutil status 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 12,
+        "action": "LOG 'Recommendation: SIP should be enabled. If disabled, it was turned off intentionally (requires Recovery Mode). Re-enable via Recovery Mode terminal: csrutil enable'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 13,
+        "action": "LOG '=== Configuration Profiles ==='",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 14,
+        "action": "RUN_COMMAND 'profiles list 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 15,
+        "action": "LOG 'Recommendation: Configuration profiles should only be present if installed by your employer or school (MDM). Unknown profiles may indicate adware. Remove via System Settings > Privacy & Security > Profiles.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 16,
+        "action": "LOG '=== XProtect (Built-in Malware Protection) ==='",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 17,
+        "action": "RUN_COMMAND 'system_profiler SPInstallHistoryDataType 2>/dev/null | grep -A2 \"XProtect\" | tail -3'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 18,
+        "action": "LOG 'Recommendation: XProtect should update automatically. If the last update is more than 7 days old, check System Settings > Software Update.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 19,
+        "action": "LOG '=== Security Audit Complete ==='",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "LOG 'Security audit finished. This is a report-only scan — no changes were made.'",
+      "LOG 'Review the findings above and follow the recommendations to harden your Mac.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback not needed — this package is audit-only and makes no system changes.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'fdesetup status 2>/dev/null' CHECK_OUTPUT contains 'FileVault'",
+      "RUN_COMMAND 'csrutil status 2>/dev/null' CHECK_OUTPUT contains 'status'"
+    ],
+    "timeout_minutes": 3
+  }
+}

@@ -1,0 +1,217 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.jvm-large-pages-crash.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Large-Pages Memory Startup Failures",
+    "description": "Resolves startup failures showing 'Failed to reserve shared memory' or warnings about UseLargePages, caused by a large-pages memory flag copied from a server tuning guide that most home computers are not set up to support. Saves a copy of the launcher settings to launcher_profiles.json.jfx-backup in the Minecraft folder, then replaces the Java arguments with a clean set sized to this computer's memory plus -XX:-UseLargePages to explicitly switch the feature off. Any custom Java arguments the user had entered are replaced; they are preserved in the backup file for manual recovery.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "jvm",
+      "largepages",
+      "shared-memory",
+      "startup",
+      "launcher",
+      "javaargs"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "e421264b1728d4f5764a7717438a84e0130bac5cbd5ab746d0fb31b8064ac54588c001d4f8dd99742b13f08293b1709771ad201acd4d983e0fe88cac739a0403",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "e421264b1728d4f5764a7717438a84e0130bac5cbd5ab746d0fb31b8064ac54588c001d4f8dd99742b13f08293b1709771ad201acd4d983e0fe88cac739a0403",
+      "certificate": ""
+    },
+    "content_hash": "sha256:4dc552a046812dbfaa31c08321f8b19085e38f3036b9195711ff78a9d95c46fc"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/launcher_profiles.json' == true",
+      "CHECK_STRING crash_log CONTAINS 'Failed to reserve shared memory'",
+      "CHECK_STRING crash_log CONTAINS 'UseLargePages'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/launcher_profiles.json' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting large-pages memory flag fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "capture": "profile_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "GET_SYSTEM_RAM",
+        "capture": "ram_mb",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 5,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mod_count",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_profiles.json",
+          "dest": "$mc_dir/launcher_profiles.json.jfx-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CALCULATE_HEAP",
+        "args": {
+          "ram_mb": "$ram_mb",
+          "mod_count": "$mod_count"
+        },
+        "capture": "xmx_mb",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "BUILD_JVM_ARGS",
+        "args": {
+          "xmx_mb": "$xmx_mb"
+        },
+        "capture": "jvm_args",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "JSON_SET",
+        "args": {
+          "file": "$mc_dir/launcher_profiles.json",
+          "pointer": "/profiles/default/javaArgs",
+          "value": "$jvm_args -XX:-UseLargePages"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "LOG",
+        "args": {
+          "message": "Java arguments rebuilt with -XX:-UseLargePages added to switch large pages off. Previous settings saved to launcher_profiles.json.jfx-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Close and reopen the Minecraft launcher, then start the game - the shared-memory startup failure should be gone. Your old launcher settings are preserved in launcher_profiles.json.jfx-backup."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_profiles.json.jfx-backup",
+          "dest": "$mc_dir/launcher_profiles.json"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - launcher_profiles.json restored from launcher_profiles.json.jfx-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "capture": "profile_present",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "capture": "profile_content",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_STRING",
+        "args": {
+          "var": "$profile_content",
+          "contains": "-XX:-UseLargePages"
+        },
+        "capture": "has_no_large_pages_flag",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json.jfx-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

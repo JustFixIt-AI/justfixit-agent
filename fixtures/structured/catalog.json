@@ -1,0 +1,377 @@
+{
+  "version": 1,
+  "updated_at": "2026-03-20T00:00:00Z",
+  "packages": {
+    "com.apple.disk-utility.first-aid": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:8b94e2f4d2138b61721cd8b9fc95148d918afc94c34877a573c4bc9a7ad81e6f",
+          "size_kb": 4,
+          "platforms": [
+            "macos"
+          ],
+          "min_agent": "0.1.0"
+        }
+      },
+      "vendor": "Apple Inc."
+    },
+    "com.apple.permissions.reset": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:220e167e351c8a4753c06e85eb8151a7036d93b945f4e09b14c267a2b3e3eaf6",
+          "size_kb": 5,
+          "platforms": [
+            "macos"
+          ],
+          "min_agent": "0.1.0"
+        }
+      },
+      "vendor": "Apple Inc."
+    },
+    "com.apple.spotlight.rebuild": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:d628d60ec2b63e2ceecd1a62b5679d985ca1f3d6d4b12fe42a458df15d5bf94f",
+          "size_kb": 4,
+          "platforms": [
+            "macos"
+          ],
+          "min_agent": "0.1.0"
+        }
+      },
+      "vendor": "Apple Inc."
+    },
+    "com.generic.apt-fix.broken": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:bdd0a528cd047718a9a9cfd7cf63fdbd1b22016d6d5145ec92067a2d92d72959",
+          "size_kb": 5,
+          "platforms": [
+            "linux"
+          ],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.browser-cache.clear": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:a3420a9c22117c53a0a8911587c4ec0752e257f8c536da62fbfa7b489a64c62c",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.disk-health.check-repair": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:2cd5efd9a77ec7404573f579734e79528283f35cc48bb04536ecf74761ba335f",
+          "size_kb": 5,
+          "platforms": [
+            "windows"
+          ],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.dns-cache.flush": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:fef4f52e1f4b9b288f8236150831e349a52657f0a5f8210cba97d1c9f7bd31af",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.linux-dns.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:3179a0bcc46022eee6f1c57f360f953445c13a44b6b62f9e4435995d8ae8ba84",
+          "size_kb": 5,
+          "platforms": [
+            "linux"
+          ],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.macos-dns.flush": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:89a94beb9a76e6c67e1636107e5315c1135bad214b52ec5e5fb930fa0bf15250",
+          "size_kb": 4,
+          "platforms": [
+            "macos"
+          ],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.macos-wifi.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:fb7114ea3edd76516db76dce85e095f51c96592c13b5c436629b6f59f8205391",
+          "size_kb": 6,
+          "platforms": [
+            "macos"
+          ],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.malware-scan.basic": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:1c2f3266d6f436c5bc3ce07dd55ed51c1808e72bed93b5a8fe37af38852220cc",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.printer-spooler.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:a170fddd153703615eba5df43eefdd470bc22e1745720fc7629377db0a348be5",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.slow-boot.optimize": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:350c88073a1141e9ecc9616c04ecab0ab7c565750ac9667a6d95d45bde4d7ce8",
+          "size_kb": 5,
+          "platforms": [
+            "windows"
+          ],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.systemd-service.restart": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:78cfc32e812687f763e1572d8ac149f3316a12bd63c3bb508f555ed5fbd0a316",
+          "size_kb": 5,
+          "platforms": [
+            "linux"
+          ],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.temp-files.cleanup": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:c28dec57d07c723b1714255d64b17c54ed400b7870c57c2df3ac378cc57a7fda",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.wifi-connectivity.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:e2d2e170a4f74d9e6cfdde67fb58965f497426da5ce288a18086705b4b050689",
+          "size_kb": 5,
+          "platforms": [
+            "windows"
+          ],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.microsoft.defender.repair": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:fcb8705e170f3f19ceec3d82979d657e7bb1d14efadad75a3f37d0db9b457653",
+          "size_kb": 5,
+          "platforms": [
+            "windows"
+          ],
+          "min_agent": "0.1.0"
+        }
+      },
+      "vendor": "Microsoft Corporation"
+    },
+    "com.microsoft.office.repair-install": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:ae67f041d527bd42c9deff2090ea8a09bfe492bdbc7cbf408d67903b26c95eda",
+          "size_kb": 5,
+          "platforms": [
+            "windows"
+          ],
+          "min_agent": "0.1.0"
+        }
+      },
+      "vendor": "Microsoft Corporation"
+    },
+    "com.microsoft.store.reset": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:dccdfb4e2e6138aea4a6424ef0b16749c3dc15782c03c72155ea6e8c714f5999",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "min_agent": "0.1.0"
+        }
+      },
+      "vendor": "Microsoft Corporation"
+    },
+    "com.microsoft.windows-update.reset": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:af526c1cc9c91ebfe2de36f6e1435821341a8b4b3050740c8f00f47ea8a1ba9a",
+          "size_kb": 7,
+          "platforms": [
+            "windows"
+          ],
+          "min_agent": "0.1.0"
+        }
+      },
+      "vendor": "Microsoft Corporation"
+    },
+    "io.justfixit.gaming.minecraft-java-version-fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:3968f6c28eb6fb29d208f566f900c59d8a9aac40457b3868cccf3ac0afabbe24",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "io.justfixit.gaming.minecraft-missing-dep-resolver": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:ffe9ed48a06aed6a7efad75711c9611ba26c832740278b359b49633efb617e87",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "io.justfixit.gaming.minecraft-jvm-tuner": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:51752ff137d2ad170de5cc1bff7ac638bbb7e597655016f07a9ef91162dd7e1f",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "io.justfixit.gaming.minecraft-loader-mismatch-fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:7d5621fcfab8c5703eb220bc0ea3b613443797116b20bcf23630e70049f9ca66",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "io.justfixit.gaming.minecraft-mod-version-updater": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:ba3144beef8c54026eb79e16b27c77e3071b6c7fcaf177c5e04b9b0204f602bb",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "min_agent": "0.1.0"
+        }
+      }
+    }
+  }
+}

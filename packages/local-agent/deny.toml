@@ -1,0 +1,121 @@
+# justfixit local-agent — cargo-deny configuration
+# Run: cargo deny check
+# Docs: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+# Targets to check (our supported platforms)
+targets = [
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-pc-windows-msvc",
+]
+all-features = false
+no-default-features = false
+
+# ─── Advisories ──────────────────────────────────────────────────
+# Scan dependencies for known security vulnerabilities and unmaintained crates.
+[advisories]
+# Fetch advisory database from the RustSec repository
+db-urls = ["https://github.com/rustsec/advisory-db"]
+# Allowlist specific advisories if needed (with justification)
+# All ignored advisories are unmaintained/unsound transitive deps from Tauri, lance,
+# or tantivy that we cannot upgrade independently. Reviewed 2026-04-10.
+ignore = [
+  # lru 0.12.5 unsoundness in IterMut — transitive via tantivy/lance; no fix available
+  "RUSTSEC-2026-0002",
+  # gtk-rs GTK3 bindings (unmaintained) — transitive via Tauri/wry on Linux
+  "RUSTSEC-2024-0411", "RUSTSEC-2024-0412", "RUSTSEC-2024-0414",
+  "RUSTSEC-2024-0415", "RUSTSEC-2024-0416", "RUSTSEC-2024-0417",
+  "RUSTSEC-2024-0418", "RUSTSEC-2024-0419", "RUSTSEC-2024-0420",
+  "RUSTSEC-2024-0413", # atk (gtk-rs GTK3) — via Tauri/wry on Linux
+  # fxhash (unmaintained) — transitive via tantivy/lance
+  "RUSTSEC-2024-0436", "RUSTSEC-2024-0384",
+  # instant (unmaintained) — transitive via Tauri/wry
+  "RUSTSEC-2025-0057",
+  # proc-macro-error (unmaintained) — transitive via Tauri (additional ID)
+  "RUSTSEC-2024-0370",
+  # paste (unmaintained) — transitive via derivative/lance
+  "RUSTSEC-2025-0075",
+  # proc-macro-error (unmaintained) — transitive via Tauri
+  "RUSTSEC-2025-0080",
+  # rustls-pemfile (unmaintained) — transitive via reqwest
+  "RUSTSEC-2025-0081",
+  # unic-* (unmaintained) — transitive via Tauri
+  "RUSTSEC-2025-0098", "RUSTSEC-2025-0100", "RUSTSEC-2025-0134",
+]
+
+# ─── Licenses ────────────────────────────────────────────────────
+# Ensure all dependencies use approved open-source licenses.
+[licenses]
+# List of approved licenses (SPDX identifiers)
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "Unicode-DFS-2016",
+  "BSL-1.0",
+  "0BSD",
+  "OpenSSL",
+  "MPL-2.0",
+  "CC0-1.0",
+  # webpki-roots switched to CDLA-Permissive-2.0 in v0.26+ (Mozilla root cert data)
+  "CDLA-Permissive-2.0",
+]
+# Confidence threshold for license detection
+confidence-threshold = 0.8
+# Exceptions for crates with non-standard license situations
+exceptions = [
+  # libfuzzer-sys is "(MIT OR Apache-2.0) AND NCSA" (NCSA covers the bundled LLVM libFuzzer
+  # sources). NCSA is an OSI-approved permissive license. It is only used by the excluded,
+  # publish = false fuzz harness (crates/justfixit-jfx/fuzz), which never ships in a binary.
+  { crate = "libfuzzer-sys", allow = ["NCSA"] },
+]
+
+[licenses.private]
+# Our own crates are not published, so they don't need standard licenses
+ignore = true
+registries = []
+
+# ─── Bans ────────────────────────────────────────────────────────
+# Ban specific crates or detect duplicate versions.
+[bans]
+# Warn on multiple versions of the same crate (dependency resolution conflicts)
+multiple-versions = "warn"
+# Warn on wildcard dependencies
+wildcards = "allow"
+# Allow specific crates to have multiple versions
+allow = []
+# Highlight which dependency is pulling in the duplicate
+highlight = "all"
+
+# Deny these crates outright (security/quality concerns)
+# NOTE: openssl/cmake are currently pulled in as transitive deps by
+# ort-sys (ONNX Runtime build) and native-tls. We use skip-tree to exempt them.
+deny = []
+
+# Skip checking specific crate versions (use sparingly)
+skip = []
+# Skip entire dependency trees that pull in banned transitive deps
+skip-tree = [
+  # ort-sys (ONNX Runtime) uses cmake for its build — transitive dep via fastembed
+  { crate = "ort-sys", reason = "ONNX Runtime build requires cmake; transitive dep via fastembed" },
+]
+
+# ─── Sources ─────────────────────────────────────────────────────
+# Restrict where dependencies can be fetched from.
+[sources]
+# Only allow crates from these registries
+unknown-registry = "deny"
+# Warn on git dependencies (prefer published crates for supply chain safety)
+unknown-git = "warn"
+# Allow specific registries
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# Allow specific git repositories (for pre-release deps)
+allow-git = []

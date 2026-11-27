@@ -1,0 +1,135 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.security.enable-firewall",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Enable macOS Firewall",
+    "description": "Your Mac's built-in firewall is turned off (Apple ships it disabled by default), leaving your Mac exposed to unwanted network connections. This fix enables the firewall, allows signed apps automatically, and enables stealth mode so your Mac does not respond to network probes.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "security",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "firewall",
+      "security",
+      "network",
+      "stealth-mode",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "98d94f6d9750bf1b74ecc1a2dbd2dcbfdfa699dbc5a36e3a5d79cf978443ae3ef075fbc5feebbe7cedc2c801a201543cf65694fd91a72cec02ffaecb425c6b0e",
+      "certificate": "test-certificate-vendor-firewall-enable"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "98d94f6d9750bf1b74ecc1a2dbd2dcbfdfa699dbc5a36e3a5d79cf978443ae3ef075fbc5feebbe7cedc2c801a201543cf65694fd91a72cec02ffaecb425c6b0e",
+      "certificate": "test-certificate-platform-firewall-enable"
+    },
+    "content_hash": "sha256:46d7bac2b4feeca054ffcd54feb602ad0c5e1e6f26145ccd993a9eeefbe8169e"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND '/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null' CHECK_OUTPUT contains 'disabled'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Firewall Activation'",
+      "RUN_COMMAND '/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Enabling macOS firewall'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate on 2>/dev/null'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Phase 2: Allowing signed applications automatically'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "RUN_COMMAND 'sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setallowsigned on 2>/dev/null'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 5,
+        "action": "RUN_COMMAND 'sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setallowsignedapp on 2>/dev/null'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 6,
+        "action": "LOG 'Phase 3: Enabling stealth mode'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "action": "RUN_COMMAND 'sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setstealthmode on 2>/dev/null'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 8,
+        "action": "LOG 'Firewall enabled with stealth mode. Signed apps are allowed automatically.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "RUN_COMMAND '/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null'",
+      "RUN_COMMAND '/usr/libexec/ApplicationFirewall/socketfilterfw --getstealthmode 2>/dev/null'",
+      "LOG 'Firewall is now active. Your apps will work normally — signed apps are allowed automatically.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rolling back: Disabling firewall'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate off 2>/dev/null'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "RUN_COMMAND 'sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setstealthmode off 2>/dev/null'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 4,
+        "action": "LOG 'Firewall disabled and stealth mode turned off.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND '/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null' CHECK_OUTPUT contains 'enabled'"
+    ],
+    "timeout_minutes": 3
+  }
+}

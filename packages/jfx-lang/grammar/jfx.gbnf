@@ -1,0 +1,249 @@
+# JFX Language GBNF Grammar
+# Constrains LLM output to valid JFX package structure.
+# Used by llama-cpp-2 / llguidance for structured generation.
+#
+# Reference: docs/architecture/JFX_SPEC.md
+# Schema:    packages/jfx-lang/src/schema/jfx-package.schema.json
+#
+# Version: 1.0
+# Updated: 2026-03-18
+
+# ============================================================
+# Root: a JFX package is a JSON object
+# ============================================================
+
+root ::= ws package-object ws
+
+package-object ::= "{" ws
+  "\"metadata\"" ws ":" ws metadata "," ws
+  "\"diagnose\"" ws ":" ws diagnose "," ws
+  "\"steps\"" ws ":" ws steps "," ws
+  "\"rollback\"" ws ":" ws rollback "," ws
+  "\"verify\"" ws ":" ws verify
+  ws "}"
+
+# ============================================================
+# Metadata
+# ============================================================
+
+metadata ::= "{" ws
+  "\"name\"" ws ":" ws string "," ws
+  "\"description\"" ws ":" ws string "," ws
+  "\"author\"" ws ":" ws string "," ws
+  "\"platform\"" ws ":" ws platform-array "," ws
+  "\"category\"" ws ":" ws category "," ws
+  "\"risk_level\"" ws ":" ws risk-level "," ws
+  "\"estimated_time_minutes\"" ws ":" ws number "," ws
+  "\"requires_reboot\"" ws ":" ws boolean "," ws
+  "\"tags\"" ws ":" ws string-array
+  ws "}"
+
+platform-array ::= "[" ws platform-value (ws "," ws platform-value)* ws "]"
+platform-value ::= "\"windows\"" | "\"macos\"" | "\"linux\""
+
+category ::=
+  "\"software-repair\"" |
+  "\"system-update\"" |
+  "\"network\"" |
+  "\"disk\"" |
+  "\"performance\"" |
+  "\"driver\"" |
+  "\"security\"" |
+  "\"printer\"" |
+  "\"browser\"" |
+  "\"other\""
+
+risk-level ::= "\"low\"" | "\"medium\"" | "\"high\"" | "\"critical\""
+
+# ============================================================
+# Diagnose
+# ============================================================
+
+diagnose ::= "{" ws
+  "\"conditions\"" ws ":" ws action-string-array
+  (ws "," ws "\"exclusions\"" ws ":" ws action-string-array)?
+  ws "}"
+
+# ============================================================
+# Steps (fix steps)
+# ============================================================
+
+steps ::= "[" ws step (ws "," ws step)* ws "]"
+
+step ::= "{" ws
+  "\"step\"" ws ":" ws integer "," ws
+  "\"action\"" ws ":" ws action-string "," ws
+  "\"description\"" ws ":" ws string
+  (ws "," ws "\"platform\"" ws ":" ws platform-value)?
+  (ws "," ws "\"on_fail\"" ws ":" ws on-fail)?
+  (ws "," ws "\"timeout_seconds\"" ws ":" ws integer)?
+  ws "}"
+
+# ============================================================
+# Rollback (mandatory)
+# ============================================================
+
+rollback ::= "[" ws step (ws "," ws step)* ws "]"
+
+# ============================================================
+# Verify
+# ============================================================
+
+verify ::= "{" ws
+  "\"success_criteria\"" ws ":" ws action-string-array "," ws
+  "\"timeout_minutes\"" ws ":" ws integer
+  ws "}"
+
+# ============================================================
+# Actions — the JFX operation vocabulary
+# ============================================================
+
+action-string ::= "\"" action-body "\""
+
+action-body ::=
+  diagnostic-op |
+  service-op |
+  process-op |
+  file-op |
+  registry-op |
+  network-op |
+  software-op |
+  cache-op |
+  system-op |
+  flow-op
+
+# --- Diagnostic operations (read-only) ---
+diagnostic-op ::=
+  "CHECK_SERVICE status " identifier |
+  "CHECK_PROCESS running " identifier |
+  "CHECK_REGISTRY exists " path-arg |
+  "CHECK_FILE exists " path-arg |
+  "CHECK_DISK space " identifier " " digits |
+  "CHECK_NETWORK connectivity " identifier |
+  "CHECK_DNS resolves " identifier |
+  "CHECK_PORT open " digits |
+  "READ_REGISTRY " path-arg |
+  "READ_FILE_CONTENT " path-arg |
+  "LIST_INSTALLED_SOFTWARE" |
+  "GET_OS_VERSION" |
+  "GET_SYSTEM_INFO"
+
+# --- Service operations ---
+service-op ::=
+  "RESTART_SERVICE " identifier |
+  "START_SERVICE " identifier |
+  "STOP_SERVICE " identifier |
+  "ENABLE_SERVICE " identifier |
+  "DISABLE_SERVICE " identifier
+
+# --- Process operations ---
+process-op ::=
+  "KILL_PROCESS " identifier |
+  "WAIT_FOR_PROCESS " identifier (" " digits)?
+
+# --- File operations ---
+file-op ::=
+  "DELETE_FILE " path-arg |
+  "COPY_FILE " path-arg " " path-arg |
+  "MOVE_FILE " path-arg " " path-arg |
+  "CREATE_DIRECTORY " path-arg |
+  "SET_PERMISSIONS " path-arg " " identifier
+
+# --- Registry operations (Windows only) ---
+registry-op ::=
+  "SET_REGISTRY " path-arg " " identifier " " identifier " " arg-value |
+  "DELETE_REGISTRY " path-arg
+
+# --- Network operations ---
+network-op ::=
+  "FLUSH_DNS" |
+  "RESET_NETWORK_ADAPTER " arg-value |
+  "SET_DNS_SERVER " arg-value " " ip-address
+
+# --- Software operations ---
+software-op ::=
+  "INSTALL_PACKAGE " identifier (" " version-string)? |
+  "UNINSTALL_PACKAGE " identifier |
+  "UPDATE_PACKAGE " identifier (" " version-string)? |
+  "REPAIR_PACKAGE " identifier
+
+# --- Cache operations ---
+cache-op ::=
+  "CLEAR_BROWSER_CACHE " identifier |
+  "CLEAR_TEMP_FILES" |
+  "CLEAR_THUMBNAIL_CACHE"
+
+# --- System operations ---
+system-op ::=
+  "REBOOT" |
+  "RUN_SYSTEM_TOOL " system-tool-name (" " arg-chars)?
+
+# Whitelisted system tools only
+system-tool-name ::=
+  "sfc" | "dism" | "chkdsk" | "diskcleanup" | "ipconfig" | "netsh" |
+  "dscacheutil" | "tmutil" | "diskutil" | "sw_vers" | "system_profiler" | "mdutil" | "softwareupdate" |
+  "systemctl" | "journalctl" | "lsblk" | "uname"
+
+# --- Flow operations ---
+flow-op ::=
+  "WAIT " digits |
+  "LOG " arg-chars |
+  "VERIFY " arg-chars |
+  "IF " arg-chars |
+  "END_IF"
+
+# ============================================================
+# On-fail modes
+# ============================================================
+
+on-fail ::=
+  "\"CONTINUE\"" |
+  "\"ABORT\"" |
+  "\"ROLLBACK\"" |
+  "\"LOG_WARNING\"" |
+  "\"RETRY\""
+
+# ============================================================
+# Primitives
+# ============================================================
+
+# Strings
+string ::= "\"" string-chars "\""
+string-chars ::= (string-char)*
+string-char ::= [^"\\] | "\\" escaped-char
+escaped-char ::= ["\\nrt/bf] | "u" hex hex hex hex
+hex ::= [0-9a-fA-F]
+
+string-array ::= "[" ws (string (ws "," ws string)*)? ws "]"
+action-string-array ::= "[" ws action-string (ws "," ws action-string)* ws "]"
+
+# Numbers
+number ::= integer ("." digits)?
+integer ::= "0" | [1-9] digits?
+digits ::= [0-9]+
+
+# Boolean
+boolean ::= "true" | "false"
+
+# Identifiers (service names, process names, package names)
+identifier ::= [a-zA-Z_] [a-zA-Z0-9_.-]*
+
+# Paths (file system paths, registry paths — may include env vars, spaces via quoting)
+path-arg ::= quoted-path | unquoted-path
+quoted-path ::= "\\\"" [^"\\]+ "\\\""
+unquoted-path ::= [a-zA-Z0-9_/\\:.%$~-]+
+
+# Version strings (semver)
+version-string ::= [0-9]+ "." [0-9]+ ("." [0-9]+)?
+
+# IP addresses
+ip-address ::= [0-9]+ "." [0-9]+ "." [0-9]+ "." [0-9]+
+
+# Generic argument values (for registry values, quoted adapter names, etc.)
+arg-value ::= "\\\"" [^"\\]+ "\\\"" | [a-zA-Z0-9_/\\:.%$~-]+
+
+# Generic argument characters (for LOG, VERIFY, IF — free-form text within string)
+arg-chars ::= [a-zA-Z0-9_ /\\:.%$~=<>!&|(){}@#^*+,;?'-]+
+
+# Whitespace
+ws ::= [ \t\n\r]*

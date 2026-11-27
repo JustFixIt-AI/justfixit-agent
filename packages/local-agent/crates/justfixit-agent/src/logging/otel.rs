@@ -1,0 +1,156 @@
+//! OpenTelemetry bridge for tracing.
+//!
+//! When the `OTEL_EXPORTER_OTLP_ENDPOINT` environment variable is set, this
+//! module initialises an OTLP exporter and wires it into the tracing subscriber
+//! via `tracing-opentelemetry`. When the variable is absent the entire subsystem
+//! is a no-op — no network connections, no allocations, no overhead.
+//!
+//! The returned `OtelGuard` must be held for the application lifetime; dropping
+//! it triggers a graceful flush + shutdown of the trace provider.
+
+use opentelemetry::trace::TracerProvider;
+use opentelemetry_otlp::SpanExporter;
+use opentelemetry_sdk::Resource;
+use opentelemetry_sdk::trace::SdkTracerProvider;
+use tracing_opentelemetry::OpenTelemetryLayer;
+use tracing_subscriber::registry::LookupSpan;
+
+/// Configuration for the OTel tracing subsystem.
+pub(crate) struct OtelConfig {
+  endpoint: String,
+  service_name: String,
+}
+
+impl OtelConfig {
+  /// Parse configuration from environment variables. Returns `None` when
+  /// `OTEL_EXPORTER_OTLP_ENDPOINT` is absent or empty.
+  pub(crate) fn from_env() -> Option<Self> {
+    let endpoint = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok()?;
+    if endpoint.is_empty() {
+      return None;
+    }
+    let service_name =
+      std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "justfixit-agent".into());
+    Some(Self {
+      endpoint,
+      service_name,
+    })
+  }
+
+  /// Build configuration from explicit values (no env var access).
+  #[cfg(test)]
+  pub(crate) fn new(endpoint: impl Into<String>, service_name: impl Into<String>) -> Self {
+    Self {
+      endpoint: endpoint.into(),
+      service_name: service_name.into(),
+    }
+  }
+
+  pub(crate) fn endpoint(&self) -> &str {
+    &self.endpoint
+  }
+
+  pub(crate) fn service_name(&self) -> &str {
+    &self.service_name
+  }
+
+  #[cfg(test)]
+  pub(crate) fn is_enabled(&self) -> bool {
+    !self.endpoint.is_empty()
+  }
+}
+
+/// RAII guard that flushes and shuts down the trace provider on drop.
+pub struct OtelGuard {
+  provider: SdkTracerProvider,
+}
+
+impl Drop for OtelGuard {
+  fn drop(&mut self) {
+    if let Err(e) = self.provider.shutdown() {
+      eprintln!("OTel shutdown error: {:?}", e);
+    }
+  }
+}
+
+/// Explicitly shut down the OTel provider held by this guard.
+pub fn shutdown_otel(guard: &mut OtelGuard) {
+  if let Err(e) = guard.provider.shutdown() {
+    eprintln!("OTel shutdown error: {:?}", e);
+  }
+}
+
+/// Build the OTel tracing layer and its guard.
+///
+/// Returns `None` when `OTEL_EXPORTER_OTLP_ENDPOINT` is not set or empty.
+pub fn init_otel_layer<S>() -> Option<(
+  OpenTelemetryLayer<S, opentelemetry_sdk::trace::SdkTracer>,
+  OtelGuard,
+)>
+where
+  S: tracing::Subscriber + for<'span> LookupSpan<'span>,
+{
+  let config = OtelConfig::from_env()?;
+
+  let exporter = SpanExporter::builder()
+    .with_tonic()
+    .build()
+    .map_err(|e| {
+      eprintln!("OTel exporter init failed: {:?}", e);
+      e
+    })
+    .ok()?;
+
+  let resource = Resource::builder()
+    .with_service_name(config.service_name().to_owned())
+    .build();
+
+  let provider = SdkTracerProvider::builder()
+    .with_batch_exporter(exporter)
+    .with_resource(resource)
+    .build();
+
+  let tracer = provider.tracer("justfixit-agent");
+  let layer = tracing_opentelemetry::layer().with_tracer(tracer);
+  let guard = OtelGuard { provider };
+
+  eprintln!("OTel tracing enabled -> {}", config.endpoint());
+
+  Some((layer, guard))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn otel_config_disabled_when_endpoint_empty() {
+    let config = OtelConfig::new("", "justfixit-agent");
+    assert!(
+      !config.is_enabled(),
+      "OTel should be disabled when endpoint is empty"
+    );
+  }
+
+  #[test]
+  fn otel_config_enabled_when_endpoint_set() {
+    let config = OtelConfig::new("http://localhost:4317", "justfixit-agent");
+    assert!(
+      config.is_enabled(),
+      "OTel should be enabled when endpoint is set"
+    );
+    assert_eq!(config.endpoint(), "http://localhost:4317");
+  }
+
+  #[test]
+  fn otel_config_preserves_service_name() {
+    let config = OtelConfig::new("http://localhost:4317", "my-service");
+    assert_eq!(config.service_name(), "my-service");
+  }
+
+  #[test]
+  fn otel_config_default_service_name() {
+    let config = OtelConfig::new("http://localhost:4317", "justfixit-agent");
+    assert_eq!(config.service_name(), "justfixit-agent");
+  }
+}

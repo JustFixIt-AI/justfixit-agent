@@ -1,0 +1,130 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.network.fix-bonjour",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Network Discovery (Printers, AirPlay, Chromecast)",
+    "description": "Your Mac cannot find printers, AirPlay devices, Chromecast, or other network devices. This fix restarts mDNSResponder (the Bonjour discovery service), flushes the DNS cache, and re-enables multicast on the WiFi interface to restore local network device discovery.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "bonjour",
+      "mdns",
+      "printer",
+      "airplay",
+      "chromecast",
+      "discovery",
+      "network",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "01e354451c39c85c21378d3303b8df80f14926caf024cf065300093b957dc89a75c7e07191a0a6f6397b66e4f8f64062ac8a15330c78d0f2506c4aaa0d0adc05",
+      "certificate": "test-certificate-vendor-bonjour-fix"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "01e354451c39c85c21378d3303b8df80f14926caf024cf065300093b957dc89a75c7e07191a0a6f6397b66e4f8f64062ac8a15330c78d0f2506c4aaa0d0adc05",
+      "certificate": "test-certificate-platform-bonjour-fix"
+    },
+    "content_hash": "sha256:a9c780acb16515349f1ffbfcff224be132515211e41cb775c6ae73da2166f5a3"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'launchctl list com.apple.mDNSResponder 2>/dev/null | grep PID | awk \"{print \\$3}\"' CHECK_OUTPUT > 0"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Network Discovery Fix'",
+      "LOG 'Restarting Bonjour (mDNSResponder) and flushing DNS cache'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Restarting mDNSResponder (Bonjour)'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'sudo killall -HUP mDNSResponder 2>/dev/null && echo \"mDNSResponder restarted\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "RUN_COMMAND 'sudo killall mDNSResponderHelper 2>/dev/null; echo \"mDNSResponderHelper restarted\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 4,
+        "action": "LOG 'Phase 2: Flushing DNS cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "action": "RUN_COMMAND 'sudo dscacheutil -flushcache 2>/dev/null && echo \"DNS cache flushed\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 6,
+        "action": "LOG 'Phase 3: Re-enabling multicast on WiFi'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "action": "RUN_COMMAND 'sudo ifconfig en0 allmulti 2>/dev/null && echo \"Multicast enabled on en0\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 8,
+        "action": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "action": "LOG 'Network discovery fix complete. Devices should appear within 30 seconds.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "RUN_COMMAND 'launchctl list com.apple.mDNSResponder 2>/dev/null | grep PID'",
+      "LOG 'Bonjour restarted. Check AirPlay, printers, and other network devices now.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback note: mDNSResponder auto-restarts via launchd. No permanent changes made.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "LOG 'Rollback note: DNS cache rebuilds automatically. No data was lost.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'launchctl list com.apple.mDNSResponder 2>/dev/null | grep -c PID || echo 0' CHECK_OUTPUT > 0"
+    ],
+    "timeout_minutes": 3
+  }
+}

@@ -1,0 +1,164 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.corrupt-options-txt.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Corrupt options.txt Settings File",
+    "description": "Resolves Minecraft startup crashes caused by a corrupt options.txt settings file, typically seen as NumberFormatException or option parse errors in the crash log after an unclean shutdown or a bad third-party tool edit. Backs up the corrupt file to options.txt.corrupt-backup in the same directory, then removes it so Minecraft regenerates a clean default settings file on next launch. Video, audio, and key-binding settings reset to defaults; the old file is preserved for manual recovery of individual lines.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "options.txt",
+      "settings",
+      "corrupt",
+      "crash",
+      "startup",
+      "numberformatexception"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "1ce0622881d054411e8373335a06d78bb7b45086431dde58903321a63213eea1562018cdb16b46602af50e4b53aa4b7f0765375e40387de4cdfced5049a27406",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "1ce0622881d054411e8373335a06d78bb7b45086431dde58903321a63213eea1562018cdb16b46602af50e4b53aa4b7f0765375e40387de4cdfced5049a27406",
+      "certificate": ""
+    },
+    "content_hash": "sha256:28d2479323c5fad76da1e0cadc6610b833a3774943dafcd659a1d15e09785971"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+      "CHECK_STRING crash_log CONTAINS 'NumberFormatException'",
+      "CHECK_STRING crash_log CONTAINS 'options.txt'",
+      "CHECK_STRING crash_log CONTAINS 'Failed to load options'",
+      "CHECK_STRING crash_log CONTAINS 'MalformedJsonException'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupt options.txt fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "options_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt",
+          "dest": "$mc_dir/options.txt.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Corrupt options.txt removed. Your settings were backed up to $mc_dir/options.txt.corrupt-backup. Minecraft will regenerate clean default settings on next launch — video, audio, and key-binding settings will reset to defaults."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft to regenerate a fresh options.txt. To recover individual settings, open options.txt.corrupt-backup in a text editor and copy intact lines into the new file while Minecraft is closed."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt.corrupt-backup",
+          "dest": "$mc_dir/options.txt"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - options.txt restored from options.txt.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "corrupt_file_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

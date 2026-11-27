@@ -1,0 +1,156 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.lwjgl-missing.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Missing or Corrupt LWJGL Natives",
+    "description": "Resolves launch crashes caused by missing or corrupted LWJGL native libraries (UnsatisfiedLinkError, 'Failed to locate library: liblwjgl'). Moves the libraries/org/lwjgl directory aside to lwjgl.corrupt-backup so the official launcher's integrity check detects the missing libraries and re-downloads clean copies from Mojang's servers on the next game start. The corrupt files are kept as a backup, not deleted.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "lwjgl",
+      "natives",
+      "unsatisfiedlinkerror",
+      "launch-crash",
+      "libraries"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "7e827dc452aaed9a869c43ac6b1e66e6ca9367ae3303065e6d5202c8cc6a7bbc2e5d40cbc9d4c927c98f1c799edaeba2981beba9b77e1e6986576ffac70a270c",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "7e827dc452aaed9a869c43ac6b1e66e6ca9367ae3303065e6d5202c8cc6a7bbc2e5d40cbc9d4c927c98f1c799edaeba2981beba9b77e1e6986576ffac70a270c",
+      "certificate": ""
+    },
+    "content_hash": "sha256:90bd62b0546ecd62b3b392ad6cbd70de9410f617f2373dd8de184b2d3a1a7ae1"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'java.lang.UnsatisfiedLinkError'",
+      "CHECK_STRING crash_log CONTAINS 'Failed to locate library: liblwjgl'",
+      "CHECK_STRING crash_log CONTAINS 'no lwjgl in java.library.path'",
+      "CHECK_STRING crash_log CONTAINS 'org.lwjgl.system.Library'",
+      "CHECK_STRING crash_log CONTAINS 'lwjgl.dll'",
+      "CHECK_STRING crash_log CONTAINS 'liblwjgl.dylib'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/libraries/org/lwjgl' == true",
+    "CHECK_DISK space '$MC_DIR' 200"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting LWJGL native library recovery"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/libraries/org/lwjgl"
+        },
+        "capture": "lwjgl_dir_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/libraries/org/lwjgl",
+          "dest": "$mc_dir/libraries/org/lwjgl.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Moved corrupt LWJGL libraries to libraries/org/lwjgl.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "LWJGL fix complete. The launcher will re-download clean LWJGL libraries on next start - just launch Minecraft normally and the first launch may take slightly longer while libraries download. Your old files are kept at $mc_dir/libraries/org/lwjgl.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/libraries/org/lwjgl.corrupt-backup",
+          "dest": "$mc_dir/libraries/org/lwjgl"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - libraries/org/lwjgl restored from lwjgl.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/libraries/org/lwjgl.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/libraries/org/lwjgl"
+        },
+        "capture": "lwjgl_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

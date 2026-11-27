@@ -1,0 +1,206 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.authentication-server-unreachable.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Stale Login Tokens (Authentication Servers Down Error)",
+    "description": "Resolves 'Failed to login: the authentication servers are down' errors and repeated sign-in loops that occur while Mojang and Microsoft services are actually online, caused by stale cached account tokens. Backs up and then removes the launcher's cached account files (launcher_accounts.json and launcher_accounts_microsoft_store.json) to force a clean re-authentication. The user will be asked to sign in to their Microsoft account again on next launch. Worlds, settings, and game files are not touched. Because either account file may be absent depending on launcher install type, each backup and delete continues on failure rather than aborting.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "login",
+      "authentication",
+      "token",
+      "microsoft-account",
+      "launcher"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "b13ab364409eeff203ae5dedb5335c66080bcf60eee037cbe08229e4edd9e74e5b2f30ecce0a9bbe43b9f629129b3804fafa111d66eaef5c21cc91361a510a02",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "b13ab364409eeff203ae5dedb5335c66080bcf60eee037cbe08229e4edd9e74e5b2f30ecce0a9bbe43b9f629129b3804fafa111d66eaef5c21cc91361a510a02",
+      "certificate": ""
+    },
+    "content_hash": "sha256:97726f42c9e19300f80e226db2e2e44879b8f8c4d82024ac5c29f89834f0bb74"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING launcher_log CONTAINS 'authentication servers are down'",
+      "CHECK_STRING launcher_log CONTAINS 'Failed to login'",
+      "CHECK_STRING launcher_log CONTAINS 'Invalid session'",
+      "CHECK_STRING launcher_log CONTAINS 'InvalidCredentialsException'",
+      "CHECK_FILE exists '$MC_DIR/launcher_accounts.json' == true",
+      "CHECK_FILE exists '$MC_DIR/launcher_accounts_microsoft_store.json' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_DISK space '$MC_DIR' 10"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting cached login token reset"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_accounts.json"
+        },
+        "capture": "accounts_file_exists",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_accounts_microsoft_store.json"
+        },
+        "capture": "ms_store_accounts_file_exists",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_accounts.json",
+          "dest": "$mc_dir/launcher_accounts.json.backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_accounts.json"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_accounts_microsoft_store.json",
+          "dest": "$mc_dir/launcher_accounts_microsoft_store.json.backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_accounts_microsoft_store.json"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "LOG",
+        "args": {
+          "message": "Cached account tokens removed (launcher_accounts.json found: $accounts_file_exists, launcher_accounts_microsoft_store.json found: $ms_store_accounts_file_exists)"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Login token reset complete. You will be asked to sign in to your Microsoft account again the next time you open the launcher - this is expected and takes about a minute. Nothing else was touched: your worlds, settings, and game files are exactly as they were. Backups of the removed account files are kept at $mc_dir/launcher_accounts.json.backup and $mc_dir/launcher_accounts_microsoft_store.json.backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_accounts.json.backup",
+          "dest": "$mc_dir/launcher_accounts.json"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_accounts_microsoft_store.json.backup",
+          "dest": "$mc_dir/launcher_accounts_microsoft_store.json"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - any backed-up account files were restored to their original locations"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_accounts.json"
+        },
+        "capture": "accounts_file_still_present",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_accounts.json.backup"
+        },
+        "capture": "accounts_backup_exists",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_accounts_microsoft_store.json.backup"
+        },
+        "capture": "ms_store_backup_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

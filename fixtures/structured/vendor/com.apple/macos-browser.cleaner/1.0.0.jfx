@@ -1,0 +1,190 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.apple.macos-browser.cleaner",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "macOS Browser Cleaner",
+    "description": "Detects and cleans browser cache bloat, identifies excessive extensions, and reports browser RAM usage for Chrome, Safari, and Firefox. Chrome alone can accumulate 5-10GB of cache, and more than 15 extensions is a red flag for adware or performance problems. Clears caches for each detected browser and lists extensions for user review.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "browser",
+    "risk_level": "low",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "browser",
+      "chrome",
+      "safari",
+      "firefox",
+      "cache",
+      "extensions",
+      "ram",
+      "cleanup",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "424bcda83a70167a1050a2cc69c52ddeef036a1202254d89f98fe280cd3ae6ef12edf41ebb5ea6bf48af042d406ab06ae0fed971ccc58ca2477ac6a5de158f01",
+      "certificate": "test-certificate-vendor-macos-browser-cleaner"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "424bcda83a70167a1050a2cc69c52ddeef036a1202254d89f98fe280cd3ae6ef12edf41ebb5ea6bf48af042d406ab06ae0fed971ccc58ca2477ac6a5de158f01",
+      "certificate": "test-certificate-platform-macos-browser-cleaner"
+    },
+    "content_hash": "sha256:f2eadc78150db47b32abd915943892557942eb9f9274dd1425a3e687864ad95d"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'du -sk ~/Library/Caches/Google/Chrome/ 2>/dev/null | cut -f1' CHECK_OUTPUT > 2097152",
+      "RUN_COMMAND 'du -sk ~/Library/Caches/com.apple.Safari/ 2>/dev/null | cut -f1' CHECK_OUTPUT > 2097152",
+      "RUN_COMMAND 'du -sk ~/Library/Caches/Firefox/ 2>/dev/null | cut -f1' CHECK_OUTPUT > 2097152",
+      "RUN_COMMAND 'ls ~/Library/Application\\ Support/Google/Chrome/Default/Extensions/ 2>/dev/null | wc -l' CHECK_OUTPUT > 15",
+      "RUN_COMMAND 'ps aux 2>/dev/null | grep -i \"Google Chrome\" | grep -v grep | awk \"{sum+=\\$6} END {print sum/1024}\"' CHECK_OUTPUT > 2048"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting macOS Browser Cleaner'",
+      "LOG 'Scanning Chrome, Safari, and Firefox for cache bloat, excessive extensions, and high RAM usage'",
+      "LOG 'WARNING: Close all browsers before proceeding for best results'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Measuring browser cache sizes'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'echo \"Chrome cache:\" && du -sh ~/Library/Caches/Google/Chrome/ 2>/dev/null || echo \"Chrome not installed\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "action": "RUN_COMMAND 'echo \"Safari cache:\" && du -sh ~/Library/Caches/com.apple.Safari/ 2>/dev/null || echo \"No Safari cache\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "action": "RUN_COMMAND 'echo \"Firefox cache:\" && du -sh ~/Library/Caches/Firefox/ 2>/dev/null || echo \"Firefox not installed\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "action": "LOG 'Phase 2: Counting browser extensions'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "action": "RUN_COMMAND 'echo \"Chrome extensions:\" && ls ~/Library/Application\\ Support/Google/Chrome/Default/Extensions/ 2>/dev/null | wc -l'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 7,
+        "action": "RUN_COMMAND 'echo \"Safari extensions:\" && pluginkit -mAp 2>/dev/null | grep -i safari | wc -l'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 8,
+        "action": "RUN_COMMAND 'echo \"Firefox extensions:\" && find ~/Library/Application\\ Support/Firefox/Profiles -name \"extensions.json\" -exec cat {} \\; 2>/dev/null | python3 -c \"import sys,json; d=json.load(sys.stdin); print(len(d.get('addons',[])))\" 2>/dev/null || echo \"0\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 9,
+        "action": "LOG 'Phase 3: Checking browser RAM usage'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 10,
+        "action": "RUN_COMMAND 'echo \"Chrome RAM (MB):\" && ps aux 2>/dev/null | grep \"Google Chrome\" | grep -v grep | awk \"{sum+=\\$6} END {printf \\\"%.0f\\n\\\", sum/1024}\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 11,
+        "action": "RUN_COMMAND 'echo \"Safari RAM (MB):\" && ps aux 2>/dev/null | grep \"Safari\" | grep -v grep | awk \"{sum+=\\$6} END {printf \\\"%.0f\\n\\\", sum/1024}\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 12,
+        "action": "RUN_COMMAND 'echo \"Firefox RAM (MB):\" && ps aux 2>/dev/null | grep \"firefox\" | grep -v grep | awk \"{sum+=\\$6} END {printf \\\"%.0f\\n\\\", sum/1024}\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 13,
+        "action": "LOG 'Phase 4: Clearing browser caches'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 14,
+        "action": "DELETE_FILE '~/Library/Caches/Google/Chrome/*'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 15,
+        "action": "DELETE_FILE '~/Library/Caches/com.apple.Safari/*'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 16,
+        "action": "DELETE_FILE '~/Library/Caches/Firefox/*'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 17,
+        "action": "RUN_COMMAND 'rm -rf ~/Library/Application\\ Support/Google/Chrome/Default/Service\\ Worker/CacheStorage/ 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 18,
+        "action": "LOG 'Browser cache cleanup complete. Extensions listed above for your review.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "RUN_COMMAND 'echo \"Chrome cache after:\" && du -sh ~/Library/Caches/Google/Chrome/ 2>/dev/null || echo \"clean\"'",
+      "LOG 'Browser cleaner finished. Restart your browsers to see full effect.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback note: Browser caches are regenerated automatically as you browse. No data is lost.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "LOG 'Rollback note: No extensions were removed — only listed for review.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'du -sk ~/Library/Caches/Google/Chrome/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT < 2097152"
+    ],
+    "timeout_minutes": 5
+  }
+}

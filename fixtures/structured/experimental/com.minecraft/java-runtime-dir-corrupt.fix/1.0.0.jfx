@@ -1,0 +1,157 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.java-runtime-dir-corrupt.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Repair Corrupt Bundled Java Runtime",
+    "description": "Resolves launch failures caused by a damaged copy of Java bundled with the Minecraft launcher, typically seen as 'could not open jvm.cfg', 'could not find java.dll', or 'java.lang.module.FindException' errors. Sets the broken runtime folder aside by renaming it to runtime.jfx-backup inside the Minecraft folder; the launcher will automatically re-download a fresh Java runtime the next time it starts, which requires an internet connection and may take a few minutes. Nothing is deleted - the old runtime folder is kept as runtime.jfx-backup and can be removed manually later to free disk space.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "java",
+      "runtime",
+      "jvm.cfg",
+      "java.dll",
+      "corrupt",
+      "launcher",
+      "re-download"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "dfe705e6fe3cff2fed42c5db2e620a2192f19580c31c1440855c4bcb981241e841fcd44d6b79190a755daff75f25334404c50702d510454878d3125ebc7a1b02",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "dfe705e6fe3cff2fed42c5db2e620a2192f19580c31c1440855c4bcb981241e841fcd44d6b79190a755daff75f25334404c50702d510454878d3125ebc7a1b02",
+      "certificate": ""
+    },
+    "content_hash": "sha256:0b5c30861323aa761b328f0c8f522936626c1ebf41a8787553a188c4450e07ba"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/runtime' == true",
+      "CHECK_STRING crash_log CONTAINS 'could not open'",
+      "CHECK_STRING crash_log CONTAINS 'jvm.cfg'",
+      "CHECK_STRING crash_log CONTAINS 'could not find java.dll'",
+      "CHECK_STRING crash_log CONTAINS 'java.lang.module.FindException'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/runtime' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupt bundled Java runtime fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/runtime"
+        },
+        "capture": "runtime_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/runtime",
+          "dest": "$mc_dir/runtime.jfx-backup"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Broken Java runtime set aside as runtime.jfx-backup - nothing was deleted. The launcher will download a fresh Java runtime on next start."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Close and reopen the Minecraft launcher - it will re-download the Java runtime automatically (an internet connection is required and the first start may take a few minutes). Once the game runs normally, you can delete $mc_dir/runtime.jfx-backup to free disk space."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/runtime.jfx-backup",
+          "dest": "$mc_dir/runtime"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - original runtime folder restored from runtime.jfx-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/runtime.jfx-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/runtime"
+        },
+        "capture": "runtime_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

@@ -1,0 +1,33 @@
+JustFixIt local agent
+Copyright 2026 JustFixIt.AI LLC
+
+JustFixIt was created by Scott Carlson.
+
+This product includes software developed by JustFixIt.AI LLC and
+contributors, licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Trademarks (informational): the JustFixIt and justfixit.AI names and logos
+are trademarks of JustFixIt.AI LLC and are not licensed under the Apache
+License.
+
+Brand artwork exclusion: the following files are copyright JustFixIt.AI LLC
+and are NOT licensed under the Apache License (copyright or trademark):
+  crates/justfixit-desktop/src-tauri/icons/icon.png
+  crates/justfixit-desktop/src-tauri/icons/icon.icns
+  crates/justfixit-desktop/src-tauri/icons/icon.ico
+  crates/justfixit-desktop/src-tauri/icons/32x32.png
+  crates/justfixit-desktop/src-tauri/icons/64x64.png
+  crates/justfixit-desktop/src-tauri/icons/128x128.png
+  crates/justfixit-desktop/src-tauri/icons/128x128@2x.png
+  resources/dmg-background.png
+  resources/dmg-background@2x.png
+  resources/dmg-background.tiff
+They are not part of the Apache-2.0 licensed Work. Each directory that holds
+them has an ARTWORK-NOTICE.md with a per-file copyright reservation and a
+separate, limited permission: redistribution is allowed only unmodified, in
+copies of this source and in unmodified official builds; any modified build or
+fork must replace them. The tray-*.png status icons are covered by the Apache
+License.
+
+Third-party dependencies are licensed under their own terms, as declared in
+their package metadata and lockfiles.

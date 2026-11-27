@@ -1,0 +1,230 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.startup-memory-allocation.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Startup Heap Allocation Failure",
+    "description": "Fixes 'Could not reserve enough space for object heap' and 'Error occurred during initialization of VM' startup failures, which typically happen after copying JVM arguments from another machine that request more memory (-Xmx) than this computer has. Measures this machine's actual RAM, calculates a heap size it can safely reserve (factoring in installed mod count), and rewrites the javaArgs in launcher_profiles.json using Aikar's G1GC flag set: -Xmx and -Xms set to the calculated value with -XX:+AlwaysPreTouch, -XX:+UseG1GC, -XX:MaxGCPauseMillis=200, and G1 young-generation tuning. Because -Xms equals -Xmx and the heap is pre-touched, the full allocation is committed at startup, so the JVM fails fast rather than crashing mid-game if memory is unavailable.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "jvm",
+      "xmx",
+      "heap",
+      "startup",
+      "wont-launch",
+      "memory"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "ce0df69423995836b11a274be013257e82c6d5673b970dfe1e3f14a97978f9e8d4e2b1b7fe59441019d6939ebe04af00c6d4645768b4ea6f1e44de543949130f",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "ce0df69423995836b11a274be013257e82c6d5673b970dfe1e3f14a97978f9e8d4e2b1b7fe59441019d6939ebe04af00c6d4645768b4ea6f1e44de543949130f",
+      "certificate": ""
+    },
+    "content_hash": "sha256:e58b3948bb9cd56485cdc6f640a7a3701278f6c086fc5cdf11f25c0fbf0f5044"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/launcher_profiles.json' == true",
+      "CHECK_STRING latest_log CONTAINS 'Could not reserve enough space for object heap'",
+      "CHECK_STRING latest_log CONTAINS 'Error occurred during initialization of VM'",
+      "CHECK_STRING latest_log CONTAINS 'Initial heap size set to a larger value than the maximum heap size'",
+      "CHECK_STRING latest_log CONTAINS 'The specified size exceeds the maximum representable size'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/launcher_profiles.json' == true",
+    "GET_SYSTEM_RAM CAPTURE total_ram_mb",
+    "CHECK_NUMERIC total_ram_mb >= 4096"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting startup heap allocation repair"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "GET_SYSTEM_RAM",
+        "capture": "ram_mb",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mod_count",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "CALCULATE_HEAP",
+        "args": {
+          "ram_mb": "$ram_mb",
+          "mod_count": "$mod_count"
+        },
+        "capture": "xmx_mb",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "BUILD_JVM_ARGS",
+        "args": {
+          "xmx_mb": "$xmx_mb"
+        },
+        "capture": "jvm_args",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_profiles.json",
+          "dest": "$mc_dir/launcher_profiles.json.heap-backup"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "JSON_SET",
+        "args": {
+          "file": "$mc_dir/launcher_profiles.json",
+          "pointer": "/profiles/default/javaArgs",
+          "value": "$jvm_args"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "LOG",
+        "args": {
+          "message": "Replaced oversized heap request with -Xmx$xmx_mb M sized for this machine ($ram_mb MB RAM, $mod_count mods)"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "capture": "profile_exists",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Startup heap repair complete. Launch Minecraft to confirm the JVM initializes. Previous settings saved to launcher_profiles.json.heap-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_profiles.json.heap-backup",
+          "dest": "$mc_dir/launcher_profiles.json"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - launcher_profiles.json restored from launcher_profiles.json.heap-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "capture": "profile_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "capture": "profile_content",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_STRING",
+        "args": {
+          "var": "$profile_content",
+          "contains": "-Xmx$xmx_mb"
+        },
+        "capture": "has_sized_xmx",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_STRING",
+        "args": {
+          "var": "$profile_content",
+          "contains": "UseG1GC"
+        },
+        "capture": "has_g1gc",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 5,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json.heap-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

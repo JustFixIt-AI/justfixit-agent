@@ -1,0 +1,42 @@
+---- Minecraft Crash Report ----
+// Why did you do that?
+
+Time: 2026-03-19 10:15:30
+Description: Ticking entity
+
+org.spongepowered.asm.mixin.throwables.MixinApplyError: Mixin apply for mod sodium failed
+    at org.spongepowered.asm.mixin.transformer.MixinProcessor.applyMixins(MixinProcessor.java:392)
+    at me.jellysquid.mods.sodium.client.render.SodiumWorldRenderer.render(SodiumWorldRenderer.java:112)
+    at com.example.conflictmod.MixinWorldRenderer.onRender(MixinWorldRenderer.java:45)
+    at net.minecraft.client.renderer.GameRenderer.render(GameRenderer.java:567)
+
+A detailed walkthrough of the error, its code path and all known details is as follows:
+---------------------------------------------------------------------------------------
+
+-- Head --
+Thread: Render thread
+Stacktrace:
+    at org.spongepowered.asm.mixin.transformer.MixinProcessor.applyMixins(MixinProcessor.java:392)
+
+-- Affected Level --
+Details:
+    All players: 1 total
+    Chunk stats: 441 total
+    Level dimension: minecraft:overworld
+
+-- System Details --
+Details:
+    Minecraft Version: 1.21.5
+    Minecraft Version ID: 1.21.5
+    Operating System: Windows 11 (amd64) version 10.0
+    Java Version: 21.0.2, Oracle Corporation
+    Java VM Version: Java HotSpot(TM) 64-Bit Server VM (mixed mode)
+    Memory: 1500000000 bytes / 4294967296 bytes up to 4294967296 bytes
+    JVM Flags: 4 total; -Xmx4G -Xms4G -XX:+UseG1GC -XX:G1NewSizePercent=20
+
+    Loaded Mods:
+        fabricloader: Fabric Loader 0.16.10
+        minecraft: Minecraft 1.21.5
+        sodium: Sodium 0.6.0
+        iris: Iris Shaders 1.7.5
+        conflictmod: Conflict Mod 1.0.0

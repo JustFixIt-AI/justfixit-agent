@@ -1,0 +1,8 @@
+---
+source: crates/justfixit-jfx/tests/snapshot_platform.rs
+expression: "snapshot_cmd(&t, &JfxOperation::FlushDns)"
+---
+executable: dscacheutil
+args: ["-flushcache"]
+requires_admin: true
+description: Flush DNS cache

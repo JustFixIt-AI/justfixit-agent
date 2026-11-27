@@ -1,0 +1,153 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.corrupt-world-rename-aside.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Set Aside Unrecoverable Corrupt World",
+    "description": "For a world so badly corrupted that Minecraft crashes when loading it and even the automatic level.dat_old backup is missing or broken, so normal restore fixes cannot help. Renames the corrupt world folder to a .jfx-quarantine name so Minecraft stops trying to load it and starts normally again. IMPORTANT: the world will DISAPPEAR from your world list, but it is NOT deleted - every file is kept, byte for byte, in the renamed folder next to your other saves, and a recovery specialist or backup tool can still work on it later. Rolling back this fix puts the world straight back in the list.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "world",
+      "corrupt",
+      "level.dat",
+      "quarantine",
+      "crash",
+      "recovery"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "7f31b4f13e2365e6be7c1e554c873af0279b282f239651d3ed6e20ec7005fb8e7113d65064f83e7dffcaf51b754aee7b05be25e794067c5f14c5db67d6af3503",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "7f31b4f13e2365e6be7c1e554c873af0279b282f239651d3ed6e20ec7005fb8e7113d65064f83e7dffcaf51b754aee7b05be25e794067c5f14c5db67d6af3503",
+      "certificate": ""
+    },
+    "content_hash": "sha256:f33fdac934699721abbc2af17088a32407a8282942a05c2e0d8db1b364155256"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'level.dat'",
+      "CHECK_STRING crash_log CONTAINS 'Failed to load world'",
+      "CHECK_STRING crash_log CONTAINS 'Exception reading'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupt world quarantine - locating the corrupt world"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_CORRUPT_WORLD",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "world_dir",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$world_dir",
+          "dest": "$world_dir.jfx-quarantine"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Corrupt world moved to $world_dir.jfx-quarantine. It will no longer appear in the world list, but nothing was deleted - all world data is preserved in the renamed folder for manual recovery."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Minecraft should now start and load the world list normally. Your corrupt world is safely preserved at $world_dir.jfx-quarantine - do not delete it if you hope to recover it later. Run rollback (or rename the folder back) to put the world back in the list."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$world_dir.jfx-quarantine",
+          "dest": "$world_dir"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - the world folder was renamed back and will appear in the world list again (it is still corrupt)"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$world_dir.jfx-quarantine"
+        },
+        "capture": "quarantine_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$world_dir"
+        },
+        "capture": "original_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

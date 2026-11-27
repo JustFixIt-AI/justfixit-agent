@@ -1,0 +1,26 @@
+{
+  "package_id": "com.justfixit.golden",
+  "version": "1.0.0",
+  "jfx_version": "1.0",
+  "metadata": {
+    "id": "com.justfixit.golden",
+    "name": "Tampered"
+  },
+  "execution": {
+    "steps": []
+  },
+  "signatures": {
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "dad4a31cb56c21c21f38ba7f83f982857b19841eabe1efbf9057488883e1340b40ee3fdabbc4a5355b7523a268287265b01d990f056c8a2dec7df8981cbe9e07",
+      "certificate": ""
+    },
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "dad4a31cb56c21c21f38ba7f83f982857b19841eabe1efbf9057488883e1340b40ee3fdabbc4a5355b7523a268287265b01d990f056c8a2dec7df8981cbe9e07",
+      "certificate": ""
+    },
+    "content_hash": "sha256:8e021dbd2b660b09d23cc3cb95093723bbf2647cea6eee4c3638e1af38d15b60",
+    "signature_format": "ed25519"
+  }
+}

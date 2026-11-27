@@ -1,0 +1,119 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.temp-files.cleanup",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clear Temporary Files",
+    "description": "Clears temporary files from Windows temp directories, user temp folders, thumbnail cache, and Windows Update download cache. Frees up disk space and can resolve issues caused by corrupted temp files interfering with application behavior.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "temp",
+      "cleanup",
+      "disk-space",
+      "cache",
+      "performance",
+      "thumbnail"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "e9db23cc155e2802df99aa6141150ef9d7f7c6a0977ada195b00705176d2d63bf81b21d827d11353c15e886cb8dcda3cbc38738e8fa9031446b5ae801c368305",
+      "certificate": "test-certificate-vendor-temp-cleanup"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "e9db23cc155e2802df99aa6141150ef9d7f7c6a0977ada195b00705176d2d63bf81b21d827d11353c15e886cb8dcda3cbc38738e8fa9031446b5ae801c368305",
+      "certificate": "test-certificate-platform-temp-cleanup"
+    },
+    "content_hash": "sha256:4978ea7070993abb4a0f79a60fb6574c6e6c34e08e7d8a96e3fc6abf41b30da1"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_DISK space C: 5 == false",
+      "CHECK_FILE exists '%TEMP%' == true",
+      "CHECK_FILE exists 'C:\\Windows\\Temp' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK space C: 1"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting temporary files cleanup'",
+      "LOG 'This will clear temp files, thumbnail cache, and browser caches'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 2,
+        "action": "DELETE_FILE 'C:\\Windows\\Temp\\*'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 3,
+        "action": "DELETE_FILE '%TEMP%\\*'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 4,
+        "action": "CLEAR_THUMBNAIL_CACHE",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "action": "DELETE_FILE 'C:\\Windows\\SoftwareDistribution\\Download\\*'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 6,
+        "action": "DELETE_FILE 'C:\\Windows\\Prefetch\\*'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 7,
+        "action": "LOG 'Temporary files cleanup completed'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "CHECK_DISK space C: 1",
+      "LOG 'Cleanup complete. Disk space has been freed.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback not applicable - deleted temp files cannot be restored but are safe to remove'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DISK space C: 1 == true",
+      "CHECK_FILE exists 'C:\\Windows\\Temp' == true"
+    ],
+    "timeout_minutes": 5
+  }
+}

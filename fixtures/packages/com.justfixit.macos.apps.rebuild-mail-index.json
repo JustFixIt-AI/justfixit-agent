@@ -1,0 +1,162 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.apps.rebuild-mail-index",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Rebuild Mail.app Search Index",
+    "description": "Rebuilds the Mail.app search index by quitting Mail, removing the Envelope Index database files, and relaunching the application. Resolves issues where Mail search returns no results, finds only partial matches, or where recently received emails do not appear in search. Mail will rebuild its index automatically on next launch, which may take several minutes depending on mailbox size.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "apps",
+    "risk_level": "medium",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "mail",
+      "email",
+      "search",
+      "index",
+      "envelope",
+      "apple-mail",
+      "macos"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '~/Library/Mail' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_FILE exists '~/Library/Mail' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting Mail.app search index rebuild'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Mail will be closed during this fix. No emails will be lost.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Quitting Mail.app if running'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "STOP_PROCESS 'Mail'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "VERIFY CHECK_PROCESS running 'Mail' == false ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Backing up Envelope Index files'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "BACKUP_FILE '~/Library/Mail/V*/MailData/Envelope Index'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Removing Mail search index files'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "op": "DELETE_FILE '~/Library/Mail/V*/MailData/Envelope Index'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 9,
+        "op": "DELETE_FILE '~/Library/Mail/V*/MailData/Envelope Index-shm'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 10,
+        "op": "DELETE_FILE '~/Library/Mail/V*/MailData/Envelope Index-wal'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 11,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 12,
+        "op": "LOG 'Index files removed. Mail will rebuild them on next launch.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_FILE exists '~/Library/Mail/V*/MailData/Envelope Index' == false ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Mail search index rebuild complete. Open Mail and allow a few minutes for the index to rebuild. Search will improve as indexing finishes.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RESTORE_FILE '~/Library/Mail/V*/MailData/Envelope Index'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete - Mail search index files restored'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists '~/Library/Mail/V*/MailData/Envelope Index' == false"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "59b56a56d0641bc9a5b347c64eb36dc27790b54c2e1a896001f734a3e24631c42123e56608d188c96c9aefd1e0cd7ae451b252507973bab05e51dca2c7a7a505",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "59b56a56d0641bc9a5b347c64eb36dc27790b54c2e1a896001f734a3e24631c42123e56608d188c96c9aefd1e0cd7ae451b252507973bab05e51dca2c7a7a505",
+      "certificate": ""
+    },
+    "content_hash": "sha256:cbf7e85d27fd663f1aec8f58c70c298822aee41c03891ff7d55c44d847c2b689",
+    "signature_format": "ed25519"
+  }
+}

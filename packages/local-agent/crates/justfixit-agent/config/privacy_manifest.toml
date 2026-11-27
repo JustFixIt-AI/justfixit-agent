@@ -1,0 +1,32 @@
+# justfixit.AI Privacy Manifest
+#
+# Classifies every SystemState field into transmission categories.
+# This determines what data is allowed to leave the machine.
+#
+# Categories:
+#   transmit   — safe to send to the cloud (no PII)
+#   local_only — stays on the device, never transmitted
+#   redact     — transmitted after transformation (strip paths, etc.)
+
+# Fields safe to transmit (no PII)
+[transmit]
+os = ["name", "version", "arch"]
+cpu = ["usage_percent", "core_count", "frequency_mhz"]
+memory = ["total_bytes", "used_bytes", "available_bytes", "usage_percent"]
+disk = ["name", "total_bytes", "available_bytes", "usage_percent", "fs_type"]
+network = ["name", "is_up"]
+process = ["pid", "cpu_usage", "memory_bytes"]
+service = ["name", "status"]
+
+# Fields that stay on-device only
+[local_only]
+os = ["hostname"]
+network = ["mac_address", "ip_addresses"]
+disk = ["mount_point"]
+
+# Fields that are transformed before transmission
+[redact]
+# Process names have directory paths stripped: /usr/bin/firefox -> firefox
+process_name = "strip_directory_path"
+# Disk mount points are generalized: /Users/alice/data -> /[redacted]
+disk_mount_point = "keep_root_only"

@@ -1,0 +1,119 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.performance.fix-timemachine-throttle",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Stop Time Machine From Slowing Your Mac",
+    "description": "Time Machine is backing up in the background and using so many resources that everything else slows down. This fix enables low-priority I/O throttling for the backup process and can defer the current backup so you can keep working. The backup will resume automatically later.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "time-machine",
+      "backup",
+      "throttle",
+      "slow",
+      "performance",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "4b841b7a9c6fff4a8bfc8a643e2e3d122ba8578954641eb5899c6a08c618405dda004812048bf5b884bb0321b2bc430e3aa5009d0e460c4f358eebeb0e652100",
+      "certificate": "test-certificate-vendor-timemachine-throttle"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "4b841b7a9c6fff4a8bfc8a643e2e3d122ba8578954641eb5899c6a08c618405dda004812048bf5b884bb0321b2bc430e3aa5009d0e460c4f358eebeb0e652100",
+      "certificate": "test-certificate-platform-timemachine-throttle"
+    },
+    "content_hash": "sha256:035fd0b7bf2e505230e9e03c16bce156b40d5db59f8505796b54faf5ac835b3a"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'ps -eo pcpu,comm | grep backupd | awk \"{print int(\\$1)}\"' CHECK_OUTPUT > 50"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Time Machine Throttle Fix'",
+      "RUN_COMMAND 'tmutil status 2>/dev/null | grep -E \"Running|Phase|Percent\"'",
+      "RUN_COMMAND 'echo \"backupd CPU:\" && ps -eo pcpu,comm | grep backupd'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Enabling low-priority I/O throttling'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'sudo sysctl debug.lowpri_throttle_enabled=1 2>/dev/null && echo \"Low-priority throttling enabled\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Phase 2: Stopping current backup'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "RUN_SYSTEM_TOOL tmutil stopbackup",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 5,
+        "action": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "action": "LOG 'Time Machine throttle fix complete.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "RUN_COMMAND 'echo \"backupd CPU after:\" && ps -eo pcpu,comm | grep backupd || echo \"not running\"'",
+      "LOG 'Current backup stopped. It will resume automatically on its next schedule. Throttling resets on reboot.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "RUN_COMMAND 'sudo sysctl debug.lowpri_throttle_enabled=0 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 2,
+        "action": "RUN_SYSTEM_TOOL tmutil startbackup",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Throttling disabled and backup restarted.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'ps -eo pcpu,comm | grep backupd | awk \"{print int(\\$1)}\" || echo 0' CHECK_OUTPUT < 50"
+    ],
+    "timeout_minutes": 3
+  }
+}

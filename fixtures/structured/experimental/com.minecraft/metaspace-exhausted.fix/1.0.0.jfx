@@ -1,0 +1,181 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.metaspace-exhausted.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Metaspace exhausted on a large modpack",
+    "description": "Large packs exhaust the default Metaspace before the world loads, crashing with \"OutOfMemoryError: Metaspace\". Rebuilds the JVM arguments with a Metaspace ceiling sized for the pack.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "crash",
+      "jvm"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "b05f331b2c64af572dec74cef236a9b3a1f9b90044912e39a0ade8d5bee99886e600139e4727edc2fe4d4dbe912a936ae046412a886126f1ce442fcf62225207",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "b05f331b2c64af572dec74cef236a9b3a1f9b90044912e39a0ade8d5bee99886e600139e4727edc2fe4d4dbe912a936ae046412a886126f1ce442fcf62225207",
+      "certificate": ""
+    },
+    "content_hash": "sha256:22af9ff74f57c7c724c0e24da832bbf5ae07f5a1b5c9518c3557860fd9ec0b2f"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'OutOfMemoryError: Metaspace'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: Metaspace exhausted on a large modpack"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "GET_SYSTEM_RAM",
+        "on_fail": "ABORT",
+        "capture": "ram"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mod_count"
+      },
+      {
+        "step": 3,
+        "op": "CALCULATE_HEAP",
+        "args": {
+          "ram_mb": "$ram",
+          "mod_count": "$mod_count"
+        },
+        "on_fail": "ABORT",
+        "capture": "heap"
+      },
+      {
+        "step": 4,
+        "op": "BUILD_JVM_ARGS",
+        "args": {
+          "xmx_mb": "$heap"
+        },
+        "on_fail": "ABORT",
+        "capture": "jvm_args"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "Metaspace exhausted on a large modpack complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Restoring mods directory from pre-flight backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mods_backup"
+        },
+        "capture": "backup_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_present",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mods_after",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

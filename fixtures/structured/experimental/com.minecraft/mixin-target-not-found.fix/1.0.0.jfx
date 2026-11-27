@@ -1,0 +1,166 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.mixin-target-not-found.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Mixin target class not found",
+    "description": "A mixin points at a class that no longer exists in this Minecraft version, producing \"Critical injection failure\". Disables the mods responsible so the game can start.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "crash",
+      "jvm"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "d667c54cdd064a1160e36dcbc177d0804d47a40c6fc32a469db6842d7d2f5c6649088762eebe86a223b54b1a286ecf82b0a312b8c840ecdb19271618b2080102",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "d667c54cdd064a1160e36dcbc177d0804d47a40c6fc32a469db6842d7d2f5c6649088762eebe86a223b54b1a286ecf82b0a312b8c840ecdb19271618b2080102",
+      "certificate": ""
+    },
+    "content_hash": "sha256:edfadfe1518e3737a5bd148dc3b8dc504cd66c4dffe0f23c365666f8e5497819"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'Critical injection failure'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: Mixin target class not found"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "PARSE_CRASH_LOG",
+        "args": {
+          "log_path": "$mc_dir/crash-reports"
+        },
+        "on_fail": "ABORT",
+        "capture": "crash"
+      },
+      {
+        "step": 2,
+        "op": "DISABLE_SUSPECTED_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods",
+          "suspects": "$crash"
+        },
+        "on_fail": "ABORT",
+        "capture": "disabled"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "Mixin target class not found complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Restoring mods directory from pre-flight backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mods_backup"
+        },
+        "capture": "backup_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_present",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mods_after",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

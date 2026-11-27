@@ -1,0 +1,46 @@
+---- Minecraft Crash Report ----
+// Ooh. Shiny.
+
+Time: 2026-03-18 22:45:10
+Description: Rendering entity in world
+
+java.lang.OutOfMemoryError: Java heap space
+    at net.minecraft.world.level.chunk.storage.ChunkSerializer.read(ChunkSerializer.java:89)
+    at net.minecraft.server.level.ChunkHolder.load(ChunkHolder.java:234)
+    at java.lang.Thread.run(Thread.java:1583)
+
+A detailed walkthrough of the error, its code path and all known details is as follows:
+---------------------------------------------------------------------------------------
+
+-- Head --
+Thread: Server thread
+Stacktrace:
+    at net.minecraft.world.level.chunk.storage.ChunkSerializer.read(ChunkSerializer.java:89)
+
+-- Entity --
+Details:
+    Entity Type: minecraft:zombie
+    Entity ID: 12345
+
+-- Affected Level --
+Details:
+    All players: 3 total
+    Chunk stats: 2048 total
+    Level dimension: minecraft:overworld
+
+-- System Details --
+Details:
+    Minecraft Version: 1.20.4
+    Minecraft Version ID: 1.20.4
+    Operating System: Windows 10 (amd64) version 10.0
+    Java Version: 17.0.8, Eclipse Adoptium
+    Java VM Version: OpenJDK 64-Bit Server VM (mixed mode)
+    Memory: 2000000000 bytes / 2147483648 bytes up to 2147483648 bytes
+    JVM Flags: 2 total; -Xmx2G -Xms2G
+
+    Loaded Mods:
+        forge: Minecraft Forge 47.2.0
+        minecraft: Minecraft 1.20.4
+        create: Create 0.5.1
+        botania: Botania 1.20.4
+        jei: Just Enough Items 15.3.0

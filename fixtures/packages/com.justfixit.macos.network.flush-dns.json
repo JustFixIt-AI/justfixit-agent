@@ -1,0 +1,148 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.network.flush-dns",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Flush macOS DNS Cache",
+    "description": "Clears the macOS DNS cache and restarts the mDNSResponder service so your computer can look up website addresses fresh. Fixes problems where websites won't load even though your internet connection is working, or where you keep getting sent to the wrong website. Safe to run at any time — your computer will simply re-learn website addresses as you browse.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "dns",
+      "flush",
+      "cache",
+      "network",
+      "macos",
+      "mDNSResponder",
+      "connectivity",
+      "websites"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_DNS resolves 'www.google.com' == false",
+      "CHECK_NETWORK connectivity '8.8.8.8' == true",
+      "CHECK_PROCESS running 'mDNSResponder' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting macOS DNS cache flush'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_NETWORK connectivity '8.8.8.8'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_PROCESS running 'mDNSResponder'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Flushing DNS cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "FLUSH_DNS",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Restarting mDNSResponder service'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "RESTART_SERVICE 'mDNSResponder'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 7,
+        "op": "LOG 'DNS cache flushed and mDNSResponder restarted successfully'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_PROCESS running 'mDNSResponder' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'DNS cache has been cleared. Websites should load correctly now.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RESTART_SERVICE 'mDNSResponder'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete - mDNSResponder restarted. DNS cache will repopulate automatically.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DNS resolves 'www.google.com' == true",
+      "CHECK_PROCESS running 'mDNSResponder' == true"
+    ],
+    "timeout_minutes": 3
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "81acc2d6c1e5eb843797977654f44e607e1b70c721b6ffd6bb8ad7cbc6de047f908d38a15b09d999e425965b10ebc437a19203d2c16a80a7f087b08492e7b409",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "81acc2d6c1e5eb843797977654f44e607e1b70c721b6ffd6bb8ad7cbc6de047f908d38a15b09d999e425965b10ebc437a19203d2c16a80a7f087b08492e7b409",
+      "certificate": ""
+    },
+    "content_hash": "sha256:a5453f0f2eeaa9fe4a8c9e7cd7c4bb2d76625a85d6b214cb39cfb2e28b795893",
+    "signature_format": "ed25519"
+  }
+}

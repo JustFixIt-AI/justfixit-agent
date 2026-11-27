@@ -1,0 +1,42 @@
+{
+  "id": "b2c3d4e5-f6a7-8901-bcde-f12345678901",
+  "name": "dns-cache-flush",
+  "version": "1.0.0",
+  "description": "Flush DNS resolver cache to fix name resolution issues",
+  "author": "justfixit-vendor",
+  "tier": "Safe",
+  "signature": "cafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabe",
+  "prerequisites": [
+    {
+      "check": { "OsType": "macos" },
+      "description": "Requires macOS"
+    }
+  ],
+  "steps": [
+    {
+      "order": 1,
+      "description": "Flush DNS cache via dscacheutil",
+      "action": {
+        "Command": {
+          "cmd": "dscacheutil",
+          "args": ["-flushcache"]
+        }
+      },
+      "timeout_seconds": 10,
+      "on_fail": "Abort"
+    },
+    {
+      "order": 2,
+      "description": "Restart mDNSResponder",
+      "action": {
+        "RestartService": {
+          "name": "com.apple.mDNSResponder"
+        }
+      },
+      "timeout_seconds": 15,
+      "on_fail": "Rollback"
+    }
+  ],
+  "on_fail": "Rollback",
+  "sha256": "placeholder-sha256"
+}

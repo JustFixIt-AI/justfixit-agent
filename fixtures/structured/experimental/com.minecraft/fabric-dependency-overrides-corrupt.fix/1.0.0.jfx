@@ -1,0 +1,162 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.fabric-dependency-overrides-corrupt.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Corrupt Fabric Dependency Overrides File",
+    "description": "Resolves Fabric Loader crashing at startup because config/fabric_loader_dependencies.json - an optional hand-written file that overrides mod dependency rules - is malformed and cannot be parsed. Backs up the broken file to fabric_loader_dependencies.json.corrupt-backup in the same config folder, then removes it so Fabric starts normally using the mods' built-in dependency rules. Note this file is NOT regenerated automatically: any custom dependency overrides stop applying until the user repairs the backup by hand and puts it back. Mods, worlds, and settings are untouched.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "fabric",
+      "fabric_loader_dependencies",
+      "dependency-override",
+      "config",
+      "startup-crash",
+      "corrupt"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "0e959b97a86d4ec34501ced8308c9a28a86dcde76a97a204f4391506cf1be04ef138deec36793c02f317c529954577c00269fcc8c8cdccf26c28e5654efebe0f",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "0e959b97a86d4ec34501ced8308c9a28a86dcde76a97a204f4391506cf1be04ef138deec36793c02f317c529954577c00269fcc8c8cdccf26c28e5654efebe0f",
+      "certificate": ""
+    },
+    "content_hash": "sha256:a48af9aa27c29f531b6199d0afccd23ef476deed49f25946fae889ff4bce370e"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/config/fabric_loader_dependencies.json' == true",
+      "CHECK_STRING crash_log CONTAINS 'fabric_loader_dependencies'",
+      "CHECK_STRING latest_log CONTAINS 'fabric_loader_dependencies'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/config/fabric_loader_dependencies.json' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupt fabric_loader_dependencies.json fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/config/fabric_loader_dependencies.json"
+        },
+        "capture": "dependency_overrides_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/config/fabric_loader_dependencies.json",
+          "dest": "$mc_dir/config/fabric_loader_dependencies.json.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/config/fabric_loader_dependencies.json"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Malformed fabric_loader_dependencies.json removed. The old file was backed up to $mc_dir/config/fabric_loader_dependencies.json.corrupt-backup. Fabric will now start using the mods' normal dependency rules - your custom overrides are inactive until you repair and restore the backup by hand."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft - Fabric should start normally. If you previously added dependency overrides on purpose, fix the JSON syntax in fabric_loader_dependencies.json.corrupt-backup with a text editor and rename it back while the game is closed."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/config/fabric_loader_dependencies.json.corrupt-backup",
+          "dest": "$mc_dir/config/fabric_loader_dependencies.json"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - fabric_loader_dependencies.json restored from fabric_loader_dependencies.json.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/config/fabric_loader_dependencies.json.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/config/fabric_loader_dependencies.json"
+        },
+        "capture": "corrupt_file_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

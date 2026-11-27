@@ -1,0 +1,179 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.missing-dependency-curios.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Missing required library: Curios API",
+    "description": "Mods that depend on Curios API refuse to load without it, and the loader usually stops before writing a crash report — so the game appears to close instantly for no reason. Resolves the missing dependency against the installed mod set.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "dependency",
+      "missing-library",
+      "curios",
+      "forge"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "1140f8f3d60bda201d425d8267d0c9be07ce87b771732bfdafaef9a14bbe5cdefbfffe178b86bcb44c551e348959a1e1b8a3f8ff4ca782e52ba00cfa0e940c09",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "1140f8f3d60bda201d425d8267d0c9be07ce87b771732bfdafaef9a14bbe5cdefbfffe178b86bcb44c551e348959a1e1b8a3f8ff4ca782e52ba00cfa0e940c09",
+      "certificate": ""
+    },
+    "content_hash": "sha256:11b48db03abb96c008ec50164bd38dd1e618780eba518c55f0699fad7d5f11a8"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'curios'",
+      "CHECK_STRING crash_log CONTAINS 'requires'",
+      "CHECK_STRING game_log CONTAINS 'Missing or unsupported mandatory dependencies'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: Missing required library: Curios API"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "on_fail": "ABORT",
+        "capture": "mod_list"
+      },
+      {
+        "step": 2,
+        "op": "RESOLVE_MISSING_DEPS",
+        "args": {
+          "mc_dir": "$mc_dir",
+          "mc_version": "$mc_version",
+          "loader": "$loader"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "resolved"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Curios API is required by one or more installed mods. Install the build matching your Minecraft version and loader."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "Missing required library: Curios API complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Restoring mods directory from pre-flight backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mods_backup"
+        },
+        "capture": "backup_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_present",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mods_after",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

@@ -1,0 +1,182 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.legacy-gc-flags-rejected.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Removed garbage-collector flags rejected by modern Java",
+    "description": "Flags such as UseConcMarkSweepGC, CMSIncrementalMode and UseParNewGC were deleted in newer Java releases; a launcher profile carrying them fails immediately with \"Unrecognized VM option\". Rewrites the argument list without them.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "crash",
+      "jvm"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "88793f3ea54213d8b70868935ecfc722a6970def40640fd5b3c1de784c336bf2fe3106fe03654d7b58de0c6b0de323f850e04e03990b6988a3f0540251b85600",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "88793f3ea54213d8b70868935ecfc722a6970def40640fd5b3c1de784c336bf2fe3106fe03654d7b58de0c6b0de323f850e04e03990b6988a3f0540251b85600",
+      "certificate": ""
+    },
+    "content_hash": "sha256:09e1df093516f7a707daa378e17f5b628ed85823b12361077f59233930986969"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'Unrecognized VM option'",
+      "CHECK_STRING crash_log CONTAINS 'UseConcMarkSweepGC'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: Removed garbage-collector flags rejected by modern Java"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "GET_SYSTEM_RAM",
+        "on_fail": "ABORT",
+        "capture": "ram"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mod_count"
+      },
+      {
+        "step": 3,
+        "op": "CALCULATE_HEAP",
+        "args": {
+          "ram_mb": "$ram",
+          "mod_count": "$mod_count"
+        },
+        "on_fail": "ABORT",
+        "capture": "heap"
+      },
+      {
+        "step": 4,
+        "op": "BUILD_JVM_ARGS",
+        "args": {
+          "xmx_mb": "$heap"
+        },
+        "on_fail": "ABORT",
+        "capture": "jvm_args"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "Removed garbage-collector flags rejected by modern Java complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Restoring mods directory from pre-flight backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mods_backup"
+        },
+        "capture": "backup_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_present",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mods_after",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

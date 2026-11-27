@@ -1,0 +1,213 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.server-level-dat-restore-old.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Restore Server World level.dat from level.dat_old",
+    "description": "Resolves dedicated-server world load failures caused by a damaged world/level.dat (crash or full disk during save), seen as 'Failed to load level.dat' or an EOFException/ZipException on level.dat in logs/latest.log or crash-reports/. Backs up the damaged file to world/level.dat.corrupt-backup, then restores world/level.dat from the server's own world/level.dat_old snapshot. Targets the default level-name 'world'. Region files and player data are not touched; at most the last save interval of world metadata (time, weather, gamerules) is lost. Only acts when logs/latest.log carries a level.dat load-failure signature; with no signature it aborts in pre-flight and never touches a healthy level.dat. Undo restores the damaged original and removes level.dat.corrupt-backup. Run with the server stopped.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "server",
+      "paper",
+      "level.dat",
+      "world",
+      "corrupt",
+      "world-corruption",
+      "mc-sv-010"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "",
+      "certificate": ""
+    },
+    "content_hash": ""
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "REQUIRE_NBT_PARSE_FAIL '$MC_DIR/world/level.dat'",
+      "REQUIRE_NBT_PARSES '$MC_DIR/world/level.dat_old'",
+      "REQUIRE_LOG_MATCH logs/latest.log since_last 'Starting minecraft server' ANY OF 'Failed to load level.dat' | 'Couldn't load level.dat' | 'restoring from level.dat_old'"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/world/level.dat_old' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting server level.dat restore (stop the server before running)"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "REQUIRE_FILE",
+        "args": {
+          "path": "$mc_dir/world/level.dat"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "REQUIRE_FILE",
+        "args": {
+          "path": "$mc_dir/world/level.dat_old"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 5,
+        "op": "REQUIRE_NBT_PARSE_FAIL",
+        "args": {
+          "path": "$mc_dir/world/level.dat"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 6,
+        "op": "REQUIRE_NBT_PARSES",
+        "args": {
+          "path": "$mc_dir/world/level.dat_old"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 7,
+        "op": "REQUIRE_LOG_MATCH",
+        "args": {
+          "path": "$mc_dir/logs/latest.log",
+          "any_of": "Failed to load level.dat || Couldn't load level.dat || restoring from level.dat_old",
+          "since_last": "Starting minecraft server"
+        },
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/world/level.dat",
+          "dest": "$mc_dir/world/level.dat.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/world/level.dat_old",
+          "dest": "$mc_dir/world/level.dat"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "world/level.dat restored from level.dat_old. Damaged copy kept at world/level.dat.corrupt-backup."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Start the server and confirm it reaches 'Done'. If the world uses a custom level-name, this package does not apply; restore <level-name>/level.dat_old manually."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "REQUIRE_FILE",
+        "args": {
+          "path": "$mc_dir/world/level.dat.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/world/level.dat.corrupt-backup",
+          "dest": "$mc_dir/world/level.dat"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/world/level.dat.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - original world/level.dat restored; level.dat.corrupt-backup removed"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/world/level.dat"
+        },
+        "capture": "level_dat_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/world/level.dat.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

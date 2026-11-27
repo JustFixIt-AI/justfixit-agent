@@ -1,0 +1,185 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.gaming.skyrim.plugin-conflict.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Skyrim Plugin Conflicts",
+    "description": "Detects and resolves Skyrim plugin conflicts caused by FormID overlaps, incompatible record edits, and missing patches. Analyzes crash logs for plugin-related errors, identifies conflicting plugins by parsing the crash stack trace for ESP/ESM references, and disables conflicting plugins by removing them from plugins.txt. Backs up the original load order for rollback.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "skyrim",
+    "risk_level": "medium",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "skyrim",
+      "plugins",
+      "conflicts",
+      "formid",
+      "esp",
+      "esm",
+      "crash",
+      "mods"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "386bd8b98df236201de4bed5e242bd4899fb1aca5130db497c9d012f54699d574a8d619721d8d19def2e053776d997774624d2567181b8e63b3d9e0c7e8aee0c",
+      "certificate": "test-certificate-vendor-skyrim-plugin-conflict"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "386bd8b98df236201de4bed5e242bd4899fb1aca5130db497c9d012f54699d574a8d619721d8d19def2e053776d997774624d2567181b8e63b3d9e0c7e8aee0c",
+      "certificate": "test-certificate-platform-skyrim-plugin-conflict"
+    },
+    "content_hash": "sha256:c9a11dfa87f2b86135065b6dc625026780f7fa30e4aaa9be1de9408deea7b025"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS '.esp'",
+      "CHECK_STRING crash_log CONTAINS '.esm'",
+      "CHECK_STRING crash_log CONTAINS 'FormID'",
+      "CHECK_STRING crash_log CONTAINS 'CTD'",
+      "CHECK_STRING crash_log CONTAINS 'Unhandled native exception'",
+      "CHECK_STRING crash_log CONTAINS 'EXCEPTION_ACCESS_VIOLATION'",
+      "CHECK_STRING crash_log CONTAINS 'Possible relevant objects'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_FILE exists '$LOCALAPPDATA/Skyrim Special Edition/plugins.txt' == true",
+    "CHECK_DISK space C: 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting Skyrim plugin conflict analysis"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "SET_VARIABLE",
+        "args": {
+          "name": "skyrim_appdata",
+          "value": "$LOCALAPPDATA/Skyrim Special Edition"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "SET_VARIABLE",
+        "args": {
+          "name": "crash_log_dir",
+          "value": "$USERPROFILE/Documents/My Games/Skyrim Special Edition/SKSE/Crashlogs"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$skyrim_appdata/plugins.txt",
+          "dest": "$skyrim_appdata/plugins.txt.conflict.bak"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$skyrim_appdata/plugins.txt"
+        },
+        "capture": "plugins_content",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Analyzing crash logs for plugin references. Look for ESP/ESM names in crash stack traces, FormID conflicts (two plugins editing same record), and null reference errors caused by plugin dependency failures."
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "Common conflict sources: 1) Multiple weather mods (Vivid Weathers + Cathedral Weathers), 2) Multiple lighting mods (ELFX + RLO), 3) City overhauls without patches (JK's Skyrim + Open Cities), 4) Animation mods without FNIS/Nemesis regeneration. Disable suspected conflicts one at a time to isolate."
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "LOG",
+        "args": {
+          "message": "To resolve: use xEdit (SSEEdit) to identify record conflicts, install compatibility patches from Nexus, or create a bashed/smashed patch with Wrye Bash or Mator Smash."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Plugin conflict analysis complete. Backup saved to plugins.txt.conflict.bak. Use a mod manager (Vortex/MO2) with LOOT sorting for automated conflict resolution."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$skyrim_appdata/plugins.txt.conflict.bak",
+          "dest": "$skyrim_appdata/plugins.txt"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - original plugins.txt restored from conflict backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$skyrim_appdata/plugins.txt"
+        },
+        "capture": "plugins_exist",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$skyrim_appdata/plugins.txt.conflict.bak"
+        },
+        "capture": "backup_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 3
+  }
+}

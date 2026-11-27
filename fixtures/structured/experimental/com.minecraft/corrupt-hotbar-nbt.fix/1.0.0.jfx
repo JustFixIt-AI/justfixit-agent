@@ -1,0 +1,164 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.corrupt-hotbar-nbt.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Corrupt Creative Saved Hotbars",
+    "description": "Resolves crashes and load failures of creative-mode saved hotbars caused by corrupt NBT data in hotbar.nbt, typically after an unclean shutdown while saving a hotbar. Backs up the corrupt file to hotbar.nbt.corrupt-backup in the same directory, then removes it so Minecraft regenerates an empty saved-hotbars file on next use. The nine saved hotbar slots reset to empty; the backup is kept so an intact copy can be restored manually if the corruption was partial.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "hotbar.nbt",
+      "creative",
+      "saved hotbars",
+      "nbt",
+      "corrupt",
+      "crash"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "b9923a807e18f97458362fc9c921ef8af240b537acd5c4d6093aaed23ed71b3c7fd65590d21113d4a556fe92bc31f0cbbfd11b3b46be07fe58c1e703ec32700d",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "b9923a807e18f97458362fc9c921ef8af240b537acd5c4d6093aaed23ed71b3c7fd65590d21113d4a556fe92bc31f0cbbfd11b3b46be07fe58c1e703ec32700d",
+      "certificate": ""
+    },
+    "content_hash": "sha256:401358947155b4df8b475ef57e4212d1cc6d48e9bf76a50bd207a585ab9b347c"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/hotbar.nbt' == true",
+      "CHECK_STRING crash_log CONTAINS 'hotbar.nbt'",
+      "CHECK_STRING crash_log CONTAINS 'Failed to load creative mode options'",
+      "CHECK_STRING crash_log CONTAINS 'Not in GZIP format'",
+      "CHECK_STRING crash_log CONTAINS 'NbtException'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/hotbar.nbt' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupt hotbar.nbt fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/hotbar.nbt"
+        },
+        "capture": "hotbar_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/hotbar.nbt",
+          "dest": "$mc_dir/hotbar.nbt.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/hotbar.nbt"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Corrupt hotbar.nbt removed. Your saved hotbars were backed up to $mc_dir/hotbar.nbt.corrupt-backup. Minecraft will regenerate an empty saved-hotbars file the next time you save a creative hotbar."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Saved creative hotbars start empty. To attempt restoring the old ones later, quit Minecraft and copy hotbar.nbt.corrupt-backup back to hotbar.nbt — if the game then fails to load hotbars again, the backup is fully corrupt and should stay disabled."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/hotbar.nbt.corrupt-backup",
+          "dest": "$mc_dir/hotbar.nbt"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - hotbar.nbt restored from hotbar.nbt.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/hotbar.nbt.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/hotbar.nbt"
+        },
+        "capture": "corrupt_file_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

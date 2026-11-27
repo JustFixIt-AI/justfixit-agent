@@ -1,0 +1,190 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.corrupt-world.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Corrupted World Save",
+    "description": "Detects and recovers corrupted Minecraft world saves by checking level.dat integrity. When level.dat is missing or corrupted (empty/truncated), restores from Minecraft's automatic backup file level.dat_old. This is the most common cause of 'Failed to load world' errors and affects all Minecraft editions that use NBT-format world data.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "world",
+      "corrupt",
+      "level.dat",
+      "save",
+      "nbt",
+      "recovery"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "117c7c4b43f3bbe57341458710ece227e3501b2a9846366f5942fbcb64e15fe4d7f85faad1305fb0f7da0dbe4cdd3b62e64beee2d47480dd3db16196b989040f",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "117c7c4b43f3bbe57341458710ece227e3501b2a9846366f5942fbcb64e15fe4d7f85faad1305fb0f7da0dbe4cdd3b62e64beee2d47480dd3db16196b989040f",
+      "certificate": ""
+    },
+    "content_hash": "sha256:3bc85ab69fc471b296e146784b7b5c622ba13d4a5b4f9b527823d86937ece866"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/saves/*/level.dat' == false",
+      "CHECK_STRING crash_log CONTAINS 'Failed to load world'",
+      "CHECK_STRING crash_log CONTAINS 'level.dat'",
+      "CHECK_STRING crash_log CONTAINS 'Compressed NBT'",
+      "CHECK_STRING crash_log CONTAINS 'Not in GZIP format'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupted world save recovery"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_CORRUPT_WORLD",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "world_dir",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$world_dir/level.dat_old"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Backup level.dat_old found: $backup_exists"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$world_dir/level.dat",
+          "dest": "$world_dir/level.dat.bak"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$world_dir/level.dat_old",
+          "dest": "$world_dir/level.dat"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "LOG",
+        "args": {
+          "message": "Restored level.dat from level.dat_old backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "World save recovery complete. Try loading the world in Minecraft. If it still fails, the backup may also be corrupted."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$world_dir/level.dat.bak",
+          "dest": "$world_dir/level.dat"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - level.dat restored from pre-fix backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$world_dir/level.dat"
+        },
+        "capture": "level_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$world_dir/level.dat"
+        },
+        "capture": "level_content",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$world_dir/level.dat.bak"
+        },
+        "capture": "bak_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

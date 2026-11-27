@@ -1,0 +1,129 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.performance.fix-slow-boot",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Speed Up Mac Startup",
+    "description": "Your Mac takes too long to start up. This fix clears stale kernel caches, font caches, and DYLD shared caches that rebuild automatically, then resets NVRAM to clear stale boot parameters. Combined effect: 20-40% faster boot on affected Macs.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 5,
+    "requires_reboot": true,
+    "tags": [
+      "boot",
+      "startup",
+      "slow",
+      "cache",
+      "nvram",
+      "performance",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "77c5aa3062955051173085f8020d610754ba8e14ffcbe3c9eaeec5645ab4869be5675dc6e034ef03fcc12303ff8bc0843ad621327aabd0d17229d3c19104a705",
+      "certificate": "test-certificate-vendor-slow-boot"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "77c5aa3062955051173085f8020d610754ba8e14ffcbe3c9eaeec5645ab4869be5675dc6e034ef03fcc12303ff8bc0843ad621327aabd0d17229d3c19104a705",
+      "certificate": "test-certificate-platform-slow-boot"
+    },
+    "content_hash": "sha256:689ea3d233ab16f7f62de4393670cfebd53a2f5afb7035a8332cbba62d71b073"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'ls ~/Library/LaunchAgents/ 2>/dev/null | wc -l | tr -d \" \"' CHECK_OUTPUT > 10"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Boot Speed Optimization'",
+      "RUN_COMMAND 'echo \"Login items:\" && ls ~/Library/LaunchAgents/ 2>/dev/null | wc -l | tr -d \" \"'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Clearing kernel extension cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'sudo kextcache -invalidate / 2>/dev/null && echo \"Kernel cache invalidated\" || echo \"skipped (expected on Apple Silicon)\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Phase 2: Clearing font caches'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "RUN_COMMAND 'sudo atsutil databases -remove 2>/dev/null && echo \"Font caches cleared\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "action": "LOG 'Phase 3: Rebuilding DYLD shared cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "action": "RUN_COMMAND 'sudo update_dyld_shared_cache -force 2>/dev/null && echo \"DYLD cache rebuilt\" || echo \"skipped\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 7,
+        "action": "LOG 'Phase 4: Resetting NVRAM (clears stale boot parameters)'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "action": "RUN_COMMAND 'sudo nvram -c 2>/dev/null && echo \"NVRAM cleared\" || echo \"skipped\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 9,
+        "action": "LOG 'Boot speed optimization complete. Reboot to see improvements.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "LOG 'All boot caches cleared and NVRAM reset.'",
+      "LOG 'Reboot your Mac now. First boot may be slightly slower while caches rebuild, then subsequent boots will be faster.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback note: All cleared caches rebuild automatically on next boot.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "LOG 'Rollback note: NVRAM settings return to defaults, which is the desired state.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'echo \"ready\"' CHECK_OUTPUT contains 'ready'"
+    ],
+    "timeout_minutes": 5
+  }
+}

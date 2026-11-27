@@ -1,0 +1,5 @@
+[17:00:01] [main/INFO]: Loading Minecraft 1.20.4 with Fabric Loader 0.15.7
+[17:00:02] [main/ERROR]: Duplicate mod sodium:
+	- sodium-0.5.3.jar
+	- sodium-0.5.8.jar
+[17:00:02] [main/ERROR]: ModResolutionException: Duplicate mod id 'sodium'

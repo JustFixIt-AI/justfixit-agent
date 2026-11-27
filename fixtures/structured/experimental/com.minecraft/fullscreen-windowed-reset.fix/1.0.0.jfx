@@ -1,0 +1,184 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.fullscreen-windowed-reset.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Black Screen (Reset to Windowed Mode)",
+    "description": "Helps when Minecraft opens to a black screen, opens on a monitor that is unplugged or broken, or vanishes off the edge of the screen because of a bad fullscreen setting. Adds three lines to the end of Minecraft's settings file (options.txt) that switch the game to windowed mode in a safe 1280 by 720 window, so it opens visibly on the main screen. You can maximize or go fullscreen again from inside the game once it is working. Your old settings file is backed up to options.txt.jfx-backup in the same folder and can be fully restored.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "options.txt",
+      "fullscreen",
+      "black-screen",
+      "monitor",
+      "resolution",
+      "windowed"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "13e27e0485fa90ac9beb25dab43538c736bb5cd849785007b824aecea2ba062d7608213d25633f52f568d0a405c83341dbcd039bc5406395ab33cea0bbb8780b",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "13e27e0485fa90ac9beb25dab43538c736bb5cd849785007b824aecea2ba062d7608213d25633f52f568d0a405c83341dbcd039bc5406395ab33cea0bbb8780b",
+      "certificate": ""
+    },
+    "content_hash": "sha256:931d49570ed137072513cd158b42e5e48582a5960cb005240bfd083614432ee2"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+      "CHECK_STRING crash_log CONTAINS 'black screen'",
+      "CHECK_STRING crash_log CONTAINS 'fullscreen'",
+      "CHECK_STRING crash_log CONTAINS 'wrong monitor'",
+      "CHECK_STRING crash_log CONTAINS 'Failed to create window'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting Fix Black Screen (Reset to Windowed Mode) fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "options_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "opts",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt",
+          "dest": "$mc_dir/options.txt.jfx-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "WRITE_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt",
+          "content": "$opts\nfullscreen:false\noverrideWidth:1280\noverrideHeight:720"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Minecraft reset to a windowed 1280x720 display on the main screen. Your old settings were backed up to $mc_dir/options.txt.jfx-backup."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft - it should open in a normal window on your main screen. Once it is working you can turn fullscreen back on in Video Settings, or roll this fix back / copy options.txt.jfx-backup over options.txt while Minecraft is closed."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt.jfx-backup",
+          "dest": "$mc_dir/options.txt"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - options.txt restored from options.txt.jfx-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt.jfx-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "new_opts",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_STRING",
+        "args": {
+          "var": "$new_opts",
+          "contains": "fullscreen:false"
+        },
+        "capture": "setting_applied",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

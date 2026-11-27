@@ -1,0 +1,133 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.saves-dir-missing.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Recreate Missing saves Folder",
+    "description": "Fixes crashes when opening the world list caused by a missing saves folder, usually after it was accidentally deleted or moved - the crash log shows NoSuchFileException mentioning saves. Creates a fresh empty saves folder so Minecraft can list and create worlds again. No existing files are touched or deleted; if your old worlds were moved somewhere else, copy them back into the new saves folder while Minecraft is closed.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "saves",
+      "world-list",
+      "missing-folder",
+      "nosuchfileexception",
+      "crash"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "4db94dbd74c90d998832f07465666ce407e119ba7e513cdc4681adaf84340a52a432414a293d4b17adb1fe2d697a011351acf5596074319b1090da4fd0af1f06",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "4db94dbd74c90d998832f07465666ce407e119ba7e513cdc4681adaf84340a52a432414a293d4b17adb1fe2d697a011351acf5596074319b1090da4fd0af1f06",
+      "certificate": ""
+    },
+    "content_hash": "sha256:e6a15447f876072dd5ec1b2e8c85aecebb0097faf417a35438cabad1e0654b9b"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/saves' == false",
+      "CHECK_STRING crash_log CONTAINS 'NoSuchFileException'",
+      "CHECK_STRING crash_log CONTAINS 'saves'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting missing saves folder fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/saves"
+        },
+        "capture": "saves_exists",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "CREATE_DIR",
+        "args": {
+          "path": "$mc_dir/saves"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Created fresh saves folder at $mc_dir/saves. No existing files were touched or deleted."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft and open Singleplayer - the world list should load normally. If your old worlds were moved elsewhere, copy those world folders back into $mc_dir/saves while Minecraft is closed."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "No rollback needed - this fix only created an empty saves folder and changed nothing else. You may delete $mc_dir/saves yourself if you do not want it."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/saves"
+        },
+        "capture": "saves_created",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

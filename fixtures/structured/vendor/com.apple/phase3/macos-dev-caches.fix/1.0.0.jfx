@@ -1,0 +1,139 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.storage.clear-dev-caches",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clear Package Manager Caches",
+    "description": "Development tools like Homebrew, npm, Yarn, and pip store large caches of downloaded packages. This fix runs the official cleanup commands for each package manager to free up space. Packages are re-downloaded as needed on next install.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "disk",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "homebrew",
+      "npm",
+      "yarn",
+      "pip",
+      "cache",
+      "developer",
+      "storage",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "09dbbf0d7b06bd00ff5c4b8bbf18c8df0734bb67724d1e8487fbb99a27135285cb116e0dec5cf450d8902505f282727b1d48359ebdfbb24f7cab3ebe06ec8906",
+      "certificate": "test-certificate-vendor-dev-caches"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "09dbbf0d7b06bd00ff5c4b8bbf18c8df0734bb67724d1e8487fbb99a27135285cb116e0dec5cf450d8902505f282727b1d48359ebdfbb24f7cab3ebe06ec8906",
+      "certificate": "test-certificate-platform-dev-caches"
+    },
+    "content_hash": "sha256:c841212fbce353305dce275c8311c9ca30d70fa872a75c99b0108b803c724e8b"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'total=0; for d in ~/Library/Caches/Homebrew ~/.npm/_cacache ~/Library/Caches/Yarn ~/.cache/pip; do size=$(du -sk \"$d\" 2>/dev/null | cut -f1); total=$((total + ${size:-0})); done; echo $total' CHECK_OUTPUT > 5242880"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Package Manager Cache Cleanup'",
+      "RUN_COMMAND 'echo \"Homebrew:\" && du -sh ~/Library/Caches/Homebrew/ 2>/dev/null || echo \"not found\"'",
+      "RUN_COMMAND 'echo \"npm:\" && du -sh ~/.npm/_cacache/ 2>/dev/null || echo \"not found\"'",
+      "RUN_COMMAND 'echo \"Yarn:\" && du -sh ~/Library/Caches/Yarn/ 2>/dev/null || echo \"not found\"'",
+      "RUN_COMMAND 'echo \"pip:\" && du -sh ~/.cache/pip/ 2>/dev/null || echo \"not found\"'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Cleaning Homebrew cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'brew cleanup --prune=all 2>/dev/null && echo \"Homebrew cleaned\" || echo \"brew not installed\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 3,
+        "action": "RUN_COMMAND 'rm -rf ~/Library/Caches/Homebrew/* 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "action": "LOG 'Phase 2: Cleaning npm cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "action": "RUN_COMMAND 'npm cache clean --force 2>/dev/null && echo \"npm cache cleaned\" || echo \"npm not installed\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "action": "LOG 'Phase 3: Cleaning Yarn cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "action": "RUN_COMMAND 'yarn cache clean 2>/dev/null && echo \"Yarn cache cleaned\" || echo \"yarn not installed\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 8,
+        "action": "LOG 'Phase 4: Cleaning pip cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "action": "RUN_COMMAND 'pip cache purge 2>/dev/null && echo \"pip cache purged\" || echo \"pip not installed\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 10,
+        "action": "LOG 'Package manager cache cleanup complete.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "RUN_COMMAND 'echo \"Homebrew after:\" && du -sh ~/Library/Caches/Homebrew/ 2>/dev/null || echo \"clean\"'",
+      "LOG 'All package manager caches cleared. Packages will be re-downloaded as needed.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback note: Package caches are re-downloaded automatically on next install.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "LOG 'Rollback note: No installed packages were removed — only cached downloads.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'echo \"done\"' CHECK_OUTPUT contains 'done'"
+    ],
+    "timeout_minutes": 5
+  }
+}

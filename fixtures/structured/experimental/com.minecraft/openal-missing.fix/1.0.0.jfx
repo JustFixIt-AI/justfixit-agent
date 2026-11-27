@@ -1,0 +1,157 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.openal-missing.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Missing or Corrupt OpenAL Audio Natives",
+    "description": "Resolves silent game audio and 'Failed to load library: OpenAL' errors caused by corrupted OpenAL native libraries, which ship inside the LWJGL library tree. Moves the libraries/org/lwjgl/lwjgl-openal directory aside to lwjgl-openal.corrupt-backup so the official launcher's integrity check detects the missing artifacts and re-downloads clean copies on the next game start. The corrupt files are kept as a backup, not deleted.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "openal",
+      "audio",
+      "no-sound",
+      "lwjgl",
+      "natives",
+      "libraries"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "9aa86920e68fc6228461432009917872fe6f14ec08810c15639bccbf9a88e7eb837c56e4360133c29d5effb66c2bb31aa5042df695a0de8d8607e74df7ed0b0f",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "9aa86920e68fc6228461432009917872fe6f14ec08810c15639bccbf9a88e7eb837c56e4360133c29d5effb66c2bb31aa5042df695a0de8d8607e74df7ed0b0f",
+      "certificate": ""
+    },
+    "content_hash": "sha256:8cb3e12967c362a4d81464c3521c36e880531a09057582245349f618a1e98c1c"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'Failed to load library: OpenAL'",
+      "CHECK_STRING crash_log CONTAINS 'org.lwjgl.openal'",
+      "CHECK_STRING game_log CONTAINS 'Failed to initialize OpenAL'",
+      "CHECK_STRING game_log CONTAINS 'OpenAL initialization failure'",
+      "CHECK_STRING crash_log CONTAINS 'openal.dll'",
+      "CHECK_STRING crash_log CONTAINS 'libopenal.dylib'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/libraries/org/lwjgl/lwjgl-openal' == true",
+    "CHECK_DISK space '$MC_DIR' 100"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting OpenAL audio library recovery"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/libraries/org/lwjgl/lwjgl-openal"
+        },
+        "capture": "openal_dir_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/libraries/org/lwjgl/lwjgl-openal",
+          "dest": "$mc_dir/libraries/org/lwjgl/lwjgl-openal.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Moved corrupt OpenAL libraries to libraries/org/lwjgl/lwjgl-openal.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "OpenAL fix complete. The launcher will re-download clean OpenAL libraries on next start - launch Minecraft normally and game audio should return. Your old files are kept at $mc_dir/libraries/org/lwjgl/lwjgl-openal.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/libraries/org/lwjgl/lwjgl-openal.corrupt-backup",
+          "dest": "$mc_dir/libraries/org/lwjgl/lwjgl-openal"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - libraries/org/lwjgl/lwjgl-openal restored from lwjgl-openal.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/libraries/org/lwjgl/lwjgl-openal.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/libraries/org/lwjgl/lwjgl-openal"
+        },
+        "capture": "openal_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

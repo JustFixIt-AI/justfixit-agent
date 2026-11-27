@@ -1,0 +1,196 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.macos-wifi.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix macOS WiFi Connectivity",
+    "description": "Fixes macOS WiFi issues by removing cached WiFi preferences, flushing DNS, resetting the network configuration, and restarting the WiFi interface. Resolves problems where the Mac cannot connect to known WiFi networks, drops WiFi frequently, shows 'No IP Address' errors, or fails to discover available networks.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "network",
+    "risk_level": "medium",
+    "estimated_time_minutes": 5,
+    "requires_reboot": true,
+    "tags": [
+      "wifi",
+      "wireless",
+      "network",
+      "macos",
+      "connectivity",
+      "disconnect",
+      "airport"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_NETWORK connectivity '8.8.8.8' == false",
+      "CHECK_DNS resolves 'www.google.com' == false",
+      "CHECK_FILE exists '/Library/Preferences/SystemConfiguration/com.apple.airport.preferences.plist' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_DISK space / 1"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting macOS WiFi fix'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'WiFi will be temporarily disconnected. Saved WiFi passwords may need to be re-entered.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Backing up current WiFi preferences'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "BACKUP_FILE '/Library/Preferences/SystemConfiguration/com.apple.airport.preferences.plist'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "BACKUP_FILE '/Library/Preferences/SystemConfiguration/com.apple.wifi.message-tracer.plist'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "BACKUP_FILE '/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 5,
+        "op": "RUN_SYSTEM_TOOL 'networksetup' '-setairportpower en0 off'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 6,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "DELETE_FILE '/Library/Preferences/SystemConfiguration/com.apple.airport.preferences.plist'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 8,
+        "op": "DELETE_FILE '/Library/Preferences/SystemConfiguration/com.apple.wifi.message-tracer.plist'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 9,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 10,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 11,
+        "op": "KILL_PROCESS 'mDNSResponder'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 12,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 13,
+        "op": "RUN_SYSTEM_TOOL 'networksetup' '-setairportpower en0 on'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 14,
+        "op": "WAIT 10",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 15,
+        "op": "LOG 'macOS WiFi fix completed. Please reconnect to your WiFi network.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'WiFi preferences have been reset. Please reconnect to your WiFi network.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'A reboot is recommended for full effect.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RESTORE_FILE '/Library/Preferences/SystemConfiguration/com.apple.airport.preferences.plist'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RESTORE_FILE '/Library/Preferences/SystemConfiguration/com.apple.wifi.message-tracer.plist'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "RESTORE_FILE '/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "RUN_SYSTEM_TOOL 'networksetup' '-setairportpower en0 on'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Rollback complete - original WiFi preferences restored'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_NETWORK connectivity '8.8.8.8' == true",
+      "CHECK_DNS resolves 'www.google.com' == true"
+    ],
+    "timeout_minutes": 10
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "c7b4e504beabbea51966a6e259786d3d075f468107324907f60a91b23a72672c33fdcbdf27a2cbd084540983a233642896923630529cbf7097dc04cca8d44a0a",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "c7b4e504beabbea51966a6e259786d3d075f468107324907f60a91b23a72672c33fdcbdf27a2cbd084540983a233642896923630529cbf7097dc04cca8d44a0a",
+      "certificate": ""
+    },
+    "content_hash": "sha256:5cbfac2352db32bc0b608f7ee556b772558fb87f3a895bd07f86db70a77b5cf6",
+    "signature_format": "ed25519"
+  }
+}

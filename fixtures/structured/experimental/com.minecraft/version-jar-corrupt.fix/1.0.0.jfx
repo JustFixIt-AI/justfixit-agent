@@ -1,0 +1,171 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.version-jar-corrupt.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Corrupt Game File (version .jar)",
+    "description": "Fixes launch failures like 'Invalid or corrupt jarfile', ZipException, or 'zip END header not found' caused by a damaged main game .jar in the versions folder, usually after an interrupted download or a disk hiccup. Backs up the damaged .jar to a .corrupt-backup sibling in the same folder, then removes it so the launcher downloads a fresh copy on the next start. Requires an internet connection for the launcher to re-download the file; no worlds, mods, or settings are touched.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "versions",
+      "jar",
+      "corrupt",
+      "launcher",
+      "zipexception",
+      "launch-failure"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "889d2177bfe1429635993ead562c84195b5e3abc3d43dc55c6cf629cb7ca01cedf415a6bfb453ce5dd2b10da64c2c4e342ad2b95d182a289bfd897891b4b400d",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "889d2177bfe1429635993ead562c84195b5e3abc3d43dc55c6cf629cb7ca01cedf415a6bfb453ce5dd2b10da64c2c4e342ad2b95d182a289bfd897891b4b400d",
+      "certificate": ""
+    },
+    "content_hash": "sha256:6d5f6bde4a551518f0f011ad0d4a153f796ef78e2c7f8c1fb2c91663eae17fbd"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'Invalid or corrupt jarfile'",
+      "CHECK_STRING crash_log CONTAINS 'ZipException'",
+      "CHECK_STRING crash_log CONTAINS 'zip END header not found'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_DISK space '$MC_DIR' 500",
+    "CHECK_NETWORK available == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupt game jar fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "mc_version",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/versions/$mc_version/$mc_version.jar"
+        },
+        "capture": "jar_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/versions/$mc_version/$mc_version.jar",
+          "dest": "$mc_dir/versions/$mc_version/$mc_version.jar.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/versions/$mc_version/$mc_version.jar"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Corrupt game jar removed. A backup is at $mc_dir/versions/$mc_version/$mc_version.jar.corrupt-backup. The launcher will download a fresh copy on next start."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Make sure you are connected to the internet, then open the launcher and press Play - it will re-download the game file automatically before starting. Once the game launches fine, you can delete the .corrupt-backup file to free space."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/versions/$mc_version/$mc_version.jar.corrupt-backup",
+          "dest": "$mc_dir/versions/$mc_version/$mc_version.jar"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - game jar restored from .corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/versions/$mc_version/$mc_version.jar.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/versions/$mc_version/$mc_version.jar"
+        },
+        "capture": "corrupt_file_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

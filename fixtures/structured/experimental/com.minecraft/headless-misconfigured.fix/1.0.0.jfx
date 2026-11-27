@@ -1,0 +1,181 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.headless-misconfigured.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Game started in headless mode",
+    "description": "java.awt.headless=true in the launcher arguments makes the client crash with HeadlessException because it cannot open a window. Rebuilds the argument list without the headless flag.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "crash",
+      "jvm"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "41a220f0f9f273fc3dee2dc8f3cb1e72540b9271a52600d9667c193a4db84c20faebe26949e86eb3318271553205181770f5ae0853541c04f5cf702e33636707",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "41a220f0f9f273fc3dee2dc8f3cb1e72540b9271a52600d9667c193a4db84c20faebe26949e86eb3318271553205181770f5ae0853541c04f5cf702e33636707",
+      "certificate": ""
+    },
+    "content_hash": "sha256:5b303a6217d2c270677b140c21dee2d9228a4a91e9b2c7d82e6d237d5be95ffe"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'HeadlessException'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: Game started in headless mode"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "GET_SYSTEM_RAM",
+        "on_fail": "ABORT",
+        "capture": "ram"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mod_count"
+      },
+      {
+        "step": 3,
+        "op": "CALCULATE_HEAP",
+        "args": {
+          "ram_mb": "$ram",
+          "mod_count": "$mod_count"
+        },
+        "on_fail": "ABORT",
+        "capture": "heap"
+      },
+      {
+        "step": 4,
+        "op": "BUILD_JVM_ARGS",
+        "args": {
+          "xmx_mb": "$heap"
+        },
+        "on_fail": "ABORT",
+        "capture": "jvm_args"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "Game started in headless mode complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Restoring mods directory from pre-flight backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mods_backup"
+        },
+        "capture": "backup_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_present",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mods_after",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

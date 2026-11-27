@@ -1,0 +1,176 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.mod-conflict-sodium-rubidium.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "sodium and rubidium cannot run together",
+    "description": "Rubidium and Sodium are the same renderer replacement for different loaders. Having both installed crashes the game or corrupts rendering. Disables the conflicting mod by renaming its jar, so it can be put back by renaming it again.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "mod-conflict",
+      "sodium",
+      "rubidium"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "8fc9302304c70b6043b08d6c750cf21da1c29b497489ac842629778b0ed5c5890346527a8573e312776ca92d3c7c6cba805308b6a264d3650f824b113ac08e08",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "8fc9302304c70b6043b08d6c750cf21da1c29b497489ac842629778b0ed5c5890346527a8573e312776ca92d3c7c6cba805308b6a264d3650f824b113ac08e08",
+      "certificate": ""
+    },
+    "content_hash": "sha256:3cbc64d56901d9cf68c038c6414addc04023c003a7139b27b2749b77df7b3fce"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'sodium'",
+      "CHECK_STRING crash_log CONTAINS 'rubidium'"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: sodium and rubidium cannot run together"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "on_fail": "ABORT",
+        "capture": "mod_list"
+      },
+      {
+        "step": 2,
+        "op": "DISABLE_SUSPECTED_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods",
+          "suspects": "rubidium"
+        },
+        "on_fail": "ABORT",
+        "capture": "disabled"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Disabled rubidium; sodium is kept. Re-enable by removing the .disabled suffix in mods/."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "sodium and rubidium cannot run together complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Restoring mods directory from pre-flight backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mods_backup"
+        },
+        "capture": "backup_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_present",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mods_after",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

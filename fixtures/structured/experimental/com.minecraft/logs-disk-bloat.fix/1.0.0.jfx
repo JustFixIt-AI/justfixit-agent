@@ -1,0 +1,232 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.logs-disk-bloat.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Reclaim Space from Old Logs and Crash Reports",
+    "description": "Fixes world-save failures and disk-full crashes caused by years of accumulated compressed logs in the Minecraft logs folder and old crash reports, which can silently grow to many gigabytes. Sets the bloated folders aside by renaming logs to logs.old-backup and crash-reports to crash-reports.old-backup, then creates fresh empty logs and crash-reports folders so Minecraft can write normally again. Nothing is deleted: the renamed folders keep every old log and crash report, and the user can delete them manually when ready to actually free the disk space. Note that the rename alone does not free space - it stops the folders from growing and restores normal saving; the space is reclaimed when the user deletes the .old-backup folders.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "disk-full",
+      "logs",
+      "crash-reports",
+      "storage",
+      "save-failure",
+      "cleanup"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "f1e8cae08195e79d37aa242939816028be32ff748929533432f03025721d8febfe02e6a8fe4a592e3de87788cddb3b5c83193d2ff49527f4e48f2c1901dca204",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "f1e8cae08195e79d37aa242939816028be32ff748929533432f03025721d8febfe02e6a8fe4a592e3de87788cddb3b5c83193d2ff49527f4e48f2c1901dca204",
+      "certificate": ""
+    },
+    "content_hash": "sha256:0795c908f4534ef8afaafd03da02a08b034d39b1e22bf1bf119e07d007429a18"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/logs' == true",
+      "CHECK_STRING latest_log CONTAINS 'No space left on device'",
+      "CHECK_STRING latest_log CONTAINS 'There is not enough space on the disk'",
+      "CHECK_STRING latest_log CONTAINS 'Failed to save chunk'",
+      "CHECK_STRING crash_log CONTAINS 'java.io.IOException'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/logs' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting log and crash-report disk bloat fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/logs"
+        },
+        "capture": "logs_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/crash-reports"
+        },
+        "capture": "crash_reports_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/logs",
+          "dest": "$mc_dir/logs.old-backup"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "CREATE_DIR",
+        "args": {
+          "path": "$mc_dir/logs"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/crash-reports",
+          "dest": "$mc_dir/crash-reports.old-backup"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "CREATE_DIR",
+        "args": {
+          "path": "$mc_dir/crash-reports"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 5,
+        "op": "LOG",
+        "args": {
+          "message": "Old logs moved to logs.old-backup and old crash reports to crash-reports.old-backup - nothing was deleted"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Disk bloat fix complete. Minecraft now has fresh empty logs and crash-reports folders. Your old logs are preserved in $mc_dir/logs.old-backup and $mc_dir/crash-reports.old-backup - delete those two folders yourself when you no longer need them to actually free the disk space."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "DELETE_DIR",
+        "args": {
+          "path": "$mc_dir/logs"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/logs.old-backup",
+          "dest": "$mc_dir/logs"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "DELETE_DIR",
+        "args": {
+          "path": "$mc_dir/crash-reports"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/crash-reports.old-backup",
+          "dest": "$mc_dir/crash-reports"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 5,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - original logs and crash-reports directories restored"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/logs"
+        },
+        "capture": "fresh_logs_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/crash-reports"
+        },
+        "capture": "fresh_crash_reports_exists",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/logs.old-backup"
+        },
+        "capture": "logs_backup_exists",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/crash-reports.old-backup"
+        },
+        "capture": "crash_backup_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

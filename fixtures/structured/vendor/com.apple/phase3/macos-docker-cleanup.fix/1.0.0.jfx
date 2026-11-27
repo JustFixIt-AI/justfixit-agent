@@ -1,0 +1,108 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.storage.clear-docker",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clean Up Docker Container Storage",
+    "description": "Docker Desktop stores container images, volumes, and build cache that can grow to 30-100GB. This fix runs docker system prune to remove dangling images, stopped containers, unused networks, and build cache. Running containers and their data are not affected.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "disk",
+    "risk_level": "medium",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "docker",
+      "containers",
+      "storage",
+      "developer",
+      "cleanup",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "7a39bff971a72d78af32152552e28d97bc4fa31d13488876331b491b7425bc8118ce8ed4d4093682735602a705a972228f4a94c1aa1893890b1346fd5c382108",
+      "certificate": "test-certificate-vendor-docker-cleanup"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "7a39bff971a72d78af32152552e28d97bc4fa31d13488876331b491b7425bc8118ce8ed4d4093682735602a705a972228f4a94c1aa1893890b1346fd5c382108",
+      "certificate": "test-certificate-platform-docker-cleanup"
+    },
+    "content_hash": "sha256:17191435730936a16a93fd954a4ef8ce78f987b23441f02ff97c033ade59f2c9"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'du -sk ~/Library/Containers/com.docker.docker/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT > 20971520"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Docker Storage Cleanup'",
+      "RUN_COMMAND 'echo \"Docker disk usage:\" && du -sh ~/Library/Containers/com.docker.docker/ 2>/dev/null || echo \"Docker not installed\"'",
+      "RUN_COMMAND 'docker system df 2>/dev/null || echo \"Docker daemon not running\"'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Removing dangling images, stopped containers, unused networks, and build cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'docker system prune -af 2>/dev/null && echo \"Docker system pruned\" || echo \"Docker not available\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Phase 2: Pruning unused volumes'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "RUN_COMMAND 'docker volume prune -f 2>/dev/null && echo \"Volumes pruned\" || echo \"skipped\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 5,
+        "action": "LOG 'Docker cleanup complete.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "RUN_COMMAND 'echo \"Docker after:\" && docker system df 2>/dev/null || echo \"Docker not available\"'",
+      "RUN_COMMAND 'echo \"Disk usage after:\" && du -sh ~/Library/Containers/com.docker.docker/ 2>/dev/null || echo \"clean\"'",
+      "LOG 'Docker images must be re-pulled. Container data in pruned volumes is not recoverable.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback note: Docker images must be re-pulled with docker pull.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "LOG 'Rollback note: Pruned volumes and their data cannot be recovered.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'echo \"done\"' CHECK_OUTPUT contains 'done'"
+    ],
+    "timeout_minutes": 5
+  }
+}

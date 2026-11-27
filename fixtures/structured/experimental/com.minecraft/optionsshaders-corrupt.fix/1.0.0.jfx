@@ -1,0 +1,163 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.optionsshaders-corrupt.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Corrupt OptiFine Shader Settings (optionsshaders.txt)",
+    "description": "Resolves crashes when opening Video Settings caused by a corrupt optionsshaders.txt file, where OptiFine stores its shader settings. Backs up the corrupt file to optionsshaders.txt.corrupt-backup in the same folder, then removes it so OptiFine regenerates clean default shader settings on next launch. The selected shader pack and its tweaks reset to defaults and must be re-chosen in Video Settings; shader pack files themselves and all other game settings are untouched.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "optifine",
+      "shaders",
+      "optionsshaders",
+      "video-settings",
+      "crash",
+      "corrupt"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "8fa9f71cfaeba6cb74209627ab2a2fb243ba8ef3d1ca6f766086143247384dc16b7535b191611df47c327623273d98d3ef8a44f8d7501219e933cb541beeed04",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "8fa9f71cfaeba6cb74209627ab2a2fb243ba8ef3d1ca6f766086143247384dc16b7535b191611df47c327623273d98d3ef8a44f8d7501219e933cb541beeed04",
+      "certificate": ""
+    },
+    "content_hash": "sha256:010b4327ca99b8d1f84f3aea390f27fbee1857c2aae8b5e3faf88f2ef4a6ff80"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/optionsshaders.txt' == true",
+      "CHECK_STRING crash_log CONTAINS 'optionsshaders'",
+      "CHECK_STRING crash_log CONTAINS 'GuiVideoSettings'",
+      "CHECK_STRING crash_log CONTAINS 'NumberFormatException'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/optionsshaders.txt' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupt optionsshaders.txt fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/optionsshaders.txt"
+        },
+        "capture": "shaders_options_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/optionsshaders.txt",
+          "dest": "$mc_dir/optionsshaders.txt.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/optionsshaders.txt"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Corrupt optionsshaders.txt removed. Your shader settings were backed up to $mc_dir/optionsshaders.txt.corrupt-backup. OptiFine will regenerate clean defaults on next launch - re-select your shader pack in Video Settings > Shaders."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft, open Options > Video Settings > Shaders, and re-select your shader pack. Your shader pack files are still in the shaderpacks folder - only the settings file was reset."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/optionsshaders.txt.corrupt-backup",
+          "dest": "$mc_dir/optionsshaders.txt"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - optionsshaders.txt restored from optionsshaders.txt.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/optionsshaders.txt.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/optionsshaders.txt"
+        },
+        "capture": "corrupt_file_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

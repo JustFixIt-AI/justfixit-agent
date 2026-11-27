@@ -1,0 +1,111 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.performance.rosetta-audit",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Find Apps Running in Slow Compatibility Mode",
+    "description": "Some apps were built for older Intel Macs and run through Rosetta 2 translation, which makes them slower. This audit-only fix scans /Applications for Intel-only binaries and reports which apps may have native Apple Silicon versions available for download.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "rosetta",
+      "intel",
+      "arm64",
+      "apple-silicon",
+      "compatibility",
+      "performance",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "7caa16d83ff9fa2a106ce2f69ce9f93795db602d4afcdb9a900696e34db380a471f0528ff6ea8b2ac708a0ef32da18677d9645849742d120c428696dab11520c",
+      "certificate": "test-certificate-vendor-rosetta-audit"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "7caa16d83ff9fa2a106ce2f69ce9f93795db602d4afcdb9a900696e34db380a471f0528ff6ea8b2ac708a0ef32da18677d9645849742d120c428696dab11520c",
+      "certificate": "test-certificate-platform-rosetta-audit"
+    },
+    "content_hash": "sha256:b37185887b34dc8c76938e68330bcef286c51d446b7e80956ea5ced79350c8b8"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'sysctl -n machdep.cpu.brand_string 2>/dev/null | grep -c Apple' CHECK_OUTPUT > 0"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Rosetta Compatibility Audit'",
+      "RUN_COMMAND 'echo \"CPU:\" && sysctl -n machdep.cpu.brand_string 2>/dev/null'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Checking if this is an Apple Silicon Mac'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'sysctl -n machdep.cpu.brand_string 2>/dev/null | grep -q Apple && echo \"Apple Silicon detected\" || echo \"Intel Mac — Rosetta not applicable\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 5
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Phase 2: Scanning /Applications for Intel-only binaries'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "RUN_COMMAND 'count=0; total=0; for app in /Applications/*.app; do exe=$(defaults read \"$app/Contents/Info.plist\" CFBundleExecutable 2>/dev/null); [ -z \"$exe\" ] && continue; binary=\"$app/Contents/MacOS/$exe\"; total=$((total+1)); if file \"$binary\" 2>/dev/null | grep -q \"x86_64\" && ! file \"$binary\" 2>/dev/null | grep -q \"arm64\"; then count=$((count+1)); echo \"Intel-only: $(basename \"$app\")\"; fi; done; echo \"$count of $total apps are Intel-only\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 5,
+        "action": "LOG 'Phase 3: Summary'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "action": "LOG 'Intel-only apps run through Rosetta 2 translation, which uses more CPU and battery.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "action": "LOG 'Check the App Store or developer websites for native Apple Silicon updates.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "LOG 'Rosetta audit complete. This is a report-only scan — no changes were made.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback not needed — this is an audit-only scan with no system changes.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'echo \"audit complete\"' CHECK_OUTPUT contains 'complete'"
+    ],
+    "timeout_minutes": 3
+  }
+}

@@ -1,0 +1,50 @@
+# Detach from the parent local-agent workspace — cargo-fuzz builds this crate
+# standalone with nightly + sanitizer flags.
+[workspace]
+
+[package]
+name = "justfixit-jfx-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+# cargo-fuzz targets require nightly + libfuzzer-sys. This crate is excluded
+# from the parent workspace (see packages/local-agent/Cargo.toml exclude list)
+# so a stable `cargo build`/`cargo test` of the workspace is unaffected.
+#
+# Run with:
+#   cargo install cargo-fuzz
+#   cd packages/local-agent/crates/justfixit-jfx/fuzz
+#   cargo +nightly fuzz build
+#   cargo +nightly fuzz run fuzz_target_parse
+#   cargo +nightly fuzz run fuzz_target_validate
+#
+# The seed corpus lives under corpus/<target>/. A stable, no-nightly
+# regression test that replays the same malformed inputs and asserts the
+# parser/validator return Err (never panic) lives in the jfx crate itself:
+#   cargo test -p justfixit-jfx fuzz_corpus
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1"
+
+[dependencies.justfixit-jfx]
+path = ".."
+
+[[bin]]
+name = "fuzz_target_parse"
+path = "fuzz_targets/fuzz_target_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_target_validate"
+path = "fuzz_targets/fuzz_target_validate.rs"
+test = false
+doc = false
+bench = false

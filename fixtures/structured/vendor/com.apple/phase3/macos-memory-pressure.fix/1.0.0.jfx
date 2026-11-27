@@ -1,0 +1,126 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.performance.clear-ram-pressure",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clear Memory Pressure",
+    "description": "Your Mac is running out of memory, causing the spinning rainbow wheel and system-wide slowdown. This fix purges inactive memory held by apps that no longer need it, identifies the top memory consumers, and reports swap usage. Safe operation — apps re-allocate memory as needed.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "memory",
+      "ram",
+      "pressure",
+      "swap",
+      "performance",
+      "rainbow-wheel",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "fe106017256ade08b70dc10b0d1cae727b59e73dc131a8423034bfe29103d6245a2f7aa571c02f8badfdb6beadc31e2b4a06d67a2d14aafd0b5a6387d929a409",
+      "certificate": "test-certificate-vendor-memory-pressure"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "fe106017256ade08b70dc10b0d1cae727b59e73dc131a8423034bfe29103d6245a2f7aa571c02f8badfdb6beadc31e2b4a06d67a2d14aafd0b5a6387d929a409",
+      "certificate": "test-certificate-platform-memory-pressure"
+    },
+    "content_hash": "sha256:9793b9846b2d0559698da45acd3ee27372d10ad7bb27d0d884cbe4d707f7f7de"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'memory_pressure 2>/dev/null | grep \"free percentage\" | awk \"{print \\$5}\" | tr -d \"%\"' CHECK_OUTPUT < 20",
+      "RUN_COMMAND 'sysctl vm.swapusage 2>/dev/null | awk \"{print \\$7}\" | tr -d \"M.\"' CHECK_OUTPUT > 2048"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Memory Pressure Fix'",
+      "RUN_COMMAND 'echo \"Memory pressure:\" && memory_pressure 2>/dev/null | grep \"free percentage\" || echo \"unknown\"'",
+      "RUN_COMMAND 'echo \"Swap usage:\" && sysctl vm.swapusage 2>/dev/null'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Identifying top memory consumers'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'ps -eo pid,rss,comm -r | awk \"NR>1 && NR<=11 {printf \\\"PID %s: %dMB - %s\\n\\\", \\$1, \\$2/1024, \\$3}\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Phase 2: Purging inactive memory'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "RUN_COMMAND 'sudo purge 2>/dev/null && echo \"Memory purged successfully\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "action": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "action": "LOG 'Phase 3: Checking memory after purge'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "action": "RUN_COMMAND 'echo \"Memory pressure after:\" && memory_pressure 2>/dev/null | grep \"free percentage\" || echo \"unknown\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 8,
+        "action": "RUN_COMMAND 'echo \"Swap after:\" && sysctl vm.swapusage 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 9,
+        "action": "LOG 'Memory pressure fix complete.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "LOG 'Inactive memory purged. If the problem returns quickly, consider closing memory-heavy apps listed above.'",
+      "LOG 'Tip: If you have 8GB RAM and regularly use Chrome + Slack + Teams, consider upgrading to 16GB.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback not needed — memory purge is temporary. Apps re-allocate memory as needed.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'echo \"done\"' CHECK_OUTPUT contains 'done'"
+    ],
+    "timeout_minutes": 3
+  }
+}

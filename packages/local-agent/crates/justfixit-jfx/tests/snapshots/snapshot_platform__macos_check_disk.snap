@@ -1,0 +1,8 @@
+---
+source: crates/justfixit-jfx/tests/snapshot_platform.rs
+expression: "snapshot_cmd(&t, &op)"
+---
+executable: df
+args: ["-g", "/"]
+requires_admin: false
+description: Check disk space for /

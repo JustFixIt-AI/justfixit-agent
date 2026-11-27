@@ -1,0 +1,46 @@
+{
+  "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  "name": "printer-spooler-restart",
+  "version": "1.0.0",
+  "description": "Restart the print spooler service to fix stuck print jobs",
+  "author": "justfixit-vendor",
+  "tier": "Safe",
+  "signature": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+  "prerequisites": [
+    {
+      "check": { "OsType": "macos" },
+      "description": "Requires macOS"
+    },
+    {
+      "check": { "MinDiskSpaceMb": 100 },
+      "description": "At least 100MB free disk space"
+    }
+  ],
+  "steps": [
+    {
+      "order": 1,
+      "description": "Clear CUPS print queue",
+      "action": {
+        "Command": {
+          "cmd": "cancel",
+          "args": ["-a"]
+        }
+      },
+      "timeout_seconds": 10,
+      "on_fail": "Skip"
+    },
+    {
+      "order": 2,
+      "description": "Restart CUPS service",
+      "action": {
+        "RestartService": {
+          "name": "org.cups.cupsd"
+        }
+      },
+      "timeout_seconds": 30,
+      "on_fail": "Rollback"
+    }
+  ],
+  "on_fail": "Rollback",
+  "sha256": "placeholder-sha256"
+}

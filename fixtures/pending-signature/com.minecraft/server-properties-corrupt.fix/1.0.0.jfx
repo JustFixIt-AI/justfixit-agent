@@ -1,0 +1,209 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.server-properties-corrupt.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Corrupt or Invalid server.properties (Dedicated Server)",
+    "description": "Resolves dedicated-server startup failures caused by a malformed server.properties: a value of the wrong type (NumberFormatException: For input string), an unparseable line, or a server-ip that does not belong to this machine (java.net.BindException: Cannot assign requested address). Backs up server.properties to server.properties.justfixit-backup, then moves the broken file aside to server.properties.corrupt-aside so the server regenerates a clean default file on next start (port 25565, empty server-ip, online-mode=true). All custom settings (motd, port, whitelist, view-distance) reset to defaults; the backup is kept so the user can copy intact lines back. Only acts when logs/latest.log carries a server.properties failure signature ('Failed to load properties from file' or 'Cannot assign requested address'); with no signature it aborts in pre-flight and changes nothing. Undo restores the original file and removes every file this package created. Run with the server stopped.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "server",
+      "paper",
+      "server.properties",
+      "config",
+      "corrupt",
+      "bindexception",
+      "server-ip",
+      "mc-sv-013"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "",
+      "certificate": ""
+    },
+    "content_hash": ""
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "REQUIRE_FILE '$MC_DIR/server.properties'",
+      "REQUIRE_LOG_MATCH logs/latest.log since_last 'Starting minecraft server' (marker required) ANY OF 'Failed to load properties from file' | 'Cannot assign requested address'",
+      "REQUIRE_PROPERTIES_INVALID server.properties (line without '=', or server-port not 1..65535) OR bind error in the log since the last start"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/server.properties' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupt server.properties fix (stop the server before running)"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "REQUIRE_FILE",
+        "args": {
+          "path": "$mc_dir/server.properties"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "REQUIRE_LOG_MATCH",
+        "args": {
+          "path": "$mc_dir/logs/latest.log",
+          "any_of": "Failed to load properties from file || Cannot assign requested address",
+          "since_last": "Starting minecraft server"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 5,
+        "op": "REQUIRE_PROPERTIES_INVALID",
+        "args": {
+          "path": "$mc_dir/server.properties",
+          "log": "$mc_dir/logs/latest.log",
+          "log_any_of": "Cannot assign requested address",
+          "since_last": "Starting minecraft server"
+        },
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/server.properties",
+          "dest": "$mc_dir/server.properties.justfixit-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "MOVE_FILE",
+        "args": {
+          "source": "$mc_dir/server.properties",
+          "dest": "$mc_dir/server.properties.corrupt-aside"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "server.properties moved aside to server.properties.corrupt-aside (backup: server.properties.justfixit-backup). The server will write a fresh default server.properties on next start."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Start the server once to regenerate server.properties, stop it, then copy any intact custom lines (motd, server-port, view-distance) back from server.properties.justfixit-backup. Leave server-ip empty unless the host has that exact address."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "REQUIRE_FILE",
+        "args": {
+          "path": "$mc_dir/server.properties.justfixit-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/server.properties.justfixit-backup",
+          "dest": "$mc_dir/server.properties"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/server.properties.corrupt-aside"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/server.properties.justfixit-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 5,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - server.properties restored; backup and aside copies removed"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/server.properties.justfixit-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/server.properties.corrupt-aside"
+        },
+        "capture": "aside_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

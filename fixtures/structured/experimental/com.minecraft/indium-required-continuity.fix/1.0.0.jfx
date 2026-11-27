@@ -1,0 +1,179 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.indium-required-continuity.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "continuity renders incorrectly under Sodium without Indium",
+    "description": "continuity draws through the Fabric Rendering API, which Sodium does not implement. Without Indium its blocks render wrongly or invisibly — the mod is not broken and disabling it is the wrong fix. Resolves the missing Indium dependency.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "rendering",
+      "indium",
+      "sodium",
+      "continuity"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "783a1cbfd84e25e3532a7cdae719b3b96e0d65ba174002dcc17ee6efd9ccff05c206f8aa05304038bf93d1d1e5608511fe2e0198b4552f7f0112b3f25cfff70a",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "783a1cbfd84e25e3532a7cdae719b3b96e0d65ba174002dcc17ee6efd9ccff05c206f8aa05304038bf93d1d1e5608511fe2e0198b4552f7f0112b3f25cfff70a",
+      "certificate": ""
+    },
+    "content_hash": "sha256:2621a2a7cdcc8e3256f92396c279e970ee8a49323a814cfb5f473c8dc11d23fa"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING game_log CONTAINS 'continuity'",
+      "CHECK_STRING game_log CONTAINS 'Indium'",
+      "CHECK_STRING crash_log CONTAINS 'fabric-renderer-api'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: continuity renders incorrectly under Sodium without Indium"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "on_fail": "ABORT",
+        "capture": "mod_list"
+      },
+      {
+        "step": 2,
+        "op": "RESOLVE_MISSING_DEPS",
+        "args": {
+          "mc_dir": "$mc_dir",
+          "mc_version": "$mc_version",
+          "loader": "$loader"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "resolved"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "continuity needs Indium when Sodium is installed. Install the Indium build matching your Sodium version — do not remove continuity."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "continuity renders incorrectly under Sodium without Indium complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Restoring mods directory from pre-flight backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mods_backup"
+        },
+        "capture": "backup_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_present",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mods_after",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

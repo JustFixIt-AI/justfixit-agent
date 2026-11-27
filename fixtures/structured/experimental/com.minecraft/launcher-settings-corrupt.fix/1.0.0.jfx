@@ -1,0 +1,163 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.launcher-settings-corrupt.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Corrupt Launcher Settings File",
+    "description": "Resolves a Minecraft Launcher that will not open, shows a blank white window, or crashes immediately, caused by a corrupt launcher_settings.json file. Backs up the corrupt file to launcher_settings.json.corrupt-backup in the same folder, then removes it so the launcher creates fresh default settings on next start. Launcher preferences such as window size and startup options reset to defaults; saved accounts, game installations, worlds, and mods are untouched.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "launcher",
+      "launcher_settings",
+      "blank-window",
+      "wont-open",
+      "corrupt",
+      "settings"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "4c280141bbd974d29a8d81698b447a2184a7c5cf08b0aa86059ab13d0cfa7b1defe212b02080b03008b08b3eda5a14ea43ba941846b9d16bb4f6cd23603b910a",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "4c280141bbd974d29a8d81698b447a2184a7c5cf08b0aa86059ab13d0cfa7b1defe212b02080b03008b08b3eda5a14ea43ba941846b9d16bb4f6cd23603b910a",
+      "certificate": ""
+    },
+    "content_hash": "sha256:e446b3e17438860e35742e6692dad0699948851cb7bad96bf53436959d74c81f"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/launcher_settings.json' == true",
+      "CHECK_STRING launcher_log CONTAINS 'launcher_settings'",
+      "CHECK_STRING launcher_log CONTAINS 'MalformedJsonException'",
+      "CHECK_STRING launcher_log CONTAINS 'Failed to parse settings'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/launcher_settings.json' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupt launcher_settings.json fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_settings.json"
+        },
+        "capture": "settings_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_settings.json",
+          "dest": "$mc_dir/launcher_settings.json.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_settings.json"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Corrupt launcher_settings.json removed. The old file was backed up to $mc_dir/launcher_settings.json.corrupt-backup. The launcher will regenerate default settings on next start - launcher preferences reset to defaults."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Open the Minecraft Launcher - it will create a fresh settings file automatically. Launcher preferences are back to defaults; your accounts, worlds, and mods are untouched."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_settings.json.corrupt-backup",
+          "dest": "$mc_dir/launcher_settings.json"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - launcher_settings.json restored from launcher_settings.json.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_settings.json.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_settings.json"
+        },
+        "capture": "corrupt_file_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

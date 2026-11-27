@@ -1,0 +1,175 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.apple.macos-privacy.cleaner",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "macOS Privacy Cleaner",
+    "description": "Cleans privacy-sensitive traces from macOS: Recent Items history, download history, thumbnail caches, QuickLook cache, Spotlight suggestions, and Siri history. This is the #1 reason users download cleanup tools. All cleared data is regenerable metadata — no user documents are touched.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "privacy",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "privacy",
+      "recent-items",
+      "quicklook",
+      "thumbnails",
+      "history",
+      "cleanup",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "98050b68b259efde05b7be322635c05711d874819504c2795f1e59689b6d2a4677f50be73c8e369c8d00392b1869feed532eca2274d229e6d166b84eb6e81206",
+      "certificate": "test-certificate-vendor-macos-privacy-cleaner"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "98050b68b259efde05b7be322635c05711d874819504c2795f1e59689b6d2a4677f50be73c8e369c8d00392b1869feed532eca2274d229e6d166b84eb6e81206",
+      "certificate": "test-certificate-platform-macos-privacy-cleaner"
+    },
+    "content_hash": "sha256:3d45e2731a520f803b7a17f3c9e39fd862e492e0c14d3786f63dc047e8ecadd0"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'defaults read com.apple.recentitems 2>/dev/null | wc -l' CHECK_OUTPUT > 5",
+      "RUN_COMMAND 'du -sk ~/Library/Caches/com.apple.QuickLook.thumbnailcache/ 2>/dev/null | cut -f1' CHECK_OUTPUT > 102400",
+      "RUN_COMMAND 'du -sk ~/Library/Suggestions/ 2>/dev/null | cut -f1' CHECK_OUTPUT > 10240",
+      "RUN_COMMAND 'ls ~/Downloads/ 2>/dev/null | wc -l' CHECK_OUTPUT > 20"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting macOS Privacy Cleaner'",
+      "LOG 'This will clear recent items, thumbnails, QuickLook cache, and usage traces'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Clearing Recent Items'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'osascript -e \"tell application \\\"System Events\\\" to tell security preferences to set recent items limit to 0\" 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "RUN_COMMAND 'defaults delete com.apple.recentitems 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 5
+      },
+      {
+        "step": 4,
+        "action": "LOG 'Phase 2: Flushing QuickLook thumbnail cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "action": "RUN_COMMAND 'qlmanage -r cache 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "action": "DELETE_FILE '~/Library/Caches/com.apple.QuickLook.thumbnailcache/*'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 7,
+        "action": "LOG 'Phase 3: Clearing Spotlight suggestions and search history'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "action": "DELETE_FILE '~/Library/Suggestions/*'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 9,
+        "action": "LOG 'Phase 4: Clearing Siri usage data'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 10,
+        "action": "DELETE_FILE '~/Library/Assistant/SiriAnalytics.db*'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 11,
+        "action": "LOG 'Phase 5: Clearing application crash reporter data'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 12,
+        "action": "DELETE_FILE '~/Library/Application Support/CrashReporter/*'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 13,
+        "action": "LOG 'Phase 6: Clearing saved application state'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 14,
+        "action": "DELETE_FILE '~/Library/Saved Application State/*'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 15,
+        "action": "LOG 'Privacy cleanup complete'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "LOG 'Privacy cleaner finished. Cleared: recent items, thumbnails, QuickLook cache, Spotlight suggestions, Siri data, crash reports, and saved app state.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback note: Recent Items will repopulate as you open files.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "LOG 'Rollback note: QuickLook thumbnails regenerate automatically when previewing files.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Rollback note: Spotlight suggestions rebuild over time based on usage.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "LOG 'Rollback note: No user documents or passwords were affected.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'defaults read com.apple.recentitems 2>&1 | grep -c \"does not exist\" || echo 0' CHECK_OUTPUT > 0"
+    ],
+    "timeout_minutes": 3
+  }
+}

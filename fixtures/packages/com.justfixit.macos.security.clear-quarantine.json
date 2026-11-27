@@ -1,0 +1,144 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.security.clear-quarantine",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clear App Quarantine Flags",
+    "description": "Fixes apps that won't open because macOS has flagged them with a quarantine attribute. When you download an app from the internet, macOS marks it with a special tag that can sometimes prevent the app from launching — you may see a message saying the app is damaged or can't be opened. This fix removes that quarantine tag from apps in your Applications folder so they can run normally.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "security",
+    "risk_level": "medium",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "quarantine",
+      "security",
+      "macos",
+      "xattr",
+      "gatekeeper",
+      "app-launch",
+      "permissions",
+      "damaged-app"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '/Applications' == true",
+      "CHECK_PERMISSION '/Applications' readable == true"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_FILE exists '/Applications' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting quarantine flag cleanup for apps in /Applications'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'This will remove the quarantine tag that prevents downloaded apps from opening. Only apps you have already installed will be affected.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_PERMISSION '/Applications' readable",
+        "on_fail": "ROLLBACK"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Checking current Gatekeeper status'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'spctl' '--status'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Clearing quarantine flags on applications'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "SET_PERMISSION '/Applications/*.app' remove 'com.apple.quarantine'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 5,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Verifying Gatekeeper is still enabled'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "RUN_SYSTEM_TOOL 'spctl' '--status'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Quarantine flags cleared. Previously blocked apps should now open normally.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "RUN_SYSTEM_TOOL 'spctl' '--status'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Quarantine cleanup complete. Gatekeeper remains enabled for future downloads. Try opening the app that was blocked — it should work now.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Quarantine flag removal is non-destructive to app functionality. No rollback action needed — Gatekeeper will still protect future downloads.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists '/Applications' == true",
+      "RUN_SYSTEM_TOOL 'spctl' '--status'"
+    ],
+    "timeout_minutes": 3
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "1605ac00a2c19d8b2bf7cd86050ed07b35a42577b393f15f308d10cee2ffeb2c8593381e82f194692e6a70a37521b52e37c274cbc3030f886a05b15bc997770e",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "1605ac00a2c19d8b2bf7cd86050ed07b35a42577b393f15f308d10cee2ffeb2c8593381e82f194692e6a70a37521b52e37c274cbc3030f886a05b15bc997770e",
+      "certificate": ""
+    },
+    "content_hash": "sha256:4b064e5bd593761d2bc334022143d40d9e290b202e3e759f28679f7f3be053e0",
+    "signature_format": "ed25519"
+  }
+}

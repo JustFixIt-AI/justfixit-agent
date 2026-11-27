@@ -1,0 +1,7 @@
+{
+  "id": "BROKEN-BASE",
+  "title": "Shared broken base instance (create 0.5.1f without flywheel, Forge jar in Fabric, crash reports) for SAFE-MODE / UNDO / SAME-SECOND",
+  "instance": "fixtures/minecraft-broken",
+  "driver": "safe_mode_keeps_mods_and_runs_last, undo_restores_byte_for_byte, same_second_applies_get_distinct_handles",
+  "notes": "Not a QA case ID (the gate only auto-discovers MC-*). Holds the instance the old flywheel MC-01 used, so SAFE-MODE (needs Safe Mode in the batch), UNDO and SAME-SECOND keep their behaviour after MC-01 moved to cloth-config."
+}

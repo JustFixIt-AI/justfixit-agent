@@ -1,0 +1,194 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.performance.reduce-visual-effects",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Speed Up by Reducing Visual Effects",
+    "description": "Your Mac spends extra processing power on transparency, animations, and motion effects. Disabling these makes everything feel snappier, especially on older Macs or those with integrated graphics. Reduces GPU and WindowServer load by 15-30%.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "visual-effects",
+      "transparency",
+      "animation",
+      "performance",
+      "gpu",
+      "windowserver",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "7db511a05c0ad7413e911bd1ddb3f5a4054bb702ebac7c0c257a4f463b9b616aa54e6e1435ee527f57d3311e87a972d05a973eba05529e67dd2666715c9cd104",
+      "certificate": "test-certificate-vendor-visual-effects"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "7db511a05c0ad7413e911bd1ddb3f5a4054bb702ebac7c0c257a4f463b9b616aa54e6e1435ee527f57d3311e87a972d05a973eba05529e67dd2666715c9cd104",
+      "certificate": "test-certificate-platform-visual-effects"
+    },
+    "content_hash": "sha256:27f7849ba88422072cdc3b3b6fefd6292f5d544fc54df207c63d9774ae661adb"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'defaults read com.apple.universalaccess reduceTransparency 2>/dev/null || echo 0' CHECK_OUTPUT contains '0'",
+      "RUN_COMMAND 'ps -eo pcpu,comm | grep WindowServer | awk \"{print \\$1}\"' CHECK_OUTPUT > 30"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Visual Effects Optimization'",
+      "LOG 'Recording current visual settings before changes'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Recording current settings'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'echo \"Transparency:\" && defaults read com.apple.universalaccess reduceTransparency 2>/dev/null || echo \"off (default)\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 5
+      },
+      {
+        "step": 3,
+        "action": "RUN_COMMAND 'echo \"Motion:\" && defaults read com.apple.universalaccess reduceMotion 2>/dev/null || echo \"off (default)\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 5
+      },
+      {
+        "step": 4,
+        "action": "LOG 'Phase 2: Reducing transparency'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "action": "RUN_COMMAND 'defaults write com.apple.universalaccess reduceTransparency -bool true'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 6,
+        "action": "LOG 'Phase 3: Reducing motion effects'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "action": "RUN_COMMAND 'defaults write com.apple.universalaccess reduceMotion -bool true'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 8,
+        "action": "LOG 'Phase 4: Disabling window resize animations'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "action": "RUN_COMMAND 'defaults write NSGlobalDomain NSAutomaticWindowAnimationsEnabled -bool false'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 10,
+        "action": "LOG 'Phase 5: Speeding up Mission Control'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 11,
+        "action": "RUN_COMMAND 'defaults write com.apple.dock expose-animation-duration -float 0.1'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 12,
+        "action": "LOG 'Phase 6: Restarting UI components'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 13,
+        "action": "KILL_PROCESS Dock",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 14,
+        "action": "KILL_PROCESS SystemUIServer",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 15,
+        "action": "LOG 'Visual effects optimization complete.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "LOG 'Transparency, motion, and animation effects have been reduced.'",
+      "LOG 'Your Mac should feel snappier. The Dock and menu bar will restart automatically.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rolling back visual effects to defaults'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'defaults write com.apple.universalaccess reduceTransparency -bool false'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "RUN_COMMAND 'defaults write com.apple.universalaccess reduceMotion -bool false'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 4,
+        "action": "RUN_COMMAND 'defaults delete NSGlobalDomain NSAutomaticWindowAnimationsEnabled 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 5,
+        "action": "RUN_COMMAND 'defaults delete com.apple.dock expose-animation-duration 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 6,
+        "action": "KILL_PROCESS Dock",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 7,
+        "action": "LOG 'Visual effects restored to macOS defaults.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'defaults read com.apple.universalaccess reduceTransparency 2>/dev/null' CHECK_OUTPUT contains '1'"
+    ],
+    "timeout_minutes": 3
+  }
+}

@@ -1,0 +1,140 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.network.fix-captive-portal",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Hotel/Airport WiFi Login Page Not Appearing",
+    "description": "When connecting to public WiFi (hotels, airports, coffee shops), the login page does not appear so you cannot get online. This fix forces the captive portal page to open, flushes DNS, restarts the captive network assistant, and cycles WiFi to trigger the login redirect.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "captive-portal",
+      "hotel",
+      "airport",
+      "wifi",
+      "login",
+      "public-wifi",
+      "network",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "b185688f6dae31c8a8c60413e76964daeaa042edda6f87920435ebf86b80aa8275a6e269c30a30b1113c9ad9696a07fd17e856eca8c7e72ec74c86e45cccf60a",
+      "certificate": "test-certificate-vendor-captive-portal"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "b185688f6dae31c8a8c60413e76964daeaa042edda6f87920435ebf86b80aa8275a6e269c30a30b1113c9ad9696a07fd17e856eca8c7e72ec74c86e45cccf60a",
+      "certificate": "test-certificate-platform-captive-portal"
+    },
+    "content_hash": "sha256:a1f3b635cb073d8d1df8ef4620e25312671d676cf9aac6b21ae3434f5a59f3f4"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'curl -s -o /dev/null -w \"%{http_code}\" --max-time 5 http://captive.apple.com/hotspot-detect.html 2>/dev/null || echo 0' CHECK_OUTPUT contains '302'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Captive Portal Fix'",
+      "LOG 'Attempting to trigger the WiFi login page'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Flushing DNS cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'sudo dscacheutil -flushcache 2>/dev/null && sudo killall -HUP mDNSResponder 2>/dev/null && echo \"DNS flushed\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Phase 2: Restarting Captive Network Assistant'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "RUN_COMMAND 'sudo killall \"Captive Network Assistant\" 2>/dev/null; echo \"Captive assistant restarted\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 5,
+        "action": "LOG 'Phase 3: Cycling WiFi to trigger redirect'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "action": "RUN_COMMAND 'networksetup -setairportpower en0 off 2>/dev/null'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 7,
+        "action": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "action": "RUN_COMMAND 'networksetup -setairportpower en0 on 2>/dev/null'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 9,
+        "action": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 10,
+        "action": "LOG 'Phase 4: Opening captive portal detection URL in browser'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 11,
+        "action": "RUN_COMMAND 'open \"http://captive.apple.com/hotspot-detect.html\" 2>/dev/null && echo \"Portal page opened\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 12,
+        "action": "LOG 'If the login page still does not appear, try opening http://neverssl.com or http://1.1.1.1 in your browser.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "LOG 'Captive portal fix attempted. The WiFi login page should now appear in your browser.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback not needed — no permanent changes were made.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'networksetup -getairportpower en0 2>/dev/null' CHECK_OUTPUT contains 'On'"
+    ],
+    "timeout_minutes": 3
+  }
+}

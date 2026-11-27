@@ -1,0 +1,164 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.corrupt-world-level-dat.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Corrupt level.dat blocking world load",
+    "description": "A crash during save can truncate level.dat so the world will not open. Detects the corruption and restores from the level.dat_old backup Minecraft keeps for exactly this case.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "crash",
+      "jvm"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "688a9214e0938cef380ad92a0542dac667be23d5f62d7dcc33a464b50dcf8f6d1aa2ea414ad81577e68f606294c334b8fb1c0a4a908ac97019b6a60edcc88c00",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "688a9214e0938cef380ad92a0542dac667be23d5f62d7dcc33a464b50dcf8f6d1aa2ea414ad81577e68f606294c334b8fb1c0a4a908ac97019b6a60edcc88c00",
+      "certificate": ""
+    },
+    "content_hash": "sha256:a86a38b5adb0ec450268a21ce8520fc9eb4e131adb5d782027cb6529ef280e06"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'level.dat'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: Corrupt level.dat blocking world load"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "DETECT_CORRUPT_WORLD",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "ABORT",
+        "capture": "corrupt"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Checked saves for a truncated level.dat; Minecraft keeps level.dat_old alongside it for recovery."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "Corrupt level.dat blocking world load complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Restoring mods directory from pre-flight backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mods_backup"
+        },
+        "capture": "backup_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_present",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mods_after",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

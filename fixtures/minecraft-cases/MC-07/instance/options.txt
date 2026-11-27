@@ -1,0 +1,5 @@
+version:3465
+autoJump:false
+enableVsync:true
+entityShadows:true
+forceUnicodeFont:false

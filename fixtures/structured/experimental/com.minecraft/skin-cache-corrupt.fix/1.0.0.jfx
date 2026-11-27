@@ -1,0 +1,171 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.skin-cache-corrupt.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Corrupt Skin Cache (Blocky Default Skins Everywhere)",
+    "description": "Resolves player skins failing to load - everyone appearing as the blocky default Steve/Alex skin, or 'Failed to load skin' and InsecureTextureException errors in the log - caused by a corrupt downloaded-skin cache in the assets/skins folder. Sets the cache aside by renaming assets/skins to assets/skins.old-backup, then creates a fresh empty skins folder so Minecraft re-downloads clean skin files as players appear. Nothing is deleted and no settings change; skins re-download automatically over the next few play sessions.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "skins",
+      "skin-cache",
+      "assets",
+      "steve",
+      "insecuretextureexception",
+      "corrupt"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "ed80bcaf80e174da66bc46ada54ee1fc66cb9dcd9abaa0a9aed5201ee827edd220225a826b2a8fc2e9a2f421791c381d59950127fab7b6c19b0b5e2e475d5207",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "ed80bcaf80e174da66bc46ada54ee1fc66cb9dcd9abaa0a9aed5201ee827edd220225a826b2a8fc2e9a2f421791c381d59950127fab7b6c19b0b5e2e475d5207",
+      "certificate": ""
+    },
+    "content_hash": "sha256:a9af37b511891c2111463e214e6ffe553f0fd0452c1f4ad7fe4f2a12e92fea8b"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/assets/skins' == true",
+      "CHECK_STRING latest_log CONTAINS 'Failed to load skin'",
+      "CHECK_STRING latest_log CONTAINS 'InsecureTextureException'",
+      "CHECK_STRING crash_log CONTAINS 'InsecureTextureException'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/assets/skins' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupt skin cache fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/assets/skins"
+        },
+        "capture": "skins_dir_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/assets/skins",
+          "dest": "$mc_dir/assets/skins.old-backup"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "CREATE_DIR",
+        "args": {
+          "path": "$mc_dir/assets/skins"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Old skin cache moved to assets/skins.old-backup and a fresh empty skins folder created - nothing was deleted. Minecraft will re-download skins automatically."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft - player skins will re-download automatically as you play. Once skins look right again, you can delete $mc_dir/assets/skins.old-backup yourself to free the space."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "DELETE_DIR",
+        "args": {
+          "path": "$mc_dir/assets/skins"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/assets/skins.old-backup",
+          "dest": "$mc_dir/assets/skins"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - original assets/skins cache restored"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/assets/skins"
+        },
+        "capture": "fresh_skins_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/assets/skins.old-backup"
+        },
+        "capture": "skins_backup_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

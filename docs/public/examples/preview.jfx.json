@@ -1,0 +1,48 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "org.example.os-version-preview",
+  "version": "0.1.0",
+  "metadata": {
+    "name": "OS version preview (authoring example)",
+    "description": "Read-only demonstration of JFX syntax and plan translation; not a certified repair.",
+    "author": "Example author",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "other",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "example",
+      "preview",
+      "read-only"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "GET_OS_VERSION → $os_version",
+        "on_fail": "ABORT",
+        "timeout_seconds": 30
+      }
+    ]
+  },
+  "rollback": {
+    "steps": []
+  },
+  "verification": {
+    "success_criteria": []
+  },
+  "signatures": {
+    "content_hash": "sha256:b1d7eae791fa6497767daaa810bf4b42a07bd87a75ed6dc2a5ab803b007187ed"
+  }
+}

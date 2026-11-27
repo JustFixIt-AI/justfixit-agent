@@ -1,0 +1,38 @@
+[package]
+name = "justfixit-minecraft-native"
+version = "0.1.0"
+edition = "2024"
+description = "Native I/O implementations for justfixit Minecraft diagnostics"
+license = "Apache-2.0"
+
+[dependencies]
+justfixit-minecraft-core = { path = "../justfixit-minecraft-core" }
+justfixit-types = { path = "../justfixit-types" }
+# JFX library — reused for the single-source-of-truth canonical content-hash
+# recompute (binds signatures.content_hash to the package body, rejecting
+# post-signing body tampering). Do NOT duplicate the canonicalizer here.
+justfixit-jfx = { path = "../justfixit-jfx" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+dirs = { workspace = true }
+zip = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+regex = { workspace = true }
+urlencoding = { workspace = true }
+backon = { workspace = true }
+chrono = { workspace = true }
+# Crypto for JFX package signature verification (RC audit P0-2):
+# Ed25519 verification was extracted from justfixit-minecraft binary.
+ed25519-dalek = { workspace = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio-test = { workspace = true }
+rand = { workspace = true }

@@ -1,0 +1,161 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.performance.reset-smc",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Reset System Management Controller",
+    "description": "Resets your Mac's power management settings back to their original defaults. This can fix problems like the battery not charging properly, the fan running too loudly, the computer running hot for no reason, or the screen brightness not working correctly. Your Mac will need to restart after this fix.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "medium",
+    "estimated_time_minutes": 5,
+    "requires_reboot": true,
+    "tags": [
+      "smc",
+      "power",
+      "battery",
+      "fan",
+      "thermal",
+      "reset",
+      "macos"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_PROCESS running 'kernel_task' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting SMC reset via power management restore'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'This will reset all power management settings to defaults and requires a restart'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Backing up current power management settings'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "BACKUP_FILE '/Library/Preferences/SystemConfiguration/com.apple.PowerManagement.plist'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "op": "BACKUP_FILE '/Library/Preferences/com.apple.PowerManagement.plist'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Resetting power management to factory defaults'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "RUN_SYSTEM_TOOL 'pmset' '-a restoredefaults'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Resetting NVRAM power-related settings'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "op": "RUN_SYSTEM_TOOL 'nvram' '-d SystemAudioVolume'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 9,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 10,
+        "op": "VERIFY CHECK_PROCESS running 'kernel_task' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 11,
+        "op": "LOG 'SMC reset completed. A restart is required to apply changes.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_PROCESS running 'kernel_task' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Power management has been reset to defaults. Please restart your Mac to complete the fix.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RESTORE_FILE '/Library/Preferences/SystemConfiguration/com.apple.PowerManagement.plist'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RESTORE_FILE '/Library/Preferences/com.apple.PowerManagement.plist'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Rollback complete - previous power management settings restored'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS running 'kernel_task' == true"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "1b24cd2a1b9ea7f17b59f7064513578a4167ab8908210cd36bab0019201933de39bfbd7fe8d7a48311e5cad3d341aaef44eb9380b3f70b75d7ee83957f3f2409",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "1b24cd2a1b9ea7f17b59f7064513578a4167ab8908210cd36bab0019201933de39bfbd7fe8d7a48311e5cad3d341aaef44eb9380b3f70b75d7ee83957f3f2409",
+      "certificate": ""
+    },
+    "content_hash": "sha256:e659d63e480e7b41db0e864439aa1fa5172c771e550ba8aa171cff8edbcaddc4",
+    "signature_format": "ed25519"
+  }
+}

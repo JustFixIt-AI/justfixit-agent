@@ -1,0 +1,186 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.loader-mismatch-neoforge-jar-in-forge.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "neoforge mods installed in a forge instance",
+    "description": "NeoForge jars target a different mod-loading API than Forge and will not load. The jar sits in mods/ looking installed while doing nothing, or stops the loader outright — and because the mod \"is there\", this is easy to misread as the mod being broken. Quarantines jars built for neoforge so the forge instance can start.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "loader-mismatch",
+      "forge",
+      "neoforge"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "4dd4fa17221920cb110cb9201164594dafb57779317811950466782a53d6e94b4b9354dbcc657bf9e10daf3a22f3830c84534ffcd746d036ba47da8559f0b401",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "4dd4fa17221920cb110cb9201164594dafb57779317811950466782a53d6e94b4b9354dbcc657bf9e10daf3a22f3830c84534ffcd746d036ba47da8559f0b401",
+      "certificate": ""
+    },
+    "content_hash": "sha256:593b543acb1d7b5fd8ed3841038eb2c198e848242bfc716a4e65d346a0ccadf5"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'neoforge'",
+      "CHECK_STRING game_log CONTAINS 'Incompatible mods found'",
+      "CHECK_STRING crash_log CONTAINS 'ModResolutionException'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: neoforge mods installed in a forge instance"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "ABORT",
+        "capture": "installed_loader"
+      },
+      {
+        "step": 2,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "on_fail": "ABORT",
+        "capture": "mod_list"
+      },
+      {
+        "step": 3,
+        "op": "DISABLE_MISMATCHED_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods",
+          "loader": "$installed_loader"
+        },
+        "on_fail": "ABORT",
+        "capture": "quarantined"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "Quarantined neoforge jars found in a forge instance. Download the forge build of each mod instead."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "neoforge mods installed in a forge instance complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Restoring mods directory from pre-flight backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mods_backup"
+        },
+        "capture": "backup_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_present",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mods_after",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

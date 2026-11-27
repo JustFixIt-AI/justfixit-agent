@@ -1,0 +1,90 @@
+/// justfixit.AI diagnostic module WIT interface.
+///
+/// Defines the contract between WASM diagnostic modules (guests) and the
+/// host runtime. Host provides filesystem, archive, and clock access;
+/// guest provides diagnostic analysis.
+
+package justfixit:diagnostic;
+
+/// Filesystem access provided by the host.
+/// Maps 1:1 to justfixit-minecraft-core's `FileSystem` trait.
+interface host-fs {
+  /// A directory entry returned by list-directory.
+  record dir-entry {
+    name: string,
+    path: string,
+    is-file: bool,
+    is-dir: bool,
+  }
+
+  /// Read a file as raw bytes.
+  read-file: func(path: string) -> result<list<u8>, string>;
+
+  /// Read a file as UTF-8 text.
+  read-file-text: func(path: string) -> result<string, string>;
+
+  /// List entries in a directory.
+  list-directory: func(path: string) -> result<list<dir-entry>, string>;
+
+  /// Check if a path exists.
+  path-exists: func(path: string) -> bool;
+
+  /// Check if a path is a directory.
+  is-directory: func(path: string) -> bool;
+
+  /// Get file size in bytes.
+  file-size: func(path: string) -> option<u64>;
+
+  /// Write bytes to a file.
+  write-file: func(path: string, content: list<u8>) -> result<_, string>;
+
+  /// Copy a file from one path to another.
+  copy-file: func(source: string, dest: string) -> result<_, string>;
+
+  /// Create a directory and all parent directories.
+  create-dir-all: func(path: string) -> result<_, string>;
+}
+
+/// Archive (ZIP/JAR) access provided by the host.
+/// Maps 1:1 to justfixit-minecraft-core's `ArchiveReader` trait.
+/// Archive handles are opaque u64 IDs managed by the host.
+interface host-archive {
+  /// Open an archive file, returning a handle ID.
+  open: func(path: string) -> result<u64, string>;
+
+  /// List all entry names in an open archive.
+  entries: func(handle: u64) -> list<string>;
+
+  /// Read a named entry as raw bytes.
+  read-entry: func(handle: u64, name: string) -> option<list<u8>>;
+
+  /// Read a named entry as UTF-8 text.
+  read-entry-text: func(handle: u64, name: string) -> option<string>;
+}
+
+/// Clock access provided by the host.
+/// Defined for future use — WASI provides basic time, but this allows
+/// the host to provide consistent timestamps across module boundaries.
+interface host-clock {
+  /// Current Unix timestamp in seconds.
+  now-unix-secs: func() -> u64;
+
+  /// Current Unix timestamp in milliseconds.
+  now-unix-millis: func() -> u64;
+}
+
+/// The diagnostic module world — what a WASM diagnostic plugin must implement.
+world diagnostic-module {
+  /// Host-provided capabilities
+  import host-fs;
+  import host-archive;
+  import host-clock;
+
+  /// Module metadata
+  export module-name: func() -> string;
+  export module-version: func() -> string;
+
+  /// Run diagnostics on the given instance path.
+  /// Returns a JSON-serialized DiagnosticReport.
+  export diagnose: func(instance-path: string, system-ram-bytes: u64) -> string;
+}

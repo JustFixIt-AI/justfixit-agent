@@ -1,0 +1,143 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.browser.clear-cookies",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clear Tracking Cookies and Website Data",
+    "description": "Websites have stored thousands of tracking cookies and local storage entries on your Mac. This fix clears Safari and Chrome cookies, local storage databases, and binary cookie files. You will need to re-login to websites afterward. Bookmarks and passwords are preserved.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "browser",
+    "risk_level": "medium",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "cookies",
+      "tracking",
+      "privacy",
+      "browser",
+      "safari",
+      "chrome",
+      "cleanup",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "bfe89f6510efc2ee191f4cfc877da47505ed3c0fe52170d3af8604128e6832a4b9bcaff72f634aed2aba9093e9cee687c61cdb70d6b38951d7ca65a06c9dd10f",
+      "certificate": "test-certificate-vendor-cookie-cleanup"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "bfe89f6510efc2ee191f4cfc877da47505ed3c0fe52170d3af8604128e6832a4b9bcaff72f634aed2aba9093e9cee687c61cdb70d6b38951d7ca65a06c9dd10f",
+      "certificate": "test-certificate-platform-cookie-cleanup"
+    },
+    "content_hash": "sha256:a161574887c4487f3c3b5e96de5daeccd73907057f0693e7ccdd62df4a2f0b73"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'du -sk ~/Library/Safari/LocalStorage/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT > 512000",
+      "RUN_COMMAND 'du -sk ~/Library/Cookies/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT > 10240"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Cookie and Website Data Cleanup'",
+      "LOG 'WARNING: Close all browsers before proceeding. You will be logged out of all websites.'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Measuring cookie and website data sizes'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'echo \"Safari LocalStorage:\" && du -sh ~/Library/Safari/LocalStorage/ 2>/dev/null || echo \"none\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "RUN_COMMAND 'echo \"Cookies:\" && du -sh ~/Library/Cookies/ 2>/dev/null || echo \"none\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 4,
+        "action": "LOG 'Phase 2: Clearing Safari cookies and website data'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "action": "RUN_COMMAND 'rm -rf ~/Library/Safari/LocalStorage/* 2>/dev/null && echo \"Safari LocalStorage cleared\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "action": "RUN_COMMAND 'rm -rf ~/Library/Safari/Databases/* 2>/dev/null && echo \"Safari Databases cleared\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 7,
+        "action": "RUN_COMMAND 'rm -f ~/Library/Cookies/Cookies.binarycookies 2>/dev/null && echo \"Binary cookies cleared\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 8,
+        "action": "LOG 'Phase 3: Clearing Chrome cookies'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "action": "RUN_COMMAND 'rm -f ~/Library/Application\\ Support/Google/Chrome/Default/Cookies 2>/dev/null; rm -f ~/Library/Application\\ Support/Google/Chrome/Default/Cookies-journal 2>/dev/null; echo \"Chrome cookies cleared\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 10,
+        "action": "LOG 'Cookie cleanup complete. Restart your browsers.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "RUN_COMMAND 'echo \"Cookies after:\" && du -sh ~/Library/Cookies/ 2>/dev/null || echo \"clean\"'",
+      "LOG 'All cookies cleared. You will need to re-login to websites. Bookmarks and passwords are safe.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback note: Cookies cannot be recovered once deleted.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "LOG 'Rollback note: Re-login to websites to create new cookies.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Rollback note: Bookmarks, passwords, and browsing history were not affected.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'du -sk ~/Library/Cookies/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT < 10240"
+    ],
+    "timeout_minutes": 3
+  }
+}

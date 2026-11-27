@@ -1,0 +1,54 @@
+id: jfxd-justfixit-logs-cfprefsd-benign
+title: "Routine settings-service log noise"
+version: "1.0.0"
+jfxd_version: "1.0"
+status: stable
+description: |
+  Recognizes harmless error-level messages from cfprefsd, the macOS service that
+  reads and writes app settings. Apps routinely ask for settings files that do not
+  exist yet ("Couldn't open ... No such file or directory"), and macOS routinely
+  blocks sandboxed apps from reading or writing another app's settings
+  ("rejecting read/write ... sandbox access"). Both are expected behaviour, not a
+  fault, and can number in the thousands per hour.
+author: justfixit
+license: Apache-2.0
+created: "2026-10-03"
+
+category: software-repair
+tags: ["cfprefsd", "preferences", "unified-log", "noise"]
+
+platform:
+  os: ["macos"]
+
+detect:
+  mode: any
+  rules:
+    - type: log
+      description: "App asked for a settings file that does not exist yet"
+      process: cfprefsd
+      subsystem: com.apple.defaults
+      message_regex: "Couldn't open .* due to No such file or directory"
+      window: 1h
+      min_count: 1
+    - type: log
+      description: "Sandbox blocked an app from another app's settings"
+      process: cfprefsd
+      subsystem: com.apple.defaults
+      message_regex: "rejecting (read|write) of .* sandbox access"
+      window: 1h
+      min_count: 1
+
+severity:
+  level: info
+  score: 0.0
+  user_impact: "Your Mac's settings service logs routine messages when apps look for settings they haven't created yet. This is normal and needs no action."
+  degradation: potential
+
+resolved_by: []
+
+confidence: 0.95
+false_positives:
+  - "Bursts of thousands of 'No such file or directory' lines are normal right after an app launches for the first time, after an app or macOS update, or after a new user logs in."
+  - "Sandbox rejections are macOS enforcing app isolation; they do not mean the requesting app is broken."
+references:
+  - "https://developer.apple.com/documentation/foundation/userdefaults"

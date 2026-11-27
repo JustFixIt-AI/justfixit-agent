@@ -1,0 +1,5 @@
+[12:00:00] [main/INFO]: Starting minecraft server version 1.21.4
+[12:00:01] [Server thread/WARN]: Failed to load properties from file: server.properties
+java.lang.NumberFormatException: For input string: "25565x"
+[12:00:01] [Server thread/WARN]: **** FAILED TO BIND TO PORT!
+[12:00:01] [Server thread/WARN]: The exception was: java.net.BindException: Cannot assign requested address

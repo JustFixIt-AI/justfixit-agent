@@ -1,0 +1,145 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.steam.disable-fullscreen-optimizations.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Windows fullscreen optimizations breaking a game",
+    "description": "Windows applies its own fullscreen handling to games, which causes black screens, alt-tab failures and stutter in older titles. Sets the per-executable compatibility flag Windows itself uses when you tick \"Disable fullscreen optimisations\" in a game's properties.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "gaming",
+    "risk_level": "medium",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "steam",
+      "gaming",
+      "video",
+      "windows",
+      "fullscreen"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "0595f50272ef9f9f1882aa288d3435f9721511d91493267bf9ce632b93a782ccdbe2f9aa84a7ce22f02f58dcd733cd85310d33ab1d5e399745887f9baab0760d",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "0595f50272ef9f9f1882aa288d3435f9721511d91493267bf9ce632b93a782ccdbe2f9aa84a7ce22f02f58dcd733cd85310d33ab1d5e399745887f9baab0760d",
+      "certificate": ""
+    },
+    "content_hash": "sha256:6fa398a0ca851507e0dc86317f6fb3b344639c2284d5992d1f792b6fb708442a"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$GAME_EXE' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$STEAM_ROOT' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "action": "LOG",
+        "params": {
+          "message": "Starting: Windows fullscreen optimizations breaking a game"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "GET_OS_VERSION",
+        "on_fail": "CONTINUE",
+        "capture": "os"
+      },
+      {
+        "step": 3,
+        "action": "CHECK_FILE",
+        "params": {
+          "path": "$STEAM_ROOT"
+        },
+        "on_fail": "ROLLBACK",
+        "capture": "steam_present"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "READ_REGISTRY",
+        "params": {
+          "key": "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers",
+          "value": "$GAME_EXE"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "existing_layers"
+      },
+      {
+        "step": 2,
+        "action": "SET_REGISTRY",
+        "params": {
+          "key": "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers",
+          "value": "$GAME_EXE",
+          "data": "~ DISABLEDXMAXIMIZEDWINDOWEDMODE",
+          "type": "REG_SZ"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "action": "LOG",
+        "params": {
+          "message": "Fullscreen optimisations disabled for this game."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "action": "LOG",
+        "params": {
+          "message": "Windows fullscreen optimizations breaking a game complete. Start the game from Steam as normal."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "DELETE_REGISTRY",
+        "params": {
+          "key": "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers",
+          "value": "$GAME_EXE"
+        },
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "CHECK_REGISTRY",
+        "params": {
+          "key": "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers",
+          "value": "$GAME_EXE"
+        },
+        "capture": "layer_set",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "success_criteria": [
+      "the game launches without needing special options"
+    ],
+    "timeout_minutes": 3
+  }
+}

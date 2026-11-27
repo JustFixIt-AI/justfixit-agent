@@ -1,0 +1,58 @@
+id: jfxd-justfixit-logs-cfprefsd-unreadable-plist
+title: "An app can't read or save its settings"
+version: "1.0.0"
+jfxd_version: "1.0"
+status: testing
+description: |
+  Detects cfprefsd repeatedly failing to open a settings (.plist) file because of
+  file permissions ("Permission denied" / "Operation not permitted"). This usually
+  means a preferences file in ~/Library/Preferences is owned by another user (often
+  root, after running an app with sudo) or has broken permissions, so the app cannot
+  load or save its settings. The file path is privacy-redacted as <private> in the
+  log, so the evidence commands below identify the culprit file directly.
+author: justfixit
+license: Apache-2.0
+created: "2026-10-03"
+
+category: software-repair
+tags: ["cfprefsd", "preferences", "permissions", "plist", "unified-log"]
+
+platform:
+  os: ["macos"]
+
+detect:
+  mode: any
+  rules:
+    - type: log
+      description: "cfprefsd could not open a settings file due to permissions"
+      process: cfprefsd
+      subsystem: com.apple.defaults
+      message_regex: "Couldn't open .* due to (Permission denied|Operation not permitted)"
+      window: 1h
+      min_count: 5
+
+evidence:
+  # Declared per spec; the scanner does not execute evidence rules yet.
+  - type: command
+    label: "Settings files owned by root"
+    command: "find ~/Library/Preferences -maxdepth 2 -name '*.plist' -user root"
+  - type: command
+    label: "Settings files their owner cannot read"
+    command: "find ~/Library/Preferences -maxdepth 2 -name '*.plist' ! -perm -u+r"
+  - type: command
+    label: "Settings files that fail validation (privacy-protected Apple files also show as unreadable)"
+    command: "plutil -lint -s ~/Library/Preferences/*.plist"
+
+severity:
+  level: medium
+  score: 0.5
+  user_impact: "An app can't read or save its settings, so they may reset every time it opens."
+  degradation: gradual
+
+resolved_by: []
+
+confidence: 0.8
+false_positives:
+  - "A few permission errors right after migrating from another Mac or restoring from backup can clear on their own once macOS repairs file ownership."
+references:
+  - "https://support.apple.com/guide/mac-help/change-permissions-for-files-folders-or-disks-mchlp1203/mac"

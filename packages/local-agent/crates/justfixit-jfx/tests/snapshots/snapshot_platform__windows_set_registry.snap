@@ -1,0 +1,8 @@
+---
+source: crates/justfixit-jfx/tests/snapshot_platform.rs
+expression: "snapshot_cmd(&t, &op)"
+---
+executable: reg.exe
+args: ["add", "HKLM\\Software\\Test", "/v", "MyValue", "/d", "123", "/f"]
+requires_admin: true
+description: Set registry HKLM\Software\Test\MyValue = 123

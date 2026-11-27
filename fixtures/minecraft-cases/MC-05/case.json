@@ -1,0 +1,17 @@
+{
+  "id": "MC-05",
+  "title": "Corrupt jars: one zero-byte jar and one truncated zip",
+  "expect": {
+    "scan_categories": [
+      "crash_detected"
+    ],
+    "fixed_categories": [
+      "crash_detected"
+    ]
+  },
+  "notes": [
+    "Static synthetic stub instance (jars are tiny deterministic ZIP stubs committed in-tree, no third-party code). sha256manifest.txt lists EVERY file under instance/, including .gitkeep placeholders, so the Undo byte-for-byte check also covers empty directories that must survive.",
+    "crash_detected comes from the crash report (crash-reports/crash-2026-10-17_10.05.00-client.txt, ZipException on the corrupt jars); the latest.log lines are context only and match no log_parser signature. No dedicated IssueCategory exists for corrupt jars today; tighten if the scanner gains one.",
+    "Gate contract: expect.scan_categories must be reported by the pre-fix scan; expect.fixed_categories must be ABSENT from the post-Fix rescan (pre-fix latest.log and crash reports are set aside, as a relaunch would replace them). Listing the same category in both means 'detected before, gone after' = clean rescan for that category."
+  ]
+}

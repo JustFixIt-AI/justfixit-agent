@@ -1,0 +1,147 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.linux-dns.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Linux DNS Resolution",
+    "description": "Fixes DNS resolution issues on Linux by restarting the systemd-resolved service, flushing the DNS cache, verifying /etc/resolv.conf is properly configured, and optionally setting known-good DNS servers (Google 8.8.8.8 and Cloudflare 1.1.1.1). Resolves issues where websites fail to load despite having network connectivity, or where DNS queries time out.",
+    "author": "justfixit.ai",
+    "platform": [
+      "linux"
+    ],
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "dns",
+      "resolve",
+      "network",
+      "systemd-resolved",
+      "resolv.conf",
+      "linux"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "6806f4235b6e2b4df0d9fc7298eaeb90a0358029141ea33008a36429f95dcc8d2770497303c4c1340096768ee636672fa15042abf73a764883a1efbfaeb5f00f",
+      "certificate": "test-certificate-vendor-linux-dns"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "6806f4235b6e2b4df0d9fc7298eaeb90a0358029141ea33008a36429f95dcc8d2770497303c4c1340096768ee636672fa15042abf73a764883a1efbfaeb5f00f",
+      "certificate": "test-certificate-platform-linux-dns"
+    },
+    "content_hash": "sha256:520f20230202e5b9d97f61f3f82313c001b9eea42183c71d31e0b14338d6bea5"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_DNS resolves 'www.google.com' == false",
+      "CHECK_NETWORK connectivity '8.8.8.8' == true",
+      "CHECK_FILE exists '/etc/resolv.conf' == true",
+      "CHECK_SERVICE status 'systemd-resolved' == 'running'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['linux-ubuntu', 'linux-debian', 'linux-fedora', 'linux-arch', 'linux-mint']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Linux DNS fix'",
+      "LOG 'Checking systemd-resolved and resolv.conf status'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Backing up current resolv.conf'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "COPY_FILE '/etc/resolv.conf' '/etc/resolv.conf.backup'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "action": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 4,
+        "action": "RESTART_SERVICE 'systemd-resolved'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "action": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "action": "IF CHECK_DNS resolves 'www.google.com' == false THEN SET_DNS_SERVER 'eth0' '8.8.8.8' '1.1.1.1'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 7,
+        "action": "RESTART_SERVICE 'NetworkManager'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 8,
+        "action": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "action": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 10,
+        "action": "LOG 'Linux DNS fix completed'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
+      "LOG 'DNS resolution should now be working correctly.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "COPY_FILE '/etc/resolv.conf.backup' '/etc/resolv.conf'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "action": "RESTART_SERVICE 'systemd-resolved'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "action": "RESTART_SERVICE 'NetworkManager'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "action": "LOG 'Rollback complete - original resolv.conf restored'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DNS resolves 'www.google.com' == true",
+      "CHECK_FILE exists '/etc/resolv.conf' == true"
+    ],
+    "timeout_minutes": 5
+  }
+}

@@ -1,0 +1,163 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.neoforge-client-config-reset.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Reset Corrupt NeoForge Client Config (neoforge-client.toml)",
+    "description": "Resolves NeoForge startup failures showing ParsingException errors that mention neoforge-client.toml, caused by a corrupt or hand-edit-damaged NeoForge client config file. Backs up the corrupt file to neoforge-client.toml.corrupt-backup in the same config folder, then removes it so NeoForge regenerates a clean default config on next launch. NeoForge client options reset to defaults; mods, mod configs, worlds, and vanilla settings are untouched.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "neoforge",
+      "neoforge-client.toml",
+      "parsingexception",
+      "config",
+      "crash",
+      "corrupt"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "88f2ca8b4300213fae48e57b75447046d4ac94018a5b631c9164771934702bf9d3c8b9f74a2917d492822d71b8a3ac79439a1ebfe030c97c3d7226b55fa5a60f",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "88f2ca8b4300213fae48e57b75447046d4ac94018a5b631c9164771934702bf9d3c8b9f74a2917d492822d71b8a3ac79439a1ebfe030c97c3d7226b55fa5a60f",
+      "certificate": ""
+    },
+    "content_hash": "sha256:aa09edf8089fcdde7b4cfbbd3153f7a3052a6abd7c5f7d8ed3664f2ad84dbeeb"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/config/neoforge-client.toml' == true",
+      "CHECK_STRING crash_log CONTAINS 'ParsingException'",
+      "CHECK_STRING crash_log CONTAINS 'neoforge-client.toml'",
+      "CHECK_STRING latest_log CONTAINS 'neoforge-client.toml'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/config/neoforge-client.toml' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupt neoforge-client.toml reset"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/config/neoforge-client.toml"
+        },
+        "capture": "neoforge_client_config_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/config/neoforge-client.toml",
+          "dest": "$mc_dir/config/neoforge-client.toml.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/config/neoforge-client.toml"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Corrupt neoforge-client.toml removed. The old file was backed up to $mc_dir/config/neoforge-client.toml.corrupt-backup. NeoForge will regenerate a clean default config on next launch."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft to regenerate a fresh neoforge-client.toml. NeoForge client options are back to defaults; your mods and their own configs are untouched."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/config/neoforge-client.toml.corrupt-backup",
+          "dest": "$mc_dir/config/neoforge-client.toml"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - neoforge-client.toml restored from neoforge-client.toml.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/config/neoforge-client.toml.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/config/neoforge-client.toml"
+        },
+        "capture": "corrupt_file_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

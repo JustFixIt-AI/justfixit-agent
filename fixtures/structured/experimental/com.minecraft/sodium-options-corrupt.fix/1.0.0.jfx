@@ -1,0 +1,163 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.sodium-options-corrupt.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Corrupt Sodium Options File",
+    "description": "Resolves startup crashes and 'Could not parse config' errors caused by a corrupt config/sodium-options.json file, where the Sodium performance mod stores its video settings. Backs up the corrupt file to sodium-options.json.corrupt-backup in the same config folder, then removes it so Sodium regenerates clean default settings on next launch. Sodium video tweaks reset to defaults; the Sodium mod itself, all other mods, and vanilla settings are untouched.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "sodium",
+      "sodium-options",
+      "config",
+      "could-not-parse",
+      "crash",
+      "corrupt"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "15023c618c5cec6463ab345dff80db27465c468a496df4b5e4cb80f53476a36631b1fe5940593b793aa82d066d2daf43a4b05fbd35b4377479fbcb082fbed506",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "15023c618c5cec6463ab345dff80db27465c468a496df4b5e4cb80f53476a36631b1fe5940593b793aa82d066d2daf43a4b05fbd35b4377479fbcb082fbed506",
+      "certificate": ""
+    },
+    "content_hash": "sha256:c6d536d93d610011570592dc1cd85c0bff139d54745c906ffb80d4288ffa63a3"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/config/sodium-options.json' == true",
+      "CHECK_STRING crash_log CONTAINS 'sodium-options'",
+      "CHECK_STRING crash_log CONTAINS 'Could not parse config'",
+      "CHECK_STRING latest_log CONTAINS 'sodium-options'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/config/sodium-options.json' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupt sodium-options.json fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/config/sodium-options.json"
+        },
+        "capture": "sodium_options_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/config/sodium-options.json",
+          "dest": "$mc_dir/config/sodium-options.json.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/config/sodium-options.json"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Corrupt sodium-options.json removed. Your Sodium settings were backed up to $mc_dir/config/sodium-options.json.corrupt-backup. Sodium will regenerate clean default settings on next launch."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft to regenerate a fresh sodium-options.json. Sodium video settings are back to defaults - re-adjust them in Options > Video Settings if you had customized anything."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/config/sodium-options.json.corrupt-backup",
+          "dest": "$mc_dir/config/sodium-options.json"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - sodium-options.json restored from sodium-options.json.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/config/sodium-options.json.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/config/sodium-options.json"
+        },
+        "capture": "corrupt_file_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

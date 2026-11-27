@@ -1,0 +1,147 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.apple.spotlight.rebuild",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Rebuild Spotlight Index",
+    "description": "Rebuilds the macOS Spotlight search index by deleting the existing index files and triggering a fresh re-index. Resolves issues where Spotlight returns incomplete results, fails to find known files, shows outdated information, or causes high CPU usage from the mds and mdworker processes. Re-indexing may take several hours depending on disk size.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "spotlight",
+      "search",
+      "index",
+      "rebuild",
+      "mds",
+      "mdworker",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "8507c53cd4c38ad1a320c3888bf6094befef0cab759416718fe0d22e46a13eda5954cbecda02d8b1d4c8c9d764de3c08abcb7e6d843abd64445750cdc24d3604",
+      "certificate": "test-certificate-vendor-spotlight-rebuild"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "8507c53cd4c38ad1a320c3888bf6094befef0cab759416718fe0d22e46a13eda5954cbecda02d8b1d4c8c9d764de3c08abcb7e6d843abd64445750cdc24d3604",
+      "certificate": "test-certificate-platform-spotlight-rebuild"
+    },
+    "content_hash": "sha256:e0a9d12446ef00441617d87b9455673eaa0c82d677757739f54410a7739c4297"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_PROCESS running 'mds' == true",
+      "CHECK_FILE exists '/.Spotlight-V100' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_DISK space / 5"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Spotlight index rebuild'",
+      "LOG 'Re-indexing will run in the background and may take several hours'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Disabling Spotlight indexing on root volume'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_SYSTEM_TOOL 'mdutil' '-i off /'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "action": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "LOG 'Deleting existing Spotlight index'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "action": "RUN_SYSTEM_TOOL 'mdutil' '-E /'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 6,
+        "action": "DELETE_FILE '/.Spotlight-V100/*'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 7,
+        "action": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "action": "LOG 'Re-enabling Spotlight indexing'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "action": "RUN_SYSTEM_TOOL 'mdutil' '-i on /'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 10,
+        "action": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 11,
+        "action": "VERIFY CHECK_PROCESS running 'mds' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 12,
+        "action": "LOG 'Spotlight rebuild initiated. Indexing will complete in the background.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "VERIFY CHECK_PROCESS running 'mds' == true ON_FAIL LOG_WARNING",
+      "LOG 'Spotlight re-indexing is in progress. Search results will improve as indexing completes.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "RUN_SYSTEM_TOOL 'mdutil' '-i on /'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "action": "LOG 'Rollback complete - Spotlight indexing re-enabled'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS running 'mds' == true",
+      "CHECK_PROCESS running 'mdworker' == true"
+    ],
+    "timeout_minutes": 10
+  }
+}

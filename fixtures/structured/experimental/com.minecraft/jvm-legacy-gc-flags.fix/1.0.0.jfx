@@ -1,0 +1,220 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.jvm-legacy-gc-flags.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Remove Outdated Java Garbage-Collector Flags",
+    "description": "Resolves startup failures showing 'Unrecognized VM option' for old garbage-collector flags such as UseConcMarkSweepGC, CMSIncrementalMode, or UseParNewGC, which were removed from Java 14 and newer but still linger in launcher settings copied from old tutorials. Saves a copy of the launcher settings to launcher_profiles.json.jfx-backup in the Minecraft folder, then replaces the Java arguments with a clean modern set (Aikar's G1GC flags) sized to this computer's memory. Any custom Java arguments the user had entered are replaced; they are preserved in the backup file for manual recovery.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "jvm",
+      "gc",
+      "cms",
+      "unrecognized-vm-option",
+      "launcher",
+      "javaargs",
+      "aikar"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "3b1cecfd796d3bdd1b56846ca25abf8fc4c620ab83a30091d8b6a4fc76a3f14acb10f75979d27742449931ebf7a52a6a84e11079368b3c044325ae7faf255b0e",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "3b1cecfd796d3bdd1b56846ca25abf8fc4c620ab83a30091d8b6a4fc76a3f14acb10f75979d27742449931ebf7a52a6a84e11079368b3c044325ae7faf255b0e",
+      "certificate": ""
+    },
+    "content_hash": "sha256:95977696e3b914bdb4ee9b30495b0de2aac5e20bfc4c623709d9eae3ee6018d0"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/launcher_profiles.json' == true",
+      "CHECK_STRING crash_log CONTAINS 'Unrecognized VM option'",
+      "CHECK_STRING crash_log CONTAINS 'UseConcMarkSweepGC'",
+      "CHECK_STRING crash_log CONTAINS 'CMSIncrementalMode'",
+      "CHECK_STRING crash_log CONTAINS 'UseParNewGC'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/launcher_profiles.json' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting legacy garbage-collector flag cleanup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "capture": "profile_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "GET_SYSTEM_RAM",
+        "capture": "ram_mb",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 5,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mod_count",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_profiles.json",
+          "dest": "$mc_dir/launcher_profiles.json.jfx-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CALCULATE_HEAP",
+        "args": {
+          "ram_mb": "$ram_mb",
+          "mod_count": "$mod_count"
+        },
+        "capture": "xmx_mb",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "BUILD_JVM_ARGS",
+        "args": {
+          "xmx_mb": "$xmx_mb"
+        },
+        "capture": "jvm_args",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "JSON_SET",
+        "args": {
+          "file": "$mc_dir/launcher_profiles.json",
+          "pointer": "/profiles/default/javaArgs",
+          "value": "$jvm_args"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "LOG",
+        "args": {
+          "message": "Outdated garbage-collector flags replaced with modern G1GC arguments. Previous settings saved to launcher_profiles.json.jfx-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Close and reopen the Minecraft launcher, then start the game - the 'Unrecognized VM option' error should be gone. Your old launcher settings are preserved in launcher_profiles.json.jfx-backup."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_profiles.json.jfx-backup",
+          "dest": "$mc_dir/launcher_profiles.json"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - launcher_profiles.json restored from launcher_profiles.json.jfx-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "capture": "profile_present",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "capture": "profile_content",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_STRING",
+        "args": {
+          "var": "$profile_content",
+          "contains": "UseG1GC"
+        },
+        "capture": "has_modern_gc",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json.jfx-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

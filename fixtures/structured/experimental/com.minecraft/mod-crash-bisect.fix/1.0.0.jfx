@@ -1,0 +1,156 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.mod-crash-bisect.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Disable Crash-Suspect Mods",
+    "description": "For modded crashes like NullPointerException or ArrayIndexOutOfBoundsException where no single mod is clearly named. Reads the latest crash log to work out which mods were involved in the crash, backs up the whole mods folder to .jfx-backups/mod-crash-bisect inside the Minecraft folder, then disables only the suspect mods by adding a .disabled ending to their files. Nothing is deleted - a disabled mod can be turned back on at any time by removing the .disabled ending from its file name in the mods folder.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "mods",
+      "crash",
+      "bisect",
+      "nullpointerexception",
+      "disable",
+      "suspects"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "172707304c4f7c3ec19fcaad873ebab4dc36af8fd973c154470b40acda0e51712374ab06046e4807114c2917abaf1a30806bc3f814c79e31c66b1559500c9301",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "172707304c4f7c3ec19fcaad873ebab4dc36af8fd973c154470b40acda0e51712374ab06046e4807114c2917abaf1a30806bc3f814c79e31c66b1559500c9301",
+      "certificate": ""
+    },
+    "content_hash": "sha256:a93a615eb04ed69569466183febe2a68c130018b00713aee83a0e11319751f04"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/mods' == true",
+      "CHECK_STRING crash_log CONTAINS 'NullPointerException'",
+      "CHECK_STRING crash_log CONTAINS 'ArrayIndexOutOfBoundsException'",
+      "CHECK_STRING crash_log CONTAINS 'Problematic frame'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/mods' == true",
+    "CHECK_DISK space '$MC_DIR' 500"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting crash-suspect mod bisect"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "PARSE_CRASH_LOG",
+        "args": {
+          "log_path": "$mc_dir/logs/latest.log"
+        },
+        "capture": "suspects",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.jfx-backups/mod-crash-bisect"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "DISABLE_SUSPECTED_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods",
+          "suspects": "$suspects"
+        },
+        "capture": "disabled",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Disabled suspect mods: $disabled. Nothing was deleted - each disabled mod just has a .disabled ending added to its file name."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft - if it now works, one of the disabled mods was the culprit. To turn a mod back on, remove the .disabled ending from its file name in $mc_dir/mods (re-enable them one at a time to find the exact bad one). A full copy of the original mods folder is at $mc_dir/.jfx-backups/mod-crash-bisect."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback guidance: the disabled mods were not deleted. To re-enable them, open $mc_dir/mods and remove the .disabled ending from each mod file name. A backup copy of the original mods folder also exists at $mc_dir/.jfx-backups/mod-crash-bisect."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/.jfx-backups/mod-crash-bisect"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "capture": "remaining_mods",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

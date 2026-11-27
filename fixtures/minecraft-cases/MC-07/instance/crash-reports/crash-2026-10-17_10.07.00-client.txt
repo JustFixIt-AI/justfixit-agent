@@ -1,0 +1,24 @@
+---- Minecraft Crash Report ----
+// Fixture crash for JustFixIt QA.
+
+Time: 2026-10-17 10:07:00
+Description: Initializing game
+
+com.google.gson.JsonSyntaxException: Unexpected end of input at sodium-options.json
+	at com.google.gson.Gson.fromJson(Gson.java:123)
+	at me.jellysquid.mods.sodium.config.SodiumConfig.load(SodiumConfig.java:40)
+Caused by config parse failure in config/sodium-options.json
+
+A detailed walkthrough of the error, its code path and all known details is as follows:
+---------------------------------------------------------------------------------------
+
+-- System Details --
+Details:
+	Minecraft Version: 1.20.4
+	Minecraft Version ID: 1.20.4
+	Operating System: macOS 15.0 (aarch64) version 15.0
+	Java Version: 17.0.9, Eclipse Adoptium
+	Java VM Version: OpenJDK 64-Bit Server VM (mixed mode), Eclipse Adoptium
+	Memory: 512000000 bytes (488 MB) / 2147483648 bytes (2048 MB) up to 2147483648 bytes
+	CPUs: 10
+	JVM Flags: 2 total; -Xmx2G -Xms512M

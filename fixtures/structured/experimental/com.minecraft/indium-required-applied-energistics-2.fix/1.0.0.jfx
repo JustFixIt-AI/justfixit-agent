@@ -1,0 +1,179 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.indium-required-applied-energistics-2.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "applied-energistics-2 renders incorrectly under Sodium without Indium",
+    "description": "applied-energistics-2 draws through the Fabric Rendering API, which Sodium does not implement. Without Indium its blocks render wrongly or invisibly — the mod is not broken and disabling it is the wrong fix. Resolves the missing Indium dependency.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "rendering",
+      "indium",
+      "sodium",
+      "applied-energistics-2"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "60d33271469c916db273a7d958e1acfd7a3ad2ff796961b8372a700f33cf7db9bf86b2d2c896b47ab2ea4dd9d1aeb0e23fbb98851de25b89b149b04b1ca6c404",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "60d33271469c916db273a7d958e1acfd7a3ad2ff796961b8372a700f33cf7db9bf86b2d2c896b47ab2ea4dd9d1aeb0e23fbb98851de25b89b149b04b1ca6c404",
+      "certificate": ""
+    },
+    "content_hash": "sha256:fe079975e32270a54b18f298b083fc299efc06e040a70e395eb06b11c7bdc30a"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING game_log CONTAINS 'applied-energistics-2'",
+      "CHECK_STRING game_log CONTAINS 'Indium'",
+      "CHECK_STRING crash_log CONTAINS 'fabric-renderer-api'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: applied-energistics-2 renders incorrectly under Sodium without Indium"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "on_fail": "ABORT",
+        "capture": "mod_list"
+      },
+      {
+        "step": 2,
+        "op": "RESOLVE_MISSING_DEPS",
+        "args": {
+          "mc_dir": "$mc_dir",
+          "mc_version": "$mc_version",
+          "loader": "$loader"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "resolved"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "applied-energistics-2 needs Indium when Sodium is installed. Install the Indium build matching your Sodium version — do not remove applied-energistics-2."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "applied-energistics-2 renders incorrectly under Sodium without Indium complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Restoring mods directory from pre-flight backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mods_backup"
+        },
+        "capture": "backup_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_present",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mods_after",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

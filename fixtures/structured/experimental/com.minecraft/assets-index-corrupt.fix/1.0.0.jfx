@@ -1,0 +1,156 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.assets-index-corrupt.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Corrupt Asset Index (Missing Sounds and Languages)",
+    "description": "Resolves missing sounds, silent music, and missing language files caused by a corrupted asset index. Moves the assets/indexes directory aside to indexes.corrupt-backup so the official launcher re-validates and re-downloads fresh asset indexes on the next game start, restoring game sounds and translations. Only the small index files are moved - the asset objects themselves stay in place, so the re-download is quick.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "assets",
+      "sounds",
+      "no-sound",
+      "music",
+      "language",
+      "index"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "3c2bc531155189f228604083c4c95098832aa0d264988b1a43b4b1ebbf2522f8e21703eac955feb423dc0f4bae4ed0c114c716eb3ec628767e69dadc58cabc01",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "3c2bc531155189f228604083c4c95098832aa0d264988b1a43b4b1ebbf2522f8e21703eac955feb423dc0f4bae4ed0c114c716eb3ec628767e69dadc58cabc01",
+      "certificate": ""
+    },
+    "content_hash": "sha256:8ca97c035d1fa2b10b189ab6a505955bdfe7e41679e12e95520fe2f8f737bd55"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/assets/indexes' == true",
+      "CHECK_STRING game_log CONTAINS 'Unable to play unknown soundEvent'",
+      "CHECK_STRING game_log CONTAINS 'Missing sound for event'",
+      "CHECK_STRING game_log CONTAINS 'Unable to load sound'",
+      "CHECK_STRING game_log CONTAINS 'Skipped language file'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/assets/indexes' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting asset index recovery"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/assets/indexes"
+        },
+        "capture": "indexes_dir_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/assets/indexes",
+          "dest": "$mc_dir/assets/indexes.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Moved corrupt asset indexes to assets/indexes.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Asset index fix complete. The launcher will re-download fresh asset indexes on next start - launch Minecraft normally and game sounds and language files should return. Your old index files are kept at $mc_dir/assets/indexes.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/assets/indexes.corrupt-backup",
+          "dest": "$mc_dir/assets/indexes"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - assets/indexes restored from indexes.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/assets/indexes.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/assets/indexes"
+        },
+        "capture": "indexes_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

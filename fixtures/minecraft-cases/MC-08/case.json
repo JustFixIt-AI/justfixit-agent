@@ -1,0 +1,7 @@
+{
+  "id": "MC-08",
+  "title": "mods.backup / mods.jfx-safe-mode edge cases",
+  "instance": "fixtures/minecraft-broken",
+  "driver": "mc08a_mods_backup_is_a_user_file, mc08b_mods_backup_is_an_existing_folder, mc08c_safe_mode_dir_is_a_user_file, mc08d_safe_mode_dir_is_an_existing_folder",
+  "notes": "The edge entries (user's plain file / existing folder) are created by the test on a fresh copy of the base instance."
+}

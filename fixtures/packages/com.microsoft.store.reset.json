@@ -1,0 +1,141 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.store.reset",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Reset Microsoft Store",
+    "description": "Resets the Microsoft Store by clearing its cache, re-registering all Store apps, and restarting the Store installation service. Fixes issues where the Store fails to open, downloads get stuck, apps refuse to install or update, or the Store shows error codes like 0x80131500 or 0x80072EFD.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "software-repair",
+    "risk_level": "medium",
+    "estimated_time_minutes": 10,
+    "requires_reboot": false,
+    "tags": [
+      "store",
+      "microsoft-store",
+      "apps",
+      "download",
+      "install",
+      "cache",
+      "reset"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_PROCESS running 'WinStore.App.exe' == false",
+      "CHECK_SERVICE status 'InstallService' == 'stopped'",
+      "CHECK_FILE exists 'C:\\Users\\*\\AppData\\Local\\Packages\\Microsoft.WindowsStore_8wekyb3d8bbwe' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK space C: 2",
+    "CHECK_NETWORK connectivity 'storeedgefd.dsx.mp.microsoft.com'"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting Microsoft Store reset'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Store apps may need to be re-downloaded after this fix'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "KILL_PROCESS 'WinStore.App.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "STOP_PROCESS 'InstallService'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "DELETE_FILE 'C:\\Users\\*\\AppData\\Local\\Packages\\Microsoft.WindowsStore_8wekyb3d8bbwe\\LocalCache\\*'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "DELETE_FILE 'C:\\Users\\*\\AppData\\Local\\Packages\\Microsoft.WindowsStore_8wekyb3d8bbwe\\AC\\*'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "RESTART_SERVICE 'InstallService'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "op": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Microsoft Store reset completed'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'InstallService' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Microsoft Store has been reset. Try opening the Store again.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RESTART_SERVICE 'InstallService'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete - Store services restarted'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'InstallService' == 'running'",
+      "CHECK_FILE exists 'C:\\Users\\*\\AppData\\Local\\Packages\\Microsoft.WindowsStore_8wekyb3d8bbwe' == true"
+    ],
+    "timeout_minutes": 10
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "463f8c9306755d0675f249aa4e9783227d9e9b511bdf14483190f896a2c756a2051443aec05702d4efe148f9df0d8ac46f7a08678b6ae0be6befeda2f40eae04",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "463f8c9306755d0675f249aa4e9783227d9e9b511bdf14483190f896a2c756a2051443aec05702d4efe148f9df0d8ac46f7a08678b6ae0be6befeda2f40eae04",
+      "certificate": ""
+    },
+    "content_hash": "sha256:713185de60dca9c11ca7f122e0e30494bb07ccd7fed145170d3764844c5b7c2c",
+    "signature_format": "ed25519"
+  }
+}

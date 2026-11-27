@@ -1,0 +1,162 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.optionsof-corrupt.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Corrupt OptiFine Settings File (optionsof.txt)",
+    "description": "Resolves crashes when opening video settings caused by a corrupt optionsof.txt file, where OptiFine stores its own settings - typically seen as NumberFormatException mentioning optionsof in the crash log. Backs up the corrupt file to optionsof.txt.corrupt-backup in the same folder, then removes it so OptiFine regenerates clean default settings on next launch. OptiFine tweaks such as render distance extensions, animations, and performance options reset to defaults; vanilla settings and shader packs are untouched.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "optifine",
+      "optionsof",
+      "video-settings",
+      "numberformatexception",
+      "crash",
+      "corrupt"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "364b667f527fd530f6f1622df5d81d9a48f67d6c340ac73d9d821d68b7371d3d217ea058623d580869cf9eed9067f6399b0d0f6c6fa9500ec47e29f760017407",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "364b667f527fd530f6f1622df5d81d9a48f67d6c340ac73d9d821d68b7371d3d217ea058623d580869cf9eed9067f6399b0d0f6c6fa9500ec47e29f760017407",
+      "certificate": ""
+    },
+    "content_hash": "sha256:012cf1d1fefe672c9a837585dd40d5a2651050857648aa01e59f53b543db4601"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/optionsof.txt' == true",
+      "CHECK_STRING crash_log CONTAINS 'optionsof'",
+      "CHECK_STRING crash_log CONTAINS 'NumberFormatException'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/optionsof.txt' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupt optionsof.txt fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/optionsof.txt"
+        },
+        "capture": "optionsof_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/optionsof.txt",
+          "dest": "$mc_dir/optionsof.txt.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/optionsof.txt"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Corrupt optionsof.txt removed. Your OptiFine settings were backed up to $mc_dir/optionsof.txt.corrupt-backup. OptiFine will regenerate clean default settings on next launch."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft to regenerate a fresh optionsof.txt. OptiFine settings are back to defaults - re-adjust any performance or quality options you had customized in Video Settings."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/optionsof.txt.corrupt-backup",
+          "dest": "$mc_dir/optionsof.txt"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - optionsof.txt restored from optionsof.txt.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/optionsof.txt.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/optionsof.txt"
+        },
+        "capture": "corrupt_file_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

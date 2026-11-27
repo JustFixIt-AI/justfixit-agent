@@ -1,0 +1,546 @@
+//! Minecraft diagnostic orchestrator.
+//!
+//! Coordinates crash parsing, mod scanning, and memory tuning into a
+//! unified diagnostic report. Uses I/O traits for WASM compatibility.
+
+use crate::crash_parser::{self, CrashReport, FailureType};
+use crate::log_parser;
+use crate::memory_tuner::MemoryTuner;
+use crate::mod_scanner::{ModInfo, ModScanner};
+use crate::{
+  ArchiveReader, DiagnosticIssue, DiagnosticReport, FileSystem, IssueCategory, IssueSeverity,
+  RepairSuggestion,
+};
+use tracing::{debug, info, warn};
+
+pub struct MinecraftDiagnostics;
+
+impl MinecraftDiagnostics {
+  pub fn diagnose(
+    instance_path: &str,
+    system_ram_bytes: u64,
+    fs: &dyn FileSystem,
+    ar: &dyn ArchiveReader,
+  ) -> DiagnosticReport {
+    info!(path = %instance_path, "starting Minecraft diagnostic scan");
+
+    let mut issues = Vec::new();
+    let mut suggestions = Vec::new();
+    let mut crash_reports_analyzed = 0;
+    let mut mods_scanned = 0;
+    let mut minecraft_version: Option<String> = None;
+    let mut loader_type: Option<String> = None;
+
+    // 1. Parse crash reports
+    let crash_dir = format!("{}/crash-reports", instance_path);
+    if fs.is_directory(&crash_dir) {
+      match crash_parser::parse_crash_directory(&crash_dir, fs) {
+        Ok(reports) => {
+          crash_reports_analyzed = reports.len();
+          for report in &reports {
+            if minecraft_version.is_none() {
+              minecraft_version.clone_from(&report.minecraft_version);
+            }
+            analyze_crash_report(report, &mut issues, &mut suggestions);
+          }
+        }
+        Err(e) => {
+          warn!(error = %e, "failed to parse crash reports");
+        }
+      }
+    } else {
+      debug!("no crash-reports directory found");
+    }
+
+    // 1b. Read the game log.
+    //
+    // Crash reports only exist when the game RAN and then died. A game that
+    // never starts is refused by the loader before any report is written, so
+    // the crash directory is empty and — without this — the scan reports a
+    // healthy instance. `latest.log` is where that refusal is recorded, which
+    // makes it the only evidence for the more common complaint.
+    let game_log = log_parser::read_latest_log(instance_path, fs);
+    if let Some(ref log) = game_log {
+      let log_issues = log_parser::analyze_game_log(log);
+      if !log_issues.is_empty() {
+        debug!(
+          count = log_issues.len(),
+          "startup refusals found in latest.log"
+        );
+      }
+      issues.extend(log_issues);
+    } else {
+      debug!("no logs/latest.log found");
+    }
+
+    // 2. Scan mods
+    let mods_dir = format!("{}/mods", instance_path);
+    if fs.is_directory(&mods_dir) {
+      let scanner = ModScanner::new();
+      match scanner.scan_directory(&mods_dir, fs, ar) {
+        Ok(mods) => {
+          mods_scanned = mods.len();
+
+          let fabric_mods: Vec<&ModInfo> = mods.iter().filter(|m| m.loader == "fabric").collect();
+          let forge_mods: Vec<&ModInfo> = mods
+            .iter()
+            .filter(|m| m.loader == "forge" || m.loader == "neoforge")
+            .collect();
+
+          if !fabric_mods.is_empty() && !forge_mods.is_empty() {
+            let fabric_ids: Vec<String> = fabric_mods.iter().map(|m| m.id.clone()).collect();
+            let forge_ids: Vec<String> = forge_mods.iter().map(|m| m.id.clone()).collect();
+
+            issues.push(DiagnosticIssue {
+              severity: IssueSeverity::Critical,
+              category: IssueCategory::LoaderMismatch,
+              description: format!(
+                "Mixed mod loaders detected: {} Fabric mod(s) and {} Forge/NeoForge mod(s)",
+                fabric_mods.len(),
+                forge_mods.len()
+              ),
+              affected_mods: fabric_ids.into_iter().chain(forge_ids).collect(),
+            });
+
+            suggestions.push(RepairSuggestion {
+                            priority: 1,
+                            description: "Remove mods from the wrong loader. Check which loader your instance uses and remove incompatible mods.".to_string(),
+                            automated: true,
+                            category: IssueCategory::LoaderMismatch,
+                        });
+          }
+
+          if fabric_mods.len() > forge_mods.len() {
+            loader_type = Some("fabric".to_string());
+          } else if !forge_mods.is_empty() {
+            loader_type = Some("forge".to_string());
+          }
+
+          check_dependencies(&mods, &mut issues, &mut suggestions);
+
+          let tuner = MemoryTuner::new();
+          let recommendation = tuner.recommend(mods_scanned, system_ram_bytes);
+
+          if recommendation.xmx_mb > 2048 {
+            suggestions.push(RepairSuggestion {
+              priority: 3,
+              description: format!(
+                "Recommended memory: -Xmx{}M for {} mods (system has {}MB RAM)",
+                recommendation.xmx_mb,
+                mods_scanned,
+                system_ram_bytes / (1024 * 1024)
+              ),
+              automated: true,
+              category: IssueCategory::OutOfMemory,
+            });
+          }
+        }
+        Err(e) => {
+          warn!(error = %e, "failed to scan mods directory");
+        }
+      }
+    }
+
+    DiagnosticReport {
+      instance_path: instance_path.to_string(),
+      minecraft_version,
+      loader_type,
+      issues,
+      suggestions,
+      crash_reports_analyzed,
+      mods_scanned,
+    }
+  }
+}
+
+fn analyze_crash_report(
+  report: &CrashReport,
+  issues: &mut Vec<DiagnosticIssue>,
+  suggestions: &mut Vec<RepairSuggestion>,
+) {
+  issues.push(DiagnosticIssue {
+    severity: IssueSeverity::Critical,
+    category: IssueCategory::CrashDetected,
+    description: format!(
+      "Crash detected: {} — {}",
+      report.failure_type,
+      report
+        .exception_message
+        .as_deref()
+        .unwrap_or("unknown cause")
+    ),
+    affected_mods: report.suspected_mods.clone(),
+  });
+
+  match report.failure_type {
+    FailureType::OutOfMemoryError => {
+      suggestions.push(RepairSuggestion {
+                priority: 1,
+                description: "Increase JVM memory allocation (-Xmx). Current allocation is insufficient for your mod count.".to_string(),
+                automated: true,
+                category: IssueCategory::OutOfMemory,
+            });
+    }
+    FailureType::UnsupportedClassVersionError => {
+      suggestions.push(RepairSuggestion {
+        priority: 1,
+        description: "Install or configure the correct Java version for your Minecraft version."
+          .to_string(),
+        automated: true,
+        category: IssueCategory::JavaVersion,
+      });
+    }
+    FailureType::MixinApplyError => {
+      suggestions.push(RepairSuggestion {
+        priority: 2,
+        description: format!(
+          "Mixin conflict detected. Suspected mods: {}. Try disabling one at a time.",
+          report.suspected_mods.join(", ")
+        ),
+        automated: false,
+        category: IssueCategory::MixinConflict,
+      });
+    }
+    FailureType::ModLoadingException => {
+      suggestions.push(RepairSuggestion {
+        priority: 1,
+        description:
+          "Mod loading failed. Check for missing dependencies or version incompatibilities."
+            .to_string(),
+        automated: true,
+        category: IssueCategory::MissingDependency,
+      });
+    }
+    FailureType::NoClassDefFoundError => {
+      suggestions.push(RepairSuggestion {
+        priority: 2,
+        description:
+          "Missing class at runtime — likely a missing library mod or wrong mod version."
+            .to_string(),
+        automated: true,
+        category: IssueCategory::MissingDependency,
+      });
+    }
+    FailureType::Other => {
+      suggestions.push(RepairSuggestion {
+        priority: 3,
+        description: "Unclassified crash. Review crash log for details.".to_string(),
+        automated: false,
+        category: IssueCategory::CrashDetected,
+      });
+    }
+  }
+}
+
+/// Ids supplied by the game, the JVM or the mod loader itself. They are never
+/// Modrinth mods, so a "missing" one is not something the dependency fix can
+/// install.
+///
+/// `fabric-api` is deliberately NOT here (MR !67 QA Defect A, issue #1): it is
+/// an ordinary Modrinth mod that the resolver installs, so a mod whose only
+/// missing dependency is fabric-api must produce a finding. It used to be
+/// listed here — a leftover of the old `SYSTEM_DEPS` behaviour that
+/// `dep_resolver.rs` already dropped — which silently hid that finding.
+const PLATFORM_DEPENDENCY_IDS: &[&str] =
+  &["minecraft", "java", "fabricloader", "forge", "neoforge"];
+
+/// The Fabric API mod's own id.
+const FABRIC_API_ID: &str = "fabric-api";
+
+/// Ids that match the Fabric API module pattern but are separate mods, NOT
+/// bundled inside fabric-api (e.g. lucko's fabric-permissions-api).
+const NOT_FABRIC_API_MODULES: &[&str] = &["fabric-permissions-api-v0"];
+
+/// True when `id` is a module bundled inside (and re-exported by) Fabric API,
+/// such as `fabric-rendering-v1`, `fabric-rendering-fluids-v1` or
+/// `fabric-api-base` (MR !67 QA Defect B2).
+///
+/// Why a naming rule and not the jar's metadata: fabric-api ships its modules
+/// as nested jars (`META-INF/jars/*.jar`), each with its own
+/// `fabric.mod.json`. The top-level `fabric.mod.json` the scanner reads does
+/// not list them under `provides`, so there is nothing to parse there, and
+/// opening nested jars would be new scanner machinery. Every Fabric API module
+/// is `fabric-<name>-v<N>` (plus the unversioned `fabric-api-base` and
+/// `fabric-renderer-indigo`); a rule covers modules added in future fabric-api
+/// releases without a list to keep in sync. `fabric` is the id fabric-api had
+/// before it was renamed, and fabric-api still provides it.
+fn is_fabric_api_module(id: &str) -> bool {
+  if id == "fabric" || id == "fabric-api-base" || id == "fabric-renderer-indigo" {
+    return true;
+  }
+  if NOT_FABRIC_API_MODULES.contains(&id) {
+    return false;
+  }
+  let Some(rest) = id.strip_prefix("fabric-") else {
+    return false;
+  };
+  match rest.rsplit_once("-v") {
+    Some((name, ver)) => {
+      !name.is_empty() && !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit())
+    }
+    None => false,
+  }
+}
+
+fn check_dependencies(
+  mods: &[ModInfo],
+  issues: &mut Vec<DiagnosticIssue>,
+  suggestions: &mut Vec<RepairSuggestion>,
+) {
+  let installed_ids: std::collections::HashSet<&str> = mods.iter().map(|m| m.id.as_str()).collect();
+  let fabric_api_installed = installed_ids.contains(FABRIC_API_ID);
+
+  for m in mods {
+    // One finding per (mod, missing id): several fabric-api modules missing
+    // from the same mod collapse into a single "requires 'fabric-api'".
+    let mut reported: Vec<&str> = Vec::new();
+    for dep in &m.dependencies {
+      let id = dep.mod_id.as_str();
+      if !dep.required || installed_ids.contains(id) || PLATFORM_DEPENDENCY_IDS.contains(&id) {
+        continue;
+      }
+      // Defect B2: a fabric-api module is satisfied by an installed
+      // fabric-api; without fabric-api, what is missing is fabric-api itself
+      // (the module ids are not separate Modrinth projects).
+      let missing = if is_fabric_api_module(id) {
+        if fabric_api_installed {
+          continue;
+        }
+        FABRIC_API_ID
+      } else {
+        id
+      };
+      if reported.contains(&missing) {
+        continue;
+      }
+      reported.push(missing);
+
+      issues.push(DiagnosticIssue {
+        severity: IssueSeverity::Warning,
+        category: IssueCategory::MissingDependency,
+        description: format!(
+          "Mod '{}' requires '{}' which is not installed",
+          m.id, missing
+        ),
+        affected_mods: vec![m.id.clone()],
+      });
+
+      suggestions.push(RepairSuggestion {
+        priority: 2,
+        description: format!(
+          "Install missing dependency '{}' for mod '{}'",
+          missing, m.id
+        ),
+        automated: true,
+        category: IssueCategory::MissingDependency,
+      });
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::test_support::{NativeArchive, NativeFs};
+  use tempfile::TempDir;
+
+  /// Issue #1 follow-up: the missing-dependency description the scan writes
+  /// must stay parseable, because the fix reads the required id back from it.
+  #[test]
+  fn missing_dependency_description_round_trips() {
+    let description = format!(
+      "Mod '{}' requires '{}' which is not installed",
+      "create", "flywheel"
+    );
+    assert_eq!(
+      crash_parser::extract_missing_dependencies(&description),
+      vec!["flywheel"]
+    );
+  }
+
+  fn fabric_mod(id: &str, deps: &[&str]) -> ModInfo {
+    ModInfo {
+      id: id.to_string(),
+      name: id.to_string(),
+      version: "1.0.0".to_string(),
+      loader: "fabric".to_string(),
+      file_path: format!("/mods/{id}.jar"),
+      dependencies: deps
+        .iter()
+        .map(|d| crate::mod_scanner::Dependency {
+          mod_id: (*d).to_string(),
+          version_range: None,
+          required: true,
+        })
+        .collect(),
+      breaks: vec![],
+      conflicts: vec![],
+    }
+  }
+
+  fn missing_deps(mods: &[ModInfo]) -> Vec<String> {
+    let (mut issues, mut suggestions) = (Vec::new(), Vec::new());
+    check_dependencies(mods, &mut issues, &mut suggestions);
+    issues
+      .iter()
+      .flat_map(|i| crash_parser::extract_missing_dependencies(&i.description))
+      .collect()
+  }
+
+  /// MR !67 QA Defect A: a mod whose only missing dependency is fabric-api
+  /// must produce a finding (fabric-api used to be skipped here).
+  #[test]
+  fn missing_fabric_api_is_a_finding() {
+    let mods = [fabric_mod(
+      "modmenu",
+      &["fabricloader", "minecraft", "fabric-api"],
+    )];
+    assert_eq!(missing_deps(&mods), vec!["fabric-api"]);
+  }
+
+  /// Platform ids are still never findings.
+  #[test]
+  fn platform_ids_are_never_findings() {
+    let mods = [fabric_mod(
+      "x",
+      &["minecraft", "java", "fabricloader", "forge", "neoforge"],
+    )];
+    assert!(missing_deps(&mods).is_empty());
+  }
+
+  /// MR !67 QA Defect B2: after fabric-api is installed, sodium's
+  /// dependencies on modules bundled in fabric-api are satisfied.
+  #[test]
+  fn fabric_api_modules_are_satisfied_by_fabric_api() {
+    let sodium = fabric_mod(
+      "sodium",
+      &[
+        "fabricloader",
+        "fabric-rendering-v1",
+        "fabric-rendering-fluids-v1",
+        "fabric-block-view-api-v2",
+        "fabric-resource-loader-v0",
+        "fabric-api-base",
+      ],
+    );
+    let mods = [sodium.clone(), fabric_mod("fabric-api", &[])];
+    assert!(missing_deps(&mods).is_empty(), "{:?}", missing_deps(&mods));
+
+    // Without fabric-api the modules collapse into one fabric-api finding,
+    // which the resolver can install (module ids are not Modrinth projects).
+    assert_eq!(missing_deps(&[sodium]), vec!["fabric-api"]);
+  }
+
+  #[test]
+  fn fabric_api_module_rule() {
+    for id in [
+      "fabric",
+      "fabric-api-base",
+      "fabric-rendering-v1",
+      "fabric-rendering-fluids-v1",
+      "fabric-renderer-indigo",
+      "fabric-key-binding-api-v1",
+      "fabric-convention-tags-v2",
+    ] {
+      assert!(is_fabric_api_module(id), "{id}");
+    }
+    for id in [
+      "fabric-api",
+      "fabricloader",
+      "fabric-language-kotlin",
+      "fabric-permissions-api-v0",
+      "sodium",
+      "fabric-",
+      "fabric-v1",
+      "fabric-foo-vx",
+    ] {
+      assert!(!is_fabric_api_module(id), "{id}");
+    }
+  }
+
+  /// A real missing mod next to fabric-api modules is still reported.
+  #[test]
+  fn other_missing_mods_still_reported_with_fabric_api_present() {
+    let mods = [
+      fabric_mod("iris", &["sodium", "fabric-rendering-v1"]),
+      fabric_mod("fabric-api", &[]),
+    ];
+    assert_eq!(missing_deps(&mods), vec!["sodium"]);
+  }
+
+  #[test]
+  fn test_diagnostic_report_empty_instance() {
+    let fs = NativeFs;
+    let ar = NativeArchive;
+    let tmp = TempDir::new().expect("create temp dir");
+    let path = tmp.path().display().to_string();
+
+    let report = MinecraftDiagnostics::diagnose(&path, 16 * 1024 * 1024 * 1024, &fs, &ar);
+
+    assert_eq!(report.crash_reports_analyzed, 0);
+    assert_eq!(report.mods_scanned, 0);
+    assert!(report.issues.is_empty());
+  }
+
+  #[test]
+  fn test_diagnostic_report_with_crash_dir() {
+    let fs = NativeFs;
+    let ar = NativeArchive;
+    let tmp = TempDir::new().expect("create temp dir");
+    let crash_dir = tmp.path().join("crash-reports");
+    std::fs::create_dir(&crash_dir).expect("create crash dir");
+
+    let crash_content = r#"---- Minecraft Crash Report ----
+// I blame Alarm Clock
+
+Time: 2026-03-20 14:23:45
+Description: Ticking entity
+
+java.lang.OutOfMemoryError: Java heap space
+    at net.minecraft.world.level.Level.tick(Level.java:123)
+
+A detailed walkthrough of the error, its code path and all known details is as follows:
+---------------------------------------------------------------------------------------
+
+-- System Details --
+Details:
+    Minecraft Version: 1.21.10
+    Java Version: 21.0.1, Oracle Corporation
+    Memory: 1234567890 bytes / 2147483648 bytes up to 2147483648 bytes
+    JVM Flags: 2 total; -Xmx2G -Xms2G
+"#;
+    std::fs::write(
+      crash_dir.join("crash-2026-03-20_14.23.45-client.txt"),
+      crash_content,
+    )
+    .expect("write crash file");
+
+    let path = tmp.path().display().to_string();
+    let report = MinecraftDiagnostics::diagnose(&path, 16 * 1024 * 1024 * 1024, &fs, &ar);
+
+    assert_eq!(report.crash_reports_analyzed, 1);
+    assert!(
+      report
+        .issues
+        .iter()
+        .any(|i| i.category == IssueCategory::CrashDetected)
+    );
+    assert!(
+      report
+        .suggestions
+        .iter()
+        .any(|s| s.category == IssueCategory::OutOfMemory)
+    );
+  }
+
+  #[test]
+  fn test_issue_category_display() {
+    assert_eq!(IssueCategory::JavaVersion.to_string(), "Java Version");
+    assert_eq!(IssueCategory::LoaderMismatch.to_string(), "Loader Mismatch");
+    assert_eq!(IssueCategory::OutOfMemory.to_string(), "Out of Memory");
+  }
+}

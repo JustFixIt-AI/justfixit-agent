@@ -1,0 +1,175 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.pixelmon-spongeforge-entity-block-crash.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Pixelmon crashes when touching statues with SpongeForge installed",
+    "description": "SpongeForge crashes the game when a player interacts with Pixelmon entity blocks such as Statues and Max Raid dens. Documented on the Pixelmon incompatibilities list. Disables SpongeForge so the client can start and play.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "pixelmon",
+      "modpack"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "ff8725ce53b4993cb24e553903b5d70b447c850abb11c5f97f45bf52a1f35f2c032e427713ff578f3d9f55dc078c0009bed2dbaddb958c570cdcaea404fc7e0b",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "ff8725ce53b4993cb24e553903b5d70b447c850abb11c5f97f45bf52a1f35f2c032e427713ff578f3d9f55dc078c0009bed2dbaddb958c570cdcaea404fc7e0b",
+      "certificate": ""
+    },
+    "content_hash": "sha256:df889a8f5493499059bdb54c85651e405762e1aa1ddc10630135fbb4a81a1e53"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'spongeforge'",
+      "CHECK_STRING crash_log CONTAINS 'pixelmon'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: Pixelmon crashes when touching statues with SpongeForge installed"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "on_fail": "ABORT",
+        "capture": "mod_list"
+      },
+      {
+        "step": 2,
+        "op": "DISABLE_SUSPECTED_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods",
+          "suspects": "spongeforge"
+        },
+        "on_fail": "ABORT",
+        "capture": "disabled"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Disabled spongeforge. Re-enable by removing the .disabled suffix in mods/."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "Pixelmon crashes when touching statues with SpongeForge installed complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Restoring mods directory from pre-flight backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mods_backup"
+        },
+        "capture": "backup_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_present",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mods_after",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

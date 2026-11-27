@@ -1,0 +1,11 @@
+target/
+artifacts/
+Cargo.lock
+
+# libFuzzer writes discovered inputs back into corpus/<target>/.
+# Ignore everything under corpus/ EXCEPT the curated NN_<name> seed files.
+# Note: directories are not excluded (no trailing-slash glob) so the
+# negation below can re-include the seed files inside them.
+corpus/**/*
+!corpus/*/
+!corpus/**/[0-9][0-9]_*

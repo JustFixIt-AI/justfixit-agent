@@ -1,0 +1,232 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "io.justfixit.gaming.minecraft-java-version-fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Minecraft Java Version Fix",
+    "description": "Detects when the wrong Java version is installed or configured for Minecraft. Checks installed Java versions, identifies the correct one for the current Minecraft version, sets JAVA_HOME, and updates PATH. Supports Java 8 for legacy MC, Java 17 for 1.17-1.20.4, and Java 21 for 1.20.5+.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "gaming",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "java",
+      "jdk",
+      "version",
+      "path",
+      "java-home"
+    ],
+    "tier": "community"
+  },
+  "signatures": {
+    "content_hash": "sha256:e376733171d66e474c96fa98432fc895b22f509078d664629cd08bc47aab3f3d",
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "86726ed1530409d7e88706e500fca3249fdf6622c3cb04163d72480fbd27e273c2a1aae2c762e1733c5ee402e1f10e06cf631d60bbbdce5fa94a29199ed1d209",
+      "certificate": ""
+    },
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "86726ed1530409d7e88706e500fca3249fdf6622c3cb04163d72480fbd27e273c2a1aae2c762e1733c5ee402e1f10e06cf631d60bbbdce5fa94a29199ed1d209",
+      "certificate": ""
+    }
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'UnsupportedClassVersionError'",
+      "CHECK_STRING crash_log CONTAINS 'has been compiled by a more recent version of the Java Runtime'",
+      "CHECK_STRING crash_log CONTAINS 'java.lang.UnsupportedClassVersionError'",
+      "CHECK_COMMAND 'java -version' RETURNS_VERSION < $required_java_version"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting Minecraft Java version detection and fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "mc_version",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "java -version"
+        },
+        "capture": "current_java_version",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "echo $JAVA_HOME"
+        },
+        "capture": "original_java_home",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "echo $PATH"
+        },
+        "capture": "original_path",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_REQUIRED_JAVA",
+        "args": {
+          "mc_version": "$mc_version"
+        },
+        "capture": "required_java_major",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "FIND_JAVA_INSTALLATION",
+        "args": {
+          "major_version": "$required_java_major"
+        },
+        "capture": "java_path",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 5,
+        "op": "SET_ENVIRONMENT",
+        "args": {
+          "variable": "JAVA_HOME",
+          "value": "$java_path"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 6,
+        "op": "SET_ENVIRONMENT",
+        "args": {
+          "variable": "PATH",
+          "value": "$java_path/bin:$PATH"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 7,
+        "op": "MODIFY_CONFIG",
+        "args": {
+          "file": "$mc_dir/launcher_profiles.json",
+          "key": "javaDir",
+          "value": "$java_path/bin/java"
+        },
+        "on_fail": "ROLLBACK"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Java version fix complete. JAVA_HOME set to $java_path for MC $mc_version (requires Java $required_java_major)"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "SET_ENVIRONMENT",
+        "args": {
+          "variable": "JAVA_HOME",
+          "value": "$original_java_home"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "SET_ENVIRONMENT",
+        "args": {
+          "variable": "PATH",
+          "value": "$original_path"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - JAVA_HOME and PATH restored to original values"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "JAVA_HOME points to a JDK matching the required major version for the installed Minecraft version",
+      "java -version reports the correct major version",
+      "Minecraft launcher_profiles.json references the correct Java binary"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "java -version"
+        },
+        "capture": "verified_java_version",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$java_path/bin/java"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "echo $JAVA_HOME"
+        },
+        "capture": "verified_java_home",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

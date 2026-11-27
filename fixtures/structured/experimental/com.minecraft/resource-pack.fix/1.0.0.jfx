@@ -1,0 +1,200 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.resource-pack.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Resource Pack Conflicts",
+    "description": "Resolves Minecraft crashes and freezes caused by incompatible or corrupted resource packs. Detects game hangs on the Loading Resources screen or crashes with Failed to load resource pack errors. Backs up options.txt, then moves the entire resourcepacks directory aside to resourcepacks.backup and creates a fresh empty one - Minecraft ignores packs whose files are missing and falls back to vanilla textures on the next launch. Custom packs remain intact in the backup directory and can be moved back one at a time after verifying stability.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "resource-pack",
+      "texture-pack",
+      "loading",
+      "crash",
+      "freeze",
+      "options"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "c44af66aa56116be2dac9f9e49e6bc0612cfd22eb8093502cd9667546fe62e752a9dd55c2523080049a728b2452ac474de3ec824ba6c2817ca9ffc8b8a14fe0e",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "c44af66aa56116be2dac9f9e49e6bc0612cfd22eb8093502cd9667546fe62e752a9dd55c2523080049a728b2452ac474de3ec824ba6c2817ca9ffc8b8a14fe0e",
+      "certificate": ""
+    },
+    "content_hash": "sha256:3b92d55dcbaf2d98cf0ff23512396cbbec52176c4cfb8d26ff390b501887ee95"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/resourcepacks' == true",
+      "CHECK_STRING crash_log CONTAINS 'Failed to load resource pack'",
+      "CHECK_STRING crash_log CONTAINS 'Loading Resources'",
+      "CHECK_STRING crash_log CONTAINS 'ResourcePackManager'",
+      "CHECK_STRING crash_log CONTAINS 'FileNotFoundException'",
+      "CHECK_STRING crash_log CONTAINS 'TextureManager'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+    "CHECK_DISK space '$MC_DIR' 100"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting resource pack conflict fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "options_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt",
+          "dest": "$mc_dir/options.txt.backup"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/resourcepacks",
+          "dest": "$mc_dir/resourcepacks.backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CREATE_DIR",
+        "args": {
+          "path": "$mc_dir/resourcepacks"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "Custom resource packs moved to resourcepacks.backup - Minecraft will fall back to vanilla textures on next launch"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Resource pack fix complete. Custom packs backed up to $mc_dir/resourcepacks.backup/. Re-enable packs one at a time to identify the conflict."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt.backup",
+          "dest": "$mc_dir/options.txt"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "DELETE_DIR",
+        "args": {
+          "path": "$mc_dir/resourcepacks"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/resourcepacks.backup",
+          "dest": "$mc_dir/resourcepacks"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - resourcepacks directory and options.txt restored"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "options_exists_after",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/resourcepacks"
+        },
+        "capture": "fresh_dir_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/resourcepacks.backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

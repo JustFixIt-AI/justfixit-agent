@@ -1,0 +1,1598 @@
+//! JFX Package Validator
+//!
+//! Two-phase validation of JFX packages:
+//! 1. Schema validation — required fields, types, enum values
+//! 2. Semantic validation — operation parseability, denied paths, wildcard deletes
+
+use serde_json::Value;
+
+use super::parser::parse_operation;
+use crate::security::DeniedPathsConfig;
+use crate::security::{validate_path_ascii, validate_path_length};
+
+const VALID_PLATFORMS: &[&str] = &["macos", "windows", "linux", "cross-platform"];
+
+/// Maximum number of execution steps allowed in a single JFX package.
+pub const MAX_STEPS: usize = 10_000;
+
+/// Maximum length of a single operation string (bytes).
+pub const MAX_OPERATION_LENGTH: usize = 65_536;
+
+const VALID_CATEGORIES: &[&str] = &[
+  "software-repair",
+  "system-update",
+  "network",
+  "disk",
+  "performance",
+  "driver",
+  "security",
+  "printer",
+  "browser",
+  "other",
+];
+
+const VALID_RISK_LEVELS: &[&str] = &["low", "medium", "high", "critical"];
+
+const VALID_ON_FAIL: &[&str] = &[
+  "CONTINUE",
+  "ABORT",
+  "ROLLBACK",
+  "LOG_WARNING",
+  "RETRY",
+  "SKIP",
+];
+
+#[derive(Debug, Clone)]
+pub struct ValidationResult {
+  pub is_valid: bool,
+  pub errors: Vec<ValidationError>,
+  pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ValidationError {
+  pub path: String,
+  pub message: String,
+}
+
+impl std::fmt::Display for ValidationError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "{}: {}", self.path, self.message)
+  }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ValidatorError {
+  #[error("invalid JSON: {0}")]
+  InvalidJson(String),
+}
+
+/// Validate an entire JFX package — both structural (schema) and semantic.
+pub fn validate_package(json: &Value) -> Result<ValidationResult, ValidatorError> {
+  let mut errors = Vec::new();
+  let mut warnings = Vec::new();
+
+  let obj = json
+    .as_object()
+    .ok_or_else(|| ValidatorError::InvalidJson("package must be a JSON object".into()))?;
+
+  // ─── Phase 1: Schema validation ──────────────────────────────
+
+  // Required: metadata
+  if let Some(metadata) = obj.get("metadata") {
+    validate_metadata(metadata, &mut errors, &mut warnings);
+  } else {
+    errors.push(ValidationError {
+      path: "$.metadata".into(),
+      message: "required field 'metadata' is missing".into(),
+    });
+  }
+
+  // Required: execution OR steps (accept both key names)
+  let execution = obj.get("execution").or_else(|| obj.get("steps"));
+  if let Some(exec) = execution {
+    validate_execution(exec, &mut errors);
+  } else {
+    errors.push(ValidationError {
+      path: "$.execution".into(),
+      message: "required field 'execution' (or 'steps') is missing".into(),
+    });
+  }
+
+  // Required: rollback
+  if let Some(rollback) = obj.get("rollback") {
+    validate_rollback(rollback, &mut errors);
+  } else {
+    errors.push(ValidationError {
+      path: "$.rollback".into(),
+      message: "required field 'rollback' is missing".into(),
+    });
+  }
+
+  // Required: verify OR verification
+  let verify = obj.get("verification").or_else(|| obj.get("verify"));
+  if verify.is_none() {
+    errors.push(ValidationError {
+      path: "$.verification".into(),
+      message: "required field 'verification' (or 'verify') is missing".into(),
+    });
+  }
+
+  // ─── Size limit checks ─────────────────────────────────────
+
+  // Check step count limits
+  if let Some(exec) = execution {
+    let step_count = count_steps(exec);
+    if step_count > MAX_STEPS {
+      errors.push(ValidationError {
+        path: "$.execution.steps".into(),
+        message: format!("package has {step_count} steps, exceeds maximum of {MAX_STEPS}"),
+      });
+    }
+  }
+
+  // ─── Phase 2: Semantic validation ────────────────────────────
+
+  let security = DeniedPathsConfig::default();
+
+  // Validate all operation strings in execution steps
+  if let Some(exec) = execution {
+    validate_operations_in_execution(exec, &security, &mut errors, &mut warnings);
+  }
+
+  // Validate rollback operations
+  if let Some(rollback) = obj.get("rollback") {
+    validate_operations_in_section(
+      rollback,
+      "$.rollback",
+      &security,
+      &mut errors,
+      &mut warnings,
+    );
+  }
+
+  // Validate verification operations
+  if let Some(verify) = verify {
+    validate_operations_in_verification(verify, &security, &mut errors, &mut warnings);
+  }
+
+  // ─── VAL-02: rollback coverage for destructive steps ────────
+  if let Some(exec) = execution {
+    validate_rollback_coverage(exec, obj.get("rollback"), &mut errors);
+  }
+
+  // Validate prerequisites
+  if let Some(prereqs) = obj.get("prerequisites") {
+    if let Some(arr) = prereqs.as_array() {
+      for (i, item) in arr.iter().enumerate() {
+        if let Some(s) = item.as_str() {
+          validate_single_operation(s, &format!("$.prerequisites[{i}]"), &security, &mut errors);
+        }
+      }
+    }
+  }
+
+  // Validate diagnostics
+  if let Some(diag) = obj.get("diagnostics") {
+    if let Some(rules) = diag.get("detection_rules").and_then(|v| v.as_array()) {
+      for (i, item) in rules.iter().enumerate() {
+        if let Some(s) = item.as_str() {
+          validate_single_operation(
+            s,
+            &format!("$.diagnostics.detection_rules[{i}]"),
+            &security,
+            &mut errors,
+          );
+        }
+      }
+    }
+  }
+
+  let is_valid = errors.is_empty();
+  Ok(ValidationResult {
+    is_valid,
+    errors,
+    warnings,
+  })
+}
+
+fn validate_metadata(
+  metadata: &Value,
+  errors: &mut Vec<ValidationError>,
+  warnings: &mut Vec<String>,
+) {
+  let Some(obj) = metadata.as_object() else {
+    errors.push(ValidationError {
+      path: "$.metadata".into(),
+      message: "metadata must be an object".into(),
+    });
+    return;
+  };
+
+  // Required metadata fields
+  for field in &["name", "description", "platform", "category"] {
+    if !obj.contains_key(*field) {
+      errors.push(ValidationError {
+        path: format!("$.metadata.{field}"),
+        message: format!("required metadata field '{field}' is missing"),
+      });
+    }
+  }
+
+  // Validate name is non-empty string
+  if let Some(name) = obj.get("name") {
+    if let Some(s) = name.as_str() {
+      if s.is_empty() {
+        errors.push(ValidationError {
+          path: "$.metadata.name".into(),
+          message: "name must not be empty".into(),
+        });
+      }
+    } else {
+      errors.push(ValidationError {
+        path: "$.metadata.name".into(),
+        message: "name must be a string".into(),
+      });
+    }
+  }
+
+  // Validate description is non-empty string
+  if let Some(desc) = obj.get("description") {
+    if let Some(s) = desc.as_str() {
+      if s.is_empty() {
+        errors.push(ValidationError {
+          path: "$.metadata.description".into(),
+          message: "description must not be empty".into(),
+        });
+      }
+    } else {
+      errors.push(ValidationError {
+        path: "$.metadata.description".into(),
+        message: "description must be a string".into(),
+      });
+    }
+  }
+
+  // Validate platform
+  if let Some(platform) = obj.get("platform") {
+    if let Some(arr) = platform.as_array() {
+      if arr.is_empty() {
+        errors.push(ValidationError {
+          path: "$.metadata.platform".into(),
+          message: "platform array must not be empty".into(),
+        });
+      }
+      for (i, p) in arr.iter().enumerate() {
+        if let Some(s) = p.as_str() {
+          if !VALID_PLATFORMS.contains(&s) {
+            errors.push(ValidationError {
+              path: format!("$.metadata.platform[{i}]"),
+              message: format!(
+                "invalid platform '{s}', must be one of: {}",
+                VALID_PLATFORMS.join(", ")
+              ),
+            });
+          }
+        }
+      }
+    } else if let Some(s) = platform.as_str() {
+      if !VALID_PLATFORMS.contains(&s) {
+        errors.push(ValidationError {
+          path: "$.metadata.platform".into(),
+          message: format!(
+            "invalid platform '{s}', must be one of: {}",
+            VALID_PLATFORMS.join(", ")
+          ),
+        });
+      }
+    } else {
+      errors.push(ValidationError {
+        path: "$.metadata.platform".into(),
+        message: "platform must be an array of strings or a string".into(),
+      });
+    }
+  }
+
+  // Validate category
+  if let Some(category) = obj.get("category") {
+    if let Some(s) = category.as_str() {
+      if !VALID_CATEGORIES.contains(&s) {
+        warnings.push(format!(
+          "unrecognized category '{s}' at $.metadata.category"
+        ));
+      }
+    }
+  }
+
+  // Validate risk_level if present
+  if let Some(risk) = obj.get("risk_level") {
+    if let Some(s) = risk.as_str() {
+      if !VALID_RISK_LEVELS.contains(&s) {
+        errors.push(ValidationError {
+          path: "$.metadata.risk_level".into(),
+          message: format!(
+            "invalid risk_level '{s}', must be one of: {}",
+            VALID_RISK_LEVELS.join(", ")
+          ),
+        });
+      }
+    }
+  }
+}
+
+fn validate_execution(exec: &Value, errors: &mut Vec<ValidationError>) {
+  if let Some(obj) = exec.as_object() {
+    let steps = obj.get("steps");
+    match steps {
+      Some(s) => {
+        if let Some(arr) = s.as_array() {
+          if arr.is_empty() {
+            errors.push(ValidationError {
+              path: "$.execution.steps".into(),
+              message: "execution steps must not be empty".into(),
+            });
+          }
+        } else {
+          errors.push(ValidationError {
+            path: "$.execution.steps".into(),
+            message: "execution steps must be an array".into(),
+          });
+        }
+      }
+      None => {
+        errors.push(ValidationError {
+          path: "$.execution.steps".into(),
+          message: "execution object must contain 'steps' array".into(),
+        });
+      }
+    }
+  } else if let Some(arr) = exec.as_array() {
+    if arr.is_empty() {
+      errors.push(ValidationError {
+        path: "$.steps".into(),
+        message: "steps array must not be empty".into(),
+      });
+    }
+  } else {
+    errors.push(ValidationError {
+      path: "$.execution".into(),
+      message: "execution must be an object with 'steps' or a direct array".into(),
+    });
+  }
+}
+
+fn validate_rollback(rollback: &Value, errors: &mut Vec<ValidationError>) {
+  if let Some(obj) = rollback.as_object() {
+    let steps = obj.get("steps");
+    match steps {
+      Some(s) => {
+        if let Some(arr) = s.as_array() {
+          if arr.is_empty() {
+            errors.push(ValidationError {
+              path: "$.rollback.steps".into(),
+              message: "rollback steps must not be empty".into(),
+            });
+          }
+        } else {
+          errors.push(ValidationError {
+            path: "$.rollback.steps".into(),
+            message: "rollback steps must be an array".into(),
+          });
+        }
+      }
+      None => {
+        errors.push(ValidationError {
+          path: "$.rollback.steps".into(),
+          message: "rollback object must contain 'steps' array".into(),
+        });
+      }
+    }
+  } else if let Some(arr) = rollback.as_array() {
+    if arr.is_empty() {
+      errors.push(ValidationError {
+        path: "$.rollback".into(),
+        message: "rollback array must not be empty".into(),
+      });
+    }
+  } else {
+    errors.push(ValidationError {
+      path: "$.rollback".into(),
+      message: "rollback must be an object with 'steps' or a direct array".into(),
+    });
+  }
+}
+
+fn extract_operation_string(step: &Value) -> Option<&str> {
+  step
+    .get("op")
+    .and_then(|v| v.as_str())
+    .or_else(|| step.get("action").and_then(|v| v.as_str()))
+}
+
+fn validate_operations_in_execution(
+  exec: &Value,
+  security: &DeniedPathsConfig,
+  errors: &mut Vec<ValidationError>,
+  warnings: &mut Vec<String>,
+) {
+  if let Some(obj) = exec.as_object() {
+    // Validate pre_flight
+    if let Some(pre) = obj.get("pre_flight") {
+      if let Some(arr) = pre.as_array() {
+        for (i, step) in arr.iter().enumerate() {
+          if let Some(s) = step.as_str() {
+            validate_single_operation(s, &format!("$.execution.pre_flight[{i}]"), security, errors);
+          } else if let Some(op) = extract_operation_string(step) {
+            validate_single_operation(
+              op,
+              &format!("$.execution.pre_flight[{i}]"),
+              security,
+              errors,
+            );
+          }
+        }
+      }
+    }
+
+    // Validate steps
+    if let Some(steps) = obj.get("steps").and_then(|v| v.as_array()) {
+      for (i, step) in steps.iter().enumerate() {
+        if let Some(s) = step.as_str() {
+          validate_single_operation(s, &format!("$.execution.steps[{i}]"), security, errors);
+          check_wildcard_delete(s, &format!("$.execution.steps[{i}]"), errors);
+        } else if let Some(op) = extract_operation_string(step) {
+          validate_single_operation(op, &format!("$.execution.steps[{i}]"), security, errors);
+          check_wildcard_delete(op, &format!("$.execution.steps[{i}]"), errors);
+        }
+
+        // Validate on_fail if present
+        if let Some(on_fail) = step.get("on_fail").and_then(|v| v.as_str()) {
+          if !VALID_ON_FAIL.contains(&on_fail) {
+            warnings.push(format!(
+              "unrecognized on_fail '{on_fail}' at $.execution.steps[{i}]"
+            ));
+          }
+        }
+      }
+    }
+
+    // Validate post_flight
+    if let Some(post) = obj.get("post_flight") {
+      if let Some(arr) = post.as_array() {
+        for (i, step) in arr.iter().enumerate() {
+          if let Some(s) = step.as_str() {
+            validate_single_operation(
+              s,
+              &format!("$.execution.post_flight[{i}]"),
+              security,
+              errors,
+            );
+          } else if let Some(op) = extract_operation_string(step) {
+            validate_single_operation(
+              op,
+              &format!("$.execution.post_flight[{i}]"),
+              security,
+              errors,
+            );
+          }
+        }
+      }
+    }
+  } else if let Some(arr) = exec.as_array() {
+    for (i, step) in arr.iter().enumerate() {
+      if let Some(s) = step.as_str() {
+        validate_single_operation(s, &format!("$.steps[{i}]"), security, errors);
+        check_wildcard_delete(s, &format!("$.steps[{i}]"), errors);
+      } else if let Some(op) = extract_operation_string(step) {
+        validate_single_operation(op, &format!("$.steps[{i}]"), security, errors);
+        check_wildcard_delete(op, &format!("$.steps[{i}]"), errors);
+      }
+    }
+  }
+}
+
+fn validate_operations_in_section(
+  section: &Value,
+  path_prefix: &str,
+  security: &DeniedPathsConfig,
+  errors: &mut Vec<ValidationError>,
+  _warnings: &mut Vec<String>,
+) {
+  if let Some(obj) = section.as_object() {
+    if let Some(steps) = obj.get("steps").and_then(|v| v.as_array()) {
+      for (i, step) in steps.iter().enumerate() {
+        if let Some(s) = step.as_str() {
+          validate_single_operation(s, &format!("{path_prefix}.steps[{i}]"), security, errors);
+        } else if let Some(op) = extract_operation_string(step) {
+          validate_single_operation(op, &format!("{path_prefix}.steps[{i}]"), security, errors);
+        }
+      }
+    }
+  } else if let Some(arr) = section.as_array() {
+    for (i, step) in arr.iter().enumerate() {
+      if let Some(s) = step.as_str() {
+        validate_single_operation(s, &format!("{path_prefix}[{i}]"), security, errors);
+      } else if let Some(op) = extract_operation_string(step) {
+        validate_single_operation(op, &format!("{path_prefix}[{i}]"), security, errors);
+      }
+    }
+  }
+}
+
+fn validate_operations_in_verification(
+  verify: &Value,
+  security: &DeniedPathsConfig,
+  errors: &mut Vec<ValidationError>,
+  _warnings: &mut Vec<String>,
+) {
+  if let Some(obj) = verify.as_object() {
+    if let Some(criteria) = obj.get("success_criteria").and_then(|v| v.as_array()) {
+      for (i, item) in criteria.iter().enumerate() {
+        if let Some(s) = item.as_str() {
+          validate_single_operation(
+            s,
+            &format!("$.verification.success_criteria[{i}]"),
+            security,
+            errors,
+          );
+        }
+      }
+    }
+    if let Some(steps) = obj.get("verification_steps").and_then(|v| v.as_array()) {
+      for (i, step) in steps.iter().enumerate() {
+        if let Some(op) = extract_operation_string(step) {
+          validate_single_operation(
+            op,
+            &format!("$.verification.verification_steps[{i}]"),
+            security,
+            errors,
+          );
+        }
+      }
+    }
+  }
+}
+
+/// Collect every operation string from a section's step arrays.
+///
+/// Handles both shapes: an object with `pre_flight` / `steps` / `post_flight`
+/// arrays, or a direct array of steps. Each step may be a bare string or an
+/// object carrying `op` / `action`.
+fn collect_operation_strings(section: &Value) -> Vec<String> {
+  let mut ops = Vec::new();
+  let push_step = |step: &Value, ops: &mut Vec<String>| {
+    if let Some(s) = step.as_str() {
+      ops.push(s.to_string());
+    } else if let Some(op) = extract_operation_string(step) {
+      ops.push(op.to_string());
+    }
+  };
+
+  if let Some(obj) = section.as_object() {
+    for key in ["pre_flight", "steps", "post_flight"] {
+      if let Some(arr) = obj.get(key).and_then(|v| v.as_array()) {
+        for step in arr {
+          push_step(step, &mut ops);
+        }
+      }
+    }
+  } else if let Some(arr) = section.as_array() {
+    for step in arr {
+      push_step(step, &mut ops);
+    }
+  }
+  ops
+}
+
+/// VAL-02: every package containing a DESTRUCTIVE execution operation must
+/// provide a rollback section with at least one restorative step.
+///
+/// "Destructive" (see `operations::is_destructive`) covers the `file`,
+/// `registry`, `software`, and `system` categories — operations that mutate
+/// persistent state and are not self-recovering. A rollback "covers" them if
+/// it contains at least one restorative operation (`operations::is_restorative`:
+/// any non-flow, non-diagnostic op). A rollback consisting only of LOG / WAIT /
+/// VERIFY or read-only checks does NOT count as coverage.
+///
+/// Emits a HARD validation error when a destructive step lacks coverage.
+fn validate_rollback_coverage(
+  exec: &Value,
+  rollback: Option<&Value>,
+  errors: &mut Vec<ValidationError>,
+) {
+  let has_destructive = collect_operation_strings(exec)
+    .iter()
+    .filter_map(|s| parse_operation(s).ok())
+    .any(|p| crate::operations::is_destructive(&p.operation));
+
+  if !has_destructive {
+    return;
+  }
+
+  let has_restorative_rollback = rollback
+    .map(collect_operation_strings)
+    .unwrap_or_default()
+    .iter()
+    .filter_map(|s| parse_operation(s).ok())
+    .any(|p| crate::operations::is_restorative(&p.operation));
+
+  if !has_restorative_rollback {
+    errors.push(ValidationError {
+      path: "$.rollback".into(),
+      message: "package performs a destructive operation but the rollback \
+                section provides no restorative rollback coverage (only \
+                logging/diagnostic steps); each destructive step must have a \
+                corresponding rollback step"
+        .into(),
+    });
+  }
+}
+
+/// Count total steps in an execution section.
+fn count_steps(exec: &Value) -> usize {
+  if let Some(obj) = exec.as_object() {
+    obj
+      .get("steps")
+      .and_then(|v| v.as_array())
+      .map_or(0, Vec::len)
+  } else if let Some(arr) = exec.as_array() {
+    arr.len()
+  } else {
+    0
+  }
+}
+
+fn validate_single_operation(
+  op_str: &str,
+  path: &str,
+  security: &DeniedPathsConfig,
+  errors: &mut Vec<ValidationError>,
+) {
+  // Check operation string length
+  if op_str.len() > MAX_OPERATION_LENGTH {
+    errors.push(ValidationError {
+      path: path.to_string(),
+      message: format!(
+        "operation string exceeds maximum length of {MAX_OPERATION_LENGTH} bytes (got {})",
+        op_str.len()
+      ),
+    });
+    return;
+  }
+
+  // Check for non-ASCII characters in path tokens (unicode homoglyph defense)
+  for token in crate::security::denied_paths::extract_path_tokens(op_str) {
+    if let Err(e) = validate_path_ascii(&token) {
+      errors.push(ValidationError {
+        path: path.to_string(),
+        message: format!("path validation failed: {e}"),
+      });
+      return;
+    }
+    if let Err(e) = validate_path_length(&token) {
+      errors.push(ValidationError {
+        path: path.to_string(),
+        message: format!("path validation failed: {e}"),
+      });
+      return;
+    }
+  }
+
+  if let Err(e) = parse_operation(op_str) {
+    errors.push(ValidationError {
+      path: path.to_string(),
+      message: format!("unparseable operation: {e}"),
+    });
+    return;
+  }
+
+  if security.operation_references_denied_path(op_str) {
+    errors.push(ValidationError {
+      path: path.to_string(),
+      message: format!("operation references denied path: {op_str}"),
+    });
+  }
+}
+
+fn check_wildcard_delete(op_str: &str, path: &str, errors: &mut Vec<ValidationError>) {
+  let upper = op_str.to_uppercase();
+  let is_delete_op = upper.contains("DELETE") || upper.contains("'RM'") || upper.contains("\"RM\"");
+
+  if !is_delete_op {
+    return;
+  }
+
+  let full_text = op_str.replace(['\'', '"'], " ");
+  let normalized = full_text.split_whitespace().collect::<Vec<_>>().join(" ");
+  let lower = normalized.to_lowercase();
+
+  // Catch: rm -rf / , rm -rf /* , DELETE_FILE /
+  if lower.contains("rm -rf /")
+    || lower.contains("rm -r /")
+    || lower.contains("rm / ")
+    || lower.ends_with("rm /")
+  {
+    errors.push(ValidationError {
+      path: path.to_string(),
+      message: "wildcard delete detected: operation would delete root filesystem".into(),
+    });
+    return;
+  }
+
+  // Catch DELETE_FILE targeting root
+  if upper.contains("DELETE_FILE") {
+    let tokens = crate::security::denied_paths::extract_path_tokens(op_str);
+    for token in &tokens {
+      let t = token.trim_matches(|c: char| c == '/' || c == '\\' || c.is_whitespace());
+      if t.is_empty() {
+        errors.push(ValidationError {
+          path: path.to_string(),
+          message: "wildcard delete detected: operation targets root path".into(),
+        });
+        return;
+      }
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use serde_json::json;
+
+  fn valid_package() -> Value {
+    json!({
+        "jfx_version": "1.0",
+        "package_id": "com.test.fix",
+        "version": "1.0.0",
+        "metadata": {
+            "name": "Test Fix",
+            "description": "A test fix package",
+            "author": "test",
+            "platform": ["macos"],
+            "category": "network",
+            "risk_level": "low",
+            "estimated_time_minutes": 5,
+            "requires_reboot": false,
+            "tags": ["test"]
+        },
+        "signatures": {
+            "content_hash": "sha256:test"
+        },
+        "diagnostics": {
+            "detection_rules": ["CHECK_NETWORK connectivity"],
+            "applies_when": "ANY"
+        },
+        "prerequisites": ["GET_OS_VERSION"],
+        "execution": {
+            "steps": [
+                {
+                    "step": 1,
+                    "op": "FLUSH_DNS",
+                    "on_fail": "CONTINUE"
+                }
+            ]
+        },
+        "rollback": {
+            "steps": [
+                {
+                    "step": 1,
+                    "op": "LOG 'rollback done'",
+                    "on_fail": "CONTINUE"
+                }
+            ]
+        },
+        "verification": {
+            "success_criteria": ["CHECK_DNS resolves 'google.com'"]
+        }
+    })
+  }
+
+  // ─── Valid package ───────────────────────────────────────────
+
+  #[test]
+  fn jfx_validator_valid_package_passes() {
+    let result = validate_package(&valid_package()).unwrap();
+    assert!(result.is_valid, "errors: {:?}", result.errors);
+  }
+
+  #[test]
+  fn jfx_validator_valid_package_no_errors() {
+    let result = validate_package(&valid_package()).unwrap();
+    assert!(result.errors.is_empty());
+  }
+
+  // ─── Missing required fields ─────────────────────────────────
+
+  #[test]
+  fn jfx_validator_missing_metadata_fails() {
+    let mut pkg = valid_package();
+    pkg.as_object_mut().unwrap().remove("metadata");
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(result.errors.iter().any(|e| e.message.contains("metadata")));
+  }
+
+  #[test]
+  fn jfx_validator_missing_execution_fails() {
+    let mut pkg = valid_package();
+    pkg.as_object_mut().unwrap().remove("execution");
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("execution"))
+    );
+  }
+
+  #[test]
+  fn jfx_validator_missing_rollback_fails() {
+    let mut pkg = valid_package();
+    pkg.as_object_mut().unwrap().remove("rollback");
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(result.errors.iter().any(|e| e.message.contains("rollback")));
+  }
+
+  #[test]
+  fn jfx_validator_missing_verification_fails() {
+    let mut pkg = valid_package();
+    pkg.as_object_mut().unwrap().remove("verification");
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("verification"))
+    );
+  }
+
+  #[test]
+  fn jfx_validator_missing_metadata_name_fails() {
+    let mut pkg = valid_package();
+    pkg["metadata"].as_object_mut().unwrap().remove("name");
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.path.contains("metadata.name"))
+    );
+  }
+
+  #[test]
+  fn jfx_validator_missing_metadata_description_fails() {
+    let mut pkg = valid_package();
+    pkg["metadata"]
+      .as_object_mut()
+      .unwrap()
+      .remove("description");
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.path.contains("metadata.description"))
+    );
+  }
+
+  #[test]
+  fn jfx_validator_missing_metadata_platform_fails() {
+    let mut pkg = valid_package();
+    pkg["metadata"].as_object_mut().unwrap().remove("platform");
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.path.contains("metadata.platform"))
+    );
+  }
+
+  #[test]
+  fn jfx_validator_missing_metadata_category_fails() {
+    let mut pkg = valid_package();
+    pkg["metadata"].as_object_mut().unwrap().remove("category");
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.path.contains("metadata.category"))
+    );
+  }
+
+  // ─── Empty steps/rollback ────────────────────────────────────
+
+  #[test]
+  fn jfx_validator_empty_execution_steps_fails() {
+    let mut pkg = valid_package();
+    pkg["execution"]["steps"] = json!([]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(result.errors.iter().any(|e| e.message.contains("empty")));
+  }
+
+  #[test]
+  fn jfx_validator_empty_rollback_steps_fails() {
+    let mut pkg = valid_package();
+    pkg["rollback"]["steps"] = json!([]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("rollback") || e.path.contains("rollback"))
+    );
+  }
+
+  // ─── Invalid platform values ─────────────────────────────────
+
+  #[test]
+  fn jfx_validator_invalid_platform_fails() {
+    let mut pkg = valid_package();
+    pkg["metadata"]["platform"] = json!(["android"]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("invalid platform"))
+    );
+  }
+
+  #[test]
+  fn jfx_validator_cross_platform_accepted() {
+    let mut pkg = valid_package();
+    pkg["metadata"]["platform"] = json!("cross-platform");
+    let result = validate_package(&pkg).unwrap();
+    assert!(result.is_valid, "errors: {:?}", result.errors);
+  }
+
+  #[test]
+  fn jfx_validator_platform_as_string_accepted() {
+    let mut pkg = valid_package();
+    pkg["metadata"]["platform"] = json!("macos");
+    let result = validate_package(&pkg).unwrap();
+    assert!(result.is_valid, "errors: {:?}", result.errors);
+  }
+
+  #[test]
+  fn jfx_validator_empty_platform_array_fails() {
+    let mut pkg = valid_package();
+    pkg["metadata"]["platform"] = json!([]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+  }
+
+  // ─── Invalid risk level ──────────────────────────────────────
+
+  #[test]
+  fn jfx_validator_invalid_risk_level_fails() {
+    let mut pkg = valid_package();
+    pkg["metadata"]["risk_level"] = json!("extreme");
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("risk_level"))
+    );
+  }
+
+  // ─── Denied paths ────────────────────────────────────────────
+
+  #[test]
+  fn jfx_validator_denied_path_in_step_fails() {
+    let mut pkg = valid_package();
+    pkg["execution"]["steps"] = json!([
+        {
+            "step": 1,
+            "op": "DELETE_FILE '/System/Library/test'",
+            "on_fail": "ABORT"
+        }
+    ]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("denied path"))
+    );
+  }
+
+  #[test]
+  fn jfx_validator_denied_path_root_delete_fails() {
+    let mut pkg = valid_package();
+    pkg["execution"]["steps"] = json!([
+        {
+            "step": 1,
+            "op": "DELETE_FILE '/'",
+            "on_fail": "ABORT"
+        }
+    ]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+  }
+
+  #[test]
+  fn jfx_validator_denied_path_usr_fails() {
+    let mut pkg = valid_package();
+    pkg["execution"]["steps"] = json!([
+        {
+            "step": 1,
+            "op": "DELETE_FILE '/usr/bin/test'",
+            "on_fail": "ABORT"
+        }
+    ]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("denied path"))
+    );
+  }
+
+  // ─── Wildcard delete detection ───────────────────────────────
+
+  #[test]
+  fn jfx_validator_wildcard_delete_rm_rf_root() {
+    let mut pkg = valid_package();
+    pkg["execution"]["steps"] = json!([
+        {
+            "step": 1,
+            "action": "RUN_SYSTEM_TOOL 'rm' '-rf /'",
+            "on_fail": "ABORT"
+        }
+    ]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+  }
+
+  // ─── action field support ────────────────────────────────────
+
+  #[test]
+  fn jfx_validator_action_field_accepted() {
+    let mut pkg = valid_package();
+    pkg["execution"]["steps"] = json!([
+        {
+            "step": 1,
+            "action": "FLUSH_DNS",
+            "on_fail": "CONTINUE"
+        }
+    ]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(result.is_valid, "errors: {:?}", result.errors);
+  }
+
+  // ─── steps as top-level key ──────────────────────────────────
+
+  #[test]
+  fn jfx_validator_steps_key_accepted() {
+    let mut pkg = valid_package();
+    let exec = pkg.as_object_mut().unwrap().remove("execution").unwrap();
+    pkg.as_object_mut().unwrap().insert("steps".into(), exec);
+    let result = validate_package(&pkg).unwrap();
+    assert!(result.is_valid, "errors: {:?}", result.errors);
+  }
+
+  // ─── verify as alternative key ───────────────────────────────
+
+  #[test]
+  fn jfx_validator_verify_key_accepted() {
+    let mut pkg = valid_package();
+    let ver = pkg.as_object_mut().unwrap().remove("verification").unwrap();
+    pkg.as_object_mut().unwrap().insert("verify".into(), ver);
+    let result = validate_package(&pkg).unwrap();
+    assert!(result.is_valid, "errors: {:?}", result.errors);
+  }
+
+  // ─── Invalid JSON structures ─────────────────────────────────
+
+  #[test]
+  fn jfx_validator_non_object_root_fails() {
+    let result = validate_package(&json!("not an object"));
+    assert!(result.is_err());
+  }
+
+  #[test]
+  fn jfx_validator_array_root_fails() {
+    let result = validate_package(&json!([]));
+    assert!(result.is_err());
+  }
+
+  #[test]
+  fn jfx_validator_null_root_fails() {
+    let result = validate_package(&json!(null));
+    assert!(result.is_err());
+  }
+
+  #[test]
+  fn jfx_validator_number_root_fails() {
+    let result = validate_package(&json!(42));
+    assert!(result.is_err());
+  }
+
+  #[test]
+  fn jfx_validator_empty_object_has_errors() {
+    let result = validate_package(&json!({})).unwrap();
+    assert!(!result.is_valid);
+    assert!(result.errors.len() >= 4);
+  }
+
+  #[test]
+  fn jfx_validator_metadata_not_object_fails() {
+    let mut pkg = valid_package();
+    pkg["metadata"] = json!("not an object");
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("metadata must be an object"))
+    );
+  }
+
+  #[test]
+  fn jfx_validator_execution_steps_not_array_fails() {
+    let mut pkg = valid_package();
+    pkg["execution"]["steps"] = json!("not an array");
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+  }
+
+  #[test]
+  fn jfx_validator_rollback_not_object_or_array_fails() {
+    let mut pkg = valid_package();
+    pkg
+      .as_object_mut()
+      .unwrap()
+      .insert("rollback".into(), json!("invalid"));
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+  }
+
+  // ─── Edge cases ──────────────────────────────────────────────
+
+  #[test]
+  fn jfx_validator_empty_name_fails() {
+    let mut pkg = valid_package();
+    pkg["metadata"]["name"] = json!("");
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("name must not be empty"))
+    );
+  }
+
+  #[test]
+  fn jfx_validator_empty_description_fails() {
+    let mut pkg = valid_package();
+    pkg["metadata"]["description"] = json!("");
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("description must not be empty"))
+    );
+  }
+
+  #[test]
+  fn jfx_validator_name_is_number_fails() {
+    let mut pkg = valid_package();
+    pkg["metadata"]["name"] = json!(42);
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("name must be a string"))
+    );
+  }
+
+  #[test]
+  fn jfx_validator_unicode_in_name_accepted() {
+    let mut pkg = valid_package();
+    pkg["metadata"]["name"] = json!("修复WiFi连接");
+    let result = validate_package(&pkg).unwrap();
+    assert!(result.is_valid, "errors: {:?}", result.errors);
+  }
+
+  #[test]
+  fn jfx_validator_very_long_description_accepted() {
+    let mut pkg = valid_package();
+    pkg["metadata"]["description"] = json!("x".repeat(10000));
+    let result = validate_package(&pkg).unwrap();
+    assert!(result.is_valid, "errors: {:?}", result.errors);
+  }
+
+  #[test]
+  fn jfx_validator_nested_object_in_steps_handled() {
+    let mut pkg = valid_package();
+    pkg["execution"]["steps"] = json!([
+        {
+            "step": 1,
+            "op": "FLUSH_DNS",
+            "on_fail": "CONTINUE",
+            "args": { "timeout": "30" }
+        }
+    ]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(result.is_valid, "errors: {:?}", result.errors);
+  }
+
+  #[test]
+  fn jfx_validator_multiple_platforms_accepted() {
+    let mut pkg = valid_package();
+    pkg["metadata"]["platform"] = json!(["macos", "linux", "windows"]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(result.is_valid, "errors: {:?}", result.errors);
+  }
+
+  #[test]
+  fn jfx_validator_rollback_as_direct_array() {
+    let mut pkg = valid_package();
+    pkg.as_object_mut().unwrap().insert(
+      "rollback".into(),
+      json!([
+          { "step": 1, "op": "LOG 'rolled back'", "on_fail": "CONTINUE" }
+      ]),
+    );
+    let result = validate_package(&pkg).unwrap();
+    assert!(result.is_valid, "errors: {:?}", result.errors);
+  }
+
+  #[test]
+  fn jfx_validator_unparseable_operation_fails() {
+    let mut pkg = valid_package();
+    pkg["execution"]["steps"] = json!([
+        {
+            "step": 1,
+            "op": "not a valid operation",
+            "on_fail": "CONTINUE"
+        }
+    ]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("unparseable"))
+    );
+  }
+
+  #[test]
+  fn jfx_validator_real_fixture_structure() {
+    let pkg = json!({
+        "jfx_version": "1.0",
+        "package_id": "com.generic.macos-wifi.fix",
+        "version": "1.0.0",
+        "metadata": {
+            "name": "Fix macOS WiFi Connectivity",
+            "description": "Fixes WiFi issues",
+            "author": "justfixit.ai",
+            "platform": ["macos"],
+            "category": "network",
+            "risk_level": "medium",
+            "estimated_time_minutes": 5,
+            "requires_reboot": true,
+            "tags": ["wifi"]
+        },
+        "signatures": { "content_hash": "sha256:test" },
+        "diagnostics": {
+            "detection_rules": ["CHECK_NETWORK connectivity"],
+            "applies_when": "ANY"
+        },
+        "prerequisites": ["GET_OS_VERSION"],
+        "execution": {
+            "pre_flight": [
+                { "step": 1, "op": "LOG 'Starting'", "on_fail": "CONTINUE" }
+            ],
+            "steps": [
+                { "step": 1, "action": "FLUSH_DNS", "on_fail": "CONTINUE" },
+                { "step": 2, "action": "KILL_PROCESS 'mDNSResponder'", "on_fail": "LOG_WARNING" }
+            ],
+            "post_flight": [
+                { "step": 1, "op": "LOG 'Done'", "on_fail": "CONTINUE" }
+            ]
+        },
+        "rollback": {
+            "steps": [
+                { "step": 1, "action": "LOG 'Rollback complete'", "on_fail": "CONTINUE" }
+            ]
+        },
+        "verification": {
+            "success_criteria": ["CHECK_DNS resolves 'google.com'"],
+            "timeout_minutes": 10
+        }
+    });
+    let result = validate_package(&pkg).unwrap();
+    assert!(result.is_valid, "errors: {:?}", result.errors);
+  }
+
+  #[test]
+  fn jfx_validator_platform_number_fails() {
+    let mut pkg = valid_package();
+    pkg["metadata"]["platform"] = json!(42);
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+  }
+
+  #[test]
+  fn jfx_validator_windows_path_in_step_denied() {
+    let mut pkg = valid_package();
+    pkg["execution"]["steps"] = json!([
+        {
+            "step": 1,
+            "op": "DELETE_FILE 'C:\\Windows\\System32\\config\\SAM'",
+            "on_fail": "ABORT"
+        }
+    ]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+  }
+
+  // ─── ADVERSARIAL: Size attacks ───────────────────────────────
+
+  #[test]
+  fn adversarial_too_many_steps_rejected() {
+    let mut pkg = valid_package();
+    let huge_steps: Vec<Value> = (0..10_001)
+      .map(|i| json!({"step": i, "op": format!("LOG step {i}"), "on_fail": "CONTINUE"}))
+      .collect();
+    pkg["execution"]["steps"] = json!(huge_steps);
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("exceeds maximum")),
+      "should reject packages exceeding MAX_STEPS, errors: {:?}",
+      result.errors
+    );
+  }
+
+  #[test]
+  fn adversarial_max_steps_at_limit_accepted() {
+    let mut pkg = valid_package();
+    // Exactly MAX_STEPS steps should be accepted
+    let steps: Vec<Value> = (0..10_000)
+      .map(|i| json!({"step": i, "op": format!("LOG step {i}"), "on_fail": "CONTINUE"}))
+      .collect();
+    pkg["execution"]["steps"] = json!(steps);
+    let result = validate_package(&pkg).unwrap();
+    // The steps themselves are valid, so no "exceeds maximum" error
+    assert!(
+      !result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("exceeds maximum")),
+      "10000 steps should be within limit"
+    );
+  }
+
+  #[test]
+  fn adversarial_oversized_operation_string_rejected() {
+    let mut pkg = valid_package();
+    let huge_op = format!("LOG {}", "x".repeat(70_000));
+    pkg["execution"]["steps"] = json!([
+        {"step": 1, "op": huge_op, "on_fail": "CONTINUE"}
+    ]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("exceeds maximum length")),
+      "should reject oversized operation, errors: {:?}",
+      result.errors
+    );
+  }
+
+  #[test]
+  fn adversarial_oversized_path_in_operation_rejected() {
+    let mut pkg = valid_package();
+    let huge_path = format!("/tmp/{}", "a".repeat(5000));
+    let op = format!("DELETE_FILE '{huge_path}'");
+    pkg["execution"]["steps"] = json!([
+        {"step": 1, "op": op, "on_fail": "ABORT"}
+    ]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("path") && e.message.contains("length")),
+      "should reject oversized path, errors: {:?}",
+      result.errors
+    );
+  }
+
+  #[test]
+  fn adversarial_unicode_homoglyph_in_operation_rejected() {
+    let mut pkg = valid_package();
+    // Cyrillic у (U+0443) looks like Latin 'y' — path disguise attempt
+    let op = "DELETE_FILE '/S\u{0443}stem/Library/test'";
+    pkg["execution"]["steps"] = json!([
+        {"step": 1, "op": op, "on_fail": "ABORT"}
+    ]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("non-ASCII")),
+      "should reject unicode homoglyph paths, errors: {:?}",
+      result.errors
+    );
+  }
+
+  // ─── VAL-02: Rollback coverage for destructive steps ────────
+
+  /// A package with a destructive execution step (DELETE_FILE) whose
+  /// rollback section performs no restorative action (only a LOG) must
+  /// FAIL validation under VAL-02.
+  #[test]
+  fn val02_destructive_step_without_rollback_coverage_fails() {
+    let mut pkg = valid_package();
+    pkg["execution"]["steps"] = json!([
+        { "step": 1, "op": "DELETE_FILE '/tmp/cache.db'", "on_fail": "ABORT" }
+    ]);
+    pkg["rollback"]["steps"] = json!([
+        { "step": 1, "op": "LOG 'noop'", "on_fail": "CONTINUE" }
+    ]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(
+      !result.is_valid,
+      "destructive step without rollback coverage must fail VAL-02; errors: {:?}",
+      result.errors
+    );
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("rollback coverage")),
+      "expected a rollback-coverage error, errors: {:?}",
+      result.errors
+    );
+  }
+
+  /// A package with a destructive step AND a restorative rollback step
+  /// (RESTORE_FILE) must PASS the VAL-02 rule.
+  #[test]
+  fn val02_destructive_step_with_rollback_coverage_passes() {
+    let mut pkg = valid_package();
+    pkg["execution"]["steps"] = json!([
+        { "step": 1, "op": "BACKUP_FILE '/etc/hosts'", "on_fail": "ABORT" },
+        { "step": 2, "op": "DELETE_FILE '/tmp/cache.db'", "on_fail": "ABORT" }
+    ]);
+    pkg["rollback"]["steps"] = json!([
+        { "step": 1, "op": "RESTORE_FILE '/etc/hosts'", "on_fail": "CONTINUE" }
+    ]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(
+      result.is_valid,
+      "destructive step with restorative rollback must pass; errors: {:?}",
+      result.errors
+    );
+  }
+
+  /// A read-only-only package (diagnostics + flow) needs no rollback
+  /// coverage and must PASS even with a trivial LOG rollback.
+  #[test]
+  fn val02_read_only_package_needs_no_rollback_coverage() {
+    let mut pkg = valid_package();
+    pkg["execution"]["steps"] = json!([
+        { "step": 1, "op": "CHECK_NETWORK 'google.com'", "on_fail": "CONTINUE" },
+        { "step": 2, "op": "GET_OS_VERSION", "on_fail": "CONTINUE" },
+        { "step": 3, "op": "LOG 'all good'", "on_fail": "CONTINUE" }
+    ]);
+    pkg["rollback"]["steps"] = json!([
+        { "step": 1, "op": "LOG 'nothing to undo'", "on_fail": "CONTINUE" }
+    ]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(
+      result.is_valid,
+      "read-only package must pass without rollback coverage; errors: {:?}",
+      result.errors
+    );
+  }
+
+  /// Transient, self-healing ops (FLUSH_DNS, RESTART_SERVICE) are not
+  /// destructive and must not by themselves require rollback coverage.
+  #[test]
+  fn val02_transient_ops_need_no_rollback_coverage() {
+    let mut pkg = valid_package();
+    pkg["execution"]["steps"] = json!([
+        { "step": 1, "op": "FLUSH_DNS", "on_fail": "CONTINUE" },
+        { "step": 2, "op": "RESTART_SERVICE 'cups'", "on_fail": "CONTINUE" }
+    ]);
+    pkg["rollback"]["steps"] = json!([
+        { "step": 1, "op": "LOG 'noop'", "on_fail": "CONTINUE" }
+    ]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(
+      result.is_valid,
+      "transient ops must pass without rollback coverage; errors: {:?}",
+      result.errors
+    );
+  }
+
+  /// A destructive op in pre_flight with no restorative rollback must fail.
+  #[test]
+  fn val02_destructive_in_preflight_without_rollback_fails() {
+    let mut pkg = valid_package();
+    pkg["execution"] = json!({
+        "pre_flight": [
+            { "step": 1, "op": "DELETE_FILE '/tmp/old.log'", "on_fail": "ABORT" }
+        ],
+        "steps": [
+            { "step": 1, "op": "LOG 'doing work'", "on_fail": "CONTINUE" }
+        ]
+    });
+    pkg["rollback"]["steps"] = json!([
+        { "step": 1, "op": "LOG 'noop'", "on_fail": "CONTINUE" }
+    ]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(
+      !result.is_valid,
+      "destructive pre_flight op without rollback coverage must fail; errors: {:?}",
+      result.errors
+    );
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("rollback coverage")),
+      "expected rollback-coverage error, errors: {:?}",
+      result.errors
+    );
+  }
+
+  #[test]
+  fn adversarial_path_traversal_in_validator_caught() {
+    let mut pkg = valid_package();
+    pkg["execution"]["steps"] = json!([
+        {
+            "step": 1,
+            "op": "DELETE_FILE '/tmp/../etc/shadow'",
+            "on_fail": "ABORT"
+        }
+    ]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(!result.is_valid);
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("denied path")),
+      "path traversal should be caught by validator, errors: {:?}",
+      result.errors
+    );
+  }
+}

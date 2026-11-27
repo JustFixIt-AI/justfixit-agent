@@ -1,0 +1,148 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.java-version-mismatch-mc-1-20.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Wrong Java version for Minecraft 1.20",
+    "description": "Minecraft 1.17 through 1.20.4 require Java 17. Running 1.20 on an older Java produces UnsupportedClassVersionError or an immediate exit with no crash report. This checks the Java actually in use and reports the mismatch — installing a runtime is deliberately left to you.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "java",
+      "version-mismatch",
+      "mc-1.20"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "b88210ad560aa13b1a7ebcec12b58c87bc79a8285db9c9273fb603f8acd54a9cc9b4f2d81241844c1790ee722e288319803e9d2b830b2c614c922656e4b48506",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "b88210ad560aa13b1a7ebcec12b58c87bc79a8285db9c9273fb603f8acd54a9cc9b4f2d81241844c1790ee722e288319803e9d2b830b2c614c922656e4b48506",
+      "certificate": ""
+    },
+    "content_hash": "sha256:da2ad6e3ccc8597e0fb599273c54c17b0823b01284ae5a518b6246edb97b66b6"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'UnsupportedClassVersionError'",
+      "CHECK_STRING crash_log CONTAINS 'has been compiled by a more recent version'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: Wrong Java version for Minecraft 1.20"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_JAVA_VERSION",
+        "args": {
+          "mc_version": "1.20"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "java_ok"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Minecraft 1.20 requires Java 17. If the game will not start, install Java 17 and point the launcher profile at it."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "Wrong Java version for Minecraft 1.20 complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Nothing was changed; no rollback needed"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_JAVA_VERSION",
+        "args": {
+          "mc_version": "1.20"
+        },
+        "capture": "java_final",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

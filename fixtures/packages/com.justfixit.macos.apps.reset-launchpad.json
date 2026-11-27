@@ -1,0 +1,167 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.apps.reset-launchpad",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Reset Launchpad Icon Layout",
+    "description": "Resets the Launchpad icon layout to its default arrangement by removing the Launchpad database files and restarting the Dock. Resolves issues where Launchpad shows duplicate icons, missing applications, a blank grid, icons stuck in incorrect positions, or where recently installed apps do not appear. The Dock will briefly disappear and reappear during the fix.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "apps",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "launchpad",
+      "dock",
+      "icons",
+      "layout",
+      "apps",
+      "macos"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_PROCESS running 'Dock' == true",
+      "CHECK_FILE exists '~/Library/Application Support/Dock' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_FILE exists '~/Library/Application Support/Dock' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting Launchpad layout reset'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Your Dock will briefly disappear and reappear. No apps will be removed.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Backing up Launchpad database files'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "BACKUP_FILE '~/Library/Application Support/Dock/*.db'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Removing Launchpad database files'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "DELETE_FILE '~/Library/Application Support/Dock/*.db'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 5,
+        "op": "DELETE_FILE '~/Library/Application Support/Dock/*.db-shm'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 6,
+        "op": "DELETE_FILE '~/Library/Application Support/Dock/*.db-wal'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Restarting the Dock to apply changes'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "op": "KILL_PROCESS 'Dock'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 9,
+        "op": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 10,
+        "op": "VERIFY CHECK_PROCESS running 'Dock' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 11,
+        "op": "LOG 'Launchpad has been reset to its default layout.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_PROCESS running 'Dock' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Launchpad reset complete. Open Launchpad to see the refreshed icon layout.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RESTORE_FILE '~/Library/Application Support/Dock/*.db'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "KILL_PROCESS 'Dock'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Rollback complete - Launchpad database restored and Dock restarted'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS running 'Dock' == true"
+    ],
+    "timeout_minutes": 3
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "4c59b174e5729d580ad56fdc9729da9aa7a622dca0dc9850cd0db43741245a782eb733bab28e41ad1703c05f090b80ae57627a23f32c0de7404238afd69b3403",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "4c59b174e5729d580ad56fdc9729da9aa7a622dca0dc9850cd0db43741245a782eb733bab28e41ad1703c05f090b80ae57627a23f32c0de7404238afd69b3403",
+      "certificate": ""
+    },
+    "content_hash": "sha256:724b078a030237ca07d3cb59341b3d0c913b82426f2cef8956ddc2ee6d5b798b",
+    "signature_format": "ed25519"
+  }
+}

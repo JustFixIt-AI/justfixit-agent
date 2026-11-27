@@ -1,0 +1,168 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.steam.r6siege-reset-video-settings.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Rainbow Six Siege: black screen or will not open normally",
+    "description": "Siege keeps its display settings in GameSettings.ini under Documents\\My Games, not in the Steam folder — so a bad resolution or display mode saved there survives verifying game files and reinstalling. Renames that file so Siege rebuilds it at detected-safe defaults on the next start. The original is kept, not deleted. Reapply settings one at a time afterwards: resolution first, then refresh rate, then quality — changing several display options at once is what usually causes this.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "gaming",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "steam",
+      "gaming",
+      "rainbow-six-siege",
+      "appid-359550",
+      "black-screen",
+      "video",
+      "config-reset"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "f454686e64ab0e660c1a116245655ad01586ab26d6c1410c761c1d3576483e17bfcd40a2349a581d71f67b0fc2f0359cdb8299fd77a91b4ed23bb07bfcf71c0a",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "f454686e64ab0e660c1a116245655ad01586ab26d6c1410c761c1d3576483e17bfcd40a2349a581d71f67b0fc2f0359cdb8299fd77a91b4ed23bb07bfcf71c0a",
+      "certificate": ""
+    },
+    "content_hash": "sha256:e7135df2d648b08ea6ec04f0cddd955a5e819df494c935b467350a3b074d3f80"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$USERPROFILE/Documents/My Games/Rainbow Six - Siege/*/GameSettings.ini' == true",
+      "CHECK_FILE exists '$STEAM_ROOT/steamapps/appmanifest_359550.acf' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$STEAM_ROOT' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "action": "LOG",
+        "params": {
+          "message": "Starting: Rainbow Six Siege: black screen or will not open normally"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "GET_OS_VERSION",
+        "on_fail": "CONTINUE",
+        "capture": "os"
+      },
+      {
+        "step": 3,
+        "action": "CHECK_FILE",
+        "params": {
+          "path": "$STEAM_ROOT"
+        },
+        "on_fail": "ROLLBACK",
+        "capture": "steam_present"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "CHECK_PROCESS",
+        "params": {
+          "name": "RainbowSix.exe"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "siege_running"
+      },
+      {
+        "step": 2,
+        "action": "STOP_PROCESS",
+        "params": {
+          "name": "RainbowSix.exe"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "action": "BACKUP_FILE",
+        "params": {
+          "path": "$USERPROFILE/Documents/My Games/Rainbow Six - Siege/*/GameSettings.ini"
+        },
+        "on_fail": "ROLLBACK",
+        "capture": "siege_cfg_backup"
+      },
+      {
+        "step": 4,
+        "action": "MOVE_FILE",
+        "params": {
+          "source": "$USERPROFILE/Documents/My Games/Rainbow Six - Siege/*/GameSettings.ini",
+          "destination": "$USERPROFILE/Documents/My Games/Rainbow Six - Siege/*/GameSettings.ini.justfixit-old"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "action": "LOG",
+        "params": {
+          "message": "Siege display settings set aside. Start the game — it will rebuild them at safe defaults."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "action": "LOG",
+        "params": {
+          "message": "Rainbow Six Siege: black screen or will not open normally complete. Start the game from Steam as normal."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "RESTORE_FILE",
+        "params": {
+          "path": "$USERPROFILE/Documents/My Games/Rainbow Six - Siege/*/GameSettings.ini"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "action": "LOG",
+        "params": {
+          "message": "Original Siege settings restored"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "CHECK_FILE",
+        "params": {
+          "path": "$USERPROFILE/Documents/My Games/Rainbow Six - Siege/*/GameSettings.ini.justfixit-old"
+        },
+        "capture": "old_kept",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "success_criteria": [
+      "the game launches without needing special options"
+    ],
+    "timeout_minutes": 3
+  }
+}

@@ -1,0 +1,238 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.loader-mismatch.fix",
+  "version": "2.0.0",
+  "metadata": {
+    "name": "Fix Mod Loader Mismatch",
+    "description": "Finds and installs correct loader versions of mismatched mods. Detects the active mod loader, identifies incompatible mods, searches Modrinth for the correct loader version of each mod, and replaces the wrong version with the right one. Falls back to disabling mods only when no compatible version exists on Modrinth. Originals are preserved in mods/.replaced/ for easy rollback.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "fabric",
+      "forge",
+      "quilt",
+      "neoforge",
+      "loader",
+      "mismatch",
+      "modrinth"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "5b21a4702076f360359676935e90caa1420cb372596244ff5af7c00f0c7f1171ab2c3f985ed0f2897ad0c57da436760a9704dba8260cc2f457dc63dcd1840703",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "5b21a4702076f360359676935e90caa1420cb372596244ff5af7c00f0c7f1171ab2c3f985ed0f2897ad0c57da436760a9704dba8260cc2f457dc63dcd1840703",
+      "certificate": ""
+    },
+    "content_hash": "sha256:4282adfa3bd64dc69bdff9716c6188fc88a9e8ddcfb45cc18705038571fc1615"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'Wrong mod loader'",
+      "CHECK_STRING crash_log CONTAINS 'is not compatible with'",
+      "CHECK_STRING crash_log CONTAINS 'net.minecraftforge' AND CHECK_FILE exists '$MC_DIR/.fabric' == true",
+      "CHECK_STRING crash_log CONTAINS 'net.fabricmc' AND CHECK_FILE exists '$MC_DIR/config/forge.cfg' == true",
+      "CHECK_FILE exists '$MC_DIR/mods' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/mods' == true",
+    "CHECK_DISK space '$MC_DIR' 500",
+    "CHECK_NETWORK available == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting mod loader mismatch fix (search-and-replace mode)"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "mc_version",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "loader",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 5,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "capture": "mod_list",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "CREATE_DIR",
+        "args": {
+          "path": "$mc_dir/mods/.replaced"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CREATE_DIR",
+        "args": {
+          "path": "$mc_dir/mods/.disabled"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/mods.backup"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "REPLACE_MISMATCHED_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods",
+          "loader": "$loader",
+          "mc_version": "$mc_version"
+        },
+        "capture": "fix_result",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "LOG",
+        "args": {
+          "message": "Loader mismatch fix result: $fix_result"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "capture": "remaining_mods",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Loader mismatch fix complete. Replaced mods backed up to mods/.replaced/. Disabled mods (no Modrinth match) in mods/.disabled/. Full backup at $mc_dir/mods.backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "DELETE_DIR",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/mods.backup",
+          "dest": "$mc_dir/mods"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - all mods restored from backup (including replaced and disabled)"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods/.replaced"
+        },
+        "capture": "replaced_dir_exists",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods/.disabled"
+        },
+        "capture": "disabled_dir_exists",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods.backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "capture": "final_mods",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

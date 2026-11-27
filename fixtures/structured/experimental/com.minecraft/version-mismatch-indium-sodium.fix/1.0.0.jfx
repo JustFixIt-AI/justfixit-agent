@@ -1,0 +1,187 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.version-mismatch-indium-sodium.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "indium and sodium versions do not match",
+    "description": "Indium implements the Fabric Rendering API on top of Sodium and must match the Sodium build in use. This is a version mismatch, not a conflict — disabling either one would remove a mod the other requires. Updates the pair so their versions line up.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "version-mismatch",
+      "indium",
+      "sodium"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "8ab28504fb911a06e90a546e3d0b4e561c0c837fda5773d29aa7a6ffc8875210d5f6043ea2fc5d275dffb1f3f8e227d5c440264ea2dc6cb765a951e5b6baac0c",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "8ab28504fb911a06e90a546e3d0b4e561c0c837fda5773d29aa7a6ffc8875210d5f6043ea2fc5d275dffb1f3f8e227d5c440264ea2dc6cb765a951e5b6baac0c",
+      "certificate": ""
+    },
+    "content_hash": "sha256:f6b69817603e47acf12cf5bc0431074618deec9e7b6196e77eb981cba4e1e44c"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'indium'",
+      "CHECK_STRING crash_log CONTAINS 'sodium'",
+      "CHECK_STRING crash_log CONTAINS 'incompatible'"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: indium and sodium versions do not match"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "on_fail": "ABORT",
+        "capture": "mod_list"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "target_version"
+      },
+      {
+        "step": 3,
+        "op": "UPDATE_MODS",
+        "args": {
+          "mc_dir": "$mc_dir",
+          "mc_version": "$mc_version",
+          "loader": "$loader"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "updated"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "indium and sodium must be version-matched. Install builds of both for the same Minecraft version."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "indium and sodium versions do not match complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Restoring mods directory from pre-flight backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mods_backup"
+        },
+        "capture": "backup_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_present",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mods_after",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

@@ -1,0 +1,151 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.java-version.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Java Version for Minecraft",
+    "description": "Detects and resolves Java version incompatibilities with Minecraft. Modern Minecraft versions (1.20.5+) require Java 21, while older versions need Java 17 or 8. This fix checks the installed Java version against the Minecraft version requirements and provides clear guidance on which Java version to install. Operates in guide mode since Java installation requires system-level elevation.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 10,
+    "requires_reboot": false,
+    "tags": [
+      "java",
+      "minecraft",
+      "version",
+      "jdk",
+      "jre"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "011f2a06cae808ecc0d6e2ce6c97faf32f3572795ea4c570f8986c5b856e85a9ad854a363870bc257ff8b7b1c43e0ee60f7731c36eff63580b21e5829f55630d",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "011f2a06cae808ecc0d6e2ce6c97faf32f3572795ea4c570f8986c5b856e85a9ad854a363870bc257ff8b7b1c43e0ee60f7731c36eff63580b21e5829f55630d",
+      "certificate": ""
+    },
+    "content_hash": "sha256:7c97b019d8939bf4998604813dc6dd4e9378f7f2eb97acd8ad6c5ae9e8a1a4e6"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'java -version' CAPTURE output",
+      "CHECK_STRING output NOT_CONTAINS '21.'",
+      "CHECK_FILE exists '$APPDATA\\.minecraft\\launcher_log.txt' == true",
+      "CHECK_STRING launcher_log CONTAINS 'UnsupportedClassVersionError'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_DISK space C: 500",
+    "CHECK_NETWORK available == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting Java version check for Minecraft"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "mc_version",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_JAVA_VERSION",
+        "args": {
+          "mc_version": "$mc_version"
+        },
+        "capture": "java_check",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Java compatibility check complete. Compatible: $java_check. Required Java version for Minecraft $mc_version identified."
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "If Java is incompatible, install Adoptium Temurin JDK from https://adoptium.net. Windows: download MSI installer. macOS: brew install --cask temurin. Linux: sudo apt install temurin-21-jdk"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Java version check completed. Restart Minecraft after installing the correct Java version."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "No rollback needed - this fix operates in guide mode and makes no system changes"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_JAVA_VERSION",
+        "args": {
+          "mc_version": "$mc_version"
+        },
+        "capture": "verify_java",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Java version verification: $verify_java"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

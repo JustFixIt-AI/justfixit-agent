@@ -1,0 +1,57 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.test.valid-action-keyed.fixture",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Valid Action-Keyed Test Fixture",
+    "description": "Test fixture using the action field (LLM-generated package format) with a whitelisted op. This package MUST pass op validation.",
+    "author": "justfixit.ai",
+    "platform": ["macos", "windows", "linux"],
+    "category": "test",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": ["test", "action-keyed"]
+  },
+  "diagnostics": {
+    "detection_rules": ["CHECK_FILE exists '/tmp/test' == true"],
+    "applies_when": "ALL"
+  },
+  "execution": {
+    "pre_flight": [],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Running valid action-keyed fix'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": []
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'rollback'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": ["CHECK_FILE exists '/tmp/test' == true"]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "certificate": ""
+    },
+    "content_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "signature_format": "ed25519"
+  }
+}

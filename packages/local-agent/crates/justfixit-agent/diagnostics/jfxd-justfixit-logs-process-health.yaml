@@ -1,0 +1,67 @@
+id: jfxd-justfixit-logs-process-health
+title: "\"${process}\" isn't working properly"
+version: "1.0.0"
+jfxd_version: "1.0"
+status: testing
+description: |
+  Generic process-health check, evaluated once per process that no specific log
+  signature claimed. A process is reported only when it is BOTH logging many
+  errors AND showing a real symptom: a crash report, repeated abnormal exits
+  recorded by launchd, or sustained high CPU. Log volume alone is never a
+  problem: healthy macOS daemons log thousands of errors and faults per hour
+  (syspolicyd: 19,820 errors/hour while running for 6 days at 0% CPU with no
+  crash report). A noisy process with no symptom is recorded as "healthy but
+  noisy" and produces no card.
+author: justfixit
+license: Apache-2.0
+created: "2026-10-04"
+
+category: software-repair
+tags: ["process-health", "crash", "unified-log", "launchd"]
+
+platform:
+  os: ["macos"]
+
+detect:
+  mode: all
+  rules:
+    - type: log
+      description: "The process logged many errors that no known signature explains"
+      process: "*"
+      window: 1h
+      min_count: 50
+    - type: compound
+      description: "The process shows a real symptom"
+      operator: any
+      checks:
+        - type: crash_reports
+          description: "The process crashed"
+          process: "${process}"
+          window: 1h
+          min: 1
+        - type: abnormal_exits
+          description: "The process quit unexpectedly more than once"
+          process: "${process}"
+          window: 1h
+          min: 2
+        - type: process
+          description: "The process is stuck using the processor"
+          name: "${process}"
+          condition: cpu_gt
+          threshold: 90
+          sustained: true
+
+severity:
+  level: medium
+  score: 0.5
+  user_impact: "\"${process}\" ${symptom}. It is also reporting a lot of errors, so it is probably not working properly."
+  degradation: immediate
+
+resolved_by: []
+
+confidence: 0.7
+false_positives:
+  - "A process that is being debugged or force-quit repeatedly by its developer."
+  - "A crash report written in the last hour for a process that has since been updated or reinstalled."
+references:
+  - "https://support.apple.com/guide/console/welcome/mac"

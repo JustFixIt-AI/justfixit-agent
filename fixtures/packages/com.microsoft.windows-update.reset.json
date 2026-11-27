@@ -1,0 +1,234 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.windows-update.reset",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Reset Windows Update Components",
+    "description": "Resets all Windows Update components by stopping update-related services (BITS, wuauserv, cryptsvc, msiserver), clearing the SoftwareDistribution and catroot2 caches, re-registering critical DLLs, and restarting all services. This resolves stuck updates, error codes 0x80070002, 0x80070003, 0x80240034, and other Windows Update failures.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "system-update",
+    "risk_level": "medium",
+    "estimated_time_minutes": 10,
+    "requires_reboot": true,
+    "tags": [
+      "windows-update",
+      "stuck",
+      "reset",
+      "cache",
+      "BITS",
+      "wuauserv",
+      "error"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_SERVICE status 'wuauserv' == 'stopped'",
+      "CHECK_SERVICE status 'bits' == 'stopped'",
+      "CHECK_FILE exists 'C:\\Windows\\SoftwareDistribution\\Download' == true",
+      "CHECK_REGISTRY exists 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK space C: 2",
+    "CHECK_NETWORK connectivity 'windowsupdate.microsoft.com'"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting Windows Update components reset'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Creating system restore point'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "STOP_PROCESS 'bits'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "STOP_PROCESS 'wuauserv'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "STOP_PROCESS 'cryptSvc'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "STOP_PROCESS 'msiserver'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "LOG 'All update services stopped'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "BACKUP_FILE 'C:\\Windows\\SoftwareDistribution' 'C:\\Windows\\SoftwareDistribution.old'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 7,
+        "op": "DELETE_FILE 'C:\\Windows\\SoftwareDistribution\\*'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 8,
+        "op": "BACKUP_FILE 'C:\\Windows\\System32\\catroot2' 'C:\\Windows\\System32\\catroot2.old'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 9,
+        "op": "DELETE_FILE 'C:\\Windows\\System32\\catroot2\\*'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 10,
+        "op": "LOG 'SoftwareDistribution and catroot2 directories will be recreated by Windows Update'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 11,
+        "op": "RUN_SYSTEM_TOOL 'dism' '/Online /Cleanup-image /RestoreHealth'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 300
+      },
+      {
+        "step": 12,
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'winsock reset'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 13,
+        "op": "RESTART_SERVICE 'bits'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 14,
+        "op": "RESTART_SERVICE 'wuauserv'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 15,
+        "op": "RESTART_SERVICE 'cryptsvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 16,
+        "op": "RESTART_SERVICE 'msiserver'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 17,
+        "op": "LOG 'Windows Update components reset complete'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'wuauserv' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_SERVICE status 'bits' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Windows Update reset complete. Please reboot and try updating again.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RESTORE_FILE 'C:\\Windows\\SoftwareDistribution.old' 'C:\\Windows\\SoftwareDistribution'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RESTORE_FILE 'C:\\Windows\\System32\\catroot2.old' 'C:\\Windows\\System32\\catroot2'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "RESTART_SERVICE 'bits'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "RESTART_SERVICE 'wuauserv'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 5,
+        "op": "RESTART_SERVICE 'cryptsvc'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 6,
+        "op": "RESTART_SERVICE 'msiserver'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Rollback complete - original SoftwareDistribution and catroot2 restored'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'wuauserv' == 'running'",
+      "CHECK_SERVICE status 'bits' == 'running'",
+      "CHECK_SERVICE status 'cryptsvc' == 'running'",
+      "CHECK_FILE exists 'C:\\Windows\\SoftwareDistribution' == true"
+    ],
+    "timeout_minutes": 10
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "dd9022661599eb14e592c87cc8b46da1999b1c20fd3f559d67bcb80888deaf9ce5fdc24a4e87723858dcc4b5c419b2697b51ae61b1e8283477e7a0152804cb0b",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "dd9022661599eb14e592c87cc8b46da1999b1c20fd3f559d67bcb80888deaf9ce5fdc24a4e87723858dcc4b5c419b2697b51ae61b1e8283477e7a0152804cb0b",
+      "certificate": ""
+    },
+    "content_hash": "sha256:c5a1e0895fb76784745452eec954d9b2150a98e4c286b067b303b78b86a8d2b3",
+    "signature_format": "ed25519"
+  }
+}

@@ -1,0 +1,83 @@
+[package]
+name = "justfixit-agent"
+version = "0.1.5"
+edition = "2024"
+description = "justfixit.AI Reference Local Agent — system diagnostics, health monitoring, and JFX package execution"
+license = "Apache-2.0"
+
+[dependencies]
+justfixit-types = { path = "../justfixit-types" }
+justfixit-minecraft-core = { path = "../justfixit-minecraft-core" }
+justfixit-minecraft-native = { path = "../justfixit-minecraft-native" }
+justfixit-jfx = { path = "../justfixit-jfx" }
+justfixit-rag = { path = "../justfixit-rag" }
+justfixit-wasm-host = { path = "../justfixit-wasm-host", optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+ed25519-dalek = { workspace = true }
+sha2 = { workspace = true }
+sysinfo = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+chrono = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+rand = { workspace = true }
+toml = { workspace = true }
+dirs = { workspace = true }
+llama-cpp-2 = { workspace = true }
+fastembed = { workspace = true }
+lancedb = { workspace = true }
+arrow-array = { workspace = true }
+arrow-schema = { workspace = true }
+futures = { workspace = true }
+opentelemetry = { workspace = true }
+opentelemetry_sdk = { workspace = true }
+opentelemetry-otlp = { workspace = true }
+tracing-opentelemetry = { workspace = true }
+flate2 = { workspace = true }
+urlencoding = { workspace = true }
+aes-gcm = { workspace = true }
+argon2 = { workspace = true }
+base64 = { workspace = true }
+zip = { workspace = true }
+regex = { workspace = true }
+sentry = { workspace = true }
+sentry-tracing = { workspace = true }
+libc = { workspace = true }
+rmcp = { workspace = true }
+serde_yaml_ng = { workspace = true }
+globset = { workspace = true }
+semver = { workspace = true }
+secrecy = { workspace = true }
+shlex = { workspace = true }
+subtle = { workspace = true }
+notify = { workspace = true }
+quick-xml = { workspace = true }
+
+[lints]
+workspace = true
+
+[features]
+metal = ["llama-cpp-2/metal"]
+cuda = ["llama-cpp-2/cuda"]
+wasm = ["dep:justfixit-wasm-host"]
+dev = []
+
+[dev-dependencies]
+tokio-test = { workspace = true }
+tempfile = { workspace = true }
+regex-lite = { workspace = true }
+justfixit-agent = { path = ".", features = ["dev"] }
+
+[target.'cfg(windows)'.dependencies]
+wmi = { workspace = true }
+windows-service = { workspace = true }
+windows = { workspace = true }
+winreg = { workspace = true }
+
+[[bin]]
+name = "justfixit-agent"
+path = "src/main.rs"

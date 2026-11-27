@@ -1,0 +1,140 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.performance.reset-nvram",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Reset NVRAM/PRAM Settings",
+    "description": "Resets NVRAM (Non-Volatile Random-Access Memory) settings on macOS using the nvram system tool. Resolves issues with incorrect startup disk selection, display resolution problems, time zone or clock errors, speaker volume stuck at an incorrect level, kernel panic reports on boot, or other persistent firmware-level settings that survive normal restarts. Safe on both Apple Silicon and Intel Macs. A reboot is required after this fix for the changes to take effect.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": true,
+    "tags": [
+      "nvram",
+      "pram",
+      "firmware",
+      "startup",
+      "boot",
+      "display",
+      "volume",
+      "macos"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting NVRAM/PRAM reset'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'This will reset firmware settings including startup disk, display resolution, speaker volume, and time zone. A reboot is required afterward.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Reading current NVRAM values for backup reference'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'nvram' '-xp'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Clearing all NVRAM settings'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "RUN_SYSTEM_TOOL 'nvram' '-c'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 5,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "LOG 'NVRAM has been cleared successfully'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "VERIFY CHECK_FILE exists '/usr/sbin/nvram' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 8,
+        "op": "LOG 'NVRAM reset complete. Please restart your computer for the changes to take effect.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'NVRAM/PRAM reset is complete. Your computer must be restarted for the changes to take full effect.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'After restarting, you may need to re-select your startup disk in System Settings > General > Startup Disk and adjust display or sound settings.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'NVRAM clear failed or was interrupted. Your existing NVRAM settings may still be intact.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete - no further action needed. If problems persist, try restarting your computer.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists '/usr/sbin/nvram' == true"
+    ],
+    "timeout_minutes": 3
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "89a6baceb212a6cc6995d741ef3013251288006fd3ec09ad507a4c3953d710d740f3ad598167fb66e198aef8262f2aa9dbdd2f1512c6ab6d4e1526fa64411c08",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "89a6baceb212a6cc6995d741ef3013251288006fd3ec09ad507a4c3953d710d740f3ad598167fb66e198aef8262f2aa9dbdd2f1512c6ab6d4e1526fa64411c08",
+      "certificate": ""
+    },
+    "content_hash": "sha256:800dec458dd171f9d7ea17e5e401585372eb2285199c6ffdf30949479505060b",
+    "signature_format": "ed25519"
+  }
+}

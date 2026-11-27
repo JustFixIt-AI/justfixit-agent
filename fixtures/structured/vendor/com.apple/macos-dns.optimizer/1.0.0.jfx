@@ -1,0 +1,171 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.apple.macos-dns.optimizer",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "macOS DNS Optimizer",
+    "description": "Detects slow or misconfigured DNS resolution and fixes it by flushing the macOS DNS cache and optionally configuring Cloudflare's 1.1.1.1 as the primary resolver. About 20% of users who report 'slow internet' actually have a DNS problem, not a bandwidth problem. Flushes both the system DNS cache (dscacheutil) and the mDNSResponder cache.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "dns",
+      "network",
+      "internet",
+      "slow",
+      "cloudflare",
+      "flush",
+      "resolver",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "2233c75820897828306104e0af8da18253d81373721d0128e1a6165524d0c01e68fc67f3ad35829e39f2076127db3ab62eb849a1e2167a9035d170fe2cb10d01",
+      "certificate": "test-certificate-vendor-macos-dns-optimizer"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "2233c75820897828306104e0af8da18253d81373721d0128e1a6165524d0c01e68fc67f3ad35829e39f2076127db3ab62eb849a1e2167a9035d170fe2cb10d01",
+      "certificate": "test-certificate-platform-macos-dns-optimizer"
+    },
+    "content_hash": "sha256:a93f0b6c8bdc36e4c746cb12db27f769607fe24eb62526e528726a8f533eb959"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'start=$(date +%s%N 2>/dev/null || python3 -c \"import time; print(int(time.time()*1e9))\"); dscacheutil -q host -a name google.com >/dev/null 2>&1; end=$(date +%s%N 2>/dev/null || python3 -c \"import time; print(int(time.time()*1e9))\"); echo $(( (end - start) / 1000000 ))' CHECK_OUTPUT > 2000",
+      "RUN_COMMAND 'scutil --dns 2>/dev/null | grep \"nameserver\" | head -1' CHECK_OUTPUT contains 'nameserver'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting macOS DNS Optimizer'",
+      "LOG 'Testing current DNS resolution speed and configuration'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Recording current DNS configuration'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'echo \"Current DNS servers:\" && scutil --dns 2>/dev/null | grep \"nameserver\" | head -5'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Phase 2: Testing DNS resolution before flush'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "RUN_COMMAND 'echo \"DNS lookup test (google.com):\" && time dscacheutil -q host -a name google.com 2>&1'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 5,
+        "action": "LOG 'Phase 3: Flushing DNS cache (dscacheutil)'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 6,
+        "action": "RUN_COMMAND 'sudo dscacheutil -flushcache 2>/dev/null'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 7,
+        "action": "LOG 'Phase 4: Restarting mDNSResponder'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 8,
+        "action": "RUN_COMMAND 'sudo killall -HUP mDNSResponder 2>/dev/null'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 9,
+        "action": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 10,
+        "action": "LOG 'Phase 5: Setting Cloudflare DNS (1.1.1.1, 1.0.0.1) on active Wi-Fi interface'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 11,
+        "action": "RUN_COMMAND 'networksetup -setdnsservers Wi-Fi 1.1.1.1 1.0.0.1 2>/dev/null'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 12,
+        "action": "LOG 'Phase 6: Testing DNS resolution after flush'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 13,
+        "action": "RUN_COMMAND 'echo \"DNS lookup test after fix (google.com):\" && time dscacheutil -q host -a name google.com 2>&1'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 14,
+        "action": "LOG 'DNS optimization complete'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "RUN_COMMAND 'echo \"Updated DNS servers:\" && scutil --dns 2>/dev/null | grep \"nameserver\" | head -5'",
+      "LOG 'DNS optimizer finished. Cache flushed and Cloudflare DNS (1.1.1.1) configured.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rolling back DNS settings to DHCP defaults'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'networksetup -setdnsservers Wi-Fi empty 2>/dev/null'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "RUN_COMMAND 'sudo dscacheutil -flushcache 2>/dev/null && sudo killall -HUP mDNSResponder 2>/dev/null'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 4,
+        "action": "LOG 'DNS settings restored to automatic (DHCP-provided) configuration'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'dscacheutil -q host -a name google.com 2>/dev/null | head -1' CHECK_OUTPUT contains 'name:'",
+      "RUN_COMMAND 'scutil --dns 2>/dev/null | grep \"nameserver\" | head -1' CHECK_OUTPUT contains '1.1.1.1'"
+    ],
+    "timeout_minutes": 3
+  }
+}

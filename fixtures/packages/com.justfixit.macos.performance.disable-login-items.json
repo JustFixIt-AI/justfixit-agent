@@ -1,0 +1,179 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.performance.disable-login-items",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Disable Unnecessary Login Items",
+    "description": "Stops programs that automatically start when you turn on your Mac and slow it down. Many apps install background helpers that run all the time even when you are not using them. This disables known resource-heavy startup items so your Mac boots faster and runs smoother.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "medium",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "login-items",
+      "startup",
+      "launch-agents",
+      "performance",
+      "boot",
+      "slow",
+      "macos"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '/Library/LaunchAgents' == true",
+      "CHECK_FILE exists '~/Library/LaunchAgents' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting login item cleanup'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE exists '/Library/LaunchAgents'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE exists '~/Library/LaunchAgents'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Disabling known resource-heavy user launch agents'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "BACKUP_FILE '~/Library/LaunchAgents'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootout gui/501 ~/Library/LaunchAgents/com.adobe.AdobeCreativeCloud.plist'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 4,
+        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootout gui/501 ~/Library/LaunchAgents/com.spotify.webhelper.plist'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 5,
+        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootout gui/501 ~/Library/LaunchAgents/com.microsoft.update.agent.plist'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 6,
+        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootout gui/501 ~/Library/LaunchAgents/com.google.keystone.agent.plist'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 7,
+        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootout gui/501 ~/Library/LaunchAgents/com.adobe.ARMDCHelper.plist'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 8,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "op": "LOG 'Login items have been disabled'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE exists '~/Library/LaunchAgents'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Unnecessary startup programs have been disabled. Your Mac will boot faster next time.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RESTORE_FILE '~/Library/LaunchAgents'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootstrap gui/501 ~/Library/LaunchAgents/com.adobe.AdobeCreativeCloud.plist'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootstrap gui/501 ~/Library/LaunchAgents/com.spotify.webhelper.plist'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootstrap gui/501 ~/Library/LaunchAgents/com.microsoft.update.agent.plist'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 5,
+        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootstrap gui/501 ~/Library/LaunchAgents/com.google.keystone.agent.plist'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 6,
+        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootstrap gui/501 ~/Library/LaunchAgents/com.adobe.ARMDCHelper.plist'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Rollback complete - login items re-enabled'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists '~/Library/LaunchAgents' == true"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "a7feef0e5d421c14406667852c660880993265044904c3d1e61b77b8a39c4505a9162a37b697279bab143a23544734302567d5ae22b3d7db7161b387da710007",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "a7feef0e5d421c14406667852c660880993265044904c3d1e61b77b8a39c4505a9162a37b697279bab143a23544734302567d5ae22b3d7db7161b387da710007",
+      "certificate": ""
+    },
+    "content_hash": "sha256:036f1e9a271797b5a2f2fca01338345add795b38576a5f631410703f226db02a",
+    "signature_format": "ed25519"
+  }
+}

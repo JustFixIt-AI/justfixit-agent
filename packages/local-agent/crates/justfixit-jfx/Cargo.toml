@@ -1,0 +1,31 @@
+[package]
+name = "justfixit-jfx"
+version = "0.1.0"
+edition = "2024"
+description = "JFX language library — parse, validate, translate, and execute JFX fix packages"
+license = "Apache-2.0"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }
+globset = { workspace = true }
+indexmap = { workspace = true }
+ed25519-dalek = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+serde_jcs = { workspace = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tokio-test = { workspace = true }
+proptest = { workspace = true }
+insta = { workspace = true }
+walkdir = "2"
+tempfile = { workspace = true }
+rand = { workspace = true }

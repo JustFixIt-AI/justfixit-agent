@@ -1,0 +1,16 @@
+{
+  "id": "MC-02",
+  "title": "Forge mod in a Fabric instance",
+  "expect": {
+    "scan_categories": [
+      "loader_mismatch"
+    ],
+    "fixed_categories": [
+      "loader_mismatch"
+    ]
+  },
+  "notes": [
+    "Static synthetic stub instance (jars are tiny deterministic ZIP stubs committed in-tree, no third-party code). sha256manifest.txt lists EVERY file under instance/, including .gitkeep placeholders, so the Undo byte-for-byte check also covers empty directories that must survive.",
+    "Gate contract: expect.scan_categories must be reported by the pre-fix scan; expect.fixed_categories must be ABSENT from the post-Fix rescan (pre-fix latest.log and crash reports are set aside, as a relaunch would replace them). Listing the same category in both means 'detected before, gone after' = clean rescan for that category."
+  ]
+}

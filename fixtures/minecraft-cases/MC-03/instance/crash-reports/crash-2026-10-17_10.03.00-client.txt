@@ -1,0 +1,23 @@
+---- Minecraft Crash Report ----
+// Fixture crash for JustFixIt QA.
+
+Time: 2026-10-17 10:03:00
+Description: Mod loading failed
+
+net.fabricmc.loader.impl.FormattedException: ModLoadingException: Incompatible mods found!
+	Mod 'iris' requires minecraft 1.19.2
+	at net.fabricmc.loader.impl.FabricLoaderImpl.load(FabricLoaderImpl.java:192)
+
+A detailed walkthrough of the error, its code path and all known details is as follows:
+---------------------------------------------------------------------------------------
+
+-- System Details --
+Details:
+	Minecraft Version: 1.20.4
+	Minecraft Version ID: 1.20.4
+	Operating System: macOS 15.0 (aarch64) version 15.0
+	Java Version: 17.0.9, Eclipse Adoptium
+	Java VM Version: OpenJDK 64-Bit Server VM (mixed mode), Eclipse Adoptium
+	Memory: 512000000 bytes (488 MB) / 2147483648 bytes (2048 MB) up to 2147483648 bytes
+	CPUs: 10
+	JVM Flags: 2 total; -Xmx2G -Xms512M

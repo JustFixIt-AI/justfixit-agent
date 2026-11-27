@@ -1,0 +1,141 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.network.fix-firewall-blocking",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Firewall Blocking Application Connections",
+    "description": "Your Mac's firewall is blocking apps from connecting to the internet, causing them to hang, fail to sync, or show connection errors. This fix switches from 'block all' to 'allow specific' mode, enables auto-allow for signed apps, and lists currently blocked apps for review.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "firewall",
+      "blocking",
+      "connection",
+      "apps",
+      "network",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "c7696bb11c530c6252b8de4a329b14db7ef851296964d89cc1a4b338aa6e5ee99264a5796e7d1908d2588d4a12a79d8a31a674687b52f914e92b16888d39aa07",
+      "certificate": "test-certificate-vendor-firewall-blocking"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "c7696bb11c530c6252b8de4a329b14db7ef851296964d89cc1a4b338aa6e5ee99264a5796e7d1908d2588d4a12a79d8a31a674687b52f914e92b16888d39aa07",
+      "certificate": "test-certificate-platform-firewall-blocking"
+    },
+    "content_hash": "sha256:5fa5bad9e7d163f4067a5e31b9466ec4bc4631f6ae7e1b3a004bf56fc415f4e1"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'defaults read /Library/Preferences/com.apple.alf globalstate 2>/dev/null' CHECK_OUTPUT contains '2'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Firewall App Blocking Fix'",
+      "RUN_COMMAND '/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Checking firewall mode'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'state=$(defaults read /Library/Preferences/com.apple.alf globalstate 2>/dev/null); case $state in 0) echo \"Firewall OFF\";; 1) echo \"Firewall ON (specific services)\";; 2) echo \"Firewall BLOCKING ALL incoming\";; esac'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Phase 2: Listing blocked apps'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "RUN_COMMAND '/usr/libexec/ApplicationFirewall/socketfilterfw --listapps 2>/dev/null | grep -B1 \"block\" | head -20'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 5,
+        "action": "LOG 'Phase 3: Switching to allow-specific mode (from block-all)'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "action": "RUN_COMMAND 'sudo defaults write /Library/Preferences/com.apple.alf globalstate -int 1 2>/dev/null && echo \"Firewall set to allow-specific mode\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 7,
+        "action": "LOG 'Phase 4: Auto-allowing signed applications'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "action": "RUN_COMMAND 'sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setallowsigned on 2>/dev/null && echo \"Signed apps auto-allowed\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 9,
+        "action": "RUN_COMMAND 'sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setallowsignedapp on 2>/dev/null && echo \"Signed downloaded apps auto-allowed\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 10,
+        "action": "RUN_COMMAND 'sudo pkill -HUP socketfilterfw 2>/dev/null && echo \"Firewall reloaded\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 11,
+        "action": "LOG 'Firewall blocking fix complete.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "RUN_COMMAND '/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null'",
+      "LOG 'Firewall set to allow signed apps. Your apps should connect normally now.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "RUN_COMMAND 'sudo defaults write /Library/Preferences/com.apple.alf globalstate -int 2 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 2,
+        "action": "LOG 'Firewall restored to block-all mode.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'defaults read /Library/Preferences/com.apple.alf globalstate 2>/dev/null' CHECK_OUTPUT contains '1'"
+    ],
+    "timeout_minutes": 3
+  }
+}

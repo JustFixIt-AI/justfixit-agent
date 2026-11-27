@@ -1,0 +1,176 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.mod-conflict-optifabric-sodium.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "optifabric and sodium cannot run together",
+    "description": "OptiFabric loads OptiFine into Fabric, so it inherits the Sodium conflict. Having both installed crashes the game or corrupts rendering. Disables the conflicting mod by renaming its jar, so it can be put back by renaming it again.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "mod-conflict",
+      "optifabric",
+      "sodium"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "50a0091d710d110479c27c0967d2f4406b54df67dc1155cae40cd7b3526fda8141129d261b094b0ae476186e9759701202855846810f76502db98cb55dce0c0a",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "50a0091d710d110479c27c0967d2f4406b54df67dc1155cae40cd7b3526fda8141129d261b094b0ae476186e9759701202855846810f76502db98cb55dce0c0a",
+      "certificate": ""
+    },
+    "content_hash": "sha256:23d60fa50b597e49fadef1261cc25db66667952ebef032fbefa3577d3e7ff7ab"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'optifabric'",
+      "CHECK_STRING crash_log CONTAINS 'sodium'"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: optifabric and sodium cannot run together"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "on_fail": "ABORT",
+        "capture": "mod_list"
+      },
+      {
+        "step": 2,
+        "op": "DISABLE_SUSPECTED_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods",
+          "suspects": "sodium"
+        },
+        "on_fail": "ABORT",
+        "capture": "disabled"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Disabled sodium; optifabric is kept. Re-enable by removing the .disabled suffix in mods/."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "optifabric and sodium cannot run together complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Restoring mods directory from pre-flight backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mods_backup"
+        },
+        "capture": "backup_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_present",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mods_after",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

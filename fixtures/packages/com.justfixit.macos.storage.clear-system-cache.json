@@ -1,0 +1,141 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.storage.clear-system-cache",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clear System Caches",
+    "description": "Clears temporary files that your Mac stores to speed things up but that can pile up and waste disk space over time. This removes old cached data from both the system and your user account. Your apps may take a moment longer to open the first time after this, but they will rebuild their caches automatically.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "storage",
+    "risk_level": "low",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "cache",
+      "storage",
+      "disk-space",
+      "cleanup",
+      "system-cache",
+      "user-cache",
+      "macos"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '/Library/Caches' == true",
+      "CHECK_FILE exists '~/Library/Caches' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_DISK space / 1"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting system cache cleanup'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_DISK space /",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Recording disk space before cleanup'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Clearing system-level caches'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DELETE_FILE '/Library/Caches/*'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 3,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Clearing user-level caches'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "DELETE_FILE '~/Library/Caches/*'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 6,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "CHECK_DISK space /",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Cache cleanup completed'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "CHECK_DISK space /",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'System caches have been cleared. You should have more free disk space now. Apps may be slightly slower on their first launch as they rebuild their caches.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Cache files cannot be restored, but apps will rebuild caches automatically on next use. No action needed.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DISK space / >= 1"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "b08c515f51142213079660b135e63612464d6d4c9417ea9051aa1f2643062c6bdc25b1871afd199452221b570886f2f6057608ae6e51178609867dcac4c31d0e",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "b08c515f51142213079660b135e63612464d6d4c9417ea9051aa1f2643062c6bdc25b1871afd199452221b570886f2f6057608ae6e51178609867dcac4c31d0e",
+      "certificate": ""
+    },
+    "content_hash": "sha256:8e015c8b0349b46ee6c0a60d2248d734a28e63f86b9f1061f2f061857ac53db9",
+    "signature_format": "ed25519"
+  }
+}

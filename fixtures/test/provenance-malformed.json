@@ -1,0 +1,57 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.test.provenance-malformed.fix",
+  "version": "1.0.0",
+  "provenance": {
+    "generated_by": "robot"
+  },
+  "metadata": {
+    "name": "Test Malformed Provenance Package",
+    "description": "Minimal test fixture with an invalid provenance block (generated_by:'robot' is not in the allowed enum). Used to verify that validatePackage rejects malformed provenance.",
+    "author": "justfixit.ai (test)",
+    "platform": ["windows"],
+    "category": "software-repair",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": ["test", "provenance", "malformed"]
+  },
+  "signatures": {
+    "content_hash": "sha256:placeholder"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_SERVICE status Spooler"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "CHECK_DISK space C: 100"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RESTART_SERVICE Spooler",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE Spooler",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status Spooler"
+    ],
+    "timeout_minutes": 2
+  }
+}

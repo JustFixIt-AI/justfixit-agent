@@ -1,0 +1,145 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.apple.permissions.reset",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Reset macOS App Permissions",
+    "description": "Resets the macOS Privacy and Permissions database (TCC.db) to resolve issues where applications cannot access the camera, microphone, screen recording, files, or other protected resources despite being granted permission. Also resets PPPC (Privacy Preferences Policy Control) entries that may have become corrupted after a macOS upgrade.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "software-repair",
+    "risk_level": "medium",
+    "estimated_time_minutes": 5,
+    "requires_reboot": true,
+    "tags": [
+      "permissions",
+      "privacy",
+      "tcc",
+      "camera",
+      "microphone",
+      "screen-recording",
+      "pppc",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "71b37acafe50356e6fcf9ac33c13bcdb37ec9dfbd81e6b0630ee043d1354257f456c03c8b35b84d74617f0dcbe0976ac10b2b0eba5f1634ffed598f0b097560a",
+      "certificate": "test-certificate-vendor-permissions-reset"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "71b37acafe50356e6fcf9ac33c13bcdb37ec9dfbd81e6b0630ee043d1354257f456c03c8b35b84d74617f0dcbe0976ac10b2b0eba5f1634ffed598f0b097560a",
+      "certificate": "test-certificate-platform-permissions-reset"
+    },
+    "content_hash": "sha256:f80a0916a9c01f35d57e6b44582e73b3bf4f352df3af335dcc865a72ce2fecbb"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '/Library/Application Support/com.apple.TCC/TCC.db' == true",
+      "CHECK_FILE exists '~/Library/Application Support/com.apple.TCC/TCC.db' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_DISK space / 1"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting macOS permissions reset'",
+      "LOG 'All applications will need to re-request permissions after this fix'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Backing up current TCC database'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "COPY_FILE '~/Library/Application Support/com.apple.TCC/TCC.db' '~/Library/Application Support/com.apple.TCC/TCC.db.backup'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "action": "RUN_SYSTEM_TOOL 'tccutil' 'reset All'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "action": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "action": "RUN_SYSTEM_TOOL 'tccutil' 'reset Camera'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 6,
+        "action": "RUN_SYSTEM_TOOL 'tccutil' 'reset Microphone'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 7,
+        "action": "RUN_SYSTEM_TOOL 'tccutil' 'reset ScreenCapture'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 8,
+        "action": "RUN_SYSTEM_TOOL 'tccutil' 'reset Accessibility'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 9,
+        "action": "RUN_SYSTEM_TOOL 'killall' 'tccd'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 10,
+        "action": "LOG 'macOS permissions have been reset'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "LOG 'Permissions reset complete. Applications will ask for permissions again on next launch.'",
+      "LOG 'A reboot is recommended for changes to fully take effect.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "COPY_FILE '~/Library/Application Support/com.apple.TCC/TCC.db.backup' '~/Library/Application Support/com.apple.TCC/TCC.db'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "action": "RUN_SYSTEM_TOOL 'killall' 'tccd'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Rollback complete - previous TCC database restored'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists '~/Library/Application Support/com.apple.TCC/TCC.db' == true",
+      "CHECK_FILE exists '/Library/Application Support/com.apple.TCC/TCC.db' == true"
+    ],
+    "timeout_minutes": 5
+  }
+}

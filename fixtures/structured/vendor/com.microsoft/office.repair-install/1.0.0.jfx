@@ -1,0 +1,156 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.office.repair-install",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Microsoft Office 365 Repair Installation",
+    "description": "Repairs a broken or corrupted Microsoft Office 365 installation by stopping all Office processes, resetting the ClickToRun service, and invoking the official Office repair tool. This fix resolves issues where Office apps crash on launch, fail to open files, or display licensing errors after a failed update.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "software-repair",
+    "risk_level": "medium",
+    "estimated_time_minutes": 15,
+    "requires_reboot": true,
+    "tags": [
+      "office",
+      "365",
+      "repair",
+      "install",
+      "click-to-run",
+      "crash",
+      "corrupt"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "450f210c3d102ca7677b24deb0c78786a4d1c4c742bc63a9cb3cd871e100565596f7f03e16bf405fa1e3606f01b5f80bbd58bf39e9ec16a9294823f28bd81700",
+      "certificate": "test-certificate-vendor-office-repair"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "450f210c3d102ca7677b24deb0c78786a4d1c4c742bc63a9cb3cd871e100565596f7f03e16bf405fa1e3606f01b5f80bbd58bf39e9ec16a9294823f28bd81700",
+      "certificate": "test-certificate-platform-office-repair"
+    },
+    "content_hash": "sha256:887a01c75d859a80bd47d9dd6149e133a0bb0fa23d8c4339ed9f5349622ee987"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_SERVICE status 'ClickToRunSvc' == 'stopped'",
+      "CHECK_REGISTRY exists 'HKLM\\SOFTWARE\\Microsoft\\Office\\ClickToRun' == true",
+      "CHECK_PROCESS running 'WINWORD.EXE' == false",
+      "CHECK_FILE exists 'C:\\Program Files\\Common Files\\microsoft shared\\ClickToRun\\OfficeClickToRun.exe' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK space C: 10",
+    "CHECK_NETWORK connectivity 'officecdn.microsoft.com'",
+    "CHECK_FILE exists 'C:\\Program Files\\Common Files\\microsoft shared\\ClickToRun\\OfficeClickToRun.exe' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Microsoft Office 365 repair'",
+      "LOG 'Creating system restore point before repair'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Stopping all Office processes'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "KILL_PROCESS 'WINWORD.EXE'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "action": "KILL_PROCESS 'EXCEL.EXE'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "KILL_PROCESS 'POWERPNT.EXE'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "action": "KILL_PROCESS 'OUTLOOK.EXE'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "action": "KILL_PROCESS 'MSACCESS.EXE'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "action": "STOP_SERVICE 'ClickToRunSvc'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 8,
+        "action": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "action": "RUN_SYSTEM_TOOL 'OfficeClickToRun.exe' 'scenario=Repair platform=x64 culture=en-us forceappshutdown=True'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 900
+      },
+      {
+        "step": 10,
+        "action": "WAIT 30",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 11,
+        "action": "START_SERVICE 'ClickToRunSvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 12,
+        "action": "VERIFY CHECK_SERVICE status 'ClickToRunSvc' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 13,
+        "action": "LOG 'Office repair completed successfully'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "VERIFY CHECK_SERVICE status 'ClickToRunSvc' == 'running' ON_FAIL LOG_WARNING",
+      "LOG 'Office 365 repair process completed. A reboot is recommended.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "START_SERVICE 'ClickToRunSvc'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "action": "LOG 'Rollback complete - ClickToRunSvc restarted. System restore point available if needed.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'ClickToRunSvc' == 'running'",
+      "CHECK_FILE exists 'C:\\Program Files\\Common Files\\microsoft shared\\ClickToRun\\OfficeClickToRun.exe' == true",
+      "CHECK_PROCESS running 'OfficeClickToRun.exe' == true"
+    ],
+    "timeout_minutes": 30
+  }
+}

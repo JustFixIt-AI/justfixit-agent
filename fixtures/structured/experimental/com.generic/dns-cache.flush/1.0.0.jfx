@@ -1,0 +1,116 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.dns-cache.flush",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Flush DNS Cache",
+    "description": "Flushes the Windows DNS resolver cache and resets the DNS client service. This resolves issues where websites fail to load despite having an active internet connection, DNS resolution errors, or stale DNS entries causing incorrect website routing. Also resets the network adapter to clear any cached network state.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "dns",
+      "flush",
+      "cache",
+      "network",
+      "resolve",
+      "website",
+      "connectivity"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "3e8754852da514fb21369269ee4e85f5d4aec2a641757d88118c5e4654aaaab7ef33ffefac6cfe45d87e8d2eb7a15dcd5e3a24e6d43c6f8c3fe3f059875d5009",
+      "certificate": "test-certificate-vendor-dns-flush"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "3e8754852da514fb21369269ee4e85f5d4aec2a641757d88118c5e4654aaaab7ef33ffefac6cfe45d87e8d2eb7a15dcd5e3a24e6d43c6f8c3fe3f059875d5009",
+      "certificate": "test-certificate-platform-dns-flush"
+    },
+    "content_hash": "sha256:ba701b3ef3f8a52ec266a451aecaffadbed71a25a198d7314eada32abfda3aee"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_NETWORK connectivity 'dns.google' == false",
+      "CHECK_DNS resolves 'www.google.com' == false",
+      "CHECK_NETWORK connectivity '8.8.8.8' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting DNS cache flush'",
+      "CHECK_NETWORK connectivity '8.8.8.8'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "FLUSH_DNS",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 2,
+        "action": "RESTART_SERVICE 'Dnscache'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "action": "RUN_SYSTEM_TOOL 'netsh' 'int ip reset'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "action": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "action": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 6,
+        "action": "LOG 'DNS cache flush completed'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
+      "LOG 'DNS cache has been flushed. Websites should resolve correctly now.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "RESTART_SERVICE 'Dnscache'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "action": "LOG 'Rollback complete - DNS service restarted'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DNS resolves 'www.google.com' == true",
+      "CHECK_SERVICE status 'Dnscache' == 'running'"
+    ],
+    "timeout_minutes": 5
+  }
+}

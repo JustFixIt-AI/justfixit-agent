@@ -1,0 +1,197 @@
+# Develop a JFX package
+
+JFX describes a fix using a constrained operation vocabulary. Authors write JSON
+packages, validate their structure and operations, review translated plans, and
+submit changes for review. Authoring a package does not authorize its execution.
+This walkthrough develops an **unsigned, read-only preview**, not a certified
+repair or a production installation.
+
+## 1. Prepare the source workspace
+
+Follow [source setup](SETUP.md) first. The commands below run from the repository
+root using the supported source-development environment. They use the package's
+existing `cli` script; there is no assumption that a published `jfx` command or
+package installer exists.
+
+**Keep `--dry-run` in every CLI invocation.** The current TypeScript CLI defaults
+to real execution when that flag is absent. `--no-sudo` only skips elevated
+commands; it is not a preview or a safe replacement for `--dry-run`. The CLI's
+validation success is not evidence of signature trust, certification, consent,
+snapshot creation, or a working repair. Use this CLI here only for previews.
+
+## 2. Read the complete example
+
+Open [examples/preview.jfx.json](examples/preview.jfx.json). Its only execution
+step is:
+
+```json
+{
+  "step": 1,
+  "op": "GET_OS_VERSION → $os_version",
+  "on_fail": "ABORT",
+  "timeout_seconds": 30
+}
+```
+
+`GET_OS_VERSION` is a defined diagnostic operation with translations for Windows,
+macOS, and Linux. The Unicode arrow assigns its output to a named variable; this
+preview does not actually collect output. `ABORT` states what should happen if
+the step fails. Use the `op` field in current packages; historical architecture
+examples using `action`, platform values such as `windows-11`, or base64 signature
+placeholders are not current schema examples.
+
+The rest of the file establishes the package boundary:
+
+| Section | What to put there |
+| --- | --- |
+| `jfx_version`, `package_id`, `version` | Language version, stable package identifier, and package version. This example uses `1.0`, a generic `org.example` identifier, and `0.1.0`. |
+| `metadata` | Human-readable purpose, author, supported platforms, category, declared risk, time estimate, reboot flag, and tags. Current platform values are `windows`, `macos`, and `linux`. |
+| `signatures` | For this unsigned draft, only the computed `content_hash`. Do not invent a vendor signature, certificate, or platform approval. |
+| `diagnostics` | Operations that detect applicability, combined with `ALL` or `ANY`. Empty here because this is a syntax demonstration, not automatic diagnosis. |
+| `prerequisites` | Operations that check conditions needed before a real repair. Empty in this preview. |
+| `execution.steps` | Numbered operations, with explicit failure behavior and bounded timeouts. |
+| `rollback.steps` | Recovery operations for a real repair. Empty here because the example makes no changes. |
+| `verification.success_criteria` | Checks that establish the repair outcome. Empty here because displaying an OS version does not establish a fix. |
+
+The empty diagnosis, prerequisite, rollback, and verification lists are specific
+to this read-only demonstration. They are not a template for approving a repair.
+
+## 3. Validate and preview without executing
+
+Run the bundled checker from the repository root:
+
+```bash
+pnpm --filter @justfixit/jfx-lang exec node --import tsx/esm ../../docs/public/examples/check-jfx-example.mjs --dry-run
+```
+
+It reads only the bundled example and makes no system-operation calls. It checks
+the unsigned package with the actual validator, compares its declared content
+hash with the shared canonicalization helper, checks that an unsigned package
+does not verify, builds plans for all three platform translators, and confirms
+that an unknown operation is rejected. A successful run prints `PASS` lines,
+including structural validation of the in-memory signed package with the contract's
+optional `certificate` field absent.
+
+Then inspect the CLI's plan for the OS on which you are developing:
+
+```bash
+pnpm --filter @justfixit/jfx-lang cli --dry-run ../../docs/public/examples/preview.jfx.json
+```
+
+Paths passed to this filtered script are relative to `packages/jfx-lang`, hence
+the `../../` prefix. Check that its header says `Mode: DRY RUN` and the plan has
+one `GET_OS_VERSION` step. Current translations are:
+
+| Platform | Previewed executable and arguments |
+| --- | --- |
+| Windows | `powershell.exe -Command [System.Environment]::OSVersion.VersionString` |
+| macOS | `sw_vers` |
+| Linux | `cat /etc/os-release` |
+
+These are interpreter-generated plan descriptions, not commands for an author
+to embed in a package or execute during this walkthrough. The platform checks
+above test translation in memory; they do not prove native execution on all
+three operating systems.
+
+The dry-run implementation previews `execution.steps`. It does not exercise
+preflight, postflight, prerequisites, rollback, signature trust, or recovery.
+It can also substitute `noop` if translation fails, so always inspect the plan;
+the bundled checker specifically rejects `noop` for this example. CLI exit code
+zero by itself is not a full workflow test.
+
+## 4. Understand the signing boundary
+
+The [signature contract](../architecture/SIGNATURE_CONTRACT.md) defines Ed25519,
+128-character hex signatures, and a `sha256:` content hash over RFC 8785 canonical
+JSON with the entire `signatures` block removed. The signed bytes are the UTF-8
+bytes of that hash string, including its prefix. Whitespace changes do not alter
+the canonical hash; changes to body fields require recomputing it and re-signing.
+The validator checks structure and operation semantics; the verification helper
+recomputes the hash and checks it against a supplied public key.
+
+The checker demonstrates this distinction safely. It creates random test seeds
+only in memory, derives public keys, signs the example's hash, and checks that:
+
+- the matching public key verifies the unchanged package;
+- a different public key fails verification;
+- changing the body after signing fails verification.
+
+No seed, private key, signed package, or key value is written to a file, passed
+in command arguments or environment variables, or printed. These ephemeral keys
+are not installed into an agent. The script uses the repository's shared
+`signature-contract.ts` implementation rather than creating another signer.
+
+The same ephemeral signature appears in both `vendor` and `platform` slots solely
+to demonstrate the current single-key format. This is **not two independent
+approvals**. A valid signature establishes integrity under the supplied key;
+it does not prove certification, safety, vendor identity, independent review, or
+authorization by the agent's configured platform trust root. Self-signing does
+not make an author's key trusted by deployed agents. The current single-key path
+does not provide per-vendor cryptographic trust tiers.
+
+### Signed package structural validation
+
+Per the normative [signature contract](../architecture/SIGNATURE_CONTRACT.md) §1.7,
+the `certificate` field is optional and reserved: both the JSON schema and
+TypeScript validator accept a signed package when `certificate` is absent or empty
+(`""`), while still requiring non-empty `signer` and valid hex `signature` fields
+and rejecting non-string `certificate` values. The checker leaves `certificate`
+absent in its in-memory signed object and confirms both cryptographic verification
+and structural validation pass.
+
+Passing this local walkthrough still does **not** certify a package or authorize
+execution on a deployed agent. Separate release gates remain open for legacy
+structured-fixture format classification (a known issue) and developer-vs-official
+trust-root separation. Do not put a made-up certificate into a package, disable
+validation, change an agent trust key, or remove signature checks.
+
+Do not use `sign:fixtures` or `scripts/gen-dev-keypair.mjs` for this walkthrough.
+Those maintainer workflows can rewrite shared fixtures or key files. Ordinary
+authors do not need maintainer or production signing keys to write and preview a
+package.
+
+## 5. Develop a real repair proposal
+
+Start with one reproducible broken condition and describe the user's intended
+working outcome. Record supported OS versions, application versions, and the
+evidence that distinguishes the failure from a preference. Keep personal data,
+local machine names, private infrastructure, credentials, and logs containing
+user content out of examples and proposed packages.
+
+For every operation, inspect the current definition in
+[`operations/`](../../packages/jfx-lang/src/operations/index.ts), parse behavior in
+[`parser.ts`](../../packages/jfx-lang/src/parser.ts), and translations in
+[`platform/`](../../packages/jfx-lang/src/platform/). Confirm actual argument
+handling and platform behavior: acceptance by the lightweight validator alone
+does not establish that every argument or execution behavior is supported.
+Use the [current schema](../../packages/jfx-lang/src/schema/jfx-package.schema.json)
+for field names, types, enum values, and permitted additional fields. Do not
+extend the vocabulary by placing shell or PowerShell text into `op`.
+
+Design the smallest repair sequence with explicit failure behavior. Pair changes
+with recovery steps and define verification that proves the original function
+works again. Removing an application or disabling a feature is not proof that
+it has been repaired. A risky operation with a `low` metadata label remains
+risky; metadata is an author claim, not a safety guarantee.
+
+After editing a draft, compute its content hash with `computeContentHash` from
+the shared helper, then validate its JSON and operations and inspect every
+platform plan. Keep it unsigned during authoring. Add meaningful tests for the
+reproduced failure, success criterion, unsupported platforms, partial failure,
+timeout, and rollback before proposing executable use. Perform actual repair
+testing only through the reviewed execution path in a disposable environment
+with consent and a recoverable snapshot. Those execution steps are outside this
+preview guide.
+
+Submit the package and its diagnosis, expected before/after behavior, risk
+assessment, recovery design, and test evidence through the repository's
+contribution review process. Keep certification and platform signing as separate
+reviewed steps. Do not claim a package is certified merely because a validator,
+preview, or local cryptographic test passed.
+
+## Source references
+
+- [Package validator](../../packages/jfx-lang/src/validator.ts)
+- [Preview CLI](../../packages/jfx-lang/src/cli.ts) and [dry-run implementation](../../packages/jfx-lang/src/dry-run.ts)
+- [Shared signature helpers](../../packages/jfx-lang/src/signature-contract.ts)
+- [Normative signature and trust contract](../architecture/SIGNATURE_CONTRACT.md)

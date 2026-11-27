@@ -1,0 +1,36 @@
+{
+  "profiles": {
+    "fabric-loader-0.15.7-1.20.4": {
+      "created": "2026-01-15T10:23:45.000Z",
+      "gameDir": "/Users/player/.minecraft",
+      "icon": "Furnace",
+      "javaArgs": "-Xmx2G -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1NewSizePercent=20",
+      "lastUsed": "2026-03-20T14:30:00.000Z",
+      "lastVersionId": "fabric-loader-0.15.7-1.20.4",
+      "name": "Fabric 1.20.4 Modded",
+      "type": "custom"
+    },
+    "latest-release": {
+      "created": "2025-09-01T00:00:00.000Z",
+      "icon": "Grass",
+      "lastUsed": "2025-12-10T08:00:00.000Z",
+      "lastVersionId": "latest-release",
+      "name": "",
+      "type": "latest-release"
+    }
+  },
+  "settings": {
+    "crashAssistance": true,
+    "enableAdvanced": false,
+    "enableAnalytics": true,
+    "enableHistorical": false,
+    "enableReleases": true,
+    "enableSnapshots": false,
+    "keepLauncherOpen": false,
+    "profileSorting": "ByLastPlayed",
+    "showGameLog": false,
+    "showMenu": false,
+    "soundOn": false
+  },
+  "version": 3
+}

@@ -1,0 +1,30 @@
+---- Minecraft Crash Report ----
+// Hi. I'm Minecraft, and I'm a crashaholic.
+
+Time: 2026-03-17 08:30:00
+Description: Initializing game
+
+java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been compiled by a more recent version of the Java Runtime (class file version 65.0), this version of the Java Runtime only recognizes class file versions up to 61.0
+    at java.lang.ClassLoader.defineClass1(Native Method)
+    at java.lang.ClassLoader.defineClass(ClassLoader.java:1017)
+    at java.security.SecureClassLoader.defineClass(SecureClassLoader.java:150)
+    at java.net.URLClassLoader.defineClass(URLClassLoader.java:524)
+
+A detailed walkthrough of the error, its code path and all known details is as follows:
+---------------------------------------------------------------------------------------
+
+-- Head --
+Thread: main
+Stacktrace:
+    at java.lang.ClassLoader.defineClass1(Native Method)
+    at java.lang.ClassLoader.defineClass(ClassLoader.java:1017)
+
+-- System Details --
+Details:
+    Minecraft Version: 1.21.10
+    Minecraft Version ID: 1.21.10
+    Operating System: macOS (aarch64) version 15.3
+    Java Version: 17.0.8, Eclipse Adoptium
+    Java VM Version: OpenJDK 64-Bit Server VM (mixed mode)
+    Memory: 1000000000 bytes / 2147483648 bytes up to 2147483648 bytes
+    JVM Flags: 1 total; -Xmx2G

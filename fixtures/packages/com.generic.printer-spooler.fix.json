@@ -1,0 +1,143 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.printer-spooler.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Stuck Print Spooler",
+    "description": "Fixes a stuck or unresponsive Windows Print Spooler service by stopping the spooler, clearing all pending print jobs from the spool directory, and restarting the service. Resolves issues where documents are stuck in the print queue, the printer appears offline despite being connected, or print jobs fail silently.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "printer",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "printer",
+      "spooler",
+      "stuck",
+      "queue",
+      "print-job",
+      "offline"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_SERVICE status 'Spooler' == 'stopped'",
+      "CHECK_SERVICE status 'Spooler' == 'running'",
+      "CHECK_FILE exists 'C:\\Windows\\System32\\spool\\PRINTERS' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK space C: 1"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting print spooler fix'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Pending print jobs will be cleared'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "STOP_PROCESS 'spoolsv'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "KILL_PROCESS 'spoolsv.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "DELETE_FILE 'C:\\Windows\\System32\\spool\\PRINTERS\\*'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "RESTART_SERVICE 'Spooler'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 7,
+        "op": "VERIFY CHECK_SERVICE status 'Spooler' == 'running' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Print spooler fix completed successfully'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'Spooler' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Print spooler has been reset. Try printing again.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RESTART_SERVICE 'Spooler'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete - Spooler service restarted'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'Spooler' == 'running'",
+      "CHECK_PROCESS running 'spoolsv.exe' == true"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "3ee863b7602a047475cebc09adc514efbccfd06bb8e3b11b14832c5e84e8c77bfe9882ee02dec0fe04c8ce057df8c1371643ea88c6f390f0bed3e72bbb660b09",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "3ee863b7602a047475cebc09adc514efbccfd06bb8e3b11b14832c5e84e8c77bfe9882ee02dec0fe04c8ce057df8c1371643ea88c6f390f0bed3e72bbb660b09",
+      "certificate": ""
+    },
+    "content_hash": "sha256:4828a969f1afe937ed69e880ed4fcffb384c542ea73445d41e255e350bd82ffa",
+    "signature_format": "ed25519"
+  }
+}

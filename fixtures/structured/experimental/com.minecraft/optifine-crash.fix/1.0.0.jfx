@@ -1,0 +1,207 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.optifine-crash.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix OptiFine Crash After Game Update",
+    "description": "Repairs crashes in net.optifine (NoSuchMethodError / NoClassDefFoundError) that happen when Minecraft updates but the installed OptiFine build was made for the previous version. OptiFine is closed-source and not on Modrinth, so it cannot be auto-replaced: this fix backs up the mods directory, disables the stale OptiFine jar by moving it to mods/.disabled/ (last resort), and tells you exactly how to get the build matching your Minecraft version from optifine.net - or to use Sodium on Fabric - and how to re-enable it (move the .jar from mods/.disabled/ back into mods/).",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "optifine",
+      "crash",
+      "NoSuchMethodError",
+      "game-update",
+      "sodium"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "a2e7ebb820e7e43445dcb2afa5def0507386c6b2ef4249b482f33fa6173a6193c92a73261305874d068d2d03bb04656a7f46d83dd7c3d0bbd083bdaab4b3140e",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "a2e7ebb820e7e43445dcb2afa5def0507386c6b2ef4249b482f33fa6173a6193c92a73261305874d068d2d03bb04656a7f46d83dd7c3d0bbd083bdaab4b3140e",
+      "certificate": ""
+    },
+    "content_hash": "sha256:7b0c101be121b089c466428414bc0cd9ed707c8a42610ff14c038682aeb79905"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'net.optifine' AND CHECK_STRING crash_log CONTAINS 'NoSuchMethodError'",
+      "CHECK_STRING crash_log CONTAINS 'net.optifine' AND CHECK_STRING crash_log CONTAINS 'NoClassDefFoundError'",
+      "CHECK_STRING crash_log CONTAINS 'OptiFine' AND CHECK_STRING crash_log CONTAINS 'incompatible'",
+      "CHECK_FILE exists '$MC_DIR/mods' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/mods' == true",
+    "CHECK_DISK space '$MC_DIR' 500"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting OptiFine post-update crash fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "mc_version",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "loader",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/mods.backup"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "DISABLE_SUSPECTED_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods",
+          "suspects": "optifine"
+        },
+        "capture": "disabled_count",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Disabled $disabled_count OptiFine jar(s) by moving them to mods/.disabled/. OptiFine builds are version-locked and this one does not match Minecraft $mc_version, which is why the game crashed."
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "To restore your graphics enhancements: download the OptiFine build made for Minecraft $mc_version from optifine.net (Downloads page lists builds per game version), drop it in mods/, and delete the old jar from mods/.disabled/. On the fabric loader, the Sodium mod from Modrinth is a faster, actively maintained alternative. To re-enable the old OptiFine instead, move its .jar from mods/.disabled/ back into mods/ (only after downgrading Minecraft to the version it was built for)."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "capture": "remaining_mods",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "OptiFine crash fix complete. The game should now launch; graphics enhancements return once you install the matching OptiFine build or Sodium. Full backup preserved at $mc_dir/mods.backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "DELETE_DIR",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/mods.backup",
+          "dest": "$mc_dir/mods"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - all mods restored from backup (including OptiFine)"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods.backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "capture": "final_mod_list",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

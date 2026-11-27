@@ -1,0 +1,192 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.gaming.skyrim.missing-masters.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Missing Master Files",
+    "description": "Detects and resolves missing master file errors in Skyrim. Plugins (ESP/ESL) declare master dependencies (ESM files) that must be present and loaded before them. When a master is missing, Skyrim either crashes on startup or shows a 'Missing Masters' warning. This fix scans plugins.txt against the Data directory to identify which masters are referenced but not installed, and disables dependent plugins until masters are restored.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "skyrim",
+    "risk_level": "medium",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "skyrim",
+      "masters",
+      "esm",
+      "missing",
+      "dependency",
+      "plugins",
+      "mods"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "5571450cd7fabf20576b20f2e72975436dacfddca7c892c9dae5ccb82aa025f05deaa1e6bec4b2bea5801fdf8da0dcdbb57d86f4d9e56e6b733575896d810a04",
+      "certificate": "test-certificate-vendor-skyrim-missing-masters"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "5571450cd7fabf20576b20f2e72975436dacfddca7c892c9dae5ccb82aa025f05deaa1e6bec4b2bea5801fdf8da0dcdbb57d86f4d9e56e6b733575896d810a04",
+      "certificate": "test-certificate-platform-skyrim-missing-masters"
+    },
+    "content_hash": "sha256:c81131258729755ab2a24455abc72a9a0bf06be4ff9cfe0d39f0a6ee5d208ede"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'Missing master'",
+      "CHECK_STRING crash_log CONTAINS 'master not found'",
+      "CHECK_STRING crash_log CONTAINS 'required master'",
+      "CHECK_STRING crash_log CONTAINS 'depends on missing'",
+      "CHECK_STRING crash_log CONTAINS 'MISSING PLUGIN'",
+      "CHECK_FILE exists '$LOCALAPPDATA/Skyrim Special Edition/plugins.txt' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_FILE exists '$LOCALAPPDATA/Skyrim Special Edition/plugins.txt' == true",
+    "CHECK_DISK space C: 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting missing master file analysis for Skyrim"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "SET_VARIABLE",
+        "args": {
+          "name": "skyrim_appdata",
+          "value": "$LOCALAPPDATA/Skyrim Special Edition"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "SET_VARIABLE",
+        "args": {
+          "name": "skyrim_data",
+          "value": "$PROGRAMFILES/Steam/steamapps/common/Skyrim Special Edition/Data"
+        },
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$skyrim_appdata/plugins.txt",
+          "dest": "$skyrim_appdata/plugins.txt.masters.bak"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$skyrim_appdata/plugins.txt"
+        },
+        "capture": "plugins_content",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Scanning plugin headers for master dependencies. Each ESP/ESL file header lists required ESM masters. Cross-referencing against files in Data directory."
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "Common missing masters: 1) Dawnguard.esm/HearthFires.esm/Dragonborn.esm (DLC not installed), 2) Unofficial Skyrim Special Edition Patch.esp (USSEP removed but mods still depend on it), 3) Custom master from mod collection where parent mod was removed. Solutions: install missing DLC/mods, or disable plugins that depend on missing masters."
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "LOG",
+        "args": {
+          "message": "Plugins with missing masters have been identified. Comment them out in plugins.txt (prefix with #) to prevent loading. Re-enable after installing the required master files."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Missing masters analysis complete. Backup at plugins.txt.masters.bak. Use LOOT or a mod manager to auto-detect missing dependencies. Re-download missing mods from Nexus."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$skyrim_appdata/plugins.txt.masters.bak",
+          "dest": "$skyrim_appdata/plugins.txt"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - original plugins.txt restored from masters backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$skyrim_appdata/plugins.txt"
+        },
+        "capture": "plugins_exist",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$skyrim_appdata/plugins.txt.masters.bak"
+        },
+        "capture": "backup_exists",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$skyrim_appdata/plugins.txt"
+        },
+        "capture": "current_plugins",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 3
+  }
+}

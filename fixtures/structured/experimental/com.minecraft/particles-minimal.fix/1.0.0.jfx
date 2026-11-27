@@ -1,0 +1,184 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.particles-minimal.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Reduce Particle Effects to Fix Lag",
+    "description": "Helps when Minecraft slows to a crawl during particle-heavy moments like TNT explosions, potion effects, fires, or big mob farms. Adds two lines to the end of Minecraft's settings file (options.txt) that set particles to minimal and turn off entity shadows, so the game draws far fewer little effects. Explosions and potions still work exactly the same - they just show fewer sparkles. Your old settings file is backed up to options.txt.jfx-backup in the same folder and can be fully restored.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "options.txt",
+      "performance",
+      "particles",
+      "entity-shadows",
+      "tnt",
+      "lag"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "eebbfef454400267c97cd4eb81a1a462f6e1102cfcc39b2aedc0a8ce70412f40778a364f9d00c70808cfdbdac5cd3d0db2dab9e0290e9e293f5aae8b36db4b08",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "eebbfef454400267c97cd4eb81a1a462f6e1102cfcc39b2aedc0a8ce70412f40778a364f9d00c70808cfdbdac5cd3d0db2dab9e0290e9e293f5aae8b36db4b08",
+      "certificate": ""
+    },
+    "content_hash": "sha256:780c9588ae8256fb41666893d2a9d9d19de3ec49a05248ae9686af97e1d4f6b5"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+      "CHECK_STRING crash_log CONTAINS 'particles'",
+      "CHECK_STRING crash_log CONTAINS 'TNT lag'",
+      "CHECK_STRING crash_log CONTAINS 'explosion lag'",
+      "CHECK_STRING crash_log CONTAINS 'potion effect lag'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting Reduce Particle Effects to Fix Lag fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "options_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "opts",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt",
+          "dest": "$mc_dir/options.txt.jfx-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "WRITE_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt",
+          "content": "$opts\nparticles:2\nentityShadows:false"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Particle effects set to minimal and entity shadows turned off. Your old settings were backed up to $mc_dir/options.txt.jfx-backup."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft - explosions, potions, and fires will show far fewer particles and run much more smoothly. To restore full particle effects, this fix can be rolled back, or copy options.txt.jfx-backup over options.txt while Minecraft is closed."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt.jfx-backup",
+          "dest": "$mc_dir/options.txt"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - options.txt restored from options.txt.jfx-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt.jfx-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "new_opts",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_STRING",
+        "args": {
+          "var": "$new_opts",
+          "contains": "particles:2"
+        },
+        "capture": "setting_applied",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

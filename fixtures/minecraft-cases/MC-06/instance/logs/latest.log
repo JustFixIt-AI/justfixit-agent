@@ -1,0 +1,3 @@
+[17:00:01] [main/INFO]: Loading Minecraft 1.20.5 with Fabric Loader 0.15.11
+[17:00:02] [main/ERROR]: java.lang.UnsupportedClassVersionError: net/minecraft/client/main/Main has been compiled by a more recent version of the Java Runtime (class file version 65.0), this version of the Java Runtime only recognizes class file versions up to 61.0
+[17:00:02] [main/ERROR]: Minecraft 1.20.5 requires Java 21; profile javaDir points at Java 17

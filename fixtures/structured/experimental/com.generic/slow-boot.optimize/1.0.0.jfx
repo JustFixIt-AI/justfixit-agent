@@ -1,0 +1,148 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.slow-boot.optimize",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Optimize Slow Boot Time",
+    "description": "Optimizes Windows startup time by disabling unnecessary startup programs, clearing temp files that slow initialization, and verifying system file integrity. Targets common startup bottlenecks including bloatware auto-launchers, unnecessary update checkers, and redundant services. Can reduce boot time significantly on systems with many startup entries.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 8,
+    "requires_reboot": true,
+    "tags": [
+      "boot",
+      "startup",
+      "slow",
+      "performance",
+      "optimize",
+      "disable",
+      "speed"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "ab070b4c2cb46c53b46b932e02468bccd8cbe820124a8f8b9618ce823b62e147af475e430ba5feddc04d8deb2da382e8523e96891873c5b9bb036c2a39cbe00b",
+      "certificate": "test-certificate-vendor-slow-boot"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "ab070b4c2cb46c53b46b932e02468bccd8cbe820124a8f8b9618ce823b62e147af475e430ba5feddc04d8deb2da382e8523e96891873c5b9bb036c2a39cbe00b",
+      "certificate": "test-certificate-platform-slow-boot"
+    },
+    "content_hash": "sha256:bc88559fe22811a6c87d1cd7eb8dd49228414288127eb2563dd44d3058a72686"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_REGISTRY exists 'HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run' == true",
+      "CHECK_REGISTRY exists 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run' == true",
+      "CHECK_FILE exists 'C:\\Windows\\Prefetch' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK space C: 1"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting boot optimization'",
+      "LOG 'Current startup items will be analyzed and non-essential items disabled'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Analyzing startup programs'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 3,
+        "action": "DELETE_FILE 'C:\\Windows\\Prefetch\\*'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "action": "DISABLE_SERVICE 'SysMain'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 5,
+        "action": "DISABLE_SERVICE 'DiagTrack'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 6,
+        "action": "SET_REGISTRY 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\VerboseStatus' 'REG_DWORD' '1'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 7,
+        "action": "RUN_SYSTEM_TOOL 'sfc' '/scannow'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 600
+      },
+      {
+        "step": 8,
+        "action": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\\EnablePrefetcher' 'REG_DWORD' '3'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 9,
+        "action": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\\EnableSuperfetch' 'REG_DWORD' '3'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 10,
+        "action": "LOG 'Boot optimization completed. Reboot to see improvements.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "LOG 'Startup optimization complete. Please reboot your computer to apply changes.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "ENABLE_SERVICE 'SysMain'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "action": "ENABLE_SERVICE 'DiagTrack'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "action": "DELETE_REGISTRY 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\VerboseStatus'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "action": "LOG 'Rollback complete - services re-enabled'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists 'C:\\Windows\\System32\\sfc.exe' == true",
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters' == true"
+    ],
+    "timeout_minutes": 15
+  }
+}

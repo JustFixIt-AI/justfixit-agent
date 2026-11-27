@@ -1,0 +1,173 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.network.reset-firewall",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Reset macOS Firewall to Defaults",
+    "description": "Resets the macOS firewall back to its default settings. Fixes problems where the firewall is blocking apps that should be allowed, internet connections fail for specific programs, or firewall rules have become corrupted. A backup of your current firewall settings is saved first so they can be restored if needed.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "network",
+    "risk_level": "medium",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "firewall",
+      "network",
+      "macos",
+      "security",
+      "reset",
+      "socketfilterfw",
+      "connectivity"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '/Library/Preferences/com.apple.alf.plist' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_FILE exists '/Library/Preferences/com.apple.alf.plist' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting macOS firewall reset'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Your current firewall settings will be backed up before any changes are made.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Backing up current firewall configuration'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "BACKUP_FILE '/Library/Preferences/com.apple.alf.plist'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Disabling firewall before reset'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "MODIFY_CONFIG '/Library/Preferences/com.apple.alf.plist' set 'globalstate' '0'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 5,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Removing custom firewall rules'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "DELETE_FILE '/Library/Preferences/com.apple.alf.plist'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 8,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "op": "LOG 'Re-enabling firewall with default settings'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 10,
+        "op": "RUN_SYSTEM_TOOL 'launchctl' 'kickstart -k system/com.apple.alf'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 11,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 12,
+        "op": "VERIFY CHECK_FILE exists '/Library/Preferences/com.apple.alf.plist' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 13,
+        "op": "LOG 'Firewall has been reset to default settings'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "CHECK_NETWORK connectivity '8.8.8.8'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Firewall reset complete. Default settings are now active. Apps may ask for network permission again — that is normal.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RESTORE_FILE '/Library/Preferences/com.apple.alf.plist'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'launchctl' 'kickstart -k system/com.apple.alf'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Rollback complete - original firewall settings have been restored'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists '/Library/Preferences/com.apple.alf.plist' == true",
+      "CHECK_NETWORK connectivity '8.8.8.8' == true"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "8fc9d3815afc9b18d5c58bd977a70788adb69c01a3adb4f60d293fd1df40ae5288e70e0d06fe08cd7631340be6541871b772c5773802ebf55dabee75f6c15902",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "8fc9d3815afc9b18d5c58bd977a70788adb69c01a3adb4f60d293fd1df40ae5288e70e0d06fe08cd7631340be6541871b772c5773802ebf55dabee75f6c15902",
+      "certificate": ""
+    },
+    "content_hash": "sha256:2c118caa1b7cc980759c9a4e0c269e32f1a53070b5f5ff30f4e8db9e3987d643",
+    "signature_format": "ed25519"
+  }
+}

@@ -1,0 +1,179 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.missing-dependency-geckolib.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Missing required library: GeckoLib",
+    "description": "Mods that depend on GeckoLib refuse to load without it, and the loader usually stops before writing a crash report — so the game appears to close instantly for no reason. Resolves the missing dependency against the installed mod set.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "dependency",
+      "missing-library",
+      "geckolib",
+      "any"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "482e516470c16c10db907c6476b19b251a0a0e00c4acf0d2d334644fd19444fb8a3b25550406fcc819e03c42d7647555103a5360e651ca6244d4b9915aa90e06",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "482e516470c16c10db907c6476b19b251a0a0e00c4acf0d2d334644fd19444fb8a3b25550406fcc819e03c42d7647555103a5360e651ca6244d4b9915aa90e06",
+      "certificate": ""
+    },
+    "content_hash": "sha256:c7d6872ff8d748da9d565dbe9ade69d0e36e731b11e27492d0d9eb81ff60c088"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'geckolib'",
+      "CHECK_STRING crash_log CONTAINS 'requires'",
+      "CHECK_STRING game_log CONTAINS 'Missing or unsupported mandatory dependencies'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: Missing required library: GeckoLib"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "on_fail": "ABORT",
+        "capture": "mod_list"
+      },
+      {
+        "step": 2,
+        "op": "RESOLVE_MISSING_DEPS",
+        "args": {
+          "mc_dir": "$mc_dir",
+          "mc_version": "$mc_version",
+          "loader": "$loader"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "resolved"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "GeckoLib is required by one or more installed mods. Install the build matching your Minecraft version and loader."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "Missing required library: GeckoLib complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Restoring mods directory from pre-flight backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mods_backup"
+        },
+        "capture": "backup_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_present",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mods_after",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

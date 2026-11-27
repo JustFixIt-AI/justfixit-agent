@@ -1,0 +1,116 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.storage.remove-ios-backups",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Remove Old iPhone/iPad Backups",
+    "description": "Your Mac has old local backups of iPhones and iPads that may no longer be needed. Each backup can use 10-60GB. This fix identifies local iOS backups with device names and dates, then reports them for your review. Backups are only removed with user confirmation.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "disk",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "ios",
+      "backup",
+      "iphone",
+      "ipad",
+      "storage",
+      "disk-space",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "cd13522471414f2e7313c98d774e527dfebfef8092a5496e99d4a74bd94bc5d93cc1f9a60cb5e516731201ba02786490529980b2aac25301c319dd6bc8d89d04",
+      "certificate": "test-certificate-vendor-ios-backup-cleanup"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "cd13522471414f2e7313c98d774e527dfebfef8092a5496e99d4a74bd94bc5d93cc1f9a60cb5e516731201ba02786490529980b2aac25301c319dd6bc8d89d04",
+      "certificate": "test-certificate-platform-ios-backup-cleanup"
+    },
+    "content_hash": "sha256:5326f66bebe4411ec968f64b1189bd9e3e815d5fd4885fe9ae56268bc12e842b"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'du -sk ~/Library/Application\\ Support/MobileSync/Backup/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT > 30720000"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting iOS Backup Cleanup'",
+      "RUN_COMMAND 'echo \"Total iOS backup size:\" && du -sh ~/Library/Application\\ Support/MobileSync/Backup/ 2>/dev/null || echo \"No backups found\"'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Listing iOS device backups with details'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'for dir in ~/Library/Application\\ Support/MobileSync/Backup/*/; do [ -d \"$dir\" ] || continue; size=$(du -sh \"$dir\" 2>/dev/null | awk \"{print \\$1}\"); name=$(defaults read \"$dir/Info.plist\" \"Device Name\" 2>/dev/null || echo \"Unknown\"); date=$(defaults read \"$dir/Info.plist\" \"Last Backup Date\" 2>/dev/null || echo \"Unknown\"); echo \"$size  $name  (Last backup: $date)\"; done'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Phase 2: This is a report-only scan. To remove old backups:'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "LOG 'Open Finder: Apple menu > About This Mac > Storage > Manage > iOS Files'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "action": "LOG 'Or use the justfixit.ai app to select which backups to remove.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "action": "LOG 'Phase 3: Checking iCloud backup status'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "action": "RUN_COMMAND 'echo \"If iCloud Backup is enabled on your iPhone/iPad, local backups may be redundant.\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 5
+      },
+      {
+        "step": 8,
+        "action": "LOG 'iOS backup report complete.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "LOG 'iOS backup scan complete. Review the backup list above and remove old/unwanted backups via System Settings.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback not needed — this package is report-only and makes no changes.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'echo \"scan complete\"' CHECK_OUTPUT contains 'complete'"
+    ],
+    "timeout_minutes": 3
+  }
+}

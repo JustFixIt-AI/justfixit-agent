@@ -1,0 +1,217 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.jvm-stack-overflow.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix StackOverflowError Crashes with a Bigger Thread Stack",
+    "description": "Resolves crashes showing 'java.lang.StackOverflowError', which happen when deeply nested mod code or complex world generation exceeds Java's default per-thread stack size. Saves a copy of the launcher settings to launcher_profiles.json.jfx-backup in the Minecraft folder, then replaces the Java arguments with a clean set sized to this computer's memory plus a larger 4 MB thread stack (-Xss4M). Any custom Java arguments the user had entered are replaced; they are preserved in the backup file for manual recovery.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "jvm",
+      "stackoverflowerror",
+      "xss",
+      "stack",
+      "launcher",
+      "javaargs"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "5f2b8f1d71bd465e23d623131b971b614e8342a2999f16b126d55c37d9c297f357f37666f33b077eecda66269167ef314e27c31a0cb83c70833877dc6a96ae0f",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "5f2b8f1d71bd465e23d623131b971b614e8342a2999f16b126d55c37d9c297f357f37666f33b077eecda66269167ef314e27c31a0cb83c70833877dc6a96ae0f",
+      "certificate": ""
+    },
+    "content_hash": "sha256:e81cd71af8b5cbed1c6ff2f08b75b5b04927d33c7a69f6b148c7dec12fb4186e"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/launcher_profiles.json' == true",
+      "CHECK_STRING crash_log CONTAINS 'java.lang.StackOverflowError'",
+      "CHECK_STRING crash_log CONTAINS 'StackOverflowError'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/launcher_profiles.json' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting StackOverflowError fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "capture": "profile_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "GET_SYSTEM_RAM",
+        "capture": "ram_mb",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 5,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mod_count",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_profiles.json",
+          "dest": "$mc_dir/launcher_profiles.json.jfx-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CALCULATE_HEAP",
+        "args": {
+          "ram_mb": "$ram_mb",
+          "mod_count": "$mod_count"
+        },
+        "capture": "xmx_mb",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "BUILD_JVM_ARGS",
+        "args": {
+          "xmx_mb": "$xmx_mb"
+        },
+        "capture": "jvm_args",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "JSON_SET",
+        "args": {
+          "file": "$mc_dir/launcher_profiles.json",
+          "pointer": "/profiles/default/javaArgs",
+          "value": "$jvm_args -Xss4M"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "LOG",
+        "args": {
+          "message": "Java arguments rebuilt with -Xss4M added. Previous settings saved to launcher_profiles.json.jfx-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Close and reopen the Minecraft launcher, then start the game so the larger thread stack takes effect. Your old launcher settings are preserved in launcher_profiles.json.jfx-backup."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_profiles.json.jfx-backup",
+          "dest": "$mc_dir/launcher_profiles.json"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - launcher_profiles.json restored from launcher_profiles.json.jfx-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "capture": "profile_present",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "capture": "profile_content",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_STRING",
+        "args": {
+          "var": "$profile_content",
+          "contains": "-Xss4M"
+        },
+        "capture": "has_stack_flag",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json.jfx-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

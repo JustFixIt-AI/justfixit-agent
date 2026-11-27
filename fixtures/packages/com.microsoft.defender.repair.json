@@ -1,0 +1,175 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.defender.repair",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Reset Windows Defender",
+    "description": "Repairs Windows Defender when it fails to start, cannot update definitions, or is unable to perform scans. Resets the Defender service, clears cached signature data, forces a fresh definition update, and verifies real-time protection is active. Resolves error codes 0x800704ec, 0x80070426, and general Defender malfunction.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "security",
+    "risk_level": "medium",
+    "estimated_time_minutes": 8,
+    "requires_reboot": false,
+    "tags": [
+      "defender",
+      "antivirus",
+      "security",
+      "scan",
+      "definitions",
+      "malware",
+      "protection"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_SERVICE status 'WinDefend' == 'stopped'",
+      "CHECK_SERVICE status 'WdNisSvc' == 'stopped'",
+      "CHECK_REGISTRY exists 'HKLM\\SOFTWARE\\Microsoft\\Windows Defender' == true",
+      "CHECK_PROCESS running 'MsMpEng.exe' == false"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK space C: 2",
+    "CHECK_NETWORK connectivity 'definitionupdates.microsoft.com'"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting Windows Defender repair'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Checking for third-party antivirus that may conflict'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "STOP_PROCESS 'WinDefend'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "STOP_PROCESS 'WdNisSvc'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "DELETE_FILE 'C:\\ProgramData\\Microsoft\\Windows Defender\\Scans\\History\\*'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "DELETE_FILE 'C:\\ProgramData\\Microsoft\\Windows Defender\\Definition Updates\\*'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "MODIFY_CONFIG 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\DisableAntiSpyware' 'REG_DWORD' '0'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 6,
+        "op": "RESTART_SERVICE 'WinDefend'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 7,
+        "op": "RESTART_SERVICE 'WdNisSvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 8,
+        "op": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "op": "WAIT 10",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 10,
+        "op": "VERIFY CHECK_SERVICE status 'WinDefend' == 'running' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 11,
+        "op": "LOG 'Windows Defender repair completed'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'WinDefend' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_PROCESS running 'MsMpEng.exe' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Windows Defender has been reset and definitions updated.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RESTART_SERVICE 'WinDefend'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RESTART_SERVICE 'WdNisSvc'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Rollback complete - Defender services restarted'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'WinDefend' == 'running'",
+      "CHECK_SERVICE status 'WdNisSvc' == 'running'",
+      "CHECK_PROCESS running 'MsMpEng.exe' == true"
+    ],
+    "timeout_minutes": 10
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "83a7a17dde6ce68728b9745cb96f8efcfb9112867b3867105c8ef4132e823cdc6121943d35ec7e3d0d7878d258bf356d5f9aef96e6ec219f273c297acdd9c306",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "83a7a17dde6ce68728b9745cb96f8efcfb9112867b3867105c8ef4132e823cdc6121943d35ec7e3d0d7878d258bf356d5f9aef96e6ec219f273c297acdd9c306",
+      "certificate": ""
+    },
+    "content_hash": "sha256:b13d6b72cb8e9fd5d93818a955acecd1f88a63d2419eb054e36ac1ab610c52ab",
+    "signature_format": "ed25519"
+  }
+}

@@ -1,0 +1,164 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.fabric-remap-cache-corrupt.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clear Corrupt Fabric Remap Cache",
+    "description": "Fixes Fabric startup failures like 'Error remapping mods' or RemapException caused by a corrupt .fabric cache folder, usually after an unclean shutdown or a Fabric Loader update. Sets the cache aside by renaming .fabric to .fabric.jfx-backup - Fabric automatically rebuilds a fresh cache on the next launch, so the first start afterwards takes a little longer. Nothing is deleted, and no mods, worlds, or settings are touched.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "fabric",
+      "cache",
+      "remap",
+      "remapexception",
+      "startup",
+      "crash"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "3775687d423136c85eb71e410fda354b7825c9831d9f240fa5269ee80c3047b7a5f6ddc3112f7d4c55d8079b9e4c23a33a385b06a473ff5c2a634c4aa3f0da02",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "3775687d423136c85eb71e410fda354b7825c9831d9f240fa5269ee80c3047b7a5f6ddc3112f7d4c55d8079b9e4c23a33a385b06a473ff5c2a634c4aa3f0da02",
+      "certificate": ""
+    },
+    "content_hash": "sha256:efc9c2e8ad927880aeb36aea1e78933e856488583d4739ec5a17d3680c48b3b4"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/.fabric' == true",
+      "CHECK_STRING crash_log CONTAINS 'Error remapping mods'",
+      "CHECK_STRING crash_log CONTAINS 'RemapException'",
+      "CHECK_STRING crash_log CONTAINS 'net.fabricmc.loader'",
+      "CHECK_STRING crash_log CONTAINS 'cache'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/.fabric' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting Fabric remap cache fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/.fabric"
+        },
+        "capture": "fabric_cache_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/.fabric",
+          "dest": "$mc_dir/.fabric.jfx-backup"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Corrupt Fabric cache set aside as $mc_dir/.fabric.jfx-backup - nothing was deleted. Fabric will rebuild a fresh cache automatically on next launch."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft - the first start will take a little longer while Fabric rebuilds its cache. Once the game runs fine, you can delete the .fabric.jfx-backup folder to free disk space."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "DELETE_DIR",
+        "args": {
+          "path": "$mc_dir/.fabric"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/.fabric.jfx-backup",
+          "dest": "$mc_dir/.fabric"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - the original .fabric cache folder was restored"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/.fabric.jfx-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/.fabric"
+        },
+        "capture": "cache_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

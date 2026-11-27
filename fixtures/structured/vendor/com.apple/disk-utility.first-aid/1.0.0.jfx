@@ -1,0 +1,127 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.apple.disk-utility.first-aid",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Run Disk Utility First Aid",
+    "description": "Runs the macOS Disk Utility First Aid on the boot volume to verify and repair the file system. Fixes issues related to corrupted directory structures, invalid volume headers, allocation errors, and general disk inconsistencies. Uses diskutil and fsck under the hood to perform comprehensive file system verification and repair.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "disk",
+    "risk_level": "medium",
+    "estimated_time_minutes": 15,
+    "requires_reboot": false,
+    "tags": [
+      "disk",
+      "first-aid",
+      "repair",
+      "fsck",
+      "diskutil",
+      "volume",
+      "corruption",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "3415af9edcde64f8a476dd71f64227aa9a3086476e7ca7dea3910491d4e9c93b59118160d9e02e6ba384b79b4664f2fbbeb3ce7123bc2235a61dbc9823ed7106",
+      "certificate": "test-certificate-vendor-disk-firstaid"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "3415af9edcde64f8a476dd71f64227aa9a3086476e7ca7dea3910491d4e9c93b59118160d9e02e6ba384b79b4664f2fbbeb3ce7123bc2235a61dbc9823ed7106",
+      "certificate": "test-certificate-platform-disk-firstaid"
+    },
+    "content_hash": "sha256:1b4ba7df6c3dc675e7d67deafe62b364a3165d152a462da0a88ab1c0ca1bbcb7"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_DISK space / 1 == true",
+      "CHECK_FILE exists '/usr/sbin/diskutil' == true"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_DISK space / 2"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Disk Utility First Aid'",
+      "LOG 'This may take 10-15 minutes. Do not power off the computer.'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Verifying boot disk'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_SYSTEM_TOOL 'diskutil' 'verifyVolume /'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 600
+      },
+      {
+        "step": 3,
+        "action": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "LOG 'Phase 2: Running First Aid repair on boot disk'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "action": "RUN_SYSTEM_TOOL 'diskutil' 'repairVolume /'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 900
+      },
+      {
+        "step": 6,
+        "action": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "action": "LOG 'Phase 3: Verifying disk permissions'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "action": "RUN_SYSTEM_TOOL 'diskutil' 'resetUserPermissions / $(id -u)'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 9,
+        "action": "LOG 'Disk Utility First Aid completed'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "CHECK_DISK space / 1",
+      "LOG 'Disk First Aid complete. Check Disk Utility for detailed results.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Disk First Aid is a non-destructive repair operation. No rollback needed.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DISK space / 1 == true",
+      "CHECK_FILE exists '/usr/sbin/diskutil' == true"
+    ],
+    "timeout_minutes": 20
+  }
+}

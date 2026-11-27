@@ -1,0 +1,126 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.storage.clear-developer-junk",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clean Up Developer Tools Storage",
+    "description": "Xcode and developer tools accumulate huge amounts of build artifacts (DerivedData), old simulators, and device support files — often 20-100GB. This fix clears DerivedData, removes unavailable simulators, and reports device support file usage. All cleared data is rebuilt on next Xcode build.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "disk",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "xcode",
+      "developer",
+      "deriveddata",
+      "simulator",
+      "storage",
+      "cleanup",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "4d3e8b6f1c44ab37b5f9b8ff21cb24920ff7a36bac1566d8b8c475d85d7ce85a52822be6aed4abfda063d0850eb65f0149263028b645e074b7053f99e805d50c",
+      "certificate": "test-certificate-vendor-xcode-cleanup"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "4d3e8b6f1c44ab37b5f9b8ff21cb24920ff7a36bac1566d8b8c475d85d7ce85a52822be6aed4abfda063d0850eb65f0149263028b645e074b7053f99e805d50c",
+      "certificate": "test-certificate-platform-xcode-cleanup"
+    },
+    "content_hash": "sha256:f0ebb229eee3e9b830cff08625b9af4b511909ff19f9acf3bc7e7f466360e6ce"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'du -sk ~/Library/Developer/Xcode/DerivedData/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT > 10485760",
+      "RUN_COMMAND 'du -sk ~/Library/Developer/CoreSimulator/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT > 20971520"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Developer Tools Cleanup'",
+      "RUN_COMMAND 'echo \"DerivedData:\" && du -sh ~/Library/Developer/Xcode/DerivedData/ 2>/dev/null || echo \"not found\"'",
+      "RUN_COMMAND 'echo \"CoreSimulator:\" && du -sh ~/Library/Developer/CoreSimulator/ 2>/dev/null || echo \"not found\"'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Clearing Xcode DerivedData (build artifacts)'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'rm -rf ~/Library/Developer/Xcode/DerivedData/* 2>/dev/null && echo \"DerivedData cleared\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Phase 2: Removing unavailable simulators'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "RUN_COMMAND 'xcrun simctl delete unavailable 2>/dev/null && echo \"Unavailable simulators removed\" || echo \"xcrun not available\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 5,
+        "action": "LOG 'Phase 3: Reporting device support file sizes'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "action": "RUN_COMMAND 'echo \"iOS DeviceSupport:\" && du -sh ~/Library/Developer/Xcode/iOS\\ DeviceSupport/ 2>/dev/null || echo \"not found\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 7,
+        "action": "RUN_COMMAND 'echo \"Archives:\" && du -sh ~/Library/Developer/Xcode/Archives/ 2>/dev/null || echo \"not found\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 8,
+        "action": "LOG 'Developer tools cleanup complete.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "RUN_COMMAND 'echo \"DerivedData after:\" && du -sh ~/Library/Developer/Xcode/DerivedData/ 2>/dev/null || echo \"clean\"'",
+      "LOG 'Build artifacts cleared. DerivedData rebuilds on next Xcode build. Simulators can be re-downloaded.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback note: DerivedData rebuilds automatically on next Xcode build.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "LOG 'Rollback note: Simulators can be re-downloaded via Xcode > Settings > Platforms.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'du -sk ~/Library/Developer/Xcode/DerivedData/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT < 1048576"
+    ],
+    "timeout_minutes": 5
+  }
+}

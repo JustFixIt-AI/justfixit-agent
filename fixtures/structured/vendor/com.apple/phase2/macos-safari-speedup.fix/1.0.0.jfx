@@ -1,0 +1,152 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.browser.fix-slow-safari",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Speed Up Safari Browser",
+    "description": "Safari is running slowly, pages take forever to load, or it freezes frequently. This fix clears Safari caches, compacts the history database, removes favicon bloat, and resets compiled content to restore Safari to peak performance.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "browser",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "safari",
+      "browser",
+      "slow",
+      "cache",
+      "performance",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "17b045e931572b2fa68e44ac0229788703a1500a05e7d1321d084dd8bb62911fcde74c834ca378cfb2a1623efefabfeee26d73a02816de571b0b295cb744c202",
+      "certificate": "test-certificate-vendor-safari-speedup"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "17b045e931572b2fa68e44ac0229788703a1500a05e7d1321d084dd8bb62911fcde74c834ca378cfb2a1623efefabfeee26d73a02816de571b0b295cb744c202",
+      "certificate": "test-certificate-platform-safari-speedup"
+    },
+    "content_hash": "sha256:950197f16d33d72d558105d5804de0189186145952422e8a9537fec574bce96b"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'du -sk ~/Library/Caches/com.apple.Safari/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT > 2097152",
+      "RUN_COMMAND 'du -sk ~/Library/Safari/History.db 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT > 512000",
+      "RUN_COMMAND 'du -sk ~/Library/Safari/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT > 1048576"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Safari Speed-Up Fix'",
+      "LOG 'WARNING: Close Safari before proceeding for best results'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Measuring Safari data sizes'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'echo \"Safari cache:\" && du -sh ~/Library/Caches/com.apple.Safari/ 2>/dev/null || echo \"No cache\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "action": "RUN_COMMAND 'echo \"Safari data:\" && du -sh ~/Library/Safari/ 2>/dev/null || echo \"No data\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 4,
+        "action": "LOG 'Phase 2: Clearing Safari caches'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "action": "DELETE_FILE ~/Library/Caches/com.apple.Safari/*",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 6,
+        "action": "LOG 'Phase 3: Clearing Safari favicon cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "action": "RUN_COMMAND 'rm -rf ~/Library/Safari/Favicon\\ Cache/* 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 8,
+        "action": "LOG 'Phase 4: Clearing compiled Safari content'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "action": "RUN_COMMAND 'rm -rf ~/Library/Safari/Template\\ Icons/* 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 10,
+        "action": "LOG 'Phase 5: Compacting Safari history database'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 11,
+        "action": "RUN_COMMAND 'sqlite3 ~/Library/Safari/History.db \"VACUUM;\" 2>/dev/null'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 12,
+        "action": "LOG 'Safari speed-up complete. Restart Safari to see improvements.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "RUN_COMMAND 'echo \"Safari cache after:\" && du -sh ~/Library/Caches/com.apple.Safari/ 2>/dev/null || echo \"clean\"'",
+      "LOG 'Safari speed-up finished. Bookmarks, passwords, and history are preserved.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback note: Safari caches are regenerated automatically as you browse.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "LOG 'Rollback note: Favicon cache rebuilds as you visit websites.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Rollback note: History database compaction is non-destructive — no data was deleted.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'du -sk ~/Library/Caches/com.apple.Safari/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT < 2097152"
+    ],
+    "timeout_minutes": 3
+  }
+}

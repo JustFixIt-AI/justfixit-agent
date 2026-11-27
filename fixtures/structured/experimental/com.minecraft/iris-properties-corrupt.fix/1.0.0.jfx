@@ -1,0 +1,163 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.iris-properties-corrupt.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Corrupt Iris Shader Settings (iris.properties)",
+    "description": "Resolves the Iris shader mod failing to load shaders, caused by a corrupt config/iris.properties file where Iris stores which shader pack is enabled. Backs up the corrupt file to iris.properties.corrupt-backup in the same config folder, then removes it so Iris regenerates clean default settings on next launch. The enabled shader pack resets to none and must be re-selected in the Shader Packs screen; shader pack files themselves and all other mods are untouched.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "iris",
+      "shaders",
+      "iris.properties",
+      "config",
+      "corrupt",
+      "shader-pack"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "3b3ae4fbcf68e377176f0eca8f3a7f7fe6e6b6b4f3dbf7485333f9bb845280adf306c0cd9d308144af466cee9c5a15b647dcd4dfbe8ae1668e3f3f758098ea08",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "3b3ae4fbcf68e377176f0eca8f3a7f7fe6e6b6b4f3dbf7485333f9bb845280adf306c0cd9d308144af466cee9c5a15b647dcd4dfbe8ae1668e3f3f758098ea08",
+      "certificate": ""
+    },
+    "content_hash": "sha256:c290d25d4ce2c8f8090103de40d5664ccecef0d4bad0adfaefcaedab859711a9"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/config/iris.properties' == true",
+      "CHECK_STRING crash_log CONTAINS 'iris.properties'",
+      "CHECK_STRING latest_log CONTAINS 'iris.properties'",
+      "CHECK_STRING latest_log CONTAINS 'Failed to load the shaderpack'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/config/iris.properties' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupt iris.properties fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/config/iris.properties"
+        },
+        "capture": "iris_properties_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/config/iris.properties",
+          "dest": "$mc_dir/config/iris.properties.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/config/iris.properties"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Corrupt iris.properties removed. Your Iris settings were backed up to $mc_dir/config/iris.properties.corrupt-backup. Iris will regenerate clean default settings on next launch - re-select your shader pack in the Shader Packs screen."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft, open Options > Video Settings > Shader Packs, and re-select your shader pack. Your shader pack files are still in the shaderpacks folder - only the Iris settings file was reset."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/config/iris.properties.corrupt-backup",
+          "dest": "$mc_dir/config/iris.properties"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - iris.properties restored from iris.properties.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/config/iris.properties.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/config/iris.properties"
+        },
+        "capture": "corrupt_file_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

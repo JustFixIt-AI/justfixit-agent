@@ -1,0 +1,151 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.disk-health.check-repair",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Disk Health Check and Repair",
+    "description": "Performs a comprehensive disk health check and repair by running the System File Checker (sfc /scannow) to repair corrupted Windows system files, followed by DISM to restore the Windows component store, and chkdsk to fix file system errors. Resolves blue screens, random crashes, missing DLL errors, and general system instability caused by disk or file corruption.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "disk",
+    "risk_level": "medium",
+    "estimated_time_minutes": 30,
+    "requires_reboot": true,
+    "tags": [
+      "disk",
+      "chkdsk",
+      "sfc",
+      "dism",
+      "repair",
+      "corrupt",
+      "health",
+      "system-files"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "8298f61457b9c00ad8a92f9c57de6d7ff47177eaa73697f562dc6c39b5846298d2edaf24e78d8928809a738a3d9cac7f26ee91ccdb994c677f0c12c1cccf720f",
+      "certificate": "test-certificate-vendor-disk-health"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "8298f61457b9c00ad8a92f9c57de6d7ff47177eaa73697f562dc6c39b5846298d2edaf24e78d8928809a738a3d9cac7f26ee91ccdb994c677f0c12c1cccf720f",
+      "certificate": "test-certificate-platform-disk-health"
+    },
+    "content_hash": "sha256:2bd93a839d5434b539c22f605ff23896eb670ea870f93990a6faacf11260576d"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_DISK space C: 1 == true",
+      "CHECK_FILE exists 'C:\\Windows\\System32\\sfc.exe' == true",
+      "CHECK_FILE exists 'C:\\Windows\\System32\\Dism.exe' == true"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK space C: 5",
+    "CHECK_NETWORK connectivity 'windowsupdate.microsoft.com'"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting disk health check and repair'",
+      "LOG 'This process may take 20-30 minutes. Do not power off the computer.'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Running System File Checker (sfc /scannow)'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_SYSTEM_TOOL 'sfc' '/scannow'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 900
+      },
+      {
+        "step": 3,
+        "action": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "LOG 'Phase 2: Running DISM to repair component store'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "action": "RUN_SYSTEM_TOOL 'DISM' '/Online /Cleanup-Image /RestoreHealth'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 1200
+      },
+      {
+        "step": 6,
+        "action": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "action": "LOG 'Phase 3: Running sfc again after DISM repair'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "action": "RUN_SYSTEM_TOOL 'sfc' '/scannow'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 900
+      },
+      {
+        "step": 9,
+        "action": "LOG 'Phase 4: Scheduling chkdsk for next reboot'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 10,
+        "action": "RUN_SYSTEM_TOOL 'chkdsk' 'C: /F /R /X'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 11,
+        "action": "LOG 'Disk health check and repair completed. Chkdsk will run on next reboot.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "LOG 'All disk repair tools have been run. Please reboot to complete chkdsk.'",
+      "LOG 'Check C:\\Windows\\Logs\\CBS\\CBS.log for sfc results.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Disk repair tools are non-destructive and read-repair only. No rollback needed.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_SYSTEM_TOOL 'chkntfs' '/x C:'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Rollback complete - cancelled scheduled chkdsk if applicable'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists 'C:\\Windows\\Logs\\CBS\\CBS.log' == true",
+      "CHECK_FILE exists 'C:\\Windows\\System32\\sfc.exe' == true",
+      "CHECK_DISK space C: 1 == true"
+    ],
+    "timeout_minutes": 45
+  }
+}

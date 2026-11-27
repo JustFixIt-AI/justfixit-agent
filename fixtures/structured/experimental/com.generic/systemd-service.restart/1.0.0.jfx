@@ -1,0 +1,171 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.systemd-service.restart",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Diagnose and Restart Failed Systemd Services",
+    "description": "Diagnoses and restarts failed systemd services on Linux systems. Identifies services in a failed state, clears their error state, attempts to restart them, and verifies they are running correctly. Also cleans up stale journal logs that may be consuming disk space and causing service failures. This is a common fix for services that crash after system updates or disk space issues.",
+    "author": "justfixit.ai",
+    "platform": [
+      "linux"
+    ],
+    "category": "software-repair",
+    "risk_level": "low",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "systemd",
+      "service",
+      "failed",
+      "restart",
+      "linux",
+      "daemon",
+      "journal"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "7c12f18f711e677880212dec8682c5b01060a91f0ed09a4ece3c5f2ac431d3f84ff7b1164dff6f60923fb336072c2b0881363219940adb917eab181dd0d2940a",
+      "certificate": "test-certificate-vendor-systemd-restart"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "7c12f18f711e677880212dec8682c5b01060a91f0ed09a4ece3c5f2ac431d3f84ff7b1164dff6f60923fb336072c2b0881363219940adb917eab181dd0d2940a",
+      "certificate": "test-certificate-platform-systemd-restart"
+    },
+    "content_hash": "sha256:155a8fe14430622772efb9725228c952f16b520ee65133c3c9a7cb4ac6108a67"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '/usr/bin/systemctl' == true",
+      "CHECK_FILE exists '/usr/bin/journalctl' == true"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['linux-ubuntu', 'linux-debian', 'linux-fedora', 'linux-arch', 'linux-centos', 'linux-rhel']",
+    "CHECK_DISK space / 1"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting systemd service diagnosis and restart'",
+      "LOG 'Identifying failed services'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Listing failed systemd services'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_SYSTEM_TOOL 'systemctl' '--failed'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Phase 2: Resetting failed service states'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "RUN_SYSTEM_TOOL 'systemctl' 'reset-failed'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "action": "LOG 'Phase 3: Reloading systemd daemon configuration'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "action": "RUN_SYSTEM_TOOL 'systemctl' 'daemon-reload'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 7,
+        "action": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "action": "LOG 'Phase 4: Cleaning old journal logs to free disk space'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "action": "RUN_SYSTEM_TOOL 'journalctl' '--vacuum-time=7d'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 10,
+        "action": "RUN_SYSTEM_TOOL 'journalctl' '--vacuum-size=500M'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 11,
+        "action": "LOG 'Phase 5: Attempting to restart common services'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 12,
+        "action": "RUN_SYSTEM_TOOL 'systemctl' 'restart NetworkManager'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 13,
+        "action": "RUN_SYSTEM_TOOL 'systemctl' 'restart systemd-resolved'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 14,
+        "action": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 15,
+        "action": "RUN_SYSTEM_TOOL 'systemctl' '--failed'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 16,
+        "action": "LOG 'Systemd service restart completed'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "LOG 'Failed services have been diagnosed and restarted.'",
+      "LOG 'Run systemctl --failed to verify no services remain in a failed state.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "RUN_SYSTEM_TOOL 'systemctl' 'daemon-reload'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "action": "LOG 'Rollback complete - systemd daemon reloaded'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists '/usr/bin/systemctl' == true",
+      "CHECK_SERVICE status 'systemd-resolved' == 'running'"
+    ],
+    "timeout_minutes": 5
+  }
+}

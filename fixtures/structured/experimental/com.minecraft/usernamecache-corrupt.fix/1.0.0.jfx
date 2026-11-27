@@ -1,0 +1,163 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.usernamecache-corrupt.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Corrupt Forge Username Cache (usernamecache.json)",
+    "description": "Resolves JSON parse errors at startup that mention usernamecache, caused by a corrupt usernamecache.json file - Forge's cache that maps player names to account IDs. Backs up the corrupt file to usernamecache.json.corrupt-backup in the same folder, then removes it so Forge regenerates a fresh cache automatically on next launch. The cache refills itself as players are seen again; no worlds, mods, settings, or accounts are affected.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "forge",
+      "usernamecache",
+      "uuid",
+      "json",
+      "startup",
+      "corrupt"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "562eaeea519e6d379ccf947b027e25131d2876cbe879c226d8cafb3e6961cdc387679f3f17bf8b0eb12860495021a9b2444b120229982c2a11a6eeea3173c009",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "562eaeea519e6d379ccf947b027e25131d2876cbe879c226d8cafb3e6961cdc387679f3f17bf8b0eb12860495021a9b2444b120229982c2a11a6eeea3173c009",
+      "certificate": ""
+    },
+    "content_hash": "sha256:621a6c1836d9629ab1166d4c6e05950884063e2879ee3ac9a2a38369fc20f8f0"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/usernamecache.json' == true",
+      "CHECK_STRING crash_log CONTAINS 'usernamecache'",
+      "CHECK_STRING latest_log CONTAINS 'usernamecache'",
+      "CHECK_STRING crash_log CONTAINS 'MalformedJsonException'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/usernamecache.json' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupt usernamecache.json fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/usernamecache.json"
+        },
+        "capture": "usernamecache_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/usernamecache.json",
+          "dest": "$mc_dir/usernamecache.json.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/usernamecache.json"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Corrupt usernamecache.json removed. The old file was backed up to $mc_dir/usernamecache.json.corrupt-backup. Forge will regenerate a fresh cache automatically on next launch."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft - Forge rebuilds the username cache on its own as players are seen. Nothing else was changed."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/usernamecache.json.corrupt-backup",
+          "dest": "$mc_dir/usernamecache.json"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - usernamecache.json restored from usernamecache.json.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/usernamecache.json.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/usernamecache.json"
+        },
+        "capture": "corrupt_file_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

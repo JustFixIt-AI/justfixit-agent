@@ -1,0 +1,184 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.corrupt-usercache-json.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Corrupt usercache.json Player Cache",
+    "description": "Resolves launch and multiplayer failures caused by a corrupt usercache.json, typically seen as JsonSyntaxException or MalformedJsonException in the game log. The file is only a cache of player name to UUID lookups, so it is safe to reset: this fix backs up the corrupt file to usercache.json.corrupt-backup, then writes a valid empty cache ([]) in its place. Minecraft repopulates the cache automatically as players are looked up — no accounts, worlds, or settings are affected.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "usercache.json",
+      "json",
+      "corrupt",
+      "jsonsyntaxexception",
+      "multiplayer",
+      "cache"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "783c7c47b77a9229adb86abc68b9ddd8a3dad7ba5af14bb0e9a47bd89a91c08ba7e9b77e338d73ba9a2c814769ea5517f9821d79757c5123ae363d7dd294c800",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "783c7c47b77a9229adb86abc68b9ddd8a3dad7ba5af14bb0e9a47bd89a91c08ba7e9b77e338d73ba9a2c814769ea5517f9821d79757c5123ae363d7dd294c800",
+      "certificate": ""
+    },
+    "content_hash": "sha256:d6d35596aec9e81342affc12b9c10ad0567ef82a532aa8303c64bf6d84785022"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/usercache.json' == true",
+      "CHECK_STRING crash_log CONTAINS 'JsonSyntaxException'",
+      "CHECK_STRING crash_log CONTAINS 'MalformedJsonException'",
+      "CHECK_STRING crash_log CONTAINS 'usercache.json'",
+      "CHECK_STRING crash_log CONTAINS 'Expected BEGIN_ARRAY'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/usercache.json' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupt usercache.json fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/usercache.json"
+        },
+        "capture": "cache_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/usercache.json",
+          "dest": "$mc_dir/usercache.json.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "WRITE_FILE",
+        "args": {
+          "path": "$mc_dir/usercache.json",
+          "content": "[]"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "usercache.json reset to a valid empty cache. The corrupt copy was backed up to $mc_dir/usercache.json.corrupt-backup. Minecraft repopulates this cache automatically."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft normally — player name lookups will rebuild the cache on their own. No user data was lost."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/usercache.json.corrupt-backup",
+          "dest": "$mc_dir/usercache.json"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - usercache.json restored from usercache.json.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/usercache.json"
+        },
+        "capture": "cache_present",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/usercache.json"
+        },
+        "capture": "cache_content",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_STRING",
+        "args": {
+          "var": "$cache_content",
+          "contains": "[]"
+        },
+        "capture": "is_empty_cache",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/usercache.json.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

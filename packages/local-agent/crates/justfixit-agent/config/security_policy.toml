@@ -1,0 +1,96 @@
+# justfixit.AI Security Policy Configuration
+#
+# Defines the security policy for the JFX executor: command whitelists,
+# denied file paths, and sensitive read patterns.
+#
+# To customize, place a copy at the agent's runtime config directory.
+# The agent loads this file at startup; changes require a restart.
+#
+# NEVER add shell interpreters to any platform whitelist.
+
+# ─── Shell Interpreters (ALWAYS denied) ──────────────────────────
+
+[denied]
+shell_interpreters = [
+  "bash", "sh", "zsh", "fish", "dash", "csh", "tcsh", "ksh",
+  "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+  "python", "python3", "python3.11", "python3.12", "python3.13",
+  "perl", "ruby", "node", "php", "lua",
+  "osascript", "wscript", "cscript",
+]
+
+# ─── File System Deny Lists ─────────────────────────────────────
+
+# Paths that must NEVER be read, written, or deleted.
+[denied_paths]
+paths = [
+  "/etc/shadow",
+  "/etc/passwd",
+  "/etc/sudoers",
+  "/boot",
+  "/boot/grub",
+  "/boot/efi",
+  "/System/Library",
+  "C:\\Windows\\System32\\config\\SAM",
+  "C:\\Windows\\System32\\config\\SYSTEM",
+  "C:\\Windows\\System32\\config\\SECURITY",
+  "C:\\bootmgr",
+  "C:\\Boot",
+]
+
+# Additional paths denied for READ operations (on top of denied_paths).
+# Protects credentials, keys, and secrets.
+[denied_read_paths]
+paths = [
+  "~/.ssh",
+  "/root/.ssh",
+  "~/.gnupg",
+  "~/.aws/credentials",
+  "~/.aws/config",
+  "~/.config/gcloud",
+  "~/.kube/config",
+  "~/.docker/config.json",
+  "~/Library/Keychains",
+  "/Library/Keychains",
+  "C:\\Users\\*\\AppData\\Local\\Microsoft\\Credentials",
+  "C:\\Users\\*\\AppData\\Roaming\\Microsoft\\Credentials",
+  "C:\\Users\\*\\.ssh",
+  "C:\\Users\\*\\.aws\\credentials",
+]
+
+# File patterns (extensions and names) denied for read operations.
+# Matched against the filename component of any path.
+[denied_read_patterns]
+extensions = [".env", ".pem", ".key", ".p12", ".pfx", ".keychain", ".keychain-db", ".jks"]
+filenames = [
+  "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+  "credentials.json", "service-account.json",
+  ".netrc", ".npmrc", ".pypirc",
+]
+
+# ─── Platform Command Whitelists ────────────────────────────────
+
+[windows]
+allowed = [
+  "sc", "net", "reg", "sfc", "dism", "chkdsk", "ipconfig", "netsh",
+  "taskkill", "shutdown", "vssadmin", "wmic",
+  "cleanmgr", "msiexec", "ping", "nslookup", "tracert", "pathping",
+  "echo", "type", "del", "copy", "move", "mkdir", "rmdir",
+  "attrib", "icacls", "takeown",
+]
+
+[macos]
+allowed = [
+  "launchctl", "killall", "rm", "cp", "mv", "mkdir", "chmod",
+  "dscacheutil", "networksetup", "brew", "tmutil", "pgrep", "ping",
+  "dig", "cat", "sw_vers", "system_profiler", "sleep", "echo",
+  "test", "nc", "df", "shutdown", "cancel", "lpadmin", "lpstat",
+]
+
+[linux]
+allowed = [
+  "systemctl", "kill", "killall", "rm", "cp", "mv", "mkdir", "chmod",
+  "apt", "apt-get", "dnf", "yum", "ip", "ping", "dig", "cat",
+  "uname", "lsb_release", "sleep", "echo", "test", "nc", "df",
+  "shutdown", "reboot", "pgrep", "dpkg",
+]

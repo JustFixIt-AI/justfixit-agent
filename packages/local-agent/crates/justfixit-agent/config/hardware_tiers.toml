@@ -1,0 +1,197 @@
+# justfixit.AI Hardware Tier Configuration
+#
+# Defines memory thresholds, model assignments, and pressure levels
+# for hardware-aware model management. The agent detects available memory,
+# classifies into a tier, and loads models accordingly.
+#
+# To customize, place a copy at ~/.justfixit/config/hardware_tiers.toml.
+# The agent loads this file at startup; changes require a restart.
+
+# ─── System Reserve ─────────────────────────────────────────────
+# Memory (MB) reserved for the OS and user applications.
+# available_for_agent = system.available_memory - system_reserve_mb
+
+[system]
+reserve_mb = 1500
+tier_redetect_interval_secs = 60
+
+# ─── Tier Boundaries ───────────────────────────────────────────
+# Classified by available_for_agent (after subtracting reserve):
+#   Constrained: < standard_threshold_mb
+#   Standard:    standard_threshold_mb .. comfortable_threshold_mb
+#   Comfortable: >= comfortable_threshold_mb
+
+[tiers]
+standard_threshold_mb = 2000     # 2GB — below this is Constrained
+comfortable_threshold_mb = 4500  # 4.5GB — above this is Comfortable
+
+# ─── Model Definitions ─────────────────────────────────────────
+# Qwen 3.5 Small family (single-vendor stack) + Granite 4.0 fallback.
+# See docs/research/QWEN_SMALL_MODEL_EVALUATION.md for rationale.
+#
+# Benefits of single-vendor stack:
+#   - One prompt template across all sizes
+#   - One GBNF grammar for JFX constrained generation
+#   - One tokenizer for token counting
+#   - Consistent quality scaling (0.8B → 2B → 4B → 9B)
+
+[models.embeddings]
+name = "BGE-small-en-v1.5"
+memory_mb = 300
+# fastembed-rs manages its own downloads; no ollama_tag or gguf_filename needed
+# TODO: Evaluate Qwen3-Embedding-0.6B as replacement (multilingual, same footprint)
+
+[models.qwen35_0_8b]
+name = "Qwen 3.5 Small 0.8B Q4_K_M"
+ollama_tag = "qwen3.5:0.8b"
+gguf_filename = "qwen3.5-small-0.8b-q4_k_m.gguf"
+memory_mb = 533
+# sha256 = "<populate after first verified download>"
+
+[models.qwen35_2b]
+name = "Qwen 3.5 Small 2B Q4_K_M"
+ollama_tag = "qwen3.5:2b-q4_K_M"
+gguf_filename = "qwen3.5-small-2b-q4_k_m.gguf"
+memory_mb = 1280
+# sha256 = "<populate after first verified download>"
+
+[models.qwen35_4b]
+name = "Qwen 3.5 Small 4B Q4_K_M"
+ollama_tag = "qwen3.5:4b-q4_K_M"
+gguf_filename = "qwen3.5-small-4b-q4_k_m.gguf"
+memory_mb = 2740
+# sha256 = "<populate after first verified download>"
+
+[models.qwen35_small]
+name = "Qwen 3.5 Small 9B Q4_K_M"
+ollama_tag = "qwen3.5:9b-q4_K_M"
+gguf_filename = "qwen3.5-small-9b-q4_k_m.gguf"
+memory_mb = 6000
+# sha256 = "<populate after first verified download>"
+
+[models.granite_1b]
+name = "Granite 4.0 H 1B Q4_K_M"
+ollama_tag = "granite4.0:1b"
+gguf_filename = "granite-4.0-h-1b-q4_k_m.gguf"
+memory_mb = 900
+# Hybrid Mamba-2/Transformer — 2x faster inference, 70% lower memory in multi-session.
+# Best-in-class function calling at sub-2B (BFCLv3: 54.8). Apache 2.0 + ISO 42001.
+# See docs/research/GRANITE_4_EVALUATION.md for full comparison vs Qwen 3.5 0.8B.
+# sha256 = "<populate after first verified download>"
+
+# ─── Tier → Model Assignments ──────────────────────────────────
+# Which models are assigned to each tier.
+
+[tier_models.constrained]
+# Qwen 0.8B for local triage. Cloud fallback for full diagnosis.
+# Embeddings and LLM never loaded simultaneously on this tier.
+embeddings = true
+primary = "qwen35_0_8b"  # local triage (quick classification)
+safety = ""               # cloud-only for safety analysis
+
+[tier_models.standard]
+# Qwen 4B handles all phases. Sequential load/unload between phases.
+# Replaces Phi-4 Mini 3.8B — better tool calling, agentic, multimodal.
+embeddings = true
+primary = "qwen35_4b"     # diagnostic + safety + verification
+safety = "qwen35_4b"      # same model, no concurrent load needed
+
+[tier_models.comfortable]
+# Qwen 9B primary + Qwen 2B safety (single-vendor stack).
+embeddings = true
+primary = "qwen35_small"   # diagnostic + tool calling
+safety = "qwen35_2b"       # safety pipeline Layer 3
+
+# ─── Phase → Model Mapping ─────────────────────────────────────
+# Which model role is needed during each repair phase.
+# "none" = no model needed (memory relief window).
+# "primary" / "safety" / "embeddings" = role from tier_models.
+
+[phases]
+idle = "none"              # embeddings handle pattern matching
+triage = "primary"         # quick: known problem?
+diagnose = "primary"       # full reasoning
+safety_check = "safety"    # 3-layer pipeline Layer 3
+execution = "none"         # pure Rust JFX executor — memory relief
+verification = "primary"   # before/after health delta
+
+# ─── Memory Pressure Levels ────────────────────────────────────
+# Thresholds relative to available system memory (MB).
+# Actions are cumulative (Critical includes Warning actions).
+
+[pressure]
+poll_interval_secs = 5
+
+# Normal: available > loaded_model_mb + headroom_mb
+headroom_mb = 500
+
+# Warning: available < loaded_model_mb + headroom_mb
+# Action: reduce context window size
+warning_context_reduction_percent = 50
+
+# Critical: available < critical_threshold_mb
+# Action: immediate model unload, cancel inference, cloud fallback
+critical_threshold_mb = 500
+
+# Emergency: available < emergency_threshold_mb
+# Action: unload everything including embeddings
+emergency_threshold_mb = 200
+
+# ─── Inference Timeouts ────────────────────────────────────────
+
+[inference]
+# Maximum time to wait for a local model response before falling
+# back to cloud. Accounts for CPU thermal throttling on low-end machines.
+timeout_secs = 30
+
+# Maximum tokens for local inference (controls memory usage)
+max_tokens_constrained = 512     # triage-only (short classification)
+max_tokens_standard = 2048
+max_tokens_comfortable = 4096
+
+# ─── Download Settings ─────────────────────────────────────────
+
+[download]
+# Minimum free disk space (MB) required before downloading a model.
+# model_size + min_disk_headroom_mb must be available.
+min_disk_headroom_mb = 2000
+
+# Chunk size for resumable downloads (bytes)
+chunk_size_bytes = 8_388_608  # 8MB
+
+# Maximum concurrent downloads
+max_concurrent = 1
+
+# ─── Ollama Settings ───────────────────────────────────────────
+
+[ollama]
+base_url = "http://127.0.0.1:11434"
+connect_timeout_secs = 5
+request_timeout_secs = 60
+
+# ─── Memory Protection (RSS Kill Switch) ─────────────────────
+# Hard limits on the agent's own memory (RSS) to prevent runaway growth.
+# The agent monitors its own RSS and takes escalating action:
+#   warn_rss_mb  → log warnings, emergency model unload
+#   max_rss_mb   → log CRITICAL, process::exit(1) — let launchd/systemd restart
+# Set max_rss_mb = 0 to disable the kill switch (NOT recommended).
+
+[memory_protection]
+max_rss_mb = 4096          # Hard limit: self-terminate above 4GB RSS
+warn_rss_mb = 2048         # Warning: unload models above 2GB RSS
+poll_interval_secs = 10    # How often to check own RSS
+log_at_percent = [50, 75, 90]  # Log warnings at these % of max_rss_mb
+
+# ─── Diagnostic Routing ──────────────────────────────────────
+
+[routing]
+# Minimum similarity for signature match to be accepted (Stage 1)
+signature_threshold = 0.75
+# Minimum confidence from local LLM diagnosis (Stage 2)
+llm_confidence_threshold = 0.70
+# Whether to escalate to cloud when local stages fail
+cloud_enabled = true
+# Cloud API endpoint for escalation
+cloud_api_url = "https://api.justfixit.ai"
+# Timeout for cloud API calls in seconds
+cloud_timeout_secs = 30

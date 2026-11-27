@@ -1,0 +1,164 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.corrupt-realms-persistence.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Corrupt Realms Persistence Cache",
+    "description": "Resolves Realms screen crashes and 'failed to load Realms data' errors caused by a corrupt realms_persistence.json cache file. This file only caches Realms news and notification state from Mojang's servers, so it is safe to remove: the fix backs it up to realms_persistence.json.corrupt-backup, then deletes it. The Minecraft client re-downloads fresh Realms data the next time the Realms screen is opened — no Realms worlds, subscriptions, or invites are affected.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "realms",
+      "realms_persistence.json",
+      "json",
+      "corrupt",
+      "cache",
+      "crash"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "cdb89cc59a1bc35bef17acb08e0cdaf0bef1eb6af4ef70b9a0e6e7c13c453a6c5822214ca56882da4c29b154d2e790effb616ea179e067b13376d8c33ed19c00",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "cdb89cc59a1bc35bef17acb08e0cdaf0bef1eb6af4ef70b9a0e6e7c13c453a6c5822214ca56882da4c29b154d2e790effb616ea179e067b13376d8c33ed19c00",
+      "certificate": ""
+    },
+    "content_hash": "sha256:9c8c8ef1f4049c29ca15e472fbdd48df1d34d26c21bb0bff4dfec8ab54db36e5"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/realms_persistence.json' == true",
+      "CHECK_STRING crash_log CONTAINS 'realms_persistence.json'",
+      "CHECK_STRING crash_log CONTAINS 'RealmsPersistence'",
+      "CHECK_STRING crash_log CONTAINS 'JsonSyntaxException'",
+      "CHECK_STRING crash_log CONTAINS 'Couldn't read RealmsPersistence file'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/realms_persistence.json' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupt Realms persistence cache fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/realms_persistence.json"
+        },
+        "capture": "realms_cache_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/realms_persistence.json",
+          "dest": "$mc_dir/realms_persistence.json.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/realms_persistence.json"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Corrupt realms_persistence.json removed. A copy was saved to $mc_dir/realms_persistence.json.corrupt-backup. The client will re-download Realms data from the Realms service on next use."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft and open the Realms screen — the cache regenerates automatically. Your Realms worlds, subscription, and invites live on Mojang's servers and were not touched."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/realms_persistence.json.corrupt-backup",
+          "dest": "$mc_dir/realms_persistence.json"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - realms_persistence.json restored from realms_persistence.json.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/realms_persistence.json.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/realms_persistence.json"
+        },
+        "capture": "corrupt_file_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

@@ -1,0 +1,148 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.java-version-mismatch-mc-1-17.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Wrong Java version for Minecraft 1.17",
+    "description": "Minecraft 1.17 shipped against Java 16. Running 1.17 on an older Java produces UnsupportedClassVersionError or an immediate exit with no crash report. This checks the Java actually in use and reports the mismatch — installing a runtime is deliberately left to you.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "java",
+      "version-mismatch",
+      "mc-1.17"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "bc85825eafacb84dec76ac7262dee53701b7e2ca02676d321a3b7ba2b3e7df6856db0dccb15eeb5cb3fffbd5ec72c54e66e9b3ede65e826f11d3a41ff52b600a",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "bc85825eafacb84dec76ac7262dee53701b7e2ca02676d321a3b7ba2b3e7df6856db0dccb15eeb5cb3fffbd5ec72c54e66e9b3ede65e826f11d3a41ff52b600a",
+      "certificate": ""
+    },
+    "content_hash": "sha256:e626d334614a31cedbfe4ed1ceaad74545608ce27217f57cb12114d062449bae"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'UnsupportedClassVersionError'",
+      "CHECK_STRING crash_log CONTAINS 'has been compiled by a more recent version'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: Wrong Java version for Minecraft 1.17"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_JAVA_VERSION",
+        "args": {
+          "mc_version": "1.17"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "java_ok"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Minecraft 1.17 requires Java 16. If the game will not start, install Java 16 and point the launcher profile at it."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "Wrong Java version for Minecraft 1.17 complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Nothing was changed; no rollback needed"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_JAVA_VERSION",
+        "args": {
+          "mc_version": "1.17"
+        },
+        "capture": "java_final",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

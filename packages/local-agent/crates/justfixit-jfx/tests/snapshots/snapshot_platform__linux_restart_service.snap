@@ -1,0 +1,8 @@
+---
+source: crates/justfixit-jfx/tests/snapshot_platform.rs
+expression: "snapshot_cmd(&t, &op)"
+---
+executable: systemctl
+args: ["restart", "nginx"]
+requires_admin: true
+description: Restart service nginx

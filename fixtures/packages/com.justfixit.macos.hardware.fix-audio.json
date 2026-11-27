@@ -1,0 +1,138 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.hardware.fix-audio",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Audio Output Issues",
+    "description": "Fixes macOS audio output problems by restarting the Core Audio daemon (coreaudiod). Resolves issues where sound stops working, audio output is not detected, volume controls become unresponsive, or applications report no audio devices available. This is the safest first step for any audio problem on macOS.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "hardware",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "audio",
+      "sound",
+      "coreaudiod",
+      "speakers",
+      "headphones",
+      "hardware",
+      "macos"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_PROCESS running 'coreaudiod' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting audio output fix'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Any currently playing audio will be briefly interrupted'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Checking that Core Audio daemon is present'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_PROCESS running 'coreaudiod' == true",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Restarting Core Audio daemon via launchctl'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "RUN_SYSTEM_TOOL 'launchctl' 'kickstart -k system/com.apple.audio.coreaudiod'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "VERIFY CHECK_PROCESS running 'coreaudiod' == true ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Core Audio daemon restarted successfully. Audio should now be working.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_PROCESS running 'coreaudiod' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Audio fix complete. If sound is still missing, check System Settings > Sound to select the correct output device.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_SYSTEM_TOOL 'launchctl' 'kickstart -k system/com.apple.audio.coreaudiod'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Rollback complete - Core Audio daemon restarted'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS running 'coreaudiod' == true"
+    ],
+    "timeout_minutes": 3
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "043a7ed20ff881ee249e0b1f5653a32bdcab169d93b0483ea5006ff3c5791b1ad3549ce9b0a33c2613d6e867d77872b839c34414e0b2a1e4f00b9bcc54b2180c",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "043a7ed20ff881ee249e0b1f5653a32bdcab169d93b0483ea5006ff3c5791b1ad3549ce9b0a33c2613d6e867d77872b839c34414e0b2a1e4f00b9bcc54b2180c",
+      "certificate": ""
+    },
+    "content_hash": "sha256:176fd10e2730ad869a60b5cc8d9de67cbd41b0131a75cdcf8f27a5ea7a054341",
+    "signature_format": "ed25519"
+  }
+}

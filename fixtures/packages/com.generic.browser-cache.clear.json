@@ -1,0 +1,226 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.browser-cache.clear",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clear Browser Caches",
+    "description": "Clears cached data from all detected browsers (Chrome, Firefox, Edge, Safari) across platforms. Resolves issues where websites display outdated content, browser performance has degraded, pages fail to load correctly, or browser storage is consuming excessive disk space. Detects which browsers are installed and clears only those caches.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "browser",
+    "risk_level": "low",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "browser",
+      "cache",
+      "chrome",
+      "firefox",
+      "edge",
+      "safari",
+      "clear",
+      "cleanup"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_DISK space C: 5 == false",
+      "CHECK_PROCESS running 'chrome.exe' == true",
+      "CHECK_PROCESS running 'firefox.exe' == true",
+      "CHECK_PROCESS running 'msedge.exe' == true",
+      "CHECK_PROCESS running 'Google Chrome' == true",
+      "CHECK_PROCESS running 'firefox' == true",
+      "CHECK_PROCESS running 'Safari' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-12', 'macos-13', 'macos-14', 'macos-15', 'linux-ubuntu', 'linux-debian', 'linux-fedora']",
+    "CHECK_DISK space / 1"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting browser cache cleanup'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Open browser tabs will not be affected, but cached content will be re-downloaded'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Detecting installed browsers'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Closing browser processes for safe cache clearing'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "KILL_PROCESS 'chrome.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "KILL_PROCESS 'Google Chrome'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "KILL_PROCESS 'firefox.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "KILL_PROCESS 'firefox'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "KILL_PROCESS 'msedge.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "op": "KILL_PROCESS 'Microsoft Edge'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 10,
+        "op": "LOG 'Clearing Chrome cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 11,
+        "op": "DELETE_FILE '%LOCALAPPDATA%\\Google\\Chrome\\User Data\\Default\\Cache'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 12,
+        "op": "DELETE_FILE '~/Library/Caches/Google/Chrome/Default/Cache'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 13,
+        "op": "DELETE_FILE '~/.cache/google-chrome/Default/Cache'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 14,
+        "op": "LOG 'Clearing Firefox cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 15,
+        "op": "DELETE_FILE '%LOCALAPPDATA%\\Mozilla\\Firefox\\Profiles\\*.default*\\cache2'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 16,
+        "op": "DELETE_FILE '~/Library/Caches/Firefox/Profiles/*.default*/cache2'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 17,
+        "op": "DELETE_FILE '~/.cache/mozilla/firefox/*.default*/cache2'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 18,
+        "op": "LOG 'Clearing Edge cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 19,
+        "op": "DELETE_FILE '%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\Default\\Cache'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 20,
+        "op": "DELETE_FILE '~/Library/Caches/Microsoft Edge/Default/Cache'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 21,
+        "op": "LOG 'Clearing Safari cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 22,
+        "op": "DELETE_FILE '~/Library/Caches/com.apple.Safari/WebKitCache'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 23,
+        "op": "LOG 'Browser cache cleanup completed'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'All detected browser caches have been cleared.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Websites may load slightly slower on first visit as caches are rebuilt.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Browser cache clearing is non-destructive. Caches will be rebuilt automatically on next browse.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DISK space / 1 == true"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "b5ab7a758887e28b58ad9cb83d90b4b6172ddcdc63e2f42cff333f0bb8f577639d6ffb35f5313d0113e0917eeebf931e5e54a22fff00e54228f56961de272d06",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "b5ab7a758887e28b58ad9cb83d90b4b6172ddcdc63e2f42cff333f0bb8f577639d6ffb35f5313d0113e0917eeebf931e5e54a22fff00e54228f56961de272d06",
+      "certificate": ""
+    },
+    "content_hash": "sha256:372c26d2ef51accdd06de42b669fb09d7638a4ea3b0f07204ffcce52cf831f16",
+    "signature_format": "ed25519"
+  }
+}

@@ -1,0 +1,218 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.coremods-conflict.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Mixin/Coremod Transformer Conflict",
+    "description": "Repairs crashes caused by conflicting Mixin or coremod class transformers (MixinApplyError, 'Mixin apply failed', duplicate transformer errors). Two coremods patching the same game class cannot be auto-merged, so this fix parses the crash log to identify exactly which mods' transformers failed, backs up the mods directory, and disables only those implicated mods by moving them to mods/.disabled/ - a documented last resort. The log states which mods were disabled and how to re-enable them (move the .jar from mods/.disabled/ back into mods/ after one of the conflicting mods ships an update).",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "mixin",
+      "coremod",
+      "transformer",
+      "conflict",
+      "crash"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "dc9cb6459d321dcc993a3b718df41d6b9c2ea858815e06a6b91824614b6c5a72e131267761d3ab74ed6d237302efaefce8b95dafaef6a9370accd69238a04109",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "dc9cb6459d321dcc993a3b718df41d6b9c2ea858815e06a6b91824614b6c5a72e131267761d3ab74ed6d237302efaefce8b95dafaef6a9370accd69238a04109",
+      "certificate": ""
+    },
+    "content_hash": "sha256:f649e1e3ad888ba0a4893baf6a2d7407f4be4220bbd6d8396b8f5d74a6437bbb"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'MixinApplyError'",
+      "CHECK_STRING crash_log CONTAINS 'Mixin apply failed'",
+      "CHECK_STRING crash_log CONTAINS 'Mixin apply for mod'",
+      "CHECK_STRING crash_log CONTAINS 'MixinTransformerError'",
+      "CHECK_STRING crash_log CONTAINS 'org.spongepowered.asm.mixin.transformer'",
+      "CHECK_FILE exists '$MC_DIR/mods' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/mods' == true",
+    "CHECK_DISK space '$MC_DIR' 500"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting Mixin/coremod transformer conflict fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "mc_version",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "loader",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 5,
+        "op": "PARSE_CRASH_LOG",
+        "args": {
+          "log_path": "$mc_dir/logs/latest.log"
+        },
+        "capture": "suspects",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/mods.backup"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Mods backed up to $mc_dir/mods.backup. Crash log analysis identified conflicting transformer mods: $suspects"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "DISABLE_SUSPECTED_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods",
+          "suspects": "$suspects"
+        },
+        "capture": "disabled_count",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "Disabled $disabled_count mod(s) matching the crash-log suspects $suspects by moving them to mods/.disabled/. This is a last resort: conflicting class transformers cannot be auto-merged. To re-enable a mod, move its .jar from mods/.disabled/ back into mods/ after updating it (or the mod it conflicts with) to a version where the conflict is fixed."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "capture": "remaining_mods",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Mixin conflict fix complete. Check Modrinth or CurseForge for updates to the disabled mods for Minecraft $mc_version - an updated build usually resolves the transformer clash. Full backup preserved at $mc_dir/mods.backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "DELETE_DIR",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/mods.backup",
+          "dest": "$mc_dir/mods"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - all mods restored from backup (including disabled mods)"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods.backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "capture": "final_mod_list",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

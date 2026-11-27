@@ -1,0 +1,11 @@
+{
+  "profiles": {
+    "jfx-mc01": {
+      "name": "JFX MC-01",
+      "type": "custom",
+      "lastVersionId": "fabric-loader-0.15.7-1.20.4",
+      "lastUsed": "2026-10-17T17:58:00.000Z"
+    }
+  },
+  "version": 3
+}

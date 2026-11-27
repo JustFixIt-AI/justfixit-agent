@@ -1,0 +1,166 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.steam.disable-steam-overlay.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Steam overlay causing crashes or a black screen",
+    "description": "The in-game overlay injects into the game and is a long-standing cause of black screens and crashes on launch, particularly with capture and monitoring software installed. Turns the overlay off for this game only; screenshots and the shift-tab menu stop working in it.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "gaming",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "steam",
+      "gaming",
+      "overlay",
+      "black-screen",
+      "crash"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "decd4fa546f96ae1cc9ed9111decea2063a8c2199993cfacc1754f07ade260e65e0ddee0bbe0a3ca3bee975ed9bf1b5cb2d3aab2a9181b67b9719ab8f1338b03",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "decd4fa546f96ae1cc9ed9111decea2063a8c2199993cfacc1754f07ade260e65e0ddee0bbe0a3ca3bee975ed9bf1b5cb2d3aab2a9181b67b9719ab8f1338b03",
+      "certificate": ""
+    },
+    "content_hash": "sha256:0a01d3493380f08426abb08ac0a04c10248ade4e19dc8b4c38fddd0014201b74"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$STEAM_LOCALCONFIG' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$STEAM_ROOT' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "action": "LOG",
+        "params": {
+          "message": "Starting: Steam overlay causing crashes or a black screen"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "GET_OS_VERSION",
+        "on_fail": "CONTINUE",
+        "capture": "os"
+      },
+      {
+        "step": 3,
+        "action": "CHECK_FILE",
+        "params": {
+          "path": "$STEAM_ROOT"
+        },
+        "on_fail": "ROLLBACK",
+        "capture": "steam_present"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG",
+        "params": {
+          "message": "Closing Steam so the change is not overwritten when Steam exits"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "CHECK_PROCESS",
+        "params": {
+          "name": "steam.exe"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "steam_running"
+      },
+      {
+        "step": 3,
+        "action": "STOP_PROCESS",
+        "params": {
+          "name": "steam.exe"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "WAIT",
+        "params": {
+          "seconds": 5
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "action": "BACKUP_FILE",
+        "params": {
+          "path": "$STEAM_LOCALCONFIG"
+        },
+        "on_fail": "ROLLBACK",
+        "capture": "cfg_backup"
+      },
+      {
+        "step": 6,
+        "action": "MODIFY_CONFIG",
+        "params": {
+          "file": "$STEAM_LOCALCONFIG",
+          "key": "UserLocalConfigStore/Software/Valve/Steam/apps/$APP_ID/OverlayAppEnable",
+          "value": "0"
+        },
+        "on_fail": "ROLLBACK"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "action": "LOG",
+        "params": {
+          "message": "Steam overlay causing crashes or a black screen complete. Start the game from Steam as normal."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "RESTORE_FILE",
+        "params": {
+          "path": "$STEAM_LOCALCONFIG"
+        },
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "CHECK_FILE",
+        "params": {
+          "path": "$STEAM_LOCALCONFIG"
+        },
+        "capture": "cfg_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "success_criteria": [
+      "the game launches without needing special options"
+    ],
+    "timeout_minutes": 3
+  }
+}

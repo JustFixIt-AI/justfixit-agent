@@ -1,0 +1,193 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.launcher-profile.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Repair Corrupted Launcher Profile",
+    "description": "Fixes Minecraft launcher crashes caused by corrupted or unparseable launcher_profiles.json. Detects JSON syntax errors (trailing commas, missing quotes, truncated content) and empty or missing profile files. Backs up the corrupted file, writes a minimal valid profile, and prefers the launcher's own Microsoft Store copy when one exists. Verifies the repaired file parses as valid JSON before completing.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "launcher",
+      "profile",
+      "json",
+      "corruption",
+      "crash",
+      "launcher_profiles"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "be23d069940b6f5add89c4823260d8680cfea56cbd1ef55b8810605d70d35e5de8a0787fb763b93786f92f5c2da2a65a3d45d5142dda507230f19eceb8a7220b",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "be23d069940b6f5add89c4823260d8680cfea56cbd1ef55b8810605d70d35e5de8a0787fb763b93786f92f5c2da2a65a3d45d5142dda507230f19eceb8a7220b",
+      "certificate": ""
+    },
+    "content_hash": "sha256:8b78dfdd651d0303c877c717da77177f6edce2b3c8c859ee880362b0cf7ad07f"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/launcher_profiles.json' == false",
+      "CHECK_STRING launcher_profiles CONTAINS 'SyntaxError'",
+      "CHECK_STRING crash_log CONTAINS 'launcher_profiles'",
+      "CHECK_STRING crash_log CONTAINS 'JsonParseException'",
+      "CHECK_STRING crash_log CONTAINS 'Failed to parse profile'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_DISK space '$MC_DIR' 10"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting launcher profile repair"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_profiles.json",
+          "dest": "$mc_dir/launcher_profiles.json.bak"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles_microsoft_store.json"
+        },
+        "capture": "ms_store_backup_exists",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "WRITE_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json",
+          "content": "{\"profiles\":{\"default\":{\"name\":\"Default\",\"type\":\"latest-release\",\"lastVersionId\":\"latest-release\"}},\"settings\":{},\"version\":3}"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_profiles_microsoft_store.json",
+          "dest": "$mc_dir/launcher_profiles.json"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "JSON_READ",
+        "args": {
+          "file": "$mc_dir/launcher_profiles.json",
+          "pointer": "/profiles"
+        },
+        "capture": "repaired_profile",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "Launcher profile repaired and verified as valid JSON"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Launcher profile repair complete. Backup saved at $mc_dir/launcher_profiles.json.bak"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_profiles.json.bak",
+          "dest": "$mc_dir/launcher_profiles.json"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - launcher_profiles.json restored from .bak backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "capture": "profile_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "JSON_READ",
+        "args": {
+          "file": "$mc_dir/launcher_profiles.json",
+          "pointer": ""
+        },
+        "capture": "final_parse_check",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json.bak"
+        },
+        "capture": "backup_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

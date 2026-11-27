@@ -1,0 +1,114 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export interface AuthUser {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL: string | null;
+}
+
+interface TokenResponse {
+  id_token: string;
+  refresh_token: string;
+  expires_in: number;
+  email: string;
+  display_name: string;
+  photo_url: string | null;
+  local_id: string;
+}
+
+class AuthStore {
+  user = $state<AuthUser | null>(null);
+  loading = $state(true);
+  skipped = $state(false);
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+  get isAuthenticated() {
+    return this.user !== null;
+  }
+
+  async init() {
+    this.loading = true;
+    try {
+      const stored = await invoke<TokenResponse | null>("get_stored_token");
+      if (stored) {
+        this.user = {
+          uid: stored.local_id,
+          email: stored.email,
+          displayName: stored.display_name,
+          photoURL: stored.photo_url,
+        };
+        this.scheduleRefresh(stored.expires_in);
+      }
+    } catch {
+      // No stored token or expired — user needs to sign in
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  async signInWithGoogle() {
+    try {
+      const result = await invoke<TokenResponse>("start_oauth", { provider: "google" });
+      this.setUser(result);
+    } catch (e: unknown) {
+      throw new Error(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async signInWithApple() {
+    try {
+      const result = await invoke<TokenResponse>("start_oauth", { provider: "apple" });
+      this.setUser(result);
+    } catch (e: unknown) {
+      throw new Error(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async signOut() {
+    try {
+      await invoke("clear_stored_token");
+    } catch {
+      // Best-effort clear
+    }
+    this.user = null;
+    this.skipped = false;
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = null;
+    }
+  }
+
+  skip() {
+    this.skipped = true;
+    this.loading = false;
+  }
+
+  private setUser(result: TokenResponse) {
+    this.user = {
+      uid: result.local_id,
+      email: result.email,
+      displayName: result.display_name,
+      photoURL: result.photo_url,
+    };
+    this.skipped = false;
+    this.scheduleRefresh(result.expires_in);
+  }
+
+  private scheduleRefresh(expiresIn: number) {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    const refreshMs = Math.max((expiresIn - 300) * 1000, 60_000);
+    this.refreshTimer = setTimeout(() => this.refreshToken(), refreshMs);
+  }
+
+  private async refreshToken() {
+    try {
+      const result = await invoke<TokenResponse>("refresh_auth_token");
+      this.setUser(result);
+    } catch {
+      this.user = null;
+    }
+  }
+}
+
+export const auth = new AuthStore();

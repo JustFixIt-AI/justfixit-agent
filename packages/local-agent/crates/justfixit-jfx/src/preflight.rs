@@ -1,0 +1,443 @@
+//! Pre-flight validation gate for JFX packages.
+//!
+//! Runs before execution to reject packages that would fail or cause harm.
+//! Complementary to `dry_run.rs` (preview/risk scoring) — this module
+//! has authority to REJECT packages. dry_run only previews them.
+
+use serde::{Deserialize, Serialize};
+
+use crate::LoadedPackage;
+use crate::platform::PlatformTranslator;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorSeverity {
+  Fatal,
+  Safety,
+  Platform,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreflightWarning {
+  pub step_index: usize,
+  pub code: String,
+  pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreflightError {
+  pub step_index: usize,
+  pub code: String,
+  pub message: String,
+  pub severity: ErrorSeverity,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreflightReport {
+  pub passed: bool,
+  pub warnings: Vec<PreflightWarning>,
+  pub errors: Vec<PreflightError>,
+  pub steps_validated: usize,
+  pub duration_ms: u64,
+}
+
+/// Pre-flight validate a JFX package without executing anything.
+pub fn preflight(package: &LoadedPackage, translator: &dyn PlatformTranslator) -> PreflightReport {
+  let start = std::time::Instant::now();
+  let mut warnings = Vec::new();
+  let mut errors = Vec::new();
+
+  let steps = package
+    .raw
+    .pointer("/execution/steps")
+    .or_else(|| package.raw.get("steps"))
+    .and_then(|s| s.as_array())
+    .cloned()
+    .unwrap_or_default();
+
+  let steps_validated = steps.len();
+
+  // Run all checks
+  check_step_completeness(&steps, &mut errors);
+  check_placeholders(&steps, &mut errors);
+  check_platform_match(package, translator, &mut errors);
+  check_platform_commands(package, &steps, &mut errors);
+  check_rollback_coverage(package, &steps, &mut warnings);
+
+  let passed = errors.is_empty();
+  #[allow(clippy::cast_possible_truncation)]
+  let duration_ms = start.elapsed().as_millis() as u64;
+
+  PreflightReport {
+    passed,
+    warnings,
+    errors,
+    steps_validated,
+    duration_ms,
+  }
+}
+
+/// Placeholder patterns that indicate unfinished package content.
+const PLACEHOLDER_PATTERNS: &[&str] = &["TODO", "FIXME", "CHANGEME", "PLACEHOLDER", "XXX"];
+
+/// Destructive operations that should have rollback coverage.
+const DESTRUCTIVE_OPS: &[&str] = &[
+  "DELETE_FILE",
+  "WRITE_FILE",
+  "SET_REGISTRY",
+  "DELETE_REGISTRY",
+  "KILL_PROCESS",
+  "REBOOT",
+];
+
+/// Extract the action string from a step.
+///
+/// Supports three formats:
+/// 1. JFX raw: `"action": "LOG hello"` or `"op": "LOG hello"` (string)
+/// 2. Typed: `"action": {"Command": {"cmd": "echo", "args": ["hello"]}}` (object)
+/// 3. Typed with args: `"op": "BACKUP_DIR"` + `"args": {...}` (object)
+fn step_action_string(step: &serde_json::Value) -> String {
+  let action_val = step.get("action").or_else(|| step.get("op"));
+
+  match action_val {
+    Some(v) if v.is_string() => v.as_str().unwrap_or("").to_string(),
+    Some(v) if v.is_object() => {
+      // Typed StepAction: {"Command": {"cmd": "echo", "args": ["hello"]}}
+      if let Some(obj) = v.as_object() {
+        if let Some((variant, inner)) = obj.iter().next() {
+          match variant.as_str() {
+            "Command" => {
+              let cmd = inner.get("cmd").and_then(|c| c.as_str()).unwrap_or("");
+              let args = inner
+                .get("args")
+                .and_then(|a| a.as_array())
+                .map(|arr| {
+                  arr
+                    .iter()
+                    .filter_map(|a| a.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                })
+                .unwrap_or_default();
+              if args.is_empty() {
+                format!("EXECUTE {cmd}")
+              } else {
+                format!("EXECUTE {cmd} {args}")
+              }
+            }
+            "WriteFile" => {
+              let path = inner.get("path").and_then(|p| p.as_str()).unwrap_or("");
+              format!("WRITE_FILE {path}")
+            }
+            "DeletePath" => {
+              let path = inner.get("path").and_then(|p| p.as_str()).unwrap_or("");
+              format!("DELETE_FILE {path}")
+            }
+            "RestartService" => {
+              let name = inner.get("name").and_then(|n| n.as_str()).unwrap_or("");
+              format!("RESTART_SERVICE {name}")
+            }
+            "RegistrySet" => {
+              let key = inner.get("key").and_then(|k| k.as_str()).unwrap_or("");
+              format!("SET_REGISTRY {key}")
+            }
+            _ => variant.clone(),
+          }
+        } else {
+          String::new()
+        }
+      } else {
+        String::new()
+      }
+    }
+    _ => String::new(),
+  }
+}
+
+/// Check that every step has a non-empty action and an on_fail policy.
+fn check_step_completeness(steps: &[serde_json::Value], errors: &mut Vec<PreflightError>) {
+  for (i, step) in steps.iter().enumerate() {
+    let action = step_action_string(step);
+    if action.trim().is_empty() {
+      errors.push(PreflightError {
+        step_index: i,
+        code: "EMPTY_ACTION".into(),
+        message: format!("step {i} has an empty action"),
+        severity: ErrorSeverity::Fatal,
+      });
+    }
+
+    if step.get("on_fail").is_none() {
+      errors.push(PreflightError {
+        step_index: i,
+        code: "MISSING_ON_FAIL".into(),
+        message: format!("step {i} is missing on_fail policy"),
+        severity: ErrorSeverity::Fatal,
+      });
+    }
+  }
+}
+
+/// Detect placeholder/template strings in step actions.
+fn check_placeholders(steps: &[serde_json::Value], errors: &mut Vec<PreflightError>) {
+  for (i, step) in steps.iter().enumerate() {
+    let action = step_action_string(step);
+
+    // Check for mustache-style templates: {{...}}
+    if action.contains("{{") && action.contains("}}") {
+      errors.push(PreflightError {
+        step_index: i,
+        code: "PLACEHOLDER_DETECTED".into(),
+        message: format!("step {i} contains template placeholder: {action}"),
+        severity: ErrorSeverity::Fatal,
+      });
+      continue;
+    }
+
+    // Check for keyword placeholders (case-insensitive)
+    let upper = action.to_uppercase();
+    for pattern in PLACEHOLDER_PATTERNS {
+      if upper.contains(pattern) {
+        errors.push(PreflightError {
+          step_index: i,
+          code: "PLACEHOLDER_DETECTED".into(),
+          message: format!("step {i} contains placeholder keyword '{pattern}': {action}"),
+          severity: ErrorSeverity::Fatal,
+        });
+        break;
+      }
+    }
+  }
+}
+
+/// Verify the package's declared platform matches the current translator.
+fn check_platform_match(
+  pkg: &LoadedPackage,
+  translator: &dyn PlatformTranslator,
+  errors: &mut Vec<PreflightError>,
+) {
+  let current = translator.platform_name();
+
+  // Look for platform in metadata.platform (array) or top-level platform (string)
+  let platforms: Vec<String> = pkg
+    .raw
+    .pointer("/metadata/platform")
+    .and_then(|v| {
+      if let Some(arr) = v.as_array() {
+        Some(
+          arr
+            .iter()
+            .filter_map(|p| p.as_str().map(str::to_lowercase))
+            .collect(),
+        )
+      } else {
+        v.as_str().map(|s| vec![s.to_lowercase()])
+      }
+    })
+    .or_else(|| {
+      pkg
+        .raw
+        .get("platform")
+        .and_then(|v| v.as_str().map(|s| vec![s.to_lowercase()]))
+    })
+    .unwrap_or_default();
+
+  // If no platform is declared, skip the check (universal package)
+  if platforms.is_empty() {
+    return;
+  }
+
+  // Check if current platform is in the declared list
+  if !platforms.iter().any(|p| p == current) {
+    errors.push(PreflightError {
+      step_index: 0,
+      code: "PLATFORM_MISMATCH".into(),
+      message: format!("package targets {platforms:?} but current platform is '{current}'"),
+      severity: ErrorSeverity::Platform,
+    });
+  }
+}
+
+/// Platform-specific commands that should NOT appear in packages targeting other platforms.
+const MACOS_ONLY_COMMANDS: &[&str] = &[
+  "launchctl",
+  "defaults",
+  "open",
+  "brew",
+  "diskutil",
+  "dscl",
+  "systemsetup",
+  "tmutil",
+  "nvram",
+  "csrutil",
+  "spctl",
+  "osascript",
+  "softwareupdate",
+  "pmset",
+  "scutil",
+];
+
+const WINDOWS_ONLY_COMMANDS: &[&str] = &[
+  "sc",
+  "reg",
+  "netsh",
+  "wmic",
+  "sfc",
+  "dism",
+  "bcdedit",
+  "chkdsk",
+  "powershell",
+  "cmd",
+  "msiexec",
+  "wevtutil",
+  "gpupdate",
+  "taskkill",
+  "tasklist",
+];
+
+const LINUX_ONLY_COMMANDS: &[&str] = &[
+  "systemctl",
+  "apt",
+  "apt-get",
+  "dnf",
+  "yum",
+  "dpkg",
+  "rpm",
+  "journalctl",
+  "timedatectl",
+  "hostnamectl",
+  "loginctl",
+  "snap",
+  "pacman",
+  "zypper",
+];
+
+/// Detect platform confusion: commands that don't match the declared platform.
+fn check_platform_commands(
+  pkg: &LoadedPackage,
+  steps: &[serde_json::Value],
+  errors: &mut Vec<PreflightError>,
+) {
+  // Get declared platforms
+  let platforms: Vec<String> = pkg
+    .raw
+    .pointer("/metadata/platform")
+    .and_then(|v| {
+      if let Some(arr) = v.as_array() {
+        Some(
+          arr
+            .iter()
+            .filter_map(|p| p.as_str().map(str::to_lowercase))
+            .collect(),
+        )
+      } else {
+        v.as_str().map(|s| vec![s.to_lowercase()])
+      }
+    })
+    .or_else(|| {
+      pkg
+        .raw
+        .get("platform")
+        .and_then(|v| v.as_str().map(|s| vec![s.to_lowercase()]))
+    })
+    .unwrap_or_default();
+
+  // No platform declared or cross-platform — skip
+  if platforms.is_empty() || platforms.iter().any(|p| p == "cross-platform") {
+    return;
+  }
+
+  let targets_macos = platforms.iter().any(|p| p == "macos");
+  let targets_windows = platforms.iter().any(|p| p == "windows");
+  let targets_linux = platforms.iter().any(|p| p == "linux");
+
+  for (i, step) in steps.iter().enumerate() {
+    let action = step_action_string(step);
+    let action_lower = action.to_lowercase();
+
+    // Extract command tokens from the action
+    let tokens: Vec<&str> = action_lower.split_whitespace().collect();
+
+    for token in &tokens {
+      // Strip quotes
+      let cmd = token.trim_matches(|c: char| c == '\'' || c == '"');
+
+      if !targets_macos && MACOS_ONLY_COMMANDS.contains(&cmd) {
+        errors.push(PreflightError {
+          step_index: i,
+          code: "PLATFORM_COMMAND_MISMATCH".into(),
+          message: format!(
+            "step {i} uses macOS-only command '{cmd}' but package targets {platforms:?}"
+          ),
+          severity: ErrorSeverity::Platform,
+        });
+        break;
+      }
+      if !targets_windows && WINDOWS_ONLY_COMMANDS.contains(&cmd) {
+        errors.push(PreflightError {
+          step_index: i,
+          code: "PLATFORM_COMMAND_MISMATCH".into(),
+          message: format!(
+            "step {i} uses Windows-only command '{cmd}' but package targets {platforms:?}"
+          ),
+          severity: ErrorSeverity::Platform,
+        });
+        break;
+      }
+      if !targets_linux && LINUX_ONLY_COMMANDS.contains(&cmd) {
+        errors.push(PreflightError {
+          step_index: i,
+          code: "PLATFORM_COMMAND_MISMATCH".into(),
+          message: format!(
+            "step {i} uses Linux-only command '{cmd}' but package targets {platforms:?}"
+          ),
+          severity: ErrorSeverity::Platform,
+        });
+        break;
+      }
+    }
+  }
+}
+
+/// Warn when destructive steps exist but rollback_steps is empty.
+fn check_rollback_coverage(
+  pkg: &LoadedPackage,
+  steps: &[serde_json::Value],
+  warnings: &mut Vec<PreflightWarning>,
+) {
+  // Check rollback steps from rollback.steps or top-level rollback_steps
+  let rollback_steps = pkg
+    .raw
+    .pointer("/rollback/steps")
+    .or_else(|| pkg.raw.get("rollback_steps"))
+    .and_then(|v| v.as_array());
+
+  let has_rollback = rollback_steps.is_some_and(|arr| {
+    !arr.is_empty()
+      && arr.iter().any(|s| {
+        let action = step_action_string(s);
+        let upper = action.to_uppercase();
+        // A LOG-only rollback is not a real rollback for destructive ops
+        !upper.starts_with("LOG")
+      })
+  });
+
+  for (i, step) in steps.iter().enumerate() {
+    let action = step_action_string(step);
+    let op = action
+      .split_whitespace()
+      .next()
+      .unwrap_or("")
+      .to_uppercase();
+
+    if DESTRUCTIVE_OPS.contains(&op.as_str()) && !has_rollback {
+      warnings.push(PreflightWarning {
+        step_index: i,
+        code: "MISSING_ROLLBACK".into(),
+        message: format!(
+          "step {i} uses destructive operation '{op}' but no rollback steps are defined"
+        ),
+      });
+    }
+  }
+}

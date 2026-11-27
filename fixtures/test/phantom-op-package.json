@@ -1,0 +1,57 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.test.phantom-op.fixture",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Phantom Op Test Fixture",
+    "description": "Adversarial fixture: contains a non-whitelisted op to prove the verifier's op whitelist is exercised. This package MUST fail validation.",
+    "author": "justfixit.ai",
+    "platform": ["macos", "windows", "linux"],
+    "category": "test",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": ["test", "adversarial", "phantom-op"]
+  },
+  "diagnostics": {
+    "detection_rules": ["CHECK_FILE exists '/tmp/test' == true"],
+    "applies_when": "ALL"
+  },
+  "execution": {
+    "pre_flight": [],
+    "steps": [
+      {
+        "step": 1,
+        "action": "DELETE_EVERYTHING /",
+        "on_fail": "ROLLBACK"
+      }
+    ],
+    "post_flight": []
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'rollback'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": ["CHECK_FILE exists '/tmp/test' == true"]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "certificate": ""
+    },
+    "content_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "signature_format": "ed25519"
+  }
+}

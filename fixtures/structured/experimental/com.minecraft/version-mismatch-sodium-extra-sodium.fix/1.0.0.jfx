@@ -1,0 +1,187 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.version-mismatch-sodium-extra-sodium.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "sodium-extra and sodium versions do not match",
+    "description": "Sodium Extra is built against a specific Sodium version and fails to load when Sodium moves ahead of it. This is a version mismatch, not a conflict — disabling either one would remove a mod the other requires. Updates the pair so their versions line up.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "version-mismatch",
+      "sodium-extra",
+      "sodium"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "eee37dd026d0aaaafb3df25b2f8083006e13c38116c507d7c8dd40fb7354447522357d7b5110135a0f8481fb972755bb0a268ca53b6ca9dcad87e5c51c8a6e0f",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "eee37dd026d0aaaafb3df25b2f8083006e13c38116c507d7c8dd40fb7354447522357d7b5110135a0f8481fb972755bb0a268ca53b6ca9dcad87e5c51c8a6e0f",
+      "certificate": ""
+    },
+    "content_hash": "sha256:f803eb60c69760265b259002bf29eccb94d1a0948c06dcec89b727f4bc10c61d"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'sodium-extra'",
+      "CHECK_STRING crash_log CONTAINS 'sodium'",
+      "CHECK_STRING crash_log CONTAINS 'incompatible'"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: sodium-extra and sodium versions do not match"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "on_fail": "ABORT",
+        "capture": "mod_list"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "target_version"
+      },
+      {
+        "step": 3,
+        "op": "UPDATE_MODS",
+        "args": {
+          "mc_dir": "$mc_dir",
+          "mc_version": "$mc_version",
+          "loader": "$loader"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "updated"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "sodium-extra and sodium must be version-matched. Install builds of both for the same Minecraft version."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "sodium-extra and sodium versions do not match complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Restoring mods directory from pre-flight backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mods_backup"
+        },
+        "capture": "backup_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_present",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mods_after",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

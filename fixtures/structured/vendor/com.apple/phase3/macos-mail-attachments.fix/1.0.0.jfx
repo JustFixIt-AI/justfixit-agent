@@ -1,0 +1,96 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.storage.clear-mail-attachments",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clear Mail Attachment Downloads",
+    "description": "Apple Mail downloads and saves copies of email attachments locally, which can use many gigabytes over time. This fix clears downloaded attachment copies from the Mail container. The originals remain safe on your mail server and will be re-downloaded on demand.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "disk",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "mail",
+      "attachments",
+      "storage",
+      "email",
+      "cleanup",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "585dd75c8996b8d03635a1fd2e4d26a55cdfe9a92a8c5c65aca1a05856c0a4bbb141dc0ed8cd9a32ff4937d3061c4270c758d9408af3d1e45f333db8b0bba409",
+      "certificate": "test-certificate-vendor-mail-attachments"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "585dd75c8996b8d03635a1fd2e4d26a55cdfe9a92a8c5c65aca1a05856c0a4bbb141dc0ed8cd9a32ff4937d3061c4270c758d9408af3d1e45f333db8b0bba409",
+      "certificate": "test-certificate-platform-mail-attachments"
+    },
+    "content_hash": "sha256:986fb8a800b635d4da7937f682eeb06ff4e46cc27c88d4def2d5472419f679a9"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'du -sk ~/Library/Containers/com.apple.mail/Data/Library/Mail\\ Downloads/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT > 1048576"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Mail Attachment Cleanup'",
+      "RUN_COMMAND 'echo \"Mail Downloads:\" && du -sh ~/Library/Containers/com.apple.mail/Data/Library/Mail\\ Downloads/ 2>/dev/null || echo \"not found\"'",
+      "RUN_COMMAND 'echo \"Mail data:\" && du -sh ~/Library/Mail/ 2>/dev/null || echo \"not found\"'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Clearing downloaded mail attachments'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'rm -rf ~/Library/Containers/com.apple.mail/Data/Library/Mail\\ Downloads/* 2>/dev/null && echo \"Mail attachments cleared\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Mail attachment cleanup complete.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "RUN_COMMAND 'echo \"Mail Downloads after:\" && du -sh ~/Library/Containers/com.apple.mail/Data/Library/Mail\\ Downloads/ 2>/dev/null || echo \"clean\"'",
+      "LOG 'Downloaded attachments cleared. Mail will re-download attachments from the server when you open them.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback note: Attachments will be re-downloaded from the mail server on demand.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "LOG 'Rollback note: Original emails and attachments on the server are untouched.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'du -sk ~/Library/Containers/com.apple.mail/Data/Library/Mail\\ Downloads/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT < 1048576"
+    ],
+    "timeout_minutes": 3
+  }
+}

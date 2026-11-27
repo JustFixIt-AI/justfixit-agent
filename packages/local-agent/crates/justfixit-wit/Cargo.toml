@@ -1,0 +1,9 @@
+[package]
+name = "justfixit-wit"
+version = "0.1.0"
+edition = "2024"
+description = "WIT interface definitions for justfixit.AI diagnostic WASM modules"
+license = "Apache-2.0"
+
+[lints]
+workspace = true

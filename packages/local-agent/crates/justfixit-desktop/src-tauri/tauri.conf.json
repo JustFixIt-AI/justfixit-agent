@@ -1,0 +1,60 @@
+{
+  "productName": "JustFixIt",
+  "version": "0.1.5",
+  "identifier": "ai.justfixit.desktop",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "pnpm dev",
+    "beforeBuildCommand": "pnpm build"
+  },
+  "bundle": {
+    "createUpdaterArtifacts": true,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "10.15",
+      "signingIdentity": "Developer ID Application: JustFixIt.AI LLC (WNHVSGPY9Q)",
+      "hardenedRuntime": true
+    }
+  },
+  "app": {
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://oauth2.googleapis.com https://accounts.google.com https://appleid.apple.com"
+    },
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "title": "JustFixIt",
+        "width": 480,
+        "height": 720,
+        "resizable": true,
+        "center": true,
+        "transparent": false,
+        "decorations": true,
+        "backgroundColor": [
+          10,
+          14,
+          39,
+          255
+        ]
+      }
+    ]
+  },
+  "plugins": {
+    "shell": {
+      "open": true
+    },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFGRjM2QjAzRTgxQzkxN0EKUldSNmtSem9BMnZ6SDV6a0ZPeGxhclpZbG9oVmF4Z3UrcVJjZEFpb0RpTUIxbUlHWjROdTJLVUoK",
+      "endpoints": [
+        "https://updates.justfixit.ai/latest.json"
+      ]
+    }
+  }
+}

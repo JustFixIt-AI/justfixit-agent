@@ -1,0 +1,158 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.gaming.roblox.driver-update.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Outdated GPU Drivers for Roblox",
+    "description": "Detects outdated GPU drivers causing Roblox crashes, black screens, or rendering failures. Roblox requires DirectX 10+ capable hardware with recent drivers. This fix identifies the GPU vendor (NVIDIA, AMD, Intel) and current driver version via system queries, then guides the user to download the correct updated driver. Common on older laptops where Windows Update installs generic drivers instead of vendor-specific ones.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "roblox",
+    "risk_level": "low",
+    "estimated_time_minutes": 10,
+    "requires_reboot": true,
+    "tags": [
+      "roblox",
+      "gpu",
+      "driver",
+      "nvidia",
+      "amd",
+      "intel",
+      "directx",
+      "crash",
+      "black-screen"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "d9c20c362ba107b79cd4225c3e88d4bd5bbf458527fc1010a5f79b7409ada3abc491f8b67fbf9b2a1d2e80366f13718b7f9d11254206a9e203bfb2e739bf0e05",
+      "certificate": "test-certificate-vendor-roblox-driver-update"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "d9c20c362ba107b79cd4225c3e88d4bd5bbf458527fc1010a5f79b7409ada3abc491f8b67fbf9b2a1d2e80366f13718b7f9d11254206a9e203bfb2e739bf0e05",
+      "certificate": "test-certificate-platform-roblox-driver-update"
+    },
+    "content_hash": "sha256:dd8ba8c1149c74f75e229612c2b46a9604d41bc158bfc1f4ee484362f2a6f7cb"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING error_log CONTAINS 'graphics driver'",
+      "CHECK_STRING error_log CONTAINS 'Your graphics drivers may be too old'",
+      "CHECK_STRING error_log CONTAINS 'DirectX'",
+      "CHECK_STRING error_log CONTAINS 'D3D11'",
+      "CHECK_STRING error_log CONTAINS 'GPU'",
+      "CHECK_STRING error_log CONTAINS 'black screen'",
+      "CHECK_STRING error_log CONTAINS 'rendering'",
+      "RUN_COMMAND 'dxdiag /t dxdiag.txt' CAPTURE gpu_info"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_NETWORK available == true",
+    "CHECK_DISK space C: 500"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting GPU driver check for Roblox compatibility"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "wmic path win32_VideoController get Name,DriverVersion /format:list"
+        },
+        "capture": "gpu_info",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "GPU detected: $gpu_info"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Checking driver age. Roblox requires DirectX 10+ capable drivers. Drivers older than 6 months may cause stability issues."
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Driver update instructions: NVIDIA: https://www.nvidia.com/Download/index.aspx | AMD: https://www.amd.com/en/support | Intel: https://www.intel.com/content/www/us/en/support/detect.html | Download and install the latest driver for your GPU model. Reboot required after installation."
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "If using a laptop with dual GPUs (Intel + NVIDIA/AMD), ensure Roblox is set to use the dedicated GPU: NVIDIA Control Panel > Manage 3D Settings > Program Settings > RobloxPlayerBeta.exe > High-performance NVIDIA processor"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "GPU driver check complete. After updating drivers and rebooting, launch Roblox to verify the issue is resolved. If the problem persists, try resetting Roblox graphics settings: delete $LOCALAPPDATA/Roblox/GlobalBasicSettings_13.xml"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "No rollback needed - this fix operates in guide mode. To revert a driver update, use Windows Device Manager > Display adapters > Roll Back Driver."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "wmic path win32_VideoController get Name,DriverVersion /format:list"
+        },
+        "capture": "updated_gpu_info",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Current GPU driver: $updated_gpu_info. Launch Roblox to verify rendering works correctly."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

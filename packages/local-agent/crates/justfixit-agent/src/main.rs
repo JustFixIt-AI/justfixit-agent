@@ -1,0 +1,406 @@
+#![allow(clippy::uninlined_format_args)]
+#![allow(clippy::print_stderr)]
+#![allow(clippy::print_stdout)]
+#![allow(clippy::single_match_else)]
+#![allow(clippy::used_underscore_binding)]
+//! justfixit-agent binary entry point.
+//!
+//! Initializes logging, starts the health monitoring loop, and exposes a
+//! minimal API surface for the (future) Tauri UI and cloud communication.
+//!
+//! CLI modes:
+//!   - No args: starts the daemon (health monitor, model manager, etc.)
+//!   - `--fix-file <path> [--dry-run]`: loads and executes a JFX package
+//!   - `--debug` or `JUSTFIXIT_DEBUG=true`: enables verbose debug logging
+//!     with JSON output to `~/.justfixit/logs/agent-{date}.jsonl`
+
+use justfixit_agent::agent;
+use justfixit_agent::logging::{self, LogConfig};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use tracing::{error, info, warn};
+
+/// Initialize Sentry error reporting from SENTRY_DSN env var.
+/// Returns a guard that must be held for the lifetime of the program.
+/// When dropped, Sentry flushes pending events.
+///
+/// Resolution order: `SENTRY_DSN` env var (dev/CI override) → a DSN
+/// compiled into the binary at build time via `JUSTFIXIT_SENTRY_DSN` →
+/// disabled. See `justfixit-desktop/src-tauri/src/main.rs`'s
+/// `resolve_sentry_dsn` for the full rationale — same fix, same bug
+/// (nothing in the real build/CI pipeline ever set `SENTRY_DSN`, so every
+/// shipped build ran with Sentry silently doing nothing).
+fn resolve_sentry_dsn() -> Option<String> {
+  std::env::var("SENTRY_DSN")
+    .ok()
+    .or_else(|| option_env!("JUSTFIXIT_SENTRY_DSN").map(str::to_string))
+    .filter(|dsn| !dsn.is_empty())
+}
+
+/// Crash/error reporting opt-out. Same rules as the desktop shell's
+/// `telemetry.rs`, so one switch covers both processes:
+/// `JUSTFIXIT_TELEMETRY=0|off|false|no`, `DO_NOT_TRACK=<non-zero>`, or
+/// `"telemetry": false` in `~/.justfixit/settings.json`.
+fn telemetry_enabled() -> bool {
+  let off = |v: String| {
+    matches!(
+      v.trim().to_ascii_lowercase().as_str(),
+      "0" | "off" | "false" | "no"
+    )
+  };
+  if std::env::var("JUSTFIXIT_TELEMETRY").is_ok_and(off) {
+    return false;
+  }
+  if std::env::var("DO_NOT_TRACK").is_ok_and(|v| !v.trim().is_empty() && v.trim() != "0") {
+    return false;
+  }
+  let settings = dirs::home_dir().map(|h| h.join(".justfixit").join("settings.json"));
+  let disabled_in_settings = settings
+    .and_then(|p| std::fs::read_to_string(p).ok())
+    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+    .and_then(|v| v.get("telemetry").and_then(serde_json::Value::as_bool))
+    == Some(false);
+  !disabled_in_settings
+}
+
+fn init_sentry() -> Option<sentry::ClientInitGuard> {
+  if !telemetry_enabled() {
+    return None;
+  }
+  let dsn = resolve_sentry_dsn()?;
+  let guard = sentry::init((
+    dsn,
+    sentry::ClientOptions {
+      release: Some(format!("justfixit-agent@{}", env!("CARGO_PKG_VERSION")).into()),
+      environment: std::env::var("JUSTFIXIT_ENV")
+        .ok()
+        .map(std::borrow::Cow::Owned),
+      // Errors only; tracing at 1.0 sampled every request (quota).
+      traces_sample_rate: 0.0,
+      // One session per agent run: release health shows launches and crash
+      // rate per version, so a build that reports nothing is visible.
+      auto_session_tracking: true,
+      session_mode: sentry::SessionMode::Application,
+      send_default_pii: false,
+      ..Default::default()
+    },
+  ));
+  Some(guard)
+}
+
+/// Parsed CLI arguments.
+#[derive(Debug)]
+struct CliArgs {
+  mode: CliMode,
+  debug: bool,
+  ipc: Option<PathBuf>,
+}
+
+#[derive(Debug, PartialEq)]
+enum CliMode {
+  /// Run the background daemon (default, no args, or --daemon).
+  Daemon,
+  /// Run as a Windows SCM-managed service (--service).
+  /// On non-Windows, falls back to Daemon with a warning.
+  Service,
+  /// Execute a single JFX package from a file and exit.
+  FixFile { path: PathBuf, dry_run: bool },
+}
+
+/// Parse args from an explicit slice — the testable core.
+///
+/// `parse_args()` is a thin wrapper that passes `std::env::args().skip(1)`.
+fn parse_args_from(args: &[String]) -> Result<CliArgs, String> {
+  let mut fix_file: Option<PathBuf> = None;
+  let mut dry_run = false;
+  let mut debug = false;
+  let mut ipc: Option<PathBuf> = None;
+  let mut explicit_mode: Option<CliMode> = None;
+  let mut i = 0;
+
+  while i < args.len() {
+    match args[i].as_str() {
+      "--daemon" => {
+        explicit_mode = Some(CliMode::Daemon);
+      }
+      "--service" => {
+        explicit_mode = Some(CliMode::Service);
+      }
+      "--fix-file" => {
+        i += 1;
+        if i >= args.len() {
+          return Err("--fix-file requires a path argument".into());
+        }
+        fix_file = Some(PathBuf::from(&args[i]));
+      }
+      "--dry-run" => {
+        dry_run = true;
+      }
+      "--debug" => {
+        debug = true;
+      }
+      "--ipc" => {
+        if i + 1 < args.len() && !args[i + 1].starts_with("--") {
+          i += 1;
+          ipc = Some(PathBuf::from(&args[i]));
+        } else {
+          let default_path = dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+            .join(".justfixit")
+            .join("agent.sock");
+          ipc = Some(default_path);
+        }
+      }
+      other => {
+        return Err(format!("unknown argument: {}", other));
+      }
+    }
+    i += 1;
+  }
+
+  // --fix-file takes precedence over any mode flag
+  let mode = match fix_file {
+    Some(path) => CliMode::FixFile { path, dry_run },
+    None => {
+      if dry_run {
+        return Err("--dry-run requires --fix-file".into());
+      }
+      explicit_mode.unwrap_or(CliMode::Daemon)
+    }
+  };
+
+  Ok(CliArgs { mode, debug, ipc })
+}
+
+fn parse_args() -> Result<CliArgs, String> {
+  let args: Vec<String> = std::env::args().skip(1).collect();
+  parse_args_from(&args)
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+  let cli = match parse_args() {
+    Ok(a) => a,
+    Err(e) => {
+      eprintln!("error: {}", e);
+      eprintln!(
+        "usage: justfixit-agent [--daemon] [--service] [--debug] [--ipc [socket_path]] [--fix-file <path> [--dry-run]]"
+      );
+      return ExitCode::from(2);
+    }
+  };
+
+  // Initialize Sentry before logging so the tracing layer can forward errors.
+  // The guard must be held for the lifetime of the program.
+  let _sentry_guard = init_sentry();
+
+  // Resolve debug mode: CLI flag OR environment variable
+  let debug = cli.debug || logging::debug_from_env();
+
+  // Initialize the logging subsystem before anything else
+  let log_config = LogConfig {
+    debug,
+    log_dir: None,
+    retention_days: 7,
+  };
+
+  let _otel_guard = match logging::init_logging(&log_config) {
+    Ok(guard) => guard,
+    Err(e) => {
+      eprintln!("fatal: failed to initialize logging: {}", e);
+      return ExitCode::FAILURE;
+    }
+  };
+
+  // Initialize OTel metrics (no-op when OTEL_EXPORTER_OTLP_ENDPOINT is absent)
+  if let Some(m) = logging::init_agent_metrics() {
+    logging::set_global_metrics(m);
+  }
+
+  if debug {
+    info!("debug logging enabled (verbose mode)");
+  }
+
+  // Start IPC server if requested
+  let (_ipc_shutdown_tx, ipc_handle) = if let Some(ref socket_path) = cli.ipc {
+    if let Some(parent) = socket_path.parent()
+      && let Err(e) = std::fs::create_dir_all(parent)
+    {
+      error!(error = %e, path = %parent.display(), "failed to create IPC socket directory");
+      return ExitCode::FAILURE;
+    }
+
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let path = socket_path.clone();
+    let handle = tokio::spawn(async move {
+      if let Err(e) = justfixit_agent::comms::ipc_server::run(path, rx).await {
+        error!(error = %e, "IPC server error");
+      }
+    });
+    info!(path = %socket_path.display(), "IPC server started");
+    (Some(tx), Some(handle))
+  } else {
+    (None, None)
+  };
+
+  let exit_code = match cli.mode {
+    CliMode::Daemon => run_daemon().await,
+    CliMode::Service => run_service_mode().await,
+    CliMode::FixFile { path, dry_run } => run_fix_file(&path, dry_run).await,
+  };
+
+  // Signal IPC shutdown
+  if let Some(tx) = _ipc_shutdown_tx {
+    let _ = tx.send(true);
+  }
+  if let Some(handle) = ipc_handle {
+    let _ = handle.await;
+  }
+
+  exit_code
+}
+
+/// Run the full background daemon with health monitoring and model management.
+async fn run_daemon() -> ExitCode {
+  info!(
+    version = env!("CARGO_PKG_VERSION"),
+    "justfixit-agent starting"
+  );
+
+  // Spawn log upload loop if configured
+  let log_dir = dirs::home_dir()
+    .unwrap_or_default()
+    .join(".justfixit")
+    .join("logs");
+  if let Some(upload_config) = logging::uploader::LogUploadConfig::from_env(log_dir) {
+    tokio::spawn(logging::uploader::run_upload_loop(upload_config));
+  }
+
+  match agent::run().await {
+    Ok(()) => {
+      info!("justfixit-agent shut down cleanly");
+      ExitCode::SUCCESS
+    }
+    Err(e) => {
+      error!(error = %e, "justfixit-agent exited with error");
+      ExitCode::FAILURE
+    }
+  }
+}
+
+/// Dispatch to the Windows SCM-managed service entrypoint.
+///
+/// On Windows, hands control to `run_as_service()` which registers with the
+/// Service Control Manager.  On other platforms, `--service` is meaningless
+/// (the launchd plist only passes `--daemon`), so we warn and fall through to
+/// the normal daemon path so a misconfigured plist cannot brick the binary.
+// async is only exercised by the non-Windows daemon fallback arm.
+#[cfg_attr(windows, allow(clippy::unused_async))]
+async fn run_service_mode() -> ExitCode {
+  #[cfg(windows)]
+  {
+    use justfixit_agent::platform::windows::service::run_as_service;
+    match run_as_service() {
+      Ok(()) => ExitCode::SUCCESS,
+      Err(e) => {
+        error!(error = %e, "Windows service dispatcher failed");
+        ExitCode::FAILURE
+      }
+    }
+  }
+  #[cfg(not(windows))]
+  {
+    warn!("--service is Windows-only; running as daemon instead");
+    run_daemon().await
+  }
+}
+
+/// Load and execute a single JFX package, then exit.
+///
+/// Uses an ephemeral dev keypair for signature verification. The package is
+/// re-signed in memory with the ephemeral key so the full executor pipeline
+/// runs end-to-end, including real Ed25519 verification.
+async fn run_fix_file(path: &std::path::Path, dry_run: bool) -> ExitCode {
+  warn!("using ephemeral dev keypair — real signature verification is not configured");
+
+  info!(
+      path = %path.display(),
+      dry_run,
+      "loading JFX package"
+  );
+
+  let outcome = match agent::execute_fix_from_file_dev(path, dry_run).await {
+    Ok(outcome) => outcome,
+    Err(e) => {
+      error!(error = %e, "fix execution failed");
+      eprintln!("error: {}", e);
+      return ExitCode::FAILURE;
+    }
+  };
+
+  // Print the outcome as pretty JSON to stdout
+  match serde_json::to_string_pretty(&outcome) {
+    Ok(json) => println!("{}", json),
+    Err(e) => {
+      error!(error = %e, "failed to serialize outcome");
+      return ExitCode::FAILURE;
+    }
+  }
+
+  if outcome.status == justfixit_agent::ExecutionStatus::Success {
+    ExitCode::SUCCESS
+  } else {
+    ExitCode::FAILURE
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn sv(s: &str) -> String {
+    s.to_owned()
+  }
+
+  #[test]
+  fn daemon_flag_yields_daemon_mode() {
+    let args = vec![sv("--daemon")];
+    let cli = parse_args_from(&args).expect("parse failed");
+    assert_eq!(cli.mode, CliMode::Daemon);
+  }
+
+  #[test]
+  fn service_flag_yields_service_mode() {
+    let args = vec![sv("--service")];
+    let cli = parse_args_from(&args).expect("parse failed");
+    assert_eq!(cli.mode, CliMode::Service);
+  }
+
+  #[test]
+  fn no_args_yields_daemon_mode() {
+    let args: Vec<String> = vec![];
+    let cli = parse_args_from(&args).expect("parse failed");
+    assert_eq!(cli.mode, CliMode::Daemon);
+  }
+
+  #[test]
+  fn unknown_flag_returns_error() {
+    let args = vec![sv("--bogus")];
+    let err = parse_args_from(&args).expect_err("expected error for unknown flag");
+    assert!(err.contains("unknown argument: --bogus"), "got: {err}");
+  }
+
+  #[test]
+  fn dry_run_without_fix_file_returns_error() {
+    let args = vec![sv("--dry-run")];
+    let err = parse_args_from(&args).expect_err("expected error for --dry-run without --fix-file");
+    assert!(err.contains("--dry-run requires --fix-file"), "got: {err}");
+  }
+
+  #[test]
+  fn fix_file_takes_precedence_over_daemon() {
+    let args = vec![sv("--daemon"), sv("--fix-file"), sv("/tmp/test.jfx")];
+    let cli = parse_args_from(&args).expect("parse failed");
+    assert!(matches!(cli.mode, CliMode::FixFile { .. }));
+  }
+}

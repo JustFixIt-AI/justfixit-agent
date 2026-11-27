@@ -1,0 +1,24 @@
+[package]
+name = "justfixit-rag"
+version = "0.1.0"
+edition = "2024"
+description = "Local RAG system with SQLite FTS5 corpus for diagnostic knowledge search"
+license = "Apache-2.0"
+
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled", "modern_sqlite"] }
+sqlite-vec = "0.1"
+indexmap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tempfile = "3"

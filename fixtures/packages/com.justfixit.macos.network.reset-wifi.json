@@ -1,0 +1,141 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.network.reset-wifi",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Reset macOS Wi-Fi",
+    "description": "Resets your Mac's Wi-Fi connection by turning the wireless off and back on. This is the digital equivalent of flipping a light switch — it clears any stuck network state and forces your Mac to reconnect fresh. Fixes problems where Wi-Fi shows as connected but nothing loads, the connection keeps dropping, or your Mac won't find nearby networks.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "wifi",
+      "wireless",
+      "network",
+      "macos",
+      "reset",
+      "connectivity",
+      "airport"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_NETWORK connectivity '8.8.8.8' == false",
+      "CHECK_DNS resolves 'www.google.com' == false"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting Wi-Fi reset'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Wi-Fi will be temporarily disconnected. You will need to reconnect to your network.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Turning Wi-Fi off'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'networksetup' '-setairportpower en0 off'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "op": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Turning Wi-Fi back on'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "RUN_SYSTEM_TOOL 'networksetup' '-setairportpower en0 on'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 6,
+        "op": "WAIT 10",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "VERIFY CHECK_NETWORK connectivity '8.8.8.8' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Wi-Fi has been reset. Your Mac should reconnect to your network automatically.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_NETWORK connectivity '8.8.8.8' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Wi-Fi reset complete. If you are not connected, open Wi-Fi settings and select your network.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_SYSTEM_TOOL 'networksetup' '-setairportpower en0 on'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete - Wi-Fi has been turned back on'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_NETWORK connectivity '8.8.8.8' == true",
+      "CHECK_DNS resolves 'www.google.com' == true"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "7093f7b0228a424ee63a3892b3a24aff54b3e120c9b8d86393c9c4efd668a2bf1dd9946b0e649da88840a45b4bc0e3de09c3d8774ac62db751e3096c0fbece0a",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "7093f7b0228a424ee63a3892b3a24aff54b3e120c9b8d86393c9c4efd668a2bf1dd9946b0e649da88840a45b4bc0e3de09c3d8774ac62db751e3096c0fbece0a",
+      "certificate": ""
+    },
+    "content_hash": "sha256:6eb335d54813d45d1365073020343864e79b19c5de568ec82caac4c56be01c6f",
+    "signature_format": "ed25519"
+  }
+}

@@ -1,0 +1,217 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.jvm-metaspace-exhaustion.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Metaspace Out-of-Memory Crashes",
+    "description": "Resolves crashes showing 'OutOfMemoryError: Metaspace', which happen when heavily modded Minecraft runs out of the special memory area Java uses to load mod code. Saves a copy of the launcher settings to launcher_profiles.json.jfx-backup in the Minecraft folder, then replaces the Java arguments with a clean set sized to this computer's memory plus a larger Metaspace limit (-XX:MaxMetaspaceSize=512M). Any custom Java arguments the user had entered are replaced; they are preserved in the backup file for manual recovery.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "jvm",
+      "metaspace",
+      "outofmemoryerror",
+      "mods",
+      "launcher",
+      "javaargs"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "ffa804d68b34fd325a78c72e74687dc758df8782524c6f4a281058f5b72654693ff050023d1672a09d6f4171011f251689c34b6536992834bed1addca5da8700",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "ffa804d68b34fd325a78c72e74687dc758df8782524c6f4a281058f5b72654693ff050023d1672a09d6f4171011f251689c34b6536992834bed1addca5da8700",
+      "certificate": ""
+    },
+    "content_hash": "sha256:0883c5f54a6238ee66473521f5f654c0e16401a1df82a6455226ee4d62ed20b3"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/launcher_profiles.json' == true",
+      "CHECK_STRING crash_log CONTAINS 'OutOfMemoryError: Metaspace'",
+      "CHECK_STRING crash_log CONTAINS 'java.lang.OutOfMemoryError: Metaspace'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/launcher_profiles.json' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting Metaspace out-of-memory fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "capture": "profile_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "GET_SYSTEM_RAM",
+        "capture": "ram_mb",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 5,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mod_count",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_profiles.json",
+          "dest": "$mc_dir/launcher_profiles.json.jfx-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CALCULATE_HEAP",
+        "args": {
+          "ram_mb": "$ram_mb",
+          "mod_count": "$mod_count"
+        },
+        "capture": "xmx_mb",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "BUILD_JVM_ARGS",
+        "args": {
+          "xmx_mb": "$xmx_mb"
+        },
+        "capture": "jvm_args",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "JSON_SET",
+        "args": {
+          "file": "$mc_dir/launcher_profiles.json",
+          "pointer": "/profiles/default/javaArgs",
+          "value": "$jvm_args -XX:MaxMetaspaceSize=512M"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "LOG",
+        "args": {
+          "message": "Java arguments rebuilt with -XX:MaxMetaspaceSize=512M added. Previous settings saved to launcher_profiles.json.jfx-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Close and reopen the Minecraft launcher, then start the game so the new memory settings take effect. Your old launcher settings are preserved in launcher_profiles.json.jfx-backup."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_profiles.json.jfx-backup",
+          "dest": "$mc_dir/launcher_profiles.json"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - launcher_profiles.json restored from launcher_profiles.json.jfx-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "capture": "profile_present",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "capture": "profile_content",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_STRING",
+        "args": {
+          "var": "$profile_content",
+          "contains": "MaxMetaspaceSize"
+        },
+        "capture": "has_metaspace_flag",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json.jfx-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

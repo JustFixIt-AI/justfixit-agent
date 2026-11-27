@@ -1,0 +1,20 @@
+[package]
+name = "justfixit-types"
+version = "0.1.0"
+edition = "2024"
+description = "Shared domain types for justfixit.AI"
+license = "Apache-2.0"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+thiserror = { workspace = true }
+indexmap = { workspace = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json = { workspace = true }

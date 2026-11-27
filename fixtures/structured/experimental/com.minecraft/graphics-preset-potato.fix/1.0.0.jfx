@@ -1,0 +1,186 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.graphics-preset-potato.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Make Minecraft Run Faster (Low Graphics Preset)",
+    "description": "Helps when Minecraft runs slowly, stutters, or makes the computer loud and hot. Adds a low-graphics preset to the end of Minecraft's settings file (options.txt): fast graphics mode, a shorter view distance of 6 chunks, minimal particles, smooth lighting off, biome color blending off, entity shadows off, clouds off, texture mipmaps off, a 60 FPS cap with VSync on, and windowed mode. The game will look simpler but run much faster; no worlds, mods, or key bindings are touched. Your old settings file is backed up to options.txt.jfx-backup in the same folder and can be fully restored.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "options.txt",
+      "performance",
+      "fps",
+      "lag",
+      "graphics",
+      "preset",
+      "potato"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "ad8bb637a8886a839a3df7fed24738b1e5bf92852368c97a9c3e29999506becf9ad72f9162a174d7350c0490915dd68b27c0605edb8f8304eb23791d0072df07",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "ad8bb637a8886a839a3df7fed24738b1e5bf92852368c97a9c3e29999506becf9ad72f9162a174d7350c0490915dd68b27c0605edb8f8304eb23791d0072df07",
+      "certificate": ""
+    },
+    "content_hash": "sha256:ea4b1ceb070474d5c59de3ab5de2985ce13aa1b311be85bdb3dad64fc0a5cafd"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+      "CHECK_STRING crash_log CONTAINS 'low fps'",
+      "CHECK_STRING crash_log CONTAINS 'running slow'",
+      "CHECK_STRING crash_log CONTAINS 'lag spikes'",
+      "CHECK_STRING crash_log CONTAINS 'stuttering'",
+      "CHECK_STRING latest_log CONTAINS 'Can't keep up'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting Make Minecraft Run Faster (Low Graphics Preset) fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "options_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "opts",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt",
+          "dest": "$mc_dir/options.txt.jfx-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "WRITE_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt",
+          "content": "$opts\ngraphicsMode:0\nrenderDistance:6\nsimulationDistance:5\nparticles:2\nsmoothLighting:0\nbiomeBlendRadius:0\nentityShadows:false\nrenderClouds:false\nmipmapLevels:0\nmaxFps:60\nenableVsync:true\nfullscreen:false"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Low graphics preset applied: fast graphics, view distance 6, minimal particles, smooth lighting off, clouds off, entity shadows off, mipmaps off, 60 FPS cap, windowed mode. Your old settings were backed up to $mc_dir/options.txt.jfx-backup."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft - it will pick up the faster low-graphics settings automatically. If you want your old look back, this fix can be rolled back, or copy options.txt.jfx-backup over options.txt while Minecraft is closed."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt.jfx-backup",
+          "dest": "$mc_dir/options.txt"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - options.txt restored from options.txt.jfx-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt.jfx-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "new_opts",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_STRING",
+        "args": {
+          "var": "$new_opts",
+          "contains": "graphicsMode:0"
+        },
+        "capture": "setting_applied",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

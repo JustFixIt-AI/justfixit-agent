@@ -1,0 +1,144 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.apple.disk-utility.first-aid",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Run Disk Utility First Aid",
+    "description": "Runs the macOS Disk Utility First Aid on the boot volume to verify and repair the file system. Fixes issues related to corrupted directory structures, invalid volume headers, allocation errors, and general disk inconsistencies. Uses diskutil and fsck under the hood to perform comprehensive file system verification and repair.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "disk",
+    "risk_level": "medium",
+    "estimated_time_minutes": 15,
+    "requires_reboot": false,
+    "tags": [
+      "disk",
+      "first-aid",
+      "repair",
+      "fsck",
+      "diskutil",
+      "volume",
+      "corruption",
+      "macos"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_DISK space / 1 == true",
+      "CHECK_FILE exists '/usr/sbin/diskutil' == true"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_DISK space / 2"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting Disk Utility First Aid'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'This may take 10-15 minutes. Do not power off the computer.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Verifying boot disk'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'diskutil' 'verifyVolume /'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 600
+      },
+      {
+        "step": 3,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Phase 2: Running First Aid repair on boot disk'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "RUN_SYSTEM_TOOL 'diskutil' 'repairVolume /'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 900
+      },
+      {
+        "step": 6,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Phase 3: Verifying disk permissions'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "op": "RUN_SYSTEM_TOOL 'diskutil' 'resetUserPermissions / $(id -u)'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 9,
+        "op": "LOG 'Disk Utility First Aid completed'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "CHECK_DISK space / 1",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Disk First Aid complete. Check Disk Utility for detailed results.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Disk First Aid is a non-destructive repair operation. No rollback needed.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DISK space / 1 == true",
+      "CHECK_FILE exists '/usr/sbin/diskutil' == true"
+    ],
+    "timeout_minutes": 20
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "23e2940a605d459bea23f7a5b0fdc9e787a89347783a75f667ed32cb9bcb171d85000b536628c7eeb65a78a6de4ee299085ce41c1fab3115ad8edbef7b194e0a",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "23e2940a605d459bea23f7a5b0fdc9e787a89347783a75f667ed32cb9bcb171d85000b536628c7eeb65a78a6de4ee299085ce41c1fab3115ad8edbef7b194e0a",
+      "certificate": ""
+    },
+    "content_hash": "sha256:30ee4aadbaf21c7fe8000b3dfe75d0cc4753d917bff6cc7396ac077b68d5987a",
+    "signature_format": "ed25519"
+  }
+}

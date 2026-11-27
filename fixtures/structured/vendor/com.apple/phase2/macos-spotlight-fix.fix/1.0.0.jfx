@@ -1,0 +1,142 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.performance.fix-spotlight-indexing",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Spotlight Search Hogging Resources",
+    "description": "Spotlight's mds_stores process is using excessive CPU rebuilding its search index, making everything slow. This fix resets the Spotlight index by disabling and re-enabling indexing, which forces a clean rebuild. Common after macOS updates.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "spotlight",
+      "indexing",
+      "mds_stores",
+      "cpu",
+      "search",
+      "performance",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "e0137c83e7c1663f95551b5a45d9f013020f7986b692785a6977f5e367f71bfe11802eab6b1700e03cbee11b1423c710d34b7dde8b187f7e6ccd4e9ecd762a0e",
+      "certificate": "test-certificate-vendor-spotlight-fix"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "e0137c83e7c1663f95551b5a45d9f013020f7986b692785a6977f5e367f71bfe11802eab6b1700e03cbee11b1423c710d34b7dde8b187f7e6ccd4e9ecd762a0e",
+      "certificate": "test-certificate-platform-spotlight-fix"
+    },
+    "content_hash": "sha256:0dd12173b9a2b076024e9e5d376579517a6ac212a2eb1b671972666fa0ca7b2c"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'ps -eo pcpu,comm | grep mds_stores | awk \"{print \\$1}\" | head -1' CHECK_OUTPUT > 80",
+      "RUN_COMMAND 'sudo du -sk /.Spotlight-V100/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT > 5242880"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Spotlight Indexing Fix'",
+      "LOG 'Checking current Spotlight status and index size'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Recording current Spotlight state'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_SYSTEM_TOOL mdutil -s /",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "RUN_COMMAND 'ps -eo pcpu,comm | grep mds_stores | head -1'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 4,
+        "action": "LOG 'Phase 2: Disabling Spotlight indexing'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "action": "RUN_SYSTEM_TOOL mdutil -i off /",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 6,
+        "action": "LOG 'Phase 3: Erasing existing Spotlight index'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "action": "RUN_SYSTEM_TOOL mdutil -E /",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 8,
+        "action": "LOG 'Phase 4: Re-enabling Spotlight indexing (clean rebuild)'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "action": "RUN_SYSTEM_TOOL mdutil -i on /",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 10,
+        "action": "LOG 'Spotlight index rebuild started. It will run in the background over the next few hours.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "RUN_SYSTEM_TOOL mdutil -s /",
+      "LOG 'Spotlight fix complete. Search may be temporarily unavailable while the index rebuilds.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rolling back: Re-enabling Spotlight indexing'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_SYSTEM_TOOL mdutil -i on /",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Spotlight indexing re-enabled. Index will rebuild from existing data.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'mdutil -s / 2>/dev/null' CHECK_OUTPUT contains 'Indexing enabled'"
+    ],
+    "timeout_minutes": 5
+  }
+}

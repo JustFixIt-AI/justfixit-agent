@@ -1,0 +1,22 @@
+# justfixit local-agent — rustfmt configuration
+# Run: cargo fmt
+# Docs: https://rust-lang.github.io/rustfmt/
+
+edition = "2024"
+max_width = 100
+tab_spaces = 2
+hard_tabs = false
+use_field_init_shorthand = true
+use_try_shorthand = true
+
+# `imports_granularity = "Crate"` and `group_imports = "StdExternalCrate"` used
+# to live here. Both are NIGHTLY-ONLY. On stable rustfmt they are ignored with a
+# warning on every run, so they never actually applied — while `cargo +nightly
+# fmt` DID apply them, producing a 714-file diff that the stable gate (the one
+# in scripts/pre-commit, and the toolchain this repo actually uses — there is no
+# rust-toolchain.toml pin) would then reject. Two contributors on two toolchains
+# could each run `cargo fmt` and fight forever.
+#
+# Removed so the config states only what is enforceable. To restore them, pin
+# nightly with a rust-toolchain.toml and switch the fmt gate to `cargo +nightly
+# fmt` in the same change — not one without the other.

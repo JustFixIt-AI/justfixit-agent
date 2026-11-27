@@ -1,0 +1,200 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.gaming.roblox.connection.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Roblox Connection Errors",
+    "description": "Diagnoses and resolves Roblox connection errors including 'Unable to connect', Error 279 (connection lost), Error 277 (server disconnect), and Error 524 (not authorized). Checks DNS resolution for Roblox endpoints, verifies firewall rules allow Roblox traffic, flushes DNS cache, and tests connectivity to Roblox CDN servers. Most common on school/library networks and when ISPs have DNS issues.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos"
+    ],
+    "category": "roblox",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "roblox",
+      "connection",
+      "network",
+      "dns",
+      "firewall",
+      "error-279",
+      "error-277",
+      "timeout"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "aa8c8d6503100ca757f5093345870df4f09367377afd383d3631f9d98f1300a4377d0b2f6a2b7654e6d9d2b89304d816ec1ccea730e71ceedaa6284690a5c00b",
+      "certificate": "test-certificate-vendor-roblox-connection"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "aa8c8d6503100ca757f5093345870df4f09367377afd383d3631f9d98f1300a4377d0b2f6a2b7654e6d9d2b89304d816ec1ccea730e71ceedaa6284690a5c00b",
+      "certificate": "test-certificate-platform-roblox-connection"
+    },
+    "content_hash": "sha256:90f5d57109aa27ed3ad62fff3dc322116c58059385597952eb122faa7edcb6d9"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING error_log CONTAINS 'connection'",
+      "CHECK_STRING error_log CONTAINS 'Error 279'",
+      "CHECK_STRING error_log CONTAINS 'Error 277'",
+      "CHECK_STRING error_log CONTAINS 'Error 524'",
+      "CHECK_STRING error_log CONTAINS 'Unable to connect'",
+      "CHECK_STRING error_log CONTAINS 'ID=17: Connection attempt failed'",
+      "CHECK_STRING error_log CONTAINS 'timeout'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_NETWORK available == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting Roblox connection diagnostics"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "nslookup roblox.com"
+        },
+        "capture": "dns_result",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "ping -n 3 roblox.com"
+        },
+        "capture": "ping_result",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "DNS resolution for roblox.com: $dns_result"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Ping test: $ping_result"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "ipconfig /flushdns"
+        },
+        "capture": "flush_result",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "DNS cache flushed: $flush_result"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "netsh advfirewall firewall show rule name=all | findstr /i roblox"
+        },
+        "capture": "firewall_rules",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "Firewall rules for Roblox: $firewall_rules. If empty, Roblox may be blocked by firewall."
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "LOG",
+        "args": {
+          "message": "Connection troubleshooting: 1) Try switching DNS to Google (8.8.8.8) or Cloudflare (1.1.1.1) in network settings. 2) Temporarily disable antivirus/firewall to test. 3) Restart router/modem. 4) If on school/work network, Roblox ports (UDP 49152-65535) may be blocked — use mobile hotspot to verify."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Connection diagnostics complete. DNS flushed. Try launching Roblox again. For Error 279/277, try a different Roblox game first (some servers may be temporarily down). For persistent issues, check https://status.roblox.com for service outages."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "No rollback needed - connection diagnostics are non-destructive. DNS cache will repopulate automatically."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "nslookup roblox.com"
+        },
+        "capture": "verify_dns",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "ping -n 2 roblox.com"
+        },
+        "capture": "verify_ping",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "DNS verification: $verify_dns. Ping: $verify_ping. Launch Roblox to confirm connection is working."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "timeout_minutes": 3
+  }
+}

@@ -1,0 +1,182 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.steam.high-dpi-unscaled.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Set launch option -nohighdpi",
+    "description": "Stops a game rendering at the wrong size or off-screen on a scaled display. Steam is closed first: it holds its config in memory and rewrites it on exit, so a launch option written while Steam is running is silently discarded. The previous options are backed up and restored on rollback.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "gaming",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "steam",
+      "gaming",
+      "launch-options",
+      "dpi"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "e95803f97f7bbe33e3e2413b30037c192c2c9ec9b4807cb8fc98e74fc579067f15e3d4e49b06891c44daa77706a78827a6ceb29618d79131456805abebcc9e09",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "e95803f97f7bbe33e3e2413b30037c192c2c9ec9b4807cb8fc98e74fc579067f15e3d4e49b06891c44daa77706a78827a6ceb29618d79131456805abebcc9e09",
+      "certificate": ""
+    },
+    "content_hash": "sha256:8a0ab8277c15c8d90ea125d8958ad18b7d49ea6f3e134773356129f9e46d9468"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$STEAM_LOCALCONFIG' == true",
+      "CHECK_STRING game_log CONTAINS 'failed to initialize graphics'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$STEAM_ROOT' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "action": "LOG",
+        "params": {
+          "message": "Starting: Set launch option -nohighdpi"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "GET_OS_VERSION",
+        "on_fail": "CONTINUE",
+        "capture": "os"
+      },
+      {
+        "step": 3,
+        "action": "CHECK_FILE",
+        "params": {
+          "path": "$STEAM_ROOT"
+        },
+        "on_fail": "ROLLBACK",
+        "capture": "steam_present"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG",
+        "params": {
+          "message": "Closing Steam so the change is not overwritten when Steam exits"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "CHECK_PROCESS",
+        "params": {
+          "name": "steam.exe"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "steam_running"
+      },
+      {
+        "step": 3,
+        "action": "STOP_PROCESS",
+        "params": {
+          "name": "steam.exe"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "WAIT",
+        "params": {
+          "seconds": 5
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "action": "BACKUP_FILE",
+        "params": {
+          "path": "$STEAM_LOCALCONFIG"
+        },
+        "on_fail": "ROLLBACK",
+        "capture": "cfg_backup"
+      },
+      {
+        "step": 6,
+        "action": "MODIFY_CONFIG",
+        "params": {
+          "file": "$STEAM_LOCALCONFIG",
+          "key": "UserLocalConfigStore/Software/Valve/Steam/apps/$APP_ID/LaunchOptions",
+          "value": "-nohighdpi"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 7,
+        "action": "LOG",
+        "params": {
+          "message": "Set launch options to \"-nohighdpi\" for this game. Remove them in Steam > game > Properties if you want the default back."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "action": "LOG",
+        "params": {
+          "message": "Set launch option -nohighdpi complete. Start the game from Steam as normal."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "RESTORE_FILE",
+        "params": {
+          "path": "$STEAM_LOCALCONFIG"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "action": "LOG",
+        "params": {
+          "message": "Previous launch options restored"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "CHECK_FILE",
+        "params": {
+          "path": "$STEAM_LOCALCONFIG"
+        },
+        "capture": "cfg_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "success_criteria": [
+      "the game launches without needing special options"
+    ],
+    "timeout_minutes": 3
+  }
+}

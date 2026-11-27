@@ -1,0 +1,37 @@
+[package]
+name = "justfixit-minecraft"
+version = "0.1.0"
+edition = "2024"
+description = "Standalone Minecraft diagnostic CLI — scan and fix mod issues"
+license = "Apache-2.0"
+
+[[bin]]
+name = "justfixit-minecraft"
+path = "src/main.rs"
+
+[dependencies]
+justfixit-minecraft-core = { path = "../justfixit-minecraft-core" }
+justfixit-minecraft-native = { path = "../justfixit-minecraft-native" }
+justfixit-types = { path = "../justfixit-types" }
+clap = { workspace = true }
+colored = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+sysinfo = { workspace = true }
+dirs = { workspace = true }
+notify = { workspace = true }
+chrono = { workspace = true }
+# Crypto for JFX package signature verification (RC audit P0-2):
+# replaces the stub verify_signatures() in commands/fix.rs with real Ed25519.
+ed25519-dalek = { workspace = true }
+sha2 = { workspace = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = { workspace = true }
+rand = { workspace = true }

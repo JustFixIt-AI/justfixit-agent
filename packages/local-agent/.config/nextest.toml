@@ -1,0 +1,5 @@
+# nextest CI profile (runs on a self-hosted Windows runner, 16-core Win11).
+# Terminates (and names) any test that hangs so the Rust gate can't run away.
+# A hung test fails fast at ~120s with its name instead of burning the job.
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 2 }

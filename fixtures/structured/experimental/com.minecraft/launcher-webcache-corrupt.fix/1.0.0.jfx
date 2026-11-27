@@ -1,0 +1,177 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.launcher-webcache-corrupt.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Launcher White Screen (Corrupt Web Cache)",
+    "description": "Resolves the Minecraft Launcher showing a white or blank screen, or failing to load the news and login pages, caused by a corrupted embedded-browser cache. Moves the webcache2 directory (and the older webcache directory if present) aside to a .corrupt-backup name so the launcher rebuilds a clean cache on next start. Because either cache directory may be absent depending on launcher version, each rename continues on failure rather than aborting. No game files, worlds, or settings are touched.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "launcher",
+      "white-screen",
+      "blank-screen",
+      "webcache",
+      "cache"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "9fc653d755cb87c176fa45d2b31e4f8a08e0b9b806fd210da687f532f13b534cdeaaf8b1de6a9105ca4dba9c28c6f1f074ca539654a550b719815d8849a4af01",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "9fc653d755cb87c176fa45d2b31e4f8a08e0b9b806fd210da687f532f13b534cdeaaf8b1de6a9105ca4dba9c28c6f1f074ca539654a550b719815d8849a4af01",
+      "certificate": ""
+    },
+    "content_hash": "sha256:3a3d513712078066be69dbf885b4f9e5cb1f79ec64bbf9aaf909ee7721f3a77c"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/webcache2' == true",
+      "CHECK_FILE exists '$MC_DIR/webcache' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_DISK space '$MC_DIR' 10"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting launcher web cache repair"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/webcache2"
+        },
+        "capture": "webcache2_exists",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/webcache"
+        },
+        "capture": "webcache_exists",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/webcache2",
+          "dest": "$mc_dir/webcache2.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/webcache",
+          "dest": "$mc_dir/webcache.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Launcher web cache moved aside (webcache2 found: $webcache2_exists, webcache found: $webcache_exists)"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Web cache fix complete. The launcher will rebuild a clean web cache on next start - open the launcher normally and the login and news pages should load again. Your old cache is kept at $mc_dir/webcache2.corrupt-backup (and $mc_dir/webcache.corrupt-backup if the older cache existed)"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/webcache2.corrupt-backup",
+          "dest": "$mc_dir/webcache2"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/webcache.corrupt-backup",
+          "dest": "$mc_dir/webcache"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - any renamed web cache directories were restored to their original names"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/webcache2.corrupt-backup"
+        },
+        "capture": "webcache2_backup_exists",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/webcache.corrupt-backup"
+        },
+        "capture": "webcache_backup_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

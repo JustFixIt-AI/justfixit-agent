@@ -1,0 +1,216 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "io.justfixit.gaming.minecraft-loader-mismatch-fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Minecraft Loader Mismatch Fix",
+    "description": "Detects Forge mods in a Fabric instance or Fabric mods in a Forge instance by scanning mod JAR metadata. Quarantines mismatched mods to a backup folder, preventing crash-on-launch from incompatible loader types. Preserves all mods for manual review.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "gaming",
+    "risk_level": "medium",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "mods",
+      "forge",
+      "fabric",
+      "loader",
+      "mismatch",
+      "quarantine"
+    ],
+    "tier": "community"
+  },
+  "signatures": {
+    "content_hash": "sha256:c9e2860bf62093ccb5e5bc1c3744ececc3e1ffcac6f8e7533a41ee0ab2c4f01a",
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "43826410b5dd581482be8084763fcf54b5214ee089bdfabaece5dd3f8fb034dce191e8fd1f286ea35dbe7ae5e27a2540d7c1dfcb1b4af6d5ee245738c94b570e",
+      "certificate": ""
+    },
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "43826410b5dd581482be8084763fcf54b5214ee089bdfabaece5dd3f8fb034dce191e8fd1f286ea35dbe7ae5e27a2540d7c1dfcb1b4af6d5ee245738c94b570e",
+      "certificate": ""
+    }
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'net.minecraftforge' AND LOADER == 'fabric'",
+      "CHECK_STRING crash_log CONTAINS 'net.fabricmc' AND LOADER == 'forge'",
+      "CHECK_STRING crash_log CONTAINS 'Incompatible mod set'",
+      "CHECK_STRING crash_log CONTAINS 'mixin apply failed'",
+      "CHECK_STRING crash_log CONTAINS 'NoClassDefFoundError: net/minecraftforge'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/mods' == true",
+    "CHECK_DISK space '$MC_DIR' 1000"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting mod loader mismatch detection"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "active_loader",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "SCAN_MOD_METADATA",
+        "args": {
+          "mods_dir": "$mc_dir/mods",
+          "detect": "loader_type"
+        },
+        "capture": "mod_loader_map",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/mods.backup.loader"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "mkdir -p $mc_dir/mods.quarantine"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "QUARANTINE_MISMATCHED_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods",
+          "quarantine_dir": "$mc_dir/mods.quarantine",
+          "active_loader": "$active_loader",
+          "mod_loader_map": "$mod_loader_map"
+        },
+        "capture": "quarantined_mods",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "Quarantined $quarantined_mods mismatched mods to $mc_dir/mods.quarantine"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Loader mismatch fix complete. Quarantined mods are in $mc_dir/mods.quarantine for manual review. Full backup at $mc_dir/mods.backup.loader"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "DELETE_DIR",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "DELETE_DIR",
+        "args": {
+          "path": "$mc_dir/mods.quarantine"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/mods.backup.loader",
+          "dest": "$mc_dir/mods"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - mods directory restored, quarantine removed"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "No mods with mismatched loader types remain in the mods directory",
+      "All quarantined mods are preserved in $mc_dir/mods.quarantine",
+      "Full backup exists at $mc_dir/mods.backup.loader"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "SCAN_MOD_METADATA",
+        "args": {
+          "mods_dir": "$mc_dir/mods",
+          "detect": "loader_type"
+        },
+        "capture": "post_fix_loader_map",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods.quarantine"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods.backup.loader"
+        },
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 3
+  }
+}

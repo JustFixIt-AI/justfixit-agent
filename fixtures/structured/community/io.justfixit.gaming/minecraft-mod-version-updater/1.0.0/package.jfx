@@ -1,0 +1,230 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "io.justfixit.gaming.minecraft-mod-version-updater",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Minecraft Mod Version Updater",
+    "description": "Detects mods compiled for the wrong Minecraft version by scanning JAR metadata and matching against the active MC version. Queries the Modrinth API to find compatible versions, downloads replacements with hash verification, and backs up originals. Prevents version-mismatch crashes.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "gaming",
+    "risk_level": "medium",
+    "estimated_time_minutes": 8,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "mods",
+      "version",
+      "update",
+      "modrinth",
+      "compatibility"
+    ],
+    "tier": "community"
+  },
+  "signatures": {
+    "content_hash": "sha256:08ca2b74142335e82cdd6ce12e92be45058e0610ecf8b74018afd62a292f6c79",
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "b43e570485e5674fee7b0ee8d534ac0425d273686ecc3b0e828adbb8374d4cd99f8d0d8a807fee4eff8ff178e57af8701bbd80dd37e7f5ce585e5b54d2959502",
+      "certificate": ""
+    },
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "b43e570485e5674fee7b0ee8d534ac0425d273686ecc3b0e828adbb8374d4cd99f8d0d8a807fee4eff8ff178e57af8701bbd80dd37e7f5ce585e5b54d2959502",
+      "certificate": ""
+    }
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'Mod requires MC version'",
+      "CHECK_STRING crash_log CONTAINS 'Incompatible mod set'",
+      "CHECK_STRING crash_log CONTAINS 'is only compatible with Minecraft'",
+      "CHECK_STRING crash_log CONTAINS 'Found incompatible mods'",
+      "CHECK_MOD_VERSIONS mods_dir MISMATCH mc_version"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/mods' == true",
+    "CHECK_DISK space '$MC_DIR' 1000",
+    "CHECK_NETWORK available == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting mod version compatibility check"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "mc_version",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "loader",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 5,
+        "op": "SCAN_MOD_VERSIONS",
+        "args": {
+          "mods_dir": "$mc_dir/mods",
+          "mc_version": "$mc_version"
+        },
+        "capture": "outdated_mods",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/mods.backup.versions"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Found $outdated_mods outdated mods. Querying Modrinth for compatible versions..."
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "QUERY_MODRINTH_UPDATES",
+        "args": {
+          "mods": "$outdated_mods",
+          "mc_version": "$mc_version",
+          "loader": "$loader"
+        },
+        "capture": "available_updates",
+        "timeout_seconds": 60,
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "DOWNLOAD_AND_REPLACE_MODS",
+        "args": {
+          "updates": "$available_updates",
+          "mods_dir": "$mc_dir/mods",
+          "verify_hashes": "true"
+        },
+        "capture": "updated_count",
+        "timeout_seconds": 120,
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "LOG",
+        "args": {
+          "message": "Updated $updated_count mods to versions compatible with MC $mc_version"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Mod version update complete. Original mods backed up to $mc_dir/mods.backup.versions"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "DELETE_DIR",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/mods.backup.versions",
+          "dest": "$mc_dir/mods"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - mods directory restored to pre-update state"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "All updated mods are compatible with the active Minecraft version",
+      "Downloaded mod files have verified hashes matching Modrinth metadata",
+      "Original mods are preserved in $mc_dir/mods.backup.versions"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "SCAN_MOD_VERSIONS",
+        "args": {
+          "mods_dir": "$mc_dir/mods",
+          "mc_version": "$mc_version"
+        },
+        "capture": "remaining_outdated",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods.backup.versions"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "capture": "final_mod_list",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

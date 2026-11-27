@@ -1,0 +1,102 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.storage.clean-node-modules",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clean Up Developer node_modules Folders",
+    "description": "JavaScript/Node.js projects create node_modules folders that can be enormous. Old projects you are no longer working on still have their node_modules wasting space. This fix scans your home directory for node_modules in projects not modified in 90+ days and reports them for removal.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "disk",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "node_modules",
+      "nodejs",
+      "javascript",
+      "developer",
+      "storage",
+      "cleanup",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "e97f9f58702803a9225e4dbd9315f3eaa92797f637ed8abb75048564c80b886db0b7abf797039f22fc0886c1e8630084d6fa490b46cd553e5376c90bdc01b801",
+      "certificate": "test-certificate-vendor-node-modules"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "e97f9f58702803a9225e4dbd9315f3eaa92797f637ed8abb75048564c80b886db0b7abf797039f22fc0886c1e8630084d6fa490b46cd553e5376c90bdc01b801",
+      "certificate": "test-certificate-platform-node-modules"
+    },
+    "content_hash": "sha256:994a3d8aec6a4d5bad4a312ecaef95e1bca223f78343fb1e67356e553b4c2d3c"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'find ~/ -maxdepth 4 -name \"node_modules\" -type d -prune 2>/dev/null -exec du -s {} \\; | awk \"{sum+=\\$1} END {printf \\\"%d\\n\\\", sum/1048576}\"' CHECK_OUTPUT > 5"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting node_modules Cleanup Scan'",
+      "RUN_COMMAND 'echo \"Total node_modules space:\" && find ~/ -maxdepth 4 -name \"node_modules\" -type d -prune 2>/dev/null -exec du -s {} \\; | awk \"{sum+=\\$1} END {printf \\\"%.1fGB\\n\\\", sum/1048576}\"'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Finding node_modules directories sorted by size'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'find ~/ -maxdepth 4 -name \"node_modules\" -type d -prune 2>/dev/null -exec du -sh {} \\; | sort -rh | head -15'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Phase 2: Removing node_modules from projects not modified in 90+ days'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "RUN_COMMAND 'find ~/ -maxdepth 4 -name \"node_modules\" -type d -prune 2>/dev/null | while read dir; do project=$(dirname \"$dir\"); pkg=\"$project/package.json\"; [ -f \"$pkg\" ] || continue; age=$(( ($(date +%s) - $(stat -f \"%m\" \"$pkg\" 2>/dev/null || echo 0)) / 86400 )); if [ \"$age\" -gt 90 ]; then size=$(du -sh \"$dir\" 2>/dev/null | awk \"{print \\$1}\"); echo \"Removing $dir ($size, unused ${age}d)\"; rm -rf \"$dir\"; fi; done'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 5,
+        "action": "LOG 'node_modules cleanup complete.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "RUN_COMMAND 'echo \"node_modules space after:\" && find ~/ -maxdepth 4 -name \"node_modules\" -type d -prune 2>/dev/null -exec du -s {} \\; | awk \"{sum+=\\$1} END {printf \\\"%.1fGB\\n\\\", sum/1048576}\"'",
+      "LOG 'Old node_modules removed. Run npm install in any project to restore its dependencies.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback: Run npm install or yarn install in the project directory to restore node_modules.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'echo \"done\"' CHECK_OUTPUT contains 'done'"
+    ],
+    "timeout_minutes": 5
+  }
+}

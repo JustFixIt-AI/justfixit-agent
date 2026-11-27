@@ -1,0 +1,239 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.quilt-loader-conflict.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Quilt Loader Dependency Conflict",
+    "description": "Repairs Quilt startup failures (QuiltLoaderException, unmet quilted-fabric-api dependencies). Parses the latest game log for the unmet dependencies, backs up the mods directory, scans installed mods, and downloads the required dependency mods from Modrinth. Only if incompatible-loader mods remain does it disable them as a last resort, moving them to mods/.disabled/ so they can be restored by moving the .jar back into mods/. A full backup is kept at mods.backup.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "quilt",
+      "quilted-fabric-api",
+      "loader",
+      "conflict",
+      "dependency",
+      "modrinth"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "0094705b97c41579992b3435971c4bd7ff6163337be1983dbeea88cb73ccab156d5588a76bdc231974864c7dbc139b3c5355b8538678ca6ebf810d2ab341560f",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "0094705b97c41579992b3435971c4bd7ff6163337be1983dbeea88cb73ccab156d5588a76bdc231974864c7dbc139b3c5355b8538678ca6ebf810d2ab341560f",
+      "certificate": ""
+    },
+    "content_hash": "sha256:957ac41699efff5921c1221363d0c9d4acc76b1201d4f9e56c66640b0a82c6f2"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'QuiltLoaderException'",
+      "CHECK_STRING crash_log CONTAINS 'quilted-fabric-api'",
+      "CHECK_STRING crash_log CONTAINS 'org.quiltmc.loader'",
+      "CHECK_STRING crash_log CONTAINS 'Unmet dependency'",
+      "CHECK_FILE exists '$MC_DIR/mods' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/mods' == true",
+    "CHECK_DISK space '$MC_DIR' 500",
+    "CHECK_NETWORK available == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting Quilt loader dependency conflict fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "mc_version",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "loader",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 5,
+        "op": "PARSE_CRASH_LOG",
+        "args": {
+          "log_path": "$mc_dir/logs/latest.log"
+        },
+        "capture": "missing_mods",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/mods.backup"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "capture": "mod_count",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Backed up $mod_count mods to $mc_dir/mods.backup. Resolving unmet Quilt dependencies: $missing_mods"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "RESOLVE_MISSING_DEPS",
+        "args": {
+          "mc_dir": "$mc_dir",
+          "mc_version": "$mc_version",
+          "loader": "$loader"
+        },
+        "capture": "resolved",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "DISABLE_MISMATCHED_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods",
+          "loader": "$loader"
+        },
+        "capture": "disabled_count",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "Dependency resolution: $resolved. Last resort: $disabled_count mod(s) built for a different loader were disabled (moved to mods/.disabled/) because no compatible dependency arrangement was possible. To re-enable one, move its .jar from mods/.disabled/ back into mods/ after installing a Quilt-compatible build."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "capture": "remaining_mods",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Quilt dependency conflict fix complete. Check Modrinth for Quilt builds of any disabled mods. Full backup preserved at $mc_dir/mods.backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "DELETE_DIR",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/mods.backup",
+          "dest": "$mc_dir/mods"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - all mods restored from backup (including any disabled mods)"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods.backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "capture": "final_mod_list",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

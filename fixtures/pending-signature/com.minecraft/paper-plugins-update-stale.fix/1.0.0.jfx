@@ -1,0 +1,163 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.paper-plugins-update-stale.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Disable Stale plugins/update Folder (Paper/Spigot)",
+    "description": "Resolves Paper/Spigot servers that keep loading the wrong plugin build or log 'Ambiguous plugin name' because a leftover jar in plugins/update silently replaces the installed plugin on every start. Renames plugins/update to plugins/update.disabled-by-justfixit so the server loads only the jars directly in plugins/. The rename keeps every file, so no separate backup copy is made. Requires plugins/update to exist; otherwise it aborts in pre-flight (dry-run and apply alike) and changes nothing. Undo renames the folder back and fails if there is nothing to restore. If two versions of the same plugin also sit directly in plugins/, remove the older one by hand (see docs). Run with the server stopped.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "server",
+      "paper",
+      "plugins",
+      "plugin-update",
+      "duplicate",
+      "ambiguous-plugin-name",
+      "spigot",
+      "mc-pl-005"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "",
+      "certificate": ""
+    },
+    "content_hash": ""
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "REQUIRE_FILE '$MC_DIR/plugins/update'",
+      "REQUIRE_LOG_MATCH logs/latest.log since_last 'Starting minecraft server' CONTAINS 'Ambiguous plugin name'"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/plugins/update' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting stale plugins/update cleanup (stop the server before running)"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "REQUIRE_FILE",
+        "args": {
+          "path": "$mc_dir/plugins/update"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "REQUIRE_LOG_MATCH",
+        "args": {
+          "path": "$mc_dir/logs/latest.log",
+          "any_of": "Ambiguous plugin name",
+          "since_last": "Starting minecraft server"
+        },
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/plugins/update",
+          "dest": "$mc_dir/plugins/update.disabled-by-justfixit"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "plugins/update renamed to plugins/update.disabled-by-justfixit."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Start the server and run /version <plugin> to confirm the intended build loaded. Jars from the old update folder are kept in plugins/update.disabled-by-justfixit."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "REQUIRE_FILE",
+        "args": {
+          "path": "$mc_dir/plugins/update.disabled-by-justfixit"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/plugins/update.disabled-by-justfixit",
+          "dest": "$mc_dir/plugins/update"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - plugins/update restored"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/plugins/update.disabled-by-justfixit"
+        },
+        "capture": "disabled_dir_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

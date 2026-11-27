@@ -1,0 +1,20 @@
+[package]
+name = "justfixit-minecraft-wasm"
+version = "0.1.0"
+edition = "2024"
+description = "WASM guest module for Minecraft diagnostics — built with cargo-component"
+license = "Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+justfixit-minecraft-core = { path = "../justfixit-minecraft-core" }
+serde_json = "1"
+wit-bindgen-rt = "0.41.0"
+
+[package.metadata.component]
+package = "justfixit:diagnostic"
+
+[package.metadata.component.target]
+world = "diagnostic-module"

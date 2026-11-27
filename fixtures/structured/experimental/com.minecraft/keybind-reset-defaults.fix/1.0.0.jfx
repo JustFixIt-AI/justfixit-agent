@@ -1,0 +1,188 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.keybind-reset-defaults.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Restore Default Minecraft Controls",
+    "description": "Fixes being unable to walk, jump, open the inventory, or chat in Minecraft after the keyboard controls were rebound — often by a child experimenting in the controls menu. The fix resets the core movement and inventory keys to the factory defaults: W/A/S/D to move, Space to jump, Shift to sneak, Ctrl to sprint, E for inventory, Q to drop, T to chat, and the mouse buttons to attack and use. Any other custom keys are left untouched, and all other settings are kept. A backup copy of the settings file is saved as options.txt.jfx-backup in the same folder so the old bindings can be restored.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "options.txt",
+      "settings",
+      "keybinds",
+      "controls",
+      "keyboard",
+      "cannot-move",
+      "inventory"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "78aafc004bdddfca9c3634a057121834b8ccf51dd5acf69797b81201a1cce996e0a414133fd28b5fba1faf6f94ca7eab6216af6bdbf42582248984c2b2bb9402",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "78aafc004bdddfca9c3634a057121834b8ccf51dd5acf69797b81201a1cce996e0a414133fd28b5fba1faf6f94ca7eab6216af6bdbf42582248984c2b2bb9402",
+      "certificate": ""
+    },
+    "content_hash": "sha256:c63b0df87e3844773884bcb589b9f3e0f4514d987f82f19caed73e328721ba07"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+      "CHECK_STRING crash_log CONTAINS 'cannot walk'",
+      "CHECK_STRING crash_log CONTAINS 'cannot move'",
+      "CHECK_STRING crash_log CONTAINS 'cannot jump'",
+      "CHECK_STRING crash_log CONTAINS 'inventory will not open'",
+      "CHECK_STRING crash_log CONTAINS 'keys do nothing'",
+      "CHECK_STRING crash_log CONTAINS 'controls changed'",
+      "CHECK_STRING crash_log CONTAINS 'keybind'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting keybind reset fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "options_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "opts",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt",
+          "dest": "$mc_dir/options.txt.jfx-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "WRITE_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt",
+          "content": "$opts\nkey_key.forward:key.keyboard.w\nkey_key.left:key.keyboard.a\nkey_key.back:key.keyboard.s\nkey_key.right:key.keyboard.d\nkey_key.jump:key.keyboard.space\nkey_key.sneak:key.keyboard.left.shift\nkey_key.sprint:key.keyboard.left.control\nkey_key.inventory:key.keyboard.e\nkey_key.drop:key.keyboard.q\nkey_key.chat:key.keyboard.t\nkey_key.attack:key.mouse.left\nkey_key.use:key.mouse.right"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Movement, inventory, chat, and mouse controls reset to factory defaults. Other custom keys were left untouched. Backup saved to $mc_dir/options.txt.jfx-backup."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Start Minecraft — W/A/S/D moves, Space jumps, E opens the inventory, and T opens chat again. If anything looks wrong, your previous settings are safe in options.txt.jfx-backup and can be restored."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt.jfx-backup",
+          "dest": "$mc_dir/options.txt"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - options.txt restored from options.txt.jfx-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt.jfx-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "new_opts",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_STRING",
+        "args": {
+          "var": "$new_opts",
+          "contains": "key_key.forward:key.keyboard.w"
+        },
+        "capture": "fix_applied",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

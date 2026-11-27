@@ -1,0 +1,184 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.mipmap-zero.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Very Long Texture Loading (Mipmaps Off)",
+    "description": "Helps when Minecraft sits for many minutes on 'stitching texture atlas' while starting, or runs out of memory building textures with big modpacks. Adds one line to the end of Minecraft's settings file (options.txt) that sets mipmap levels to 0, so the game skips building the extra smoothed-out texture copies that cause the long load. Far-away blocks may look slightly grainier; nothing else changes. Your old settings file is backed up to options.txt.jfx-backup in the same folder and can be fully restored.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "options.txt",
+      "performance",
+      "mipmaps",
+      "texture-atlas",
+      "startup",
+      "modpack"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "9fb2024cb455a105503fc24220bfbab25037c648c98752cc761d8ace847be43a2ea9b72bccf9a985f76a5a444507719d4d537701b45d9262ff4ebd85a22dc50c",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "9fb2024cb455a105503fc24220bfbab25037c648c98752cc761d8ace847be43a2ea9b72bccf9a985f76a5a444507719d4d537701b45d9262ff4ebd85a22dc50c",
+      "certificate": ""
+    },
+    "content_hash": "sha256:c76263b9af977f72da525f2baa5c0822820d97dcadaf012ef8858e536b39d6b2"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+      "CHECK_STRING latest_log CONTAINS 'stitching texture atlas'",
+      "CHECK_STRING crash_log CONTAINS 'texture atlas'",
+      "CHECK_STRING crash_log CONTAINS 'mipmap'",
+      "CHECK_STRING crash_log CONTAINS 'Preparing texture map'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting Fix Very Long Texture Loading (Mipmaps Off) fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "options_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "opts",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt",
+          "dest": "$mc_dir/options.txt.jfx-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "WRITE_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt",
+          "content": "$opts\nmipmapLevels:0"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Mipmap levels set to 0. Your old settings were backed up to $mc_dir/options.txt.jfx-backup."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft - texture loading should be much faster and use less memory. Far-away blocks may look slightly grainier. To restore the old texture smoothing, this fix can be rolled back, or copy options.txt.jfx-backup over options.txt while Minecraft is closed."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt.jfx-backup",
+          "dest": "$mc_dir/options.txt"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - options.txt restored from options.txt.jfx-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt.jfx-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "new_opts",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_STRING",
+        "args": {
+          "var": "$new_opts",
+          "contains": "mipmapLevels:0"
+        },
+        "capture": "setting_applied",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

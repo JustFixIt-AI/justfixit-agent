@@ -1,0 +1,1044 @@
+//! Undo for Minecraft fixes from the per-instance file backup, shared by
+//! automatic rollback (`minecraft_apply_fix`) and manual Undo (`rollback_fix`).
+//!
+//! Why (QA 0.1.3, CI pipeline 2909545589): manual Undo only knew the system
+//! snapshot. On macOS, mounting an APFS snapshot needs root, so the agent
+//! (a normal user) can never do it. On non-admin Windows there is no VSS
+//! snapshot at all, and `minecraft_apply_fix` returned no `snapshot_name`.
+//! Undo therefore failed for every normal user and left `mods.backup/`,
+//! `launcher_profiles.json.backup` and a filled `mods.jfx-safe-mode/` behind,
+//! while automatic rollback already fell back to the file backup.
+//!
+//! Now every non-dry-run Minecraft apply registers an undo record under
+//! `<base>/undo/` that points at the instance's backup session descriptor
+//! (`<instance>/.justfixit-backups/<session>.session.json`, sha256-pinned). The
+//! record's handle is returned as `snapshot_name`: the platform snapshot ID
+//! when one was taken, otherwise `jfx-backup-<session>`. `rollback_fix` tries the
+//! system snapshot first (when there is one and it isn't disabled), then
+//! restores from the file backup with the SAME [`restore_and_clean`] that
+//! automatic rollback uses. `.justfixit-backups` is kept as restore history.
+//!
+//! Test switch: `JUSTFIXIT_DISABLE_SYSTEM_SNAPSHOT=1` makes Minecraft applies
+//! skip the system snapshot and makes Undo of a Minecraft fix go straight to
+//! the file backup. It only selects between two nets that both exist: a
+//! Minecraft apply never runs without its file backup (it aborts if the backup
+//! fails). For AI and certified fixes it selects the file-backup fallback
+//! below instead of the system snapshot.
+//!
+//! Generic fixes (Windows QA, CI pipeline 2909742371): the AI "Fix It" path
+//! and certified fixes required a system snapshot before any step ran. On
+//! Windows that is `vssadmin create shadow`, which needs elevation (and is
+//! effectively Server-only), so every fix failed for a normal user with
+//! nothing changed. When no system snapshot can be taken, the executor now
+//! backs up exactly the paths the fix's steps name ([`backup_fix_targets`]):
+//! the same set the VSS/APFS path-level restore would put back. The session
+//! lives under `<home>/.justfixit-backups/`, rollback uses [`restore_and_clean`],
+//! and a successful fix registers an undo record so manual Undo works too.
+//!
+//! Unique handles (issue #8): the session name, and so the `jfx-backup-`
+//! handle, used to be the UTC second, so two instances applied in the same
+//! second shared one handle and the second undo record overwrote the first.
+//! Session names now carry microseconds and a random suffix
+//! (`jfx-backup-2026-10-17_151203.482913-9f3c01aa`), and [`register`] never
+//! overwrites a record that points at a different session: a colliding handle
+//! (a reused platform snapshot ID, or a pre-#8 name) gets a unique one. Old
+//! handles (`jfx-backup-2026-10-03_174803`) still look up and undo as before.
+
+use justfixit_minecraft_core::file_backup::{CreatedPath, FileBackup};
+use justfixit_minecraft_native::NativeFileSystem;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use tracing::{debug, info, warn};
+
+/// Env var that turns off system snapshots for Minecraft fixes (tests/CI).
+pub const DISABLE_SYSTEM_SNAPSHOT_ENV: &str = "JUSTFIXIT_DISABLE_SYSTEM_SNAPSHOT";
+
+/// Prefix of the undo handle used when no system snapshot was taken.
+pub const FILE_BACKUP_HANDLE_PREFIX: &str = "jfx-backup-";
+
+/// Whether [`DISABLE_SYSTEM_SNAPSHOT_ENV`] is set to `1`.
+pub fn system_snapshots_disabled() -> bool {
+  system_snapshots_disabled_from(std::env::var(DISABLE_SYSTEM_SNAPSHOT_ENV).ok().as_deref())
+}
+
+/// Pure core of [`system_snapshots_disabled`]: only the exact value `1` counts.
+pub fn system_snapshots_disabled_from(value: Option<&str>) -> bool {
+  value.map(str::trim) == Some("1")
+}
+
+/// Upper bound on what the generic-fix file backup copies. A fix that names a
+/// bigger tree is refused rather than run with a partial net.
+pub const GENERIC_FIX_BACKUP_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Where `path` sits under `root`, as the suffix to append to `root` (starting
+/// with a separator), or `None` when it is not strictly inside it. Component-
+/// aware (`/home/a` does not contain `/home/ab`), refuses `..`, and compares
+/// ASCII case-insensitively when `case_insensitive` (Windows paths).
+pub fn suffix_under_root<'a>(path: &'a str, root: &str, case_insensitive: bool) -> Option<&'a str> {
+  let is_sep = |c: char| c == '/' || (case_insensitive && c == '\\');
+  let root = root.trim_end_matches(is_sep);
+  if root.is_empty() || path.split(is_sep).any(|c| c == "..") {
+    return None;
+  }
+  let head = path.get(..root.len())?;
+  let tail = path.get(root.len()..)?;
+  let same = if case_insensitive {
+    head.eq_ignore_ascii_case(root)
+  } else {
+    head == root
+  };
+  let inside = tail.starts_with(is_sep) && !tail.trim_start_matches(is_sep).is_empty();
+  (same && inside).then_some(tail)
+}
+
+/// Back up the paths a generic fix names, as one file-backup session rooted
+/// at `home` (sessions go to `<home>/.justfixit-backups/`):
+/// a directory is backed up as a tree (so a rollback also removes what the
+/// fix added inside it), a file is copied, and a path that does not exist yet
+/// is recorded so a rollback removes it if the fix creates it.
+///
+/// Refuses (nothing has run yet) when a target is outside `home` or is `home`
+/// itself, or when the copy would exceed `max_bytes`. The caller decides what
+/// "no targets" means; an empty session is valid.
+pub fn backup_fix_targets(
+  home: &Path,
+  targets: &[String],
+  max_bytes: u64,
+) -> Result<FileBackup, String> {
+  let fs = NativeFileSystem;
+  let root = home.to_string_lossy().into_owned();
+  let case_insensitive = cfg!(windows);
+  let mut resolved: Vec<String> = Vec::new();
+  for t in targets {
+    let suffix = suffix_under_root(t, &root, case_insensitive).ok_or_else(|| {
+      format!("{t} is outside your user folder, so no safety backup can be made for it")
+    })?;
+    // Re-anchor on `root` so the backup keys match the session root exactly
+    // (a Windows path may differ from the profile path only in letter case).
+    let p = format!("{}{}", root.trim_end_matches(['/', '\\']), suffix);
+    if !resolved.contains(&p) {
+      resolved.push(p);
+    }
+  }
+
+  // `FileBackup::new` always makes a new, uniquely named session directory
+  // (issue #8), so this fix never shares one with an earlier fix. (Before,
+  // sessions were named by the second and this waited for the next second.)
+  let mut backup = FileBackup::new(&root, &fs)?;
+
+  for p in &resolved {
+    match std::fs::symlink_metadata(p) {
+      Ok(m) if m.file_type().is_dir() => {
+        backup.backup_tree(p, &fs, max_bytes)?;
+      }
+      Ok(_) => {
+        backup.backup_file(p, &fs)?;
+      }
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => backup.record_absent(p)?,
+      Err(e) => return Err(format!("could not read {p} to back it up: {e}")),
+    }
+  }
+  info!(
+    targets = resolved.len(),
+    files = backup.backed_up_files().len(),
+    session = %backup.backup_dir(),
+    "file backup taken for a fix (no system snapshot)"
+  );
+  Ok(backup)
+}
+
+/// What a file-backup restore did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileRestoreReport {
+  pub files_restored: usize,
+  pub artifacts_removed: usize,
+  pub cleanup_failures: Vec<String>,
+}
+
+/// Restore every backed-up file, then remove what the fix created
+/// (`mods.backup/`, `*.backup`, `.jfx-prev-*`, files moved into
+/// `mods.jfx-safe-mode/`). The `.justfixit-backups` session store is kept: it
+/// is the user's retained restore history. Used by automatic rollback and by
+/// manual Undo.
+pub fn restore_and_clean(backup: &FileBackup) -> Result<FileRestoreReport, String> {
+  let fs = NativeFileSystem;
+  let files_restored = backup.restore_all(&fs)?;
+  let created = backup.paths_created_since_backup(&fs)?;
+  let (artifacts_removed, cleanup_failures) = remove_created_paths(&created);
+  for f in &cleanup_failures {
+    warn!(error = %f, "rollback cleanup: could not remove a fix artifact");
+  }
+  Ok(FileRestoreReport {
+    files_restored,
+    artifacts_removed,
+    cleanup_failures,
+  })
+}
+
+/// Remove paths a fix created, after the backup has been restored. Never
+/// follows symlinks: a symlink is removed as a link, and `remove_dir_all`
+/// does not traverse links. Returns (removed, failures).
+pub fn remove_created_paths(created: &[CreatedPath]) -> (usize, Vec<String>) {
+  let mut removed = 0usize;
+  let mut failures = Vec::new();
+  for c in created {
+    let path = Path::new(&c.path);
+    let result = match std::fs::symlink_metadata(path) {
+      Ok(m) if m.file_type().is_dir() => std::fs::remove_dir_all(path),
+      Ok(_) => std::fs::remove_file(path),
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+      Err(e) => Err(e),
+    };
+    match result {
+      Ok(()) => {
+        debug!(path = %c.path, "rollback cleanup: removed fix artifact");
+        removed += 1;
+      }
+      Err(e) => failures.push(format!("{}: {e}", c.path)),
+    }
+  }
+  (removed, failures)
+}
+
+/// Server-side record tying an undo handle to a backup session.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UndoRecord {
+  pub handle: String,
+  pub instance_root: String,
+  pub session_path: String,
+  pub session_sha256: String,
+  /// Platform snapshot ID, when one was taken for this apply.
+  pub system_snapshot: Option<String>,
+}
+
+fn record_path(base_dir: &Path, handle: &str) -> PathBuf {
+  let digest = format!("{:x}", Sha256::digest(handle.as_bytes()));
+  base_dir
+    .join("undo")
+    .join(format!("{}.json", &digest[..32]))
+}
+
+fn sha256_file(path: &str) -> Result<String, String> {
+  let bytes = std::fs::read(path).map_err(|e| format!("read {path}: {e}"))?;
+  Ok(format!("{:x}", Sha256::digest(&bytes)))
+}
+
+/// Save the backup session and register an undo record for it. Returns the
+/// handle to hand back as `snapshot_name`.
+pub fn register(
+  base_dir: &Path,
+  backup: &FileBackup,
+  system_snapshot: Option<&str>,
+) -> Result<String, String> {
+  let fs = NativeFileSystem;
+  let session_path = backup.save_session(&fs)?;
+  let name = Path::new(backup.backup_dir())
+    .file_name()
+    .map(|n| n.to_string_lossy().into_owned())
+    .unwrap_or_default();
+  let file_handle = format!("{FILE_BACKUP_HANDLE_PREFIX}{name}");
+  // Never overwrite another apply's record (issue #8). A handle is taken when
+  // a record for it points at a different session.
+  let taken = |h: &str| lookup(base_dir, h).is_some_and(|r| r.session_path != session_path);
+  let mut handle = match system_snapshot {
+    Some(id) if !taken(id) => id.to_string(),
+    Some(id) => {
+      warn!(snapshot = %id, "system snapshot ID already has an undo record for another fix; using a file-backup handle");
+      file_handle.clone()
+    }
+    None => file_handle.clone(),
+  };
+  let mut n = 2u32;
+  while taken(&handle) {
+    if n > 1000 {
+      return Err(format!(
+        "no free undo handle for backup session {session_path}"
+      ));
+    }
+    handle = format!("{file_handle}-{n}");
+    n += 1;
+  }
+  let record = UndoRecord {
+    handle: handle.clone(),
+    instance_root: backup.instance_root().to_string(),
+    session_sha256: sha256_file(&session_path)?,
+    session_path,
+    system_snapshot: system_snapshot.map(String::from),
+  };
+  let path = record_path(base_dir, &handle);
+  if let Some(parent) = path.parent() {
+    std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+  }
+  let json = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
+  std::fs::write(&path, json).map_err(|e| format!("write {}: {e}", path.display()))?;
+  info!(handle = %handle, session = %record.session_path, "undo record registered");
+  Ok(handle)
+}
+
+/// Look up the undo record for a handle, if this agent registered one.
+pub fn lookup(base_dir: &Path, handle: &str) -> Option<UndoRecord> {
+  let bytes = std::fs::read(record_path(base_dir, handle)).ok()?;
+  let record: UndoRecord = serde_json::from_slice(&bytes).ok()?;
+  (record.handle == handle).then_some(record)
+}
+
+/// Load the backup a record points at, after checking the descriptor is the
+/// one that was registered and belongs to the recorded instance.
+pub fn load_backup(record: &UndoRecord) -> Result<FileBackup, String> {
+  let actual = sha256_file(&record.session_path)?;
+  if actual != record.session_sha256 {
+    return Err(format!(
+      "backup session {} changed since the fix was applied; refusing to restore from it",
+      record.session_path
+    ));
+  }
+  let backup = FileBackup::load_session(&record.session_path, &NativeFileSystem)?;
+  if backup.instance_root() != record.instance_root {
+    return Err("backup session belongs to a different instance".into());
+  }
+  Ok(backup)
+}
+
+/// How a manual Undo was carried out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UndoMethod {
+  SystemSnapshot,
+  FileBackup(FileRestoreReport),
+}
+
+/// Result of [`manual_undo`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoReport {
+  pub method: UndoMethod,
+  /// Why the system snapshot wasn't used, when the file backup was.
+  pub snapshot_error: Option<String>,
+}
+
+/// Manual Undo core, with the system-snapshot rollback injected so tests can
+/// make it fail.
+///
+/// - A handle with no undo record (not a Minecraft fix): system snapshot
+///   only, exactly as before.
+/// - A record with a system snapshot and `use_system_snapshot`: try the
+///   snapshot; on failure fall back to the file backup.
+/// - Otherwise: the file backup.
+///
+/// A successful file-backup Undo removes the record so the same handle can't
+/// restore over newer changes a second time. The session itself stays.
+pub async fn manual_undo<F, Fut>(
+  base_dir: &Path,
+  handle: &str,
+  use_system_snapshot: bool,
+  snapshot_rollback: F,
+) -> Result<UndoReport, String>
+where
+  F: FnOnce() -> Fut,
+  Fut: std::future::Future<Output = Result<(), String>>,
+{
+  let Some(record) = lookup(base_dir, handle) else {
+    return snapshot_rollback().await.map(|()| UndoReport {
+      method: UndoMethod::SystemSnapshot,
+      snapshot_error: None,
+    });
+  };
+
+  let mut snapshot_error = None;
+  if record.system_snapshot.is_some() {
+    if use_system_snapshot {
+      match snapshot_rollback().await {
+        Ok(()) => {
+          let _ = std::fs::remove_file(record_path(base_dir, handle));
+          return Ok(UndoReport {
+            method: UndoMethod::SystemSnapshot,
+            snapshot_error: None,
+          });
+        }
+        Err(e) => {
+          warn!(handle = %handle, error = %e, "system snapshot undo failed; falling back to the file backup");
+          snapshot_error = Some(e);
+        }
+      }
+    } else {
+      info!(handle = %handle, "system snapshots disabled ({DISABLE_SYSTEM_SNAPSHOT_ENV}); using the file backup");
+      snapshot_error = Some(format!(
+        "system snapshots disabled by {DISABLE_SYSTEM_SNAPSHOT_ENV}"
+      ));
+    }
+  }
+
+  let backup = load_backup(&record)?;
+  let report = tokio::task::spawn_blocking(move || restore_and_clean(&backup))
+    .await
+    .map_err(|e| format!("restore task failed: {e}"))??;
+  let _ = std::fs::remove_file(record_path(base_dir, handle));
+  info!(
+    handle = %handle,
+    files_restored = report.files_restored,
+    artifacts_removed = report.artifacts_removed,
+    "manual undo restored the instance from its file backup"
+  );
+  Ok(UndoReport {
+    method: UndoMethod::FileBackup(report),
+    snapshot_error,
+  })
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::collections::BTreeMap;
+
+  fn must_not_run(why: &str) -> Result<(), String> {
+    panic!("{why}")
+  }
+
+  /// Every file under `root` (except the retained session store) with its bytes,
+  /// plus every directory, so "byte-identical" also covers the tree's shape.
+  fn tree(root: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
+    let mut out = BTreeMap::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+      for e in std::fs::read_dir(&dir).unwrap() {
+        let e = e.unwrap();
+        let p = e.path();
+        let rel = p
+          .strip_prefix(root)
+          .unwrap()
+          .to_string_lossy()
+          .replace('\\', "/");
+        if rel == FileBackup::BACKUP_DIR_NAME {
+          continue;
+        }
+        if e.file_type().unwrap().is_dir() {
+          out.insert(format!("{rel}/"), None);
+          pending.push(p);
+        } else {
+          out.insert(rel, Some(std::fs::read(&p).unwrap()));
+        }
+      }
+    }
+    out
+  }
+
+  /// A small modded instance, backed up the way `minecraft_apply_fix` does it.
+  fn instance() -> (tempfile::TempDir, FileBackup) {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("mods")).unwrap();
+    std::fs::write(root.join("mods").join("create.jar"), b"create-jar").unwrap();
+    std::fs::write(root.join("mods").join("flywheel.jar"), b"flywheel-jar").unwrap();
+    std::fs::create_dir_all(root.join("config")).unwrap();
+    std::fs::write(root.join("config").join("create.toml"), b"a = 1\n").unwrap();
+    std::fs::write(root.join("launcher_profiles.json"), b"{\"jvm\":\"-Xmx2G\"}").unwrap();
+    let fs = NativeFileSystem;
+    let root_s = root.display().to_string();
+    let mut b = FileBackup::new(&root_s, &fs).unwrap();
+    b.backup_tree(&root_s, &fs, u64::MAX).unwrap();
+    (tmp, b)
+  }
+
+  /// What the Safe Mode / JVM / loader-mismatch fixes leave in an instance.
+  fn apply_fixes(root: &Path) {
+    std::fs::create_dir_all(root.join("mods.backup")).unwrap();
+    std::fs::copy(
+      root.join("mods").join("create.jar"),
+      root.join("mods.backup").join("create.jar"),
+    )
+    .unwrap();
+    std::fs::rename(root.join("mods"), root.join("mods.jfx-safe-mode")).unwrap();
+    std::fs::create_dir_all(root.join("mods")).unwrap();
+    std::fs::copy(
+      root.join("launcher_profiles.json"),
+      root.join("launcher_profiles.json.backup"),
+    )
+    .unwrap();
+    std::fs::write(root.join("launcher_profiles.json"), b"{\"jvm\":\"-Xmx6G\"}").unwrap();
+    std::fs::create_dir_all(root.join("mods.jfx-safe-mode.jfx-prev-20261003T174803Z")).unwrap();
+  }
+
+  fn assert_no_leftovers(root: &Path) {
+    for leftover in [
+      "mods.backup",
+      "launcher_profiles.json.backup",
+      "mods.jfx-safe-mode",
+      "mods.jfx-safe-mode.jfx-prev-20261003T174803Z",
+    ] {
+      assert!(!root.join(leftover).exists(), "{leftover} left behind");
+    }
+    assert!(
+      root.join(FileBackup::BACKUP_DIR_NAME).is_dir(),
+      ".justfixit-backups is retained history"
+    );
+  }
+
+  #[test]
+  fn switch_only_accepts_exactly_one() {
+    assert!(system_snapshots_disabled_from(Some("1")));
+    assert!(system_snapshots_disabled_from(Some(" 1 ")));
+    for v in [None, Some(""), Some("0"), Some("true"), Some("yes")] {
+      assert!(!system_snapshots_disabled_from(v), "{v:?}");
+    }
+  }
+
+  /// Manual Undo after a successful apply with no system snapshot (non-admin
+  /// Windows, or the switch): byte-identical restore, leftovers removed.
+  #[tokio::test]
+  async fn manual_undo_without_snapshot_restores_byte_identically_and_cleans_up() {
+    let base = tempfile::TempDir::new().unwrap();
+    let (tmp, b) = instance();
+    let before = tree(tmp.path());
+    let handle = register(base.path(), &b, None).unwrap();
+    assert!(handle.starts_with(FILE_BACKUP_HANDLE_PREFIX), "{handle}");
+
+    apply_fixes(tmp.path());
+    assert_ne!(tree(tmp.path()), before);
+
+    let report = manual_undo(base.path(), &handle, true, || async {
+      must_not_run("no system snapshot was taken, so it must not be tried")
+    })
+    .await
+    .unwrap();
+    let UndoMethod::FileBackup(r) = &report.method else {
+      panic!("expected the file backup, got {report:?}")
+    };
+    assert_eq!(r.files_restored, 4);
+    assert!(r.cleanup_failures.is_empty(), "{:?}", r.cleanup_failures);
+    assert_eq!(report.snapshot_error, None);
+    assert_eq!(
+      tree(tmp.path()),
+      before,
+      "instance must be byte-identical to before the fix"
+    );
+    assert_no_leftovers(tmp.path());
+    assert!(lookup(base.path(), &handle).is_none(), "record is consumed");
+  }
+
+  // ---- QA 0.1.3 issue #3: the user's own mods.backup / mods.jfx-safe-mode ----
+
+  const USER_BACKUP: &[u8] = b"user's own notes called mods.backup";
+  const USER_SAFE: &[u8] = b"user's own file called mods.jfx-safe-mode";
+
+  /// Forge instance holding BOTH user files, backed up like minecraft_apply_fix.
+  fn instance_with_user_files() -> (tempfile::TempDir, FileBackup) {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("mods")).unwrap();
+    std::fs::write(
+      root.join("mods").join("create-1.20.1-0.5.1.f.jar"),
+      b"create",
+    )
+    .unwrap();
+    std::fs::write(root.join("mods").join("jei-1.20.1.jar"), b"jei").unwrap();
+    std::fs::create_dir_all(root.join("versions").join("1.20.1-forge-47.2.0")).unwrap();
+    std::fs::write(
+      root.join("launcher_profiles.json"),
+      r#"{"profiles":{"forge":{"name":"forge","type":"custom","lastVersionId":"1.20.1-forge-47.2.0"}}}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("mods.backup"), USER_BACKUP).unwrap();
+    std::fs::write(root.join("mods.jfx-safe-mode"), USER_SAFE).unwrap();
+    let fs = NativeFileSystem;
+    let root_s = root.display().to_string();
+    let mut b = FileBackup::new(&root_s, &fs).unwrap();
+    b.backup_tree(&root_s, &fs, u64::MAX).unwrap();
+    (tmp, b)
+  }
+
+  /// The real loader-mismatch package, network step 4 swapped for `step4`.
+  fn loader_mismatch_with(step4: serde_json::Value) -> String {
+    let mut v: serde_json::Value =
+      serde_json::from_str(justfixit_minecraft_native::repair::JFX_LOADER_MISMATCH).unwrap();
+    let steps = v["execution"]["steps"].as_array_mut().unwrap();
+    let i = steps.iter().position(|s| s["step"] == 4).unwrap();
+    steps[i] = step4;
+    v.to_string()
+  }
+
+  fn run_package(
+    src: &str,
+    root: &Path,
+  ) -> justfixit_minecraft_core::jfx_executor::ExecutionOutcome {
+    use justfixit_minecraft_core::jfx_executor::JfxExecutor;
+    let pkg = justfixit_minecraft_native::repair::parse_jfx_package(src).unwrap();
+    let (fs, ar) = (
+      NativeFileSystem,
+      justfixit_minecraft_native::NativeArchiveReader,
+    );
+    let handler = justfixit_minecraft_native::repair::MinecraftRepairOps::new(false);
+    JfxExecutor::new(
+      &fs,
+      &ar,
+      &root.display().to_string(),
+      16 * 1024 * 1024 * 1024,
+    )
+    .with_native_handler(&handler)
+    .execute(&pkg)
+  }
+
+  fn assert_user_files_intact(root: &Path) {
+    assert_eq!(
+      std::fs::read(root.join("mods.backup")).unwrap(),
+      USER_BACKUP
+    );
+    assert_eq!(
+      std::fs::read(root.join("mods.jfx-safe-mode")).unwrap(),
+      USER_SAFE
+    );
+  }
+
+  /// Both user files, loader-mismatch + Safe Mode succeed, then manual Undo:
+  /// byte-identical, the user's files never touched, fix artifacts gone.
+  #[tokio::test(flavor = "multi_thread")]
+  async fn user_files_at_artifact_names_apply_then_manual_undo() {
+    let base = tempfile::TempDir::new().unwrap();
+    let (tmp, b) = instance_with_user_files();
+    let before = tree(tmp.path());
+    let handle = register(base.path(), &b, None).unwrap();
+
+    let ok =
+      serde_json::json!({"step": 4, "op": "LOG", "args": {"message": "ok"}, "on_fail": "ROLLBACK"});
+    let o = run_package(&loader_mismatch_with(ok), tmp.path());
+    assert!(o.success, "{:?} {:?}", o.error, o.log);
+    let o = run_package(
+      justfixit_minecraft_native::repair::JFX_MODS_SAFE_MODE,
+      tmp.path(),
+    );
+    assert!(o.success, "{:?} {:?}", o.error, o.log);
+    assert_user_files_intact(tmp.path());
+    assert!(tmp.path().join("mods.backup.jfx-1").is_dir());
+    assert!(tmp.path().join("mods.jfx-safe-mode.jfx-1").is_dir());
+
+    let report = manual_undo(base.path(), &handle, false, || async {
+      must_not_run("system snapshot disabled")
+    })
+    .await
+    .unwrap();
+    let UndoMethod::FileBackup(r) = &report.method else {
+      panic!("expected the file backup, got {report:?}")
+    };
+    assert!(r.cleanup_failures.is_empty(), "{:?}", r.cleanup_failures);
+    assert_eq!(tree(tmp.path()), before, "instance must be byte-identical");
+    assert_user_files_intact(tmp.path());
+  }
+
+  /// Both user files, loader-mismatch fails mid-way: the run's auto-restore
+  /// (same restore_and_clean) brings everything back byte-identically.
+  #[test]
+  fn user_files_at_artifact_names_failed_apply_then_auto_restore() {
+    let (tmp, b) = instance_with_user_files();
+    let before = tree(tmp.path());
+    let fail = serde_json::json!({"step": 4, "op": "RENAME_DIR",
+      "args": {"source": "$mc_dir/no-such-dir", "dest": "$mc_dir/no-such-dir.x"}, "on_fail": "ROLLBACK"});
+    let o = run_package(&loader_mismatch_with(fail), tmp.path());
+    assert!(!o.success);
+    assert!(
+      !o.error.clone().unwrap_or_default().contains("os error 17"),
+      "{:?}",
+      o.error
+    );
+    assert_user_files_intact(tmp.path());
+
+    let r = restore_and_clean(&b).unwrap();
+    assert!(r.cleanup_failures.is_empty(), "{:?}", r.cleanup_failures);
+    assert_eq!(tree(tmp.path()), before, "instance must be byte-identical");
+  }
+
+  /// The exact broken state QA's build 80788ec2 left (a fix FOLDER at the
+  /// user's mods.backup file, the user's file renamed to mods.jfx-safe-mode
+  /// over their folder, mods/ empty): restore used to stop at os error 21.
+  /// Now it restores byte-identically and keeps what was in the way.
+  #[tokio::test]
+  async fn undo_handles_file_vs_directory_swaps_without_losing_anything() {
+    let base = tempfile::TempDir::new().unwrap();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("mods")).unwrap();
+    std::fs::write(root.join("mods").join("create.jar"), b"create").unwrap();
+    std::fs::write(root.join("mods.backup"), USER_BACKUP).unwrap();
+    std::fs::create_dir_all(root.join("mods.jfx-safe-mode")).unwrap();
+    std::fs::write(
+      root.join("mods.jfx-safe-mode").join("marker.txt"),
+      b"marker",
+    )
+    .unwrap();
+    let fs = NativeFileSystem;
+    let root_s = root.display().to_string();
+    let mut b = FileBackup::new(&root_s, &fs).unwrap();
+    b.backup_tree(&root_s, &fs, u64::MAX).unwrap();
+    let before = tree(root);
+    let handle = register(base.path(), &b, None).unwrap();
+
+    // What 80788ec2 left behind.
+    std::fs::rename(root.join("mods.jfx-safe-mode"), root.join("prev")).unwrap();
+    std::fs::rename(root.join("mods.backup"), root.join("mods.jfx-safe-mode")).unwrap();
+    std::fs::create_dir_all(root.join("mods.backup")).unwrap();
+    std::fs::rename(
+      root.join("mods").join("create.jar"),
+      root.join("mods.backup").join("create.jar"),
+    )
+    .unwrap();
+
+    let report = manual_undo(base.path(), &handle, false, || async {
+      must_not_run("disabled")
+    })
+    .await
+    .unwrap();
+    let UndoMethod::FileBackup(r) = &report.method else {
+      panic!("expected the file backup, got {report:?}")
+    };
+    assert!(r.cleanup_failures.is_empty(), "{:?}", r.cleanup_failures);
+    assert_eq!(tree(root), before, "instance must be byte-identical");
+    // What was in the way was moved into the retained history, not deleted.
+    let displaced = std::path::PathBuf::from(format!("{}.displaced", b.backup_dir()));
+    assert!(displaced.join("mods.backup").join("create.jar").is_file());
+    assert_eq!(
+      std::fs::read(displaced.join("mods.jfx-safe-mode")).unwrap(),
+      USER_BACKUP
+    );
+  }
+
+  /// Fixture: both a system snapshot and a file backup exist, and the
+  /// snapshot fails (mount_apfs needs root on macOS). Undo must fall back.
+  #[tokio::test]
+  async fn failing_snapshot_falls_back_to_the_file_backup() {
+    let base = tempfile::TempDir::new().unwrap();
+    let (tmp, b) = instance();
+    let before = tree(tmp.path());
+    let handle = register(base.path(), &b, Some("2026-10-03-104858")).unwrap();
+    assert_eq!(handle, "2026-10-03-104858");
+    apply_fixes(tmp.path());
+
+    let tried = std::sync::atomic::AtomicBool::new(false);
+    let report = manual_undo(base.path(), &handle, true, || async {
+      tried.store(true, std::sync::atomic::Ordering::SeqCst);
+      Err("mounting APFS snapshot requires root (agent euid 501)".to_string())
+    })
+    .await
+    .unwrap();
+    assert!(
+      tried.load(std::sync::atomic::Ordering::SeqCst),
+      "snapshot is tried first"
+    );
+    assert!(
+      matches!(report.method, UndoMethod::FileBackup(_)),
+      "{report:?}"
+    );
+    assert!(report.snapshot_error.unwrap().contains("requires root"));
+    assert_eq!(tree(tmp.path()), before);
+    assert_no_leftovers(tmp.path());
+  }
+
+  /// With the switch, a recorded snapshot isn't even tried.
+  #[tokio::test]
+  async fn disabled_switch_skips_the_snapshot() {
+    let base = tempfile::TempDir::new().unwrap();
+    let (tmp, b) = instance();
+    let before = tree(tmp.path());
+    let handle = register(base.path(), &b, Some("2026-10-03-104858")).unwrap();
+    apply_fixes(tmp.path());
+    let report = manual_undo(base.path(), &handle, false, || async {
+      must_not_run("system snapshots are disabled")
+    })
+    .await
+    .unwrap();
+    assert!(matches!(report.method, UndoMethod::FileBackup(_)));
+    assert_eq!(tree(tmp.path()), before);
+  }
+
+  /// A working snapshot is still preferred, and no file restore runs.
+  #[tokio::test]
+  async fn working_snapshot_is_preferred() {
+    let base = tempfile::TempDir::new().unwrap();
+    let (tmp, b) = instance();
+    let handle = register(base.path(), &b, Some("vss-{1234}")).unwrap();
+    apply_fixes(tmp.path());
+    let report = manual_undo(base.path(), &handle, true, || async { Ok(()) })
+      .await
+      .unwrap();
+    assert_eq!(report.method, UndoMethod::SystemSnapshot);
+    assert!(
+      tmp.path().join("mods.backup").exists(),
+      "file backup not used"
+    );
+  }
+
+  /// Not a Minecraft fix (no record): unchanged, snapshot only, and its
+  /// failure is the result.
+  #[tokio::test]
+  async fn unregistered_handle_keeps_snapshot_only_behaviour() {
+    let base = tempfile::TempDir::new().unwrap();
+    let err = manual_undo(base.path(), "2026-01-01-000000", false, || async {
+      Err("no such snapshot".to_string())
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(err, "no such snapshot");
+  }
+
+  /// A descriptor edited after the apply is refused and nothing is restored.
+  #[tokio::test]
+  async fn tampered_session_is_refused() {
+    let base = tempfile::TempDir::new().unwrap();
+    let (tmp, b) = instance();
+    let handle = register(base.path(), &b, None).unwrap();
+    apply_fixes(tmp.path());
+    let session = b.session_path();
+    let mut text = std::fs::read_to_string(&session).unwrap();
+    text.push(' ');
+    std::fs::write(&session, text).unwrap();
+    let err = manual_undo(base.path(), &handle, true, || async { Ok(()) })
+      .await
+      .unwrap_err();
+    assert!(err.contains("changed since the fix was applied"), "{err}");
+    assert!(tmp.path().join("mods.backup").exists(), "nothing restored");
+  }
+
+  /// Windows: no VSS snapshot without admin, so the handle is the file-backup
+  /// one and Undo restores `\`-separated paths from the backup.
+  #[cfg(windows)]
+  #[tokio::test]
+  async fn windows_non_admin_undo_uses_the_file_backup() {
+    let base = tempfile::TempDir::new().unwrap();
+    let (tmp, b) = instance();
+    assert!(
+      b.instance_root().contains('\\'),
+      "Windows temp paths use backslashes"
+    );
+    let before = tree(tmp.path());
+    let handle = register(base.path(), &b, None).unwrap();
+    assert!(handle.starts_with(FILE_BACKUP_HANDLE_PREFIX));
+    apply_fixes(tmp.path());
+    let report = manual_undo(base.path(), &handle, true, || async {
+      Err("vssadmin: access denied".to_string())
+    })
+    .await
+    .unwrap();
+    assert!(matches!(report.method, UndoMethod::FileBackup(_)));
+    assert_eq!(tree(tmp.path()), before);
+    assert_no_leftovers(tmp.path());
+  }
+
+  /// macOS: the agent isn't root, so the APFS path is refused and Undo
+  /// still restores the instance.
+  #[cfg(target_os = "macos")]
+  #[tokio::test]
+  async fn macos_non_root_undo_falls_back_from_apfs() {
+    let base = tempfile::TempDir::new().unwrap();
+    let (tmp, b) = instance();
+    let before = tree(tmp.path());
+    let handle = register(base.path(), &b, Some("2026-10-03-999999")).unwrap();
+    apply_fixes(tmp.path());
+    let changed = vec![b.instance_root().to_string()];
+    let report = manual_undo(base.path(), &handle, true, || async move {
+      crate::platform::rollback_snapshot("2026-10-03-999999", &changed)
+        .await
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .unwrap();
+    assert!(
+      matches!(report.method, UndoMethod::FileBackup(_)),
+      "{report:?}"
+    );
+    assert_eq!(tree(tmp.path()), before);
+    assert_no_leftovers(tmp.path());
+  }
+
+  #[test]
+  fn suffix_under_root_is_component_aware_and_refuses_traversal() {
+    assert_eq!(
+      suffix_under_root("/home/a/x.cfg", "/home/a", false),
+      Some("/x.cfg")
+    );
+    assert_eq!(
+      suffix_under_root("/home/a/x.cfg", "/home/a/", false),
+      Some("/x.cfg")
+    );
+    assert_eq!(suffix_under_root("/home/ab/x.cfg", "/home/a", false), None);
+    assert_eq!(suffix_under_root("/home/a", "/home/a", false), None);
+    assert_eq!(suffix_under_root("/home/a/../b/x", "/home/a", false), None);
+    assert_eq!(suffix_under_root("/HOME/a/x", "/home/a", false), None);
+    // Windows rules: either separator, ASCII case-insensitive.
+    assert_eq!(
+      suffix_under_root(r"c:\users\Bob\AppData\x.jar", r"C:\Users\bob", true),
+      Some(r"\AppData\x.jar")
+    );
+    assert_eq!(
+      suffix_under_root(r"C:\Users\bobby\x", r"C:\Users\bob", true),
+      None
+    );
+    assert_eq!(suffix_under_root(r"D:\x", r"C:\Users\bob", true), None);
+  }
+
+  #[test]
+  fn backup_fix_targets_refuses_home_itself() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path().display().to_string();
+    assert!(backup_fix_targets(home.path(), &[h], u64::MAX).is_err());
+  }
+
+  // ── Issue #8: unique undo handles ─────────────────────────────────────
+
+  /// Instance `n`: one mod and a profile, backed up like `minecraft_apply_fix`.
+  fn named_instance(n: u8) -> (tempfile::TempDir, FileBackup) {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("mods")).unwrap();
+    std::fs::write(root.join("mods").join(format!("mod-{n}.jar")), [n; 4]).unwrap();
+    std::fs::write(
+      root.join("launcher_profiles.json"),
+      format!("{{\"i\":{n}}}"),
+    )
+    .unwrap();
+    let fs = NativeFileSystem;
+    let root_s = root.display().to_string();
+    let mut b = FileBackup::new(&root_s, &fs).unwrap();
+    b.backup_tree(&root_s, &fs, u64::MAX).unwrap();
+    (tmp, b)
+  }
+
+  async fn undo_file_backup(base: &Path, handle: &str) -> FileRestoreReport {
+    let report = manual_undo(base, handle, false, || async {
+      must_not_run("system snapshots are disabled")
+    })
+    .await
+    .unwrap();
+    let UndoMethod::FileBackup(r) = report.method else {
+      panic!("expected the file backup, got {report:?}")
+    };
+    r
+  }
+
+  /// Acceptance for issue #8: two instances applied back to back (the same
+  /// second) get different handles, and each manual Undo restores only its
+  /// own instance.
+  #[tokio::test]
+  async fn two_instances_applied_in_the_same_second_each_undo_only_their_own() {
+    let base = tempfile::TempDir::new().unwrap();
+    let (a, ba) = named_instance(1);
+    let (b, bb) = named_instance(2);
+    let (before_a, before_b) = (tree(a.path()), tree(b.path()));
+    let ha = register(base.path(), &ba, None).unwrap();
+    let hb = register(base.path(), &bb, None).unwrap();
+    assert!(ha.starts_with(FILE_BACKUP_HANDLE_PREFIX), "{ha}");
+    assert!(hb.starts_with(FILE_BACKUP_HANDLE_PREFIX), "{hb}");
+    assert_ne!(ha, hb, "handles collided");
+    assert_eq!(
+      lookup(base.path(), &ha).unwrap().instance_root,
+      ba.instance_root()
+    );
+    assert_eq!(
+      lookup(base.path(), &hb).unwrap().instance_root,
+      bb.instance_root()
+    );
+
+    apply_fixes_one(a.path());
+    apply_fixes_one(b.path());
+    let changed_b = tree(b.path());
+
+    undo_file_backup(base.path(), &ha).await;
+    assert_eq!(tree(a.path()), before_a, "A not restored");
+    assert_eq!(tree(b.path()), changed_b, "undoing A touched B");
+
+    undo_file_backup(base.path(), &hb).await;
+    assert_eq!(tree(b.path()), before_b, "B not restored");
+    assert_eq!(tree(a.path()), before_a);
+  }
+
+  /// A Safe Mode-style change to one small instance.
+  fn apply_fixes_one(root: &Path) {
+    std::fs::rename(root.join("mods"), root.join("mods.jfx-safe-mode")).unwrap();
+    std::fs::create_dir_all(root.join("mods")).unwrap();
+    std::fs::write(root.join("launcher_profiles.json"), b"{\"jvm\":\"-Xmx6G\"}").unwrap();
+  }
+
+  /// Two applies that got the same platform snapshot ID (APFS names local
+  /// snapshots by the second too) must not share an undo record either.
+  #[tokio::test]
+  async fn a_reused_snapshot_id_gets_a_unique_handle_and_keeps_the_snapshot() {
+    let base = tempfile::TempDir::new().unwrap();
+    let (a, ba) = named_instance(1);
+    let (b, bb) = named_instance(2);
+    let before_b = tree(b.path());
+    let snap = "com.apple.TimeMachine.2026-10-17-081203.local";
+    let ha = register(base.path(), &ba, Some(snap)).unwrap();
+    let hb = register(base.path(), &bb, Some(snap)).unwrap();
+    assert_eq!(ha, snap);
+    assert_ne!(ha, hb);
+    assert!(hb.starts_with(FILE_BACKUP_HANDLE_PREFIX), "{hb}");
+    let rb = lookup(base.path(), &hb).unwrap();
+    assert_eq!(rb.system_snapshot.as_deref(), Some(snap));
+    assert_eq!(rb.instance_root, bb.instance_root());
+    assert_eq!(
+      lookup(base.path(), &ha).unwrap().instance_root,
+      ba.instance_root()
+    );
+
+    apply_fixes_one(a.path());
+    apply_fixes_one(b.path());
+    let changed_a = tree(a.path());
+    let report = manual_undo(base.path(), &hb, true, || async {
+      Err("mounting APFS snapshot requires root".to_string())
+    })
+    .await
+    .unwrap();
+    assert!(
+      matches!(report.method, UndoMethod::FileBackup(_)),
+      "{report:?}"
+    );
+    assert_eq!(tree(b.path()), before_b);
+    assert_eq!(tree(a.path()), changed_a, "undoing B touched A");
+  }
+
+  /// Re-registering the same session keeps its handle (no `-2` suffix).
+  #[test]
+  fn registering_the_same_session_again_keeps_its_handle() {
+    let base = tempfile::TempDir::new().unwrap();
+    let (_a, ba) = named_instance(1);
+    let h1 = register(base.path(), &ba, None).unwrap();
+    let h2 = register(base.path(), &ba, None).unwrap();
+    assert_eq!(h1, h2);
+  }
+
+  /// Backward compatibility: a record and session from before issue #8
+  /// (`jfx-backup-2026-10-03_174803`, second-resolution name) still undo.
+  #[tokio::test]
+  async fn a_pre_issue8_handle_still_undoes() {
+    let base = tempfile::TempDir::new().unwrap();
+    let (a, ba) = named_instance(1);
+    let before = tree(a.path());
+    let fs = NativeFileSystem;
+    let new_dir = ba.backup_dir().to_string();
+    let new_name = Path::new(&new_dir)
+      .file_name()
+      .unwrap()
+      .to_string_lossy()
+      .into_owned();
+    let legacy_name = "2026-10-03_174803";
+    let legacy_dir = new_dir.replace(&new_name, legacy_name);
+    let new_session = ba.save_session(&fs).unwrap();
+    let json = std::fs::read_to_string(&new_session)
+      .unwrap()
+      .replace(&new_name, legacy_name);
+    let legacy_session = format!("{legacy_dir}{}", FileBackup::SESSION_SUFFIX);
+    std::fs::rename(&new_dir, &legacy_dir).unwrap();
+    std::fs::remove_file(&new_session).unwrap();
+    std::fs::write(&legacy_session, json).unwrap();
+    let handle = format!("{FILE_BACKUP_HANDLE_PREFIX}{legacy_name}");
+    let record = UndoRecord {
+      handle: handle.clone(),
+      instance_root: ba.instance_root().to_string(),
+      session_sha256: sha256_file(&legacy_session).unwrap(),
+      session_path: legacy_session,
+      system_snapshot: None,
+    };
+    let path = record_path(base.path(), &handle);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+
+    apply_fixes_one(a.path());
+    assert_ne!(tree(a.path()), before);
+    undo_file_backup(base.path(), &handle).await;
+    assert_eq!(tree(a.path()), before);
+  }
+}

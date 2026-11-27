@@ -1,0 +1,137 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.performance.fix-windowserver",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Display Rendering Slowdown (WindowServer)",
+    "description": "WindowServer is using too much CPU, causing lag, stuttering, and slow window animations. This fix reduces transparency, disables automatic Space rearranging, and restarts the Dock to reduce WindowServer load. Especially helpful with multiple external displays.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "windowserver",
+      "display",
+      "rendering",
+      "lag",
+      "stutter",
+      "gpu",
+      "performance",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "27dd6ad0a2d53fde4cc011ed983206aad6ac005191dcfc56f86e9bf67c69b850ced25f2cca8106f8454b23dc895dd892011ccbede3d1ccec7279ba6197613506",
+      "certificate": "test-certificate-vendor-windowserver-fix"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "27dd6ad0a2d53fde4cc011ed983206aad6ac005191dcfc56f86e9bf67c69b850ced25f2cca8106f8454b23dc895dd892011ccbede3d1ccec7279ba6197613506",
+      "certificate": "test-certificate-platform-windowserver-fix"
+    },
+    "content_hash": "sha256:a9b85ceb34df30d5a2013ba08466ad9e68b5da44f14793dd446d39dae83c5c01"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'ps -eo pcpu,comm | grep WindowServer | awk \"{print int(\\$1)}\"' CHECK_OUTPUT > 30"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting WindowServer Fix'",
+      "RUN_COMMAND 'echo \"WindowServer CPU:\" && ps -eo pcpu,comm | grep WindowServer'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Reducing transparency to lower GPU compositing'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'defaults write com.apple.universalaccess reduceTransparency -bool true 2>/dev/null && echo \"Transparency reduced\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Phase 2: Disabling automatic Space rearranging'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "RUN_COMMAND 'defaults write com.apple.dock mru-spaces -bool false 2>/dev/null && echo \"Space rearranging disabled\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 5,
+        "action": "LOG 'Phase 3: Restarting Dock to apply changes'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "action": "KILL_PROCESS Dock",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 7,
+        "action": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "action": "LOG 'WindowServer fix complete.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "RUN_COMMAND 'echo \"WindowServer CPU after:\" && ps -eo pcpu,comm | grep WindowServer'",
+      "LOG 'Display rendering optimized. Close unnecessary windows and reduce desktop Spaces for best results.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "RUN_COMMAND 'defaults write com.apple.universalaccess reduceTransparency -bool false 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'defaults write com.apple.dock mru-spaces -bool true 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "KILL_PROCESS Dock",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 4,
+        "action": "LOG 'WindowServer settings restored to defaults.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'defaults read com.apple.universalaccess reduceTransparency 2>/dev/null' CHECK_OUTPUT contains '1'"
+    ],
+    "timeout_minutes": 3
+  }
+}

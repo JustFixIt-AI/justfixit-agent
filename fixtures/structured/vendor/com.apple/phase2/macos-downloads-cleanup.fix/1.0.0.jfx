@@ -1,0 +1,142 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.storage.clean-downloads",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clean Up Downloads Folder",
+    "description": "Your Downloads folder is full of old installer files (.dmg, .pkg, .zip) and other files you already used. This fix removes installer artifacts and moves files older than 90 days to the Trash for your review. User documents are never permanently deleted.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "disk",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "downloads",
+      "cleanup",
+      "dmg",
+      "pkg",
+      "installer",
+      "storage",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "f10706bbe433bf8a369c172c8fdcbe4d5a2201750f52c8fb86dae8dc71240e1d7a22ac7def77e8d8b7bfbb849c7d73f55378066a2eb7927b7cdc33a81bbfba02",
+      "certificate": "test-certificate-vendor-downloads-cleanup"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "f10706bbe433bf8a369c172c8fdcbe4d5a2201750f52c8fb86dae8dc71240e1d7a22ac7def77e8d8b7bfbb849c7d73f55378066a2eb7927b7cdc33a81bbfba02",
+      "certificate": "test-certificate-platform-downloads-cleanup"
+    },
+    "content_hash": "sha256:6559cae2aad6436b58b7c131e3873fe04b7f542e569816a1e3c2391c5b7ab2e7"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'du -sk ~/Downloads/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT > 5242880",
+      "RUN_COMMAND 'find ~/Downloads -maxdepth 1 -mtime +90 -type f 2>/dev/null | wc -l | tr -d \" \"' CHECK_OUTPUT > 20"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Downloads Folder Cleanup'",
+      "RUN_COMMAND 'echo \"Downloads size:\" && du -sh ~/Downloads/ 2>/dev/null'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Counting installer files'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'echo \"DMG files:\" && find ~/Downloads -maxdepth 1 -name \"*.dmg\" -type f 2>/dev/null | wc -l | tr -d \" \"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "action": "RUN_COMMAND 'echo \"PKG files:\" && find ~/Downloads -maxdepth 1 -name \"*.pkg\" -type f 2>/dev/null | wc -l | tr -d \" \"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 4,
+        "action": "RUN_COMMAND 'echo \"Files >90 days old:\" && find ~/Downloads -maxdepth 1 -mtime +90 -type f 2>/dev/null | wc -l | tr -d \" \"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 5,
+        "action": "LOG 'Phase 2: Removing DMG installer disk images'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "action": "RUN_COMMAND 'find ~/Downloads -maxdepth 1 -name \"*.dmg\" -type f -delete 2>/dev/null && echo \"DMG files removed\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 7,
+        "action": "LOG 'Phase 3: Removing PKG installers older than 7 days'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "action": "RUN_COMMAND 'find ~/Downloads -maxdepth 1 -name \"*.pkg\" -mtime +7 -type f -delete 2>/dev/null && echo \"Old PKG files removed\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 9,
+        "action": "LOG 'Phase 4: Moving files older than 90 days to Trash'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 10,
+        "action": "RUN_COMMAND 'find ~/Downloads -maxdepth 1 -mtime +90 -type f -exec mv {} ~/.Trash/ \\; 2>/dev/null && echo \"Old files moved to Trash\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 11,
+        "action": "LOG 'Downloads cleanup complete.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "RUN_COMMAND 'echo \"Downloads size after:\" && du -sh ~/Downloads/ 2>/dev/null'",
+      "LOG 'Installers removed and old files moved to Trash. Check your Trash before emptying it.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback note: Files moved to Trash can be recovered by opening Trash and dragging them out.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "LOG 'Rollback note: Deleted DMG/PKG installers can be re-downloaded from the developer website.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'find ~/Downloads -maxdepth 1 -name \"*.dmg\" -type f 2>/dev/null | wc -l | tr -d \" \"' CHECK_OUTPUT < 1"
+    ],
+    "timeout_minutes": 5
+  }
+}

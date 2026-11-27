@@ -1,0 +1,43 @@
+# justfixit local-agent — Cargo build configuration
+# See: https://doc.rust-lang.org/cargo/reference/config.html
+
+[build]
+# Use sccache for faster rebuilds (install: cargo install sccache)
+# Uncomment when sccache is installed:
+# rustc-wrapper = "sccache"
+
+# Target-specific linker flags for faster linking
+# macOS Apple Silicon — use system linker (fastest on macOS)
+[target.aarch64-apple-darwin]
+rustflags = [
+  # Enable frame pointers for better profiling/debugging
+  "-C", "force-frame-pointers=yes",
+]
+
+# macOS Intel
+[target.x86_64-apple-darwin]
+rustflags = [
+  "-C", "force-frame-pointers=yes",
+]
+
+# Linux x86_64 — use lld for faster linking
+[target.x86_64-unknown-linux-gnu]
+rustflags = [
+  "-C", "link-arg=-fuse-ld=lld",
+  "-C", "force-frame-pointers=yes",
+]
+
+# Linux aarch64
+[target.aarch64-unknown-linux-gnu]
+rustflags = [
+  "-C", "link-arg=-fuse-ld=lld",
+  "-C", "force-frame-pointers=yes",
+]
+
+[net]
+# Retry network operations
+retry = 3
+
+[term]
+# Show warnings in short format during build
+# verbose = false

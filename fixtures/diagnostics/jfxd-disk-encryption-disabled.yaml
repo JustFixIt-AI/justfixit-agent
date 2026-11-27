@@ -1,0 +1,31 @@
+id: jfxd-justfixit-security-001
+title: "FileVault disk encryption is disabled"
+version: "1.0.0"
+jfxd_version: "1.0"
+description: "Detects when macOS FileVault full-disk encryption is not enabled, leaving your data unprotected if your Mac is lost or stolen."
+category: security
+tags:
+  - encryption
+  - filevault
+  - cis-2.6.1
+
+platform:
+  os:
+    - macos
+
+detect:
+  mode: any
+  rules:
+    - type: command
+      description: "Check FileVault status via fdesetup"
+      command: "fdesetup status"
+      match: not_contains
+      expected: "FileVault is On."
+
+severity:
+  level: high
+  score: 0.8
+  user_impact: "Your files are not encrypted. If your Mac is lost or stolen, someone could read your files."
+
+resolved_by:
+  - jfx-justfixit-security-001

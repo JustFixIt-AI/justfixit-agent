@@ -1,0 +1,186 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.audio-device-reset.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Restore Minecraft Sound",
+    "description": "Fixes Minecraft having no sound, sound stuck on the wrong speakers or headphones, or a 'Failed to open sound device' message. This usually happens when the game got pointed at an audio device that was unplugged or changed. The fix tells Minecraft to use your computer's default sound device again and turns the master volume back up to full. All your other settings are kept exactly as they were, and a backup copy of the settings file is saved as options.txt.jfx-backup in the same folder so everything can be put back.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "options.txt",
+      "settings",
+      "sound",
+      "audio",
+      "no-sound",
+      "sound-device",
+      "volume"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "b990a62f54bf36185fb3f386ce4c965541e4043a003a2ff67f0c702adb4732f00af23dbdaf7a54f09d9498f3803792d8947ebe78127f8860231407b2265bae04",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "b990a62f54bf36185fb3f386ce4c965541e4043a003a2ff67f0c702adb4732f00af23dbdaf7a54f09d9498f3803792d8947ebe78127f8860231407b2265bae04",
+      "certificate": ""
+    },
+    "content_hash": "sha256:14ca99b667b12d4d32f509961f85bdb5d44de4b60c4f78e8872c611049d5f666"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+      "CHECK_STRING crash_log CONTAINS 'Failed to open sound device'",
+      "CHECK_STRING crash_log CONTAINS 'no sound'",
+      "CHECK_STRING crash_log CONTAINS 'sound stopped working'",
+      "CHECK_STRING crash_log CONTAINS 'audio coming from wrong device'",
+      "CHECK_STRING crash_log CONTAINS 'game is muted'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting audio device reset fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "options_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "opts",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt",
+          "dest": "$mc_dir/options.txt.jfx-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "WRITE_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt",
+          "content": "$opts\nsoundDevice:\"\"\nsoundCategory_master:1.0"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Sound device reset to system default and master volume restored to 100%. All other settings unchanged. Backup saved to $mc_dir/options.txt.jfx-backup."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Start Minecraft — sound should now play through your computer's normal speakers or headphones. If anything looks wrong, your previous settings are safe in options.txt.jfx-backup and can be restored."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt.jfx-backup",
+          "dest": "$mc_dir/options.txt"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - options.txt restored from options.txt.jfx-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt.jfx-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "new_opts",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_STRING",
+        "args": {
+          "var": "$new_opts",
+          "contains": "soundDevice:\"\""
+        },
+        "capture": "fix_applied",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

@@ -1,0 +1,182 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.steam.force-vulkan.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Set launch option -vulkan",
+    "description": "Uses Vulkan when the DirectX path fails, which is common on AMD cards. Steam is closed first: it holds its config in memory and rewrites it on exit, so a launch option written while Steam is running is silently discarded. The previous options are backed up and restored on rollback.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "gaming",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "steam",
+      "gaming",
+      "launch-options",
+      "vulkan"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "ec870a4f92a318565333a4c200d2ff63169eeb6acb4ef9d8b9544ee76496a087efc2a27cae86d77ef935999fb46b93729d9d7e08ac3b18e3e3ae77b01ded6802",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "ec870a4f92a318565333a4c200d2ff63169eeb6acb4ef9d8b9544ee76496a087efc2a27cae86d77ef935999fb46b93729d9d7e08ac3b18e3e3ae77b01ded6802",
+      "certificate": ""
+    },
+    "content_hash": "sha256:787903105f66e67616004c6bac00247898de66189166be392c4969fe1f3d3338"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$STEAM_LOCALCONFIG' == true",
+      "CHECK_STRING game_log CONTAINS 'failed to initialize graphics'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$STEAM_ROOT' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "action": "LOG",
+        "params": {
+          "message": "Starting: Set launch option -vulkan"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "GET_OS_VERSION",
+        "on_fail": "CONTINUE",
+        "capture": "os"
+      },
+      {
+        "step": 3,
+        "action": "CHECK_FILE",
+        "params": {
+          "path": "$STEAM_ROOT"
+        },
+        "on_fail": "ROLLBACK",
+        "capture": "steam_present"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG",
+        "params": {
+          "message": "Closing Steam so the change is not overwritten when Steam exits"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "CHECK_PROCESS",
+        "params": {
+          "name": "steam.exe"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "steam_running"
+      },
+      {
+        "step": 3,
+        "action": "STOP_PROCESS",
+        "params": {
+          "name": "steam.exe"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "WAIT",
+        "params": {
+          "seconds": 5
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "action": "BACKUP_FILE",
+        "params": {
+          "path": "$STEAM_LOCALCONFIG"
+        },
+        "on_fail": "ROLLBACK",
+        "capture": "cfg_backup"
+      },
+      {
+        "step": 6,
+        "action": "MODIFY_CONFIG",
+        "params": {
+          "file": "$STEAM_LOCALCONFIG",
+          "key": "UserLocalConfigStore/Software/Valve/Steam/apps/$APP_ID/LaunchOptions",
+          "value": "-vulkan"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 7,
+        "action": "LOG",
+        "params": {
+          "message": "Set launch options to \"-vulkan\" for this game. Remove them in Steam > game > Properties if you want the default back."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "action": "LOG",
+        "params": {
+          "message": "Set launch option -vulkan complete. Start the game from Steam as normal."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "RESTORE_FILE",
+        "params": {
+          "path": "$STEAM_LOCALCONFIG"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "action": "LOG",
+        "params": {
+          "message": "Previous launch options restored"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "CHECK_FILE",
+        "params": {
+          "path": "$STEAM_LOCALCONFIG"
+        },
+        "capture": "cfg_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "success_criteria": [
+      "the game launches without needing special options"
+    ],
+    "timeout_minutes": 3
+  }
+}

@@ -1,0 +1,218 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.mod-version-updater.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Update Outdated Mods for Current Minecraft Version",
+    "description": "Scans installed mod JAR files for version metadata, identifies mods that are outdated or incompatible with the current Minecraft version, queries the Modrinth API for compatible updated versions, and replaces outdated mods while preserving backups. Verifies no dependency conflicts exist after updating. Supports Fabric, Forge, Quilt, and NeoForge loaders.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 8,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "mods",
+      "update",
+      "modrinth",
+      "compatibility"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "6592fa1134b895c142213af36f279fe88632e6e8a8a8355001e9bb2bc8cb737af759b6c46d3a8c8bf2bb6c1f2c916a42a9ab96b85883674f9fb59f2979509f08",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "6592fa1134b895c142213af36f279fe88632e6e8a8a8355001e9bb2bc8cb737af759b6c46d3a8c8bf2bb6c1f2c916a42a9ab96b85883674f9fb59f2979509f08",
+      "certificate": ""
+    },
+    "content_hash": "sha256:30a226546e68f3bd5cf976518d300cdce20fb6ab7f66df6f522143715d575db5"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/mods' == true",
+      "CHECK_STRING crash_log CONTAINS 'Incompatible mod set'",
+      "CHECK_STRING crash_log CONTAINS 'was designed for Minecraft'",
+      "CHECK_STRING crash_log CONTAINS 'ModResolutionException'",
+      "SCAN_MODS '$MC_DIR/mods' FOR_EACH mod: CHECK_MOD_COMPAT mod mc_version == false"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/mods' == true",
+    "CHECK_DISK space '$MC_DIR' 1000",
+    "CHECK_NETWORK available == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting mod version update scan"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "mc_version",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "loader",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 5,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "capture": "mod_list",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/mods.backup"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "UPDATE_MODS",
+        "args": {
+          "mc_dir": "$mc_dir",
+          "mc_version": "$mc_version",
+          "loader": "$loader"
+        },
+        "capture": "update_result",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "capture": "updated_mod_list",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "Mod update complete. Result: $update_result"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Mod version update finished. Backup preserved at $mc_dir/mods.backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "If Minecraft crashes after updating, run rollback to restore previous mod versions."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "DELETE_DIR",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/mods.backup",
+          "dest": "$mc_dir/mods"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - all mods restored to previous versions from backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods.backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "capture": "final_mod_list",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "id": "MC-07",
+  "title": "Truncated sodium-options.json crashes the client at load (crash-log detection)",
+  "expect": {
+    "scan_categories": [
+      "crash_detected"
+    ],
+    "fixed_categories": [
+      "crash_detected"
+    ]
+  },
+  "notes": [
+    "Static synthetic stub instance (jars are tiny deterministic ZIP stubs committed in-tree, no third-party code). sha256manifest.txt lists EVERY file under instance/, including .gitkeep placeholders, so the Undo byte-for-byte check also covers empty directories that must survive.",
+    "What this case exercises: the scanner does not parse config/ TOML/JSON today, so detection comes from the crash report and latest.log (crash_detected), not from validating the file. One malformed file only (config/sodium-options.json); cloth-config.toml is valid. After Fix the rescan must no longer report crash_detected (the gate reads expect.fixed_categories as 'must be absent after Fix'). No dedicated IssueCategory exists yet; tighten if the scanner gains one.",
+    "Gate contract: expect.scan_categories must be reported by the pre-fix scan; expect.fixed_categories must be ABSENT from the post-Fix rescan (pre-fix latest.log and crash reports are set aside, as a relaunch would replace them). Listing the same category in both means 'detected before, gone after' = clean rescan for that category."
+  ]
+}

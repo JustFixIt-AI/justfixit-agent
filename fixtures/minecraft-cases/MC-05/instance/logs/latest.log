@@ -1,0 +1,4 @@
+[17:00:01] [main/INFO]: Loading Minecraft 1.20.4 with Fabric Loader 0.15.7
+[17:00:02] [main/ERROR]: Failed to load mod file entityculling-1.6.2.jar: zip END header not found (0-byte file)
+[17:00:02] [main/ERROR]: Failed to load mod file ferritecore-6.0.1.jar: truncated zip / invalid central directory
+[17:00:02] [main/ERROR]: ModResolutionException: corrupt mod jars rejected

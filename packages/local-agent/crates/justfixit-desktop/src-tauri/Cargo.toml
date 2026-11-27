@@ -1,0 +1,68 @@
+[package]
+name = "justfixit-desktop"
+version = "0.1.5"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-shell = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-updater = "2"
+# Menu actions need somewhere to put their answer. The app is poll-based with no
+# toast and no event bus, and a notification can be denied — a modal is the one
+# result a person cannot miss, and it is what every Mac app does for this.
+tauri-plugin-dialog = "2"
+tauri-plugin-window-state = "2"
+tauri-plugin-autostart = "2"
+log = "0.4"
+env_logger = "0.11"
+sentry = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+# "stream" gives bytes_stream(), without which the body can only be fetched in
+# one bytes().await call — that is why the engine download had no progress to
+# report: there were no intermediate chunks to count.
+reqwest = { version = "0.12", features = ["json", "stream"] }
+futures-util = "0.3"
+ed25519-dalek = "2"
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+urlencoding = "2"
+open = "5"
+thiserror = "2"
+dirs = "6"
+chrono = "0.4"
+secrecy = { version = "0.10", features = ["serde"] }
+rand = "0.8"
+
+tempfile = { version = "3", optional = true }
+# keyring 3.x made every platform backend opt-in — without these features it
+# silently falls back to an in-memory "mock" store per `Entry` (see
+# lib.rs's `pub use mock as default` for macOS/Windows without apple-native/
+# windows-native, and Linux without sync-secret-service/linux-native). That
+# mock store is why save_token()'s own read-back verification could pass
+# while a fresh Entry moments later reported nothing: two different Entry
+# instances each got their own private, non-persistent mock cell — no real
+# Keychain, Credential Manager, or Secret Service call ever happened.
+keyring = { version = "3", optional = true, features = [
+  "apple-native",
+  "windows-native",
+  "sync-secret-service",
+] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[features]
+default = ["keychain"]
+keychain = ["dep:keyring"]

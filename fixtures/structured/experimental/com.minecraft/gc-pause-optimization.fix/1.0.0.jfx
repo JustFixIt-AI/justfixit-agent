@@ -1,0 +1,231 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.gc-pause-optimization.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Reduce GC Pause Stutter",
+    "description": "Reduces stutter and 'Can't keep up! Is the server overloaded?' log spam caused by long garbage-collection pauses. Calculates a heap size suited to this machine's RAM and installed mod count, then applies Aikar's G1GC flags to launcher_profiles.json: sets -Xms equal to -Xmx with -XX:+AlwaysPreTouch, targets 200ms maximum pauses via -XX:MaxGCPauseMillis=200, enables -XX:+UseG1GC and -XX:+ParallelRefProcEnabled, disables explicit GC, and tunes G1 young-generation sizing (G1NewSizePercent=30, G1MaxNewSizePercent=40, G1HeapRegionSize=8M, adjusted automatically for heaps of 12GB or more). This shortens GC pauses and smooths tick timing; it does not increase average FPS.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "gc",
+      "g1gc",
+      "stutter",
+      "lag",
+      "jvm",
+      "aikar",
+      "tick-lag"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "73d09776f04d0af12817eb1642eba61f1d35cfab7c5e0c7d02432616550b95142c6e63c9d4cb7f3e30ce3deeb6ba56a83b75406a4c7151436a1a32aebdf62201",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "73d09776f04d0af12817eb1642eba61f1d35cfab7c5e0c7d02432616550b95142c6e63c9d4cb7f3e30ce3deeb6ba56a83b75406a4c7151436a1a32aebdf62201",
+      "certificate": ""
+    },
+    "content_hash": "sha256:49257608bd77f02c2864c138f635f552f55e9cad12e4f7f214536d7e8beb31da"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/logs/latest.log' == true",
+      "CHECK_STRING latest_log CONTAINS 'Is the server overloaded?'",
+      "CHECK_STRING latest_log CONTAINS 'ms or'",
+      "CHECK_STRING latest_log CONTAINS 'ticks behind'",
+      "CHECK_STRING launcher_profiles CONTAINS '-XX:+UseConcMarkSweepGC'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/launcher_profiles.json' == true",
+    "GET_SYSTEM_RAM CAPTURE total_ram_mb",
+    "CHECK_NUMERIC total_ram_mb >= 4096"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting GC pause optimization for Minecraft"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "GET_SYSTEM_RAM",
+        "capture": "ram_mb",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mod_count",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_profiles.json",
+          "dest": "$mc_dir/launcher_profiles.json.gc-backup"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "CALCULATE_HEAP",
+        "args": {
+          "ram_mb": "$ram_mb",
+          "mod_count": "$mod_count"
+        },
+        "capture": "xmx_mb",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "BUILD_JVM_ARGS",
+        "args": {
+          "xmx_mb": "$xmx_mb"
+        },
+        "capture": "jvm_args",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "JSON_SET",
+        "args": {
+          "file": "$mc_dir/launcher_profiles.json",
+          "pointer": "/profiles/default/javaArgs",
+          "value": "$jvm_args"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "LOG",
+        "args": {
+          "message": "Applied Aikar G1GC flags with -Xmx$xmx_mb M and -Xms$xmx_mb M (MaxGCPauseMillis=200)"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "capture": "profile_exists",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "GC pause optimization complete. Restart Minecraft to apply the tuned JVM arguments. Previous settings saved to launcher_profiles.json.gc-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_profiles.json.gc-backup",
+          "dest": "$mc_dir/launcher_profiles.json"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - launcher_profiles.json restored from launcher_profiles.json.gc-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "capture": "profile_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "capture": "profile_content",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_STRING",
+        "args": {
+          "var": "$profile_content",
+          "contains": "MaxGCPauseMillis=200"
+        },
+        "capture": "has_pause_target",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_STRING",
+        "args": {
+          "var": "$profile_content",
+          "contains": "UseG1GC"
+        },
+        "capture": "has_g1gc",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 5,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json.gc-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

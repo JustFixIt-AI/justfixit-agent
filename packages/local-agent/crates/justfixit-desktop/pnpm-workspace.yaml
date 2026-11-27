@@ -1,0 +1,11 @@
+# The desktop frontend is its own pnpm project with its own pnpm-lock.yaml. It
+# is not a member of the repo-root workspace. Having this file here makes pnpm
+# treat this directory as the root, so `pnpm install` / `pnpm build` work from
+# here (and from Tauri's beforeBuildCommand) without --ignore-workspace, and
+# no install writes a stray workspace file.
+packages:
+  - "."
+
+# esbuild (vite's bundler) needs its postinstall to fetch its native binary.
+allowBuilds:
+  esbuild: true

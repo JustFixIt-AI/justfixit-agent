@@ -1,0 +1,187 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.version-mismatch-iris-sodium.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "iris and sodium versions do not match",
+    "description": "Iris pins an exact Sodium range — Sodium 0.8.13+mc1.21.11 rejects Iris 1.10.7 and earlier, and Sodium 0.9.1-beta rejects Iris 1.11.1 and earlier. Updating one without the other stops the game starting. This is a version mismatch, not a conflict — disabling either one would remove a mod the other requires. Updates the pair so their versions line up.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "version-mismatch",
+      "iris",
+      "sodium"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "d88ddd58e0933dd8110736c1ea9be9b30c07a0467f37aa37e307adcdfaa55781eb30bb612449e8c86e3c020ef72a059e1c409b3c93e1095e2e1b5e50fc2a4e04",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "d88ddd58e0933dd8110736c1ea9be9b30c07a0467f37aa37e307adcdfaa55781eb30bb612449e8c86e3c020ef72a059e1c409b3c93e1095e2e1b5e50fc2a4e04",
+      "certificate": ""
+    },
+    "content_hash": "sha256:10443c4d74149b639f7c1485d9a40770c65b4722f3935a1c9b170c33cdd0817f"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'iris'",
+      "CHECK_STRING crash_log CONTAINS 'sodium'",
+      "CHECK_STRING crash_log CONTAINS 'incompatible'"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: iris and sodium versions do not match"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "on_fail": "ABORT",
+        "capture": "mod_list"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "target_version"
+      },
+      {
+        "step": 3,
+        "op": "UPDATE_MODS",
+        "args": {
+          "mc_dir": "$mc_dir",
+          "mc_version": "$mc_version",
+          "loader": "$loader"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "updated"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "iris and sodium must be version-matched. Install builds of both for the same Minecraft version."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "iris and sodium versions do not match complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Restoring mods directory from pre-flight backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mods_backup"
+        },
+        "capture": "backup_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_present",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mods_after",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

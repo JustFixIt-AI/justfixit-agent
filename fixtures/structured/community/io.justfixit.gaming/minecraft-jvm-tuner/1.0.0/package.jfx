@@ -1,0 +1,196 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "io.justfixit.gaming.minecraft-jvm-tuner",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Minecraft JVM Memory Tuner",
+    "description": "Detects suboptimal JVM memory settings for Minecraft. Counts installed mods, reads available system RAM, and calculates optimal -Xmx/-Xms values. Applies Aikar's recommended garbage collection flags for Minecraft servers and modded clients. Prevents common OutOfMemoryError crashes.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "gaming",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "jvm",
+      "memory",
+      "xmx",
+      "xms",
+      "aikars-flags",
+      "gc",
+      "performance"
+    ],
+    "tier": "community"
+  },
+  "signatures": {
+    "content_hash": "sha256:679dd2c73e0d40eb63c5f25610636ba452e8876dfebc8b78ba88174f56071e1b",
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "7b10fa5166caf43204cdfab99967efecffa2befdc7f5f13f5183f3fca4161c9ccfd7d5e53647901cff6f73039f6cc630aa5106aa11f0b84013f5ddd03cd78e05",
+      "certificate": ""
+    },
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "7b10fa5166caf43204cdfab99967efecffa2befdc7f5f13f5183f3fca4161c9ccfd7d5e53647901cff6f73039f6cc630aa5106aa11f0b84013f5ddd03cd78e05",
+      "certificate": ""
+    }
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'java.lang.OutOfMemoryError'",
+      "CHECK_STRING crash_log CONTAINS 'Not enough memory'",
+      "CHECK_STRING log CONTAINS 'Minecraft has run out of memory'",
+      "CHECK_JVM_ARGS mc_profile '-Xmx' < 2048"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR' == true",
+    "CHECK_SYSTEM_RAM >= 4096"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting JVM memory tuning for Minecraft"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "ls $mc_dir/mods/*.jar 2>/dev/null | wc -l"
+        },
+        "capture": "mod_count",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "GET_SYSTEM_RAM",
+        "capture": "total_ram_mb",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_profiles.json",
+          "dest": "$mc_dir/launcher_profiles.json.backup.jvm"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "CALCULATE_OPTIMAL_RAM",
+        "args": {
+          "total_ram_mb": "$total_ram_mb",
+          "mod_count": "$mod_count"
+        },
+        "capture": "optimal_xmx",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "MODIFY_CONFIG",
+        "args": {
+          "file": "$mc_dir/launcher_profiles.json",
+          "key": "javaArgs",
+          "value": "-Xms$optimal_xmx -Xmx$optimal_xmx -XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC -XX:+AlwaysPreTouch -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M -XX:G1ReservePercent=20 -XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4 -XX:InitiatingHeapOccupancyPercent=15 -XX:G1MixedGCLiveThresholdPercent=90 -XX:G1RSetUpdatingPauseTimePercent=5 -XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem -XX:MaxTenuringThreshold=1"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "JVM args updated: Xmx=$optimal_xmx, $mod_count mods detected, $total_ram_mb MB system RAM, Aikar's flags applied"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "JVM memory tuning complete. Original config backed up to launcher_profiles.json.backup.jvm"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RENAME_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_profiles.json.backup.jvm",
+          "dest": "$mc_dir/launcher_profiles.json"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - launcher_profiles.json restored from backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "launcher_profiles.json contains -Xmx value matching the calculated optimal allocation",
+      "Aikar's G1GC flags are present in the JVM arguments",
+      "Backup file exists at launcher_profiles.json.backup.jvm"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "READ_CONFIG",
+        "args": {
+          "file": "$mc_dir/launcher_profiles.json",
+          "key": "javaArgs"
+        },
+        "capture": "final_java_args",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_profiles.json.backup.jvm"
+        },
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

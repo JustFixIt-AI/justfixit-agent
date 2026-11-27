@@ -1,0 +1,182 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.gaming.roblox.permission.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Roblox File Permissions",
+    "description": "Resolves file permission issues that prevent Roblox from launching, updating, or running correctly. Common on family PCs where child accounts have restricted permissions, or after Windows updates change ACLs on the Roblox installation directory. Fixes ownership and permissions on %LOCALAPPDATA%/Roblox to ensure the current user has full read/write access.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos"
+    ],
+    "category": "roblox",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "roblox",
+      "permissions",
+      "access",
+      "denied",
+      "acl",
+      "ownership",
+      "child-account"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "6d0725d9b433bea6cb636f41f564fee1f307667187eee54034ab3663440e19ec52f15aa4524383cb3c682b9476e32e7623389c78efc54cdfad8c5069908cba07",
+      "certificate": "test-certificate-vendor-roblox-permission"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "6d0725d9b433bea6cb636f41f564fee1f307667187eee54034ab3663440e19ec52f15aa4524383cb3c682b9476e32e7623389c78efc54cdfad8c5069908cba07",
+      "certificate": "test-certificate-platform-roblox-permission"
+    },
+    "content_hash": "sha256:e248576a2da635cb7efc69ccbbe8f3480d03169e47cb96bb8cb80499148e4af4"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$LOCALAPPDATA/Roblox' == true",
+      "CHECK_STRING error_log CONTAINS 'Access is denied'",
+      "CHECK_STRING error_log CONTAINS 'Permission denied'",
+      "CHECK_STRING error_log CONTAINS 'cannot write'",
+      "CHECK_STRING error_log CONTAINS 'unable to create'",
+      "CHECK_STRING error_log CONTAINS 'locked by another process'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_DISK space C: 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting Roblox permission fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "SET_VARIABLE",
+        "args": {
+          "name": "roblox_dir",
+          "value": "$LOCALAPPDATA/Roblox"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "taskkill /f /im RobloxPlayerBeta.exe",
+          "ignore_error": true
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "taskkill /f /im RobloxPlayerLauncher.exe",
+          "ignore_error": true
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Killing any running Roblox processes to release file locks"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "icacls \"$roblox_dir\" /grant:r \"%USERNAME%\":(OI)(CI)F /T /Q"
+        },
+        "capture": "permission_result",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Permission update result: $permission_result. Full control granted to current user on Roblox directory and all subdirectories."
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "icacls \"$LOCALAPPDATA/Temp\" /grant:r \"%USERNAME%\":(OI)(CI)F /Q"
+        },
+        "capture": "temp_permission_result",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "LOG",
+        "args": {
+          "message": "Temp directory permissions also updated to ensure Roblox can write temporary files during updates and gameplay."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Permission fix complete. Launch Roblox from roblox.com to verify. If issues persist on a child account, the parent may need to run this fix from an admin account, or adjust Family Safety settings to allow Roblox."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Permission changes are additive (granting access, not removing). No rollback needed. To restrict permissions, use icacls manually or Windows File Explorer > Properties > Security tab."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "icacls \"$roblox_dir\" /T /Q"
+        },
+        "capture": "current_permissions",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Current Roblox directory permissions verified. Launch Roblox to confirm the permission issue is resolved."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

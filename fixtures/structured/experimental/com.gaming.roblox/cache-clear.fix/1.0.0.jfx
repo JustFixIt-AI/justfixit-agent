@@ -1,0 +1,197 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.gaming.roblox.cache-clear.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clear Roblox Cache",
+    "description": "Clears Roblox cached data to resolve loading failures, infinite loading screens, and corrupted asset issues. Roblox stores cache in platform-specific directories that can grow large or become corrupted after updates. This fix backs up and removes cache directories, forcing Roblox to re-download fresh assets on next launch. Resolves most 'Roblox won't load' issues reported by parents.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos"
+    ],
+    "category": "roblox",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "roblox",
+      "cache",
+      "loading",
+      "clear",
+      "assets",
+      "corruption"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "6fb6f93960b51b620dbb02994bb95a103e65976f3936ccfdec5f53c575e2665c94f065ddf58d374b6e8d57ec447a968ea6d2dd79c591d2364e4dc564692bed0b",
+      "certificate": "test-certificate-vendor-roblox-cache-clear"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "6fb6f93960b51b620dbb02994bb95a103e65976f3936ccfdec5f53c575e2665c94f065ddf58d374b6e8d57ec447a968ea6d2dd79c591d2364e4dc564692bed0b",
+      "certificate": "test-certificate-platform-roblox-cache-clear"
+    },
+    "content_hash": "sha256:5d808e5c2f4c81611025510a43e584779166f7a98bbc05b68c7a4aca1262ec80"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$LOCALAPPDATA/Roblox' == true",
+      "CHECK_STRING error_log CONTAINS 'HttpError'",
+      "CHECK_STRING error_log CONTAINS 'Failed to load'",
+      "CHECK_STRING error_log CONTAINS 'asset download'",
+      "CHECK_STRING error_log CONTAINS 'cache'",
+      "CHECK_STRING error_log CONTAINS 'Roblox has encountered an unexpected error'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_DISK space C: 200"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting Roblox cache clear"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "SET_VARIABLE",
+        "args": {
+          "name": "roblox_cache_win",
+          "value": "$LOCALAPPDATA/Roblox"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "SET_VARIABLE",
+        "args": {
+          "name": "roblox_temp_win",
+          "value": "$LOCALAPPDATA/Temp/Roblox"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "Ensuring Roblox is not running before clearing cache"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_COMMAND",
+        "args": {
+          "command": "taskkill /f /im RobloxPlayerBeta.exe",
+          "ignore_error": true
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$roblox_cache_win/logs",
+          "dest": "$roblox_cache_win/logs.bak"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "DELETE_DIR",
+        "args": {
+          "path": "$roblox_cache_win/logs"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "DELETE_DIR",
+        "args": {
+          "path": "$roblox_temp_win"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "DELETE_DIR",
+        "args": {
+          "path": "$LOCALAPPDATA/Roblox/Versions"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "Roblox cache cleared: logs, temp files, and cached versions removed. Roblox will re-download on next launch."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Cache clear complete. Launch Roblox from roblox.com — it will auto-download the latest version. First launch may be slower as assets are re-cached. Old logs backed up to logs.bak."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$roblox_cache_win/logs.bak",
+          "dest": "$roblox_cache_win/logs"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Partial rollback complete - logs restored. Cached versions will be re-downloaded by Roblox on next launch."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$LOCALAPPDATA/Roblox"
+        },
+        "capture": "roblox_dir_exists",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Roblox directory status: $roblox_dir_exists. Cache has been cleared. Launch Roblox to verify it loads correctly."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "timeout_minutes": 3
+  }
+}

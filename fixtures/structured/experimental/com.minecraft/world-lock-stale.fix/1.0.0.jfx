@@ -1,0 +1,181 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.world-lock-stale.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Remove Stale World session.lock",
+    "description": "Fixes 'World is already open' and session.lock errors that appear when a hard crash left a stale lock file in a world save. Locates the affected world using the same corruption detector as the world-recovery fix (DETECT_CORRUPT_WORLD, which finds a world whose level.dat was damaged or truncated by the crash), backs up its session.lock to session.lock.corrupt-backup, then removes the stale lock so the world can be opened again. If no crash-damaged world is found, the fix aborts safely in pre-flight without changing anything. Only run this while Minecraft is fully closed — a live session.lock belongs to a running game.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "session.lock",
+      "world",
+      "already open",
+      "stale lock",
+      "crash",
+      "saves"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "8c260a0c1b635854f00c9810f4b827444f4e040b45a1a9ee26e40ae04e7113421743ee1dda20ed3c408a39a8fe026531c84f49422b07a7d271ab94d831239e02",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "8c260a0c1b635854f00c9810f4b827444f4e040b45a1a9ee26e40ae04e7113421743ee1dda20ed3c408a39a8fe026531c84f49422b07a7d271ab94d831239e02",
+      "certificate": ""
+    },
+    "content_hash": "sha256:db0fbe459f85738892ccd3d54ba0ddb42effbc22ba305d27aada3f9a627efca8"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/saves/*/session.lock' == true",
+      "CHECK_STRING crash_log CONTAINS 'session.lock'",
+      "CHECK_STRING crash_log CONTAINS 'already open'",
+      "CHECK_STRING crash_log CONTAINS 'Failed to check session lock'",
+      "CHECK_STRING crash_log CONTAINS 'SessionLockException'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/saves' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting stale session.lock fix. Make sure Minecraft is fully closed before continuing."
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_CORRUPT_WORLD",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "capture": "world_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$world_dir/session.lock"
+        },
+        "capture": "lock_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Crash-affected world found at $world_dir (session.lock present: $lock_exists)"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$world_dir/session.lock",
+          "dest": "$world_dir/session.lock.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$world_dir/session.lock"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "Stale session.lock removed from $world_dir. The old lock was saved to session.lock.corrupt-backup. Minecraft writes a fresh lock when the world is opened."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Launch Minecraft and open the world normally. If the world also fails to load with a level.dat error, run the Fix Corrupted World Save package next."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$world_dir/session.lock.corrupt-backup",
+          "dest": "$world_dir/session.lock"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - session.lock restored from session.lock.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$world_dir/session.lock.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$world_dir/session.lock"
+        },
+        "capture": "lock_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

@@ -1,0 +1,158 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.apple.macos-startup.optimizer",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "macOS Startup Optimizer",
+    "description": "Audits login items and LaunchAgents that slow down boot time. Detects when more than 10 login items or 10 user LaunchAgents are present — common culprits include Adobe Creative Cloud, Dropbox, Google Drive, Spotify, Microsoft Teams, Zoom, Discord, and Steam. Reports findings for user review rather than auto-removing (too risky for v1). Lists each item with its source and resource usage.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "startup",
+      "login-items",
+      "launch-agents",
+      "boot-time",
+      "performance",
+      "optimization",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "01bf08f2735fd3ce0eae6d79b4f65c61bafdeb7e574bc58ae55d32d5d3fc17812914499b2245562fe73d295481fca14f6a220dfc92aefffc5d70998a7461f10f",
+      "certificate": "test-certificate-vendor-macos-startup-optimizer"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "01bf08f2735fd3ce0eae6d79b4f65c61bafdeb7e574bc58ae55d32d5d3fc17812914499b2245562fe73d295481fca14f6a220dfc92aefffc5d70998a7461f10f",
+      "certificate": "test-certificate-platform-macos-startup-optimizer"
+    },
+    "content_hash": "sha256:d3efde0872fb23f58c9eb60cab3b5b2caa628f98097d7bf71f9285fbc8343e27"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'osascript -e \"tell application \\\"System Events\\\" to get the name of every login item\" 2>/dev/null | tr \",\" \"\\n\" | wc -l' CHECK_OUTPUT > 10",
+      "RUN_COMMAND 'ls ~/Library/LaunchAgents/ 2>/dev/null | wc -l' CHECK_OUTPUT > 10",
+      "RUN_COMMAND 'launchctl list 2>/dev/null | wc -l' CHECK_OUTPUT > 200"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting macOS Startup Optimizer audit'",
+      "LOG 'This scan identifies login items and background agents slowing boot time'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Enumerating login items'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'osascript -e \"tell application \\\"System Events\\\" to get the name of every login item\" 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Phase 2: Enumerating user LaunchAgents'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "RUN_COMMAND 'ls -la ~/Library/LaunchAgents/ 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 5,
+        "action": "LOG 'Phase 3: Enumerating system LaunchAgents'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "action": "RUN_COMMAND 'ls -la /Library/LaunchAgents/ 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 7,
+        "action": "LOG 'Phase 4: Enumerating third-party LaunchDaemons'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "action": "RUN_COMMAND 'ls -la /Library/LaunchDaemons/ 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 9,
+        "action": "LOG 'Phase 5: Listing loaded non-Apple services'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 10,
+        "action": "RUN_COMMAND 'launchctl list 2>/dev/null | grep -v \"com.apple\" | grep -v \"^-\" | head -30'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 11,
+        "action": "LOG 'Phase 6: Checking top CPU consumers at idle'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 12,
+        "action": "RUN_COMMAND 'ps -eo pcpu,pmem,comm -r | head -15'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 13,
+        "action": "LOG 'Startup audit complete. Review the items listed above.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 14,
+        "action": "LOG 'To remove login items: System Settings > General > Login Items'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 15,
+        "action": "LOG 'To disable a LaunchAgent: launchctl unload ~/Library/LaunchAgents/<filename>.plist'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "LOG 'Startup optimizer scan finished. No changes were made — this is an audit-only report.'",
+      "LOG 'Review the items above and remove unnecessary login items via System Settings.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback not needed — this package is audit-only and makes no system changes.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'osascript -e \"tell application \\\"System Events\\\" to get the name of every login item\" 2>/dev/null' CHECK_OUTPUT contains ''"
+    ],
+    "timeout_minutes": 5
+  }
+}

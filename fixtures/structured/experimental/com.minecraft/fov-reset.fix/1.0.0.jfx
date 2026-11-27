@@ -1,0 +1,186 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.fov-reset.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Zoomed-In or Fisheye Minecraft View",
+    "description": "Fixes the Minecraft view looking zoomed in like binoculars, or stretched out like a fisheye lens. This happens when the field-of-view slider was moved by accident in the video settings. The fix sets the field of view back to the standard 'Normal' setting (70 degrees). Everything else — worlds, controls, and other video and sound settings — stays exactly as it was. A backup copy of the settings file is saved as options.txt.jfx-backup in the same folder so the old settings can be restored.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "options.txt",
+      "settings",
+      "fov",
+      "field-of-view",
+      "zoomed-in",
+      "fisheye",
+      "video"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "45085395780396def886ba7e0e95f132cf99f63118fd8dbcae133ac4dd7a46b8acab47b340a985f71f68603590b9619b34cd2c0302243f9822a153d96e65610f",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "45085395780396def886ba7e0e95f132cf99f63118fd8dbcae133ac4dd7a46b8acab47b340a985f71f68603590b9619b34cd2c0302243f9822a153d96e65610f",
+      "certificate": ""
+    },
+    "content_hash": "sha256:2376360b1190bec424aaa9135d4743137fd66519c93e5f56f6401e102c3d762f"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+      "CHECK_STRING crash_log CONTAINS 'zoomed in'",
+      "CHECK_STRING crash_log CONTAINS 'fisheye'",
+      "CHECK_STRING crash_log CONTAINS 'field of view'",
+      "CHECK_STRING crash_log CONTAINS 'view looks stretched'",
+      "CHECK_STRING crash_log CONTAINS 'everything looks too close'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/options.txt' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting field-of-view reset fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "options_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 4,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "opts",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt",
+          "dest": "$mc_dir/options.txt.jfx-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "WRITE_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt",
+          "content": "$opts\nfov:0.0"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Field of view reset to the standard Normal setting (70 degrees). All other settings unchanged. Backup saved to $mc_dir/options.txt.jfx-backup."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Start Minecraft — the view should look normal again, not zoomed in or stretched. If anything looks wrong, your previous settings are safe in options.txt.jfx-backup and can be restored."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/options.txt.jfx-backup",
+          "dest": "$mc_dir/options.txt"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - options.txt restored from options.txt.jfx-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt.jfx-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "READ_FILE",
+        "args": {
+          "path": "$mc_dir/options.txt"
+        },
+        "capture": "new_opts",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_STRING",
+        "args": {
+          "var": "$new_opts",
+          "contains": "fov:0.0"
+        },
+        "capture": "fix_applied",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

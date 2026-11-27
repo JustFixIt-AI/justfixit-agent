@@ -1,0 +1,150 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.network.fix-vpn",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix VPN Connection Problems",
+    "description": "Your VPN won't connect, keeps disconnecting, or the internet stops working while VPN is active. This fix flushes stale VPN routing table entries, resets tunnel interfaces, and cycles the network interface to clear conflicting routes.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "vpn",
+      "tunnel",
+      "routing",
+      "network",
+      "disconnect",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "cdf57816c98e6569c3220e78f6724ca27b00e1f4258b3d3b9faad5ed3cf6b2361e4ebf3475a4073e3022016fd0898a8c42a15955ae8ce3df7f2060c7c96efa00",
+      "certificate": "test-certificate-vendor-vpn-fix"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "cdf57816c98e6569c3220e78f6724ca27b00e1f4258b3d3b9faad5ed3cf6b2361e4ebf3475a4073e3022016fd0898a8c42a15955ae8ce3df7f2060c7c96efa00",
+      "certificate": "test-certificate-platform-vpn-fix"
+    },
+    "content_hash": "sha256:43830b0ffbfab8e1215e1c9fdf1615555aeb0df2585187d1c72969741b2e5432"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'scutil --nc list 2>/dev/null | wc -l | tr -d \" \"' CHECK_OUTPUT > 0",
+      "RUN_COMMAND 'netstat -rn 2>/dev/null | grep -c -E \"utun|ipsec\" || echo 0' CHECK_OUTPUT > 0"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting VPN Connection Fix'",
+      "RUN_COMMAND 'echo \"Current VPN configs:\" && scutil --nc list 2>/dev/null'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Recording current routing table'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'netstat -rn 2>/dev/null | grep -E \"utun|ipsec\" | head -10'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Phase 2: Bringing down stale VPN tunnel interfaces'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "RUN_COMMAND 'sudo ifconfig utun0 down 2>/dev/null; sudo ifconfig utun1 down 2>/dev/null; echo \"Tunnel interfaces reset\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 5,
+        "action": "LOG 'Phase 3: Flushing routing table'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "action": "RUN_COMMAND 'sudo route -n flush 2>/dev/null && echo \"Routing table flushed\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 7,
+        "action": "LOG 'Phase 4: Cycling network interface'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "action": "RUN_COMMAND 'sudo ifconfig en0 down 2>/dev/null && sudo ifconfig en0 up 2>/dev/null && echo \"Network interface cycled\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 9,
+        "action": "LOG 'Phase 5: Flushing DNS cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 10,
+        "action": "RUN_COMMAND 'sudo dscacheutil -flushcache 2>/dev/null && sudo killall -HUP mDNSResponder 2>/dev/null && echo \"DNS flushed\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 11,
+        "action": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 12,
+        "action": "LOG 'VPN connection fix complete. Reconnect your VPN now.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "RUN_COMMAND 'echo \"Routing table after:\" && netstat -rn 2>/dev/null | grep -E \"utun|ipsec|default\" | head -5'",
+      "LOG 'VPN routes cleared. Reconnect your VPN client to establish a fresh connection.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback note: Flushed routes are rebuilt automatically by the network stack.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "LOG 'Rollback note: VPN configurations are not deleted — only the active tunnels were reset.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Rollback note: Reconnect your VPN to restore the tunnel.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'networksetup -getairportpower en0 2>/dev/null || ifconfig en0 2>/dev/null | grep \"status\"' CHECK_OUTPUT contains 'active'"
+    ],
+    "timeout_minutes": 3
+  }
+}

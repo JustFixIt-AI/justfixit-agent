@@ -1,0 +1,197 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.mod-version-mismatch-mc-1-21.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Mods built for a different Minecraft version than 1.21",
+    "description": "A jar compiled against another Minecraft version either fails its mixins or is refused outright by the loader, which is the usual reason a game stops starting right after a new mod is added. Tries to replace mismatched jars with builds for 1.21, and quarantines the ones with no match so the rest of the pack can load.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "version-mismatch",
+      "mods",
+      "mc-1.21"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "f630fc5873a532605515794a80ed33240a0d352651c182bf41a073e21fca1aea782d9d415c2bb6fafd79cb4fc9e47901cfb47cecaa0ea3d03ff6cbfb2f59bc0b",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "f630fc5873a532605515794a80ed33240a0d352651c182bf41a073e21fca1aea782d9d415c2bb6fafd79cb4fc9e47901cfb47cecaa0ea3d03ff6cbfb2f59bc0b",
+      "certificate": ""
+    },
+    "content_hash": "sha256:936ee9d79764f58f125d2b0aa8bf21698f339034a7f2abe3780c8af7c08e4970"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_STRING crash_log CONTAINS 'Mixin apply failed'",
+      "CHECK_STRING crash_log CONTAINS 'requires minecraft'",
+      "CHECK_STRING game_log CONTAINS 'Incompatible mods found'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '$MC_DIR' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting: Mods built for a different Minecraft version than 1.21"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "on_fail": "ABORT",
+        "capture": "mc_dir"
+      },
+      {
+        "step": 3,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "mc_version"
+      },
+      {
+        "step": 4,
+        "op": "DETECT_LOADER",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "loader"
+      },
+      {
+        "step": 5,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/mods",
+          "dest": "$mc_dir/.justfixit-backups/mods"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "DETECT_MC_VERSION",
+        "args": {
+          "mc_dir": "$mc_dir"
+        },
+        "on_fail": "ABORT",
+        "capture": "mc_ver"
+      },
+      {
+        "step": 2,
+        "op": "SCAN_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods"
+        },
+        "on_fail": "ABORT",
+        "capture": "mod_list"
+      },
+      {
+        "step": 3,
+        "op": "REPLACE_MISMATCHED_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods",
+          "loader": "$loader",
+          "mc_version": "$mc_ver"
+        },
+        "on_fail": "CONTINUE",
+        "capture": "replaced"
+      },
+      {
+        "step": 4,
+        "op": "DISABLE_MISMATCHED_MODS",
+        "args": {
+          "mods_dir": "$mc_dir/mods",
+          "loader": "$loader"
+        },
+        "on_fail": "ABORT",
+        "capture": "quarantined"
+      },
+      {
+        "step": 5,
+        "op": "LOG",
+        "args": {
+          "message": "Quarantined jars that do not target Minecraft 1.21. Re-enable any by removing the .disabled suffix in mods/."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 6,
+        "op": "LOG",
+        "args": {
+          "message": "Mods built for a different Minecraft version than 1.21 complete"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Restoring mods directory from pre-flight backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mods_backup"
+        },
+        "capture": "backup_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/mods"
+        },
+        "capture": "mods_present",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "COUNT_MODS",
+        "args": {
+          "dir": "$mc_dir/mods"
+        },
+        "capture": "mods_after",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

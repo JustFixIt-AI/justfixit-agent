@@ -1,0 +1,164 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.apple.spotlight.rebuild",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Rebuild Spotlight Index",
+    "description": "Rebuilds the macOS Spotlight search index by deleting the existing index files and triggering a fresh re-index. Resolves issues where Spotlight returns incomplete results, fails to find known files, shows outdated information, or causes high CPU usage from the mds and mdworker processes. Re-indexing may take several hours depending on disk size.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "spotlight",
+      "search",
+      "index",
+      "rebuild",
+      "mds",
+      "mdworker",
+      "macos"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_PROCESS running 'mds' == true",
+      "CHECK_FILE exists '/.Spotlight-V100' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_DISK space / 5"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting Spotlight index rebuild'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Re-indexing will run in the background and may take several hours'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Disabling Spotlight indexing on root volume'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'mdutil' '-i off /'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Deleting existing Spotlight index'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "RUN_SYSTEM_TOOL 'mdutil' '-E /'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 6,
+        "op": "DELETE_FILE '/.Spotlight-V100/*'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 7,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Re-enabling Spotlight indexing'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "op": "RUN_SYSTEM_TOOL 'mdutil' '-i on /'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 10,
+        "op": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 11,
+        "op": "VERIFY CHECK_PROCESS running 'mds' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 12,
+        "op": "LOG 'Spotlight rebuild initiated. Indexing will complete in the background.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_PROCESS running 'mds' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Spotlight re-indexing is in progress. Search results will improve as indexing completes.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_SYSTEM_TOOL 'mdutil' '-i on /'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete - Spotlight indexing re-enabled'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS running 'mds' == true",
+      "CHECK_PROCESS running 'mdworker' == true"
+    ],
+    "timeout_minutes": 10
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "17fb732ec6cda2ea8219c834644a139d061fff8415f53d253af76f7e925ae04843b3f755f99f3743cca24dd294e412848c9e452e1fbdff440de1e497355b6d01",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "17fb732ec6cda2ea8219c834644a139d061fff8415f53d253af76f7e925ae04843b3f755f99f3743cca24dd294e412848c9e452e1fbdff440de1e497355b6d01",
+      "certificate": ""
+    },
+    "content_hash": "sha256:3d55c215b75331885cfab35f47adb7c69d601793ae20cffca0ff762d3f506f46",
+    "signature_format": "ed25519"
+  }
+}

@@ -1,0 +1,3 @@
+[17:00:01] [main/INFO]: Loading Minecraft 1.20.4 with Fabric Loader 0.15.7
+[17:00:03] [main/ERROR]: Failed to load config file sodium-options.json: com.google.gson.JsonSyntaxException: Unexpected end of input
+[17:00:03] [main/ERROR]: Mixin apply failed: config deserialize aborted startup

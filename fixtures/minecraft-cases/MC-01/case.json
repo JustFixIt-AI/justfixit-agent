@@ -1,0 +1,83 @@
+{
+  "id": "MC-01",
+  "title": "Fabric 0.15.7 / MC 1.20.4: mod requires cloth-config, cloth-config missing -> resolve from Modrinth (exact project), verify sha512, undo byte-identical",
+  "driver": "mc01_missing_dependency_resolved",
+  "stage": {
+    "keep_latest_log": true
+  },
+  "expect": {
+    "scan_categories": [
+      "missing_dependency"
+    ],
+    "fixed_categories": [
+      "missing_dependency"
+    ],
+    "scan_names": [
+      "cloth-config"
+    ],
+    "scan_known_wrong_tolerated": [
+      {
+        "category": "version_incompatibility",
+        "why": "log_parser REFUSAL_SIGNATURES maps 'Incompatible mods found' to VersionIncompatibility; on Fabric >=0.14 that header also covers missing deps. Recorded, not failed (JFX gap issue)."
+      }
+    ],
+    "scan_must_not_contain": [
+      "crash_detected"
+    ],
+    "fix": {
+      "assert_on": "per_package[] + resolution report, NOT the top-level 'success' string",
+      "package_id_contains": "missing-dependency",
+      "per_package_status": "Success",
+      "resolved_min": 1,
+      "resolved_contains": {
+        "mod_id": "cloth-config",
+        "version": "13.0.138+fabric",
+        "source": "Modrinth",
+        "sha512": "3863fb95cc57526c6876cb60600f2e4282a5fa8d997d981e984da48f34be654cd0c5fc09e7d77079a393b2d7e3e48baabb756ad84ea58881b22ea771f43baa4a",
+        "file_path_endswith": "mods/cloth-config-13.0.138-fabric.jar"
+      },
+      "modrinth": {
+        "project_id": "9s6osm5g",
+        "slug": "cloth-config",
+        "version_id": "2deYQULk",
+        "file": "cloth-config-13.0.138-fabric.jar",
+        "size": 1154870,
+        "sha512": "3863fb95cc57526c6876cb60600f2e4282a5fa8d997d981e984da48f34be654cd0c5fc09e7d77079a393b2d7e3e48baabb756ad84ea58881b22ea771f43baa4a",
+        "exact_project_match_only": true
+      },
+      "failed": [],
+      "changed_paths_nonempty": true,
+      "changed_paths_all_under_instance": true,
+      "added_exactly": [
+        "mods/cloth-config-13.0.138-fabric.jar"
+      ],
+      "modified": [],
+      "removed": []
+    },
+    "rescan_must_not_name": [
+      "cloth-config"
+    ],
+    "undo": {
+      "byte_identical": true,
+      "absent": [
+        "mods/cloth-config-13.0.138-fabric.jar"
+      ]
+    }
+  },
+  "fixture_build": {
+    "script": "fixtures/minecraft-cases/build_fixtures.py",
+    "sha256": {
+      "instance/mods/jfx-cloth-dependent-1.0.0.jar": "1d988221459467dd940c5dc2b0404ad568488fa500592730ae5dea1527e9aefa"
+    }
+  },
+  "todo": "TODO(first live run): logs/latest.log is REBUILT from fabric-loader 0.15.7 source strings (Messages.properties:16,30,56,100,107; FabricLoaderImpl:195), not captured. Prefix/timestamps and stack line numbers past FabricLoaderImpl.java:195 are illustrative. On the first live qa:mac-minecraft run, launch this instance once, copy the real latest.log over instance/logs/latest.log, keep only the four message lines as assertions, and delete this TODO.",
+  "notes": [
+    "Replaces the old flywheel MC-01 (create 0.5.1f needs flywheel on fixtures/minecraft-broken). Spec: QA mc01-replacement.md (2026-10-17).",
+    "Verified 2026-10-17: cloth-config-13.0.138-fabric.jar fabric.mod.json id = 'cloth-config' (provides cloth-config2), depends only fabricloader>=0.14.0 / minecraft>=1.20- (no fabric-api), sha512 as above (Modrinth API GET /v2/version/2deYQULk).",
+    "Version pin: if Modrinth publishes a newer 1.20.4 Fabric build the case fails loudly; update the pin after review.",
+    "sha512 is checked twice: against Modrinth's published hash for version 2deYQULk at run time and against the pinned value.",
+    "changed_paths holds the instance root today (RepairOutcome, repair.rs:1710-1717), so only non-empty + under-instance is asserted; the exact added file is asserted via the sha manifest diff.",
+    "Rescan: the game is not relaunched, so the gating rescan sets the pre-fix logs/latest.log aside (as a relaunch would replace it) and restores it before Undo. The stale-log rescan is saved as scan-after-stale-log.json and noted as a scanner gap, not gated.",
+    "ResolutionReport.resolved[] is not exposed over IPC today (minecraft_apply_fix returns per_package + changed_paths; RESOLVE_MISSING_DEPS only returns '<n> resolved, <m> failed'). The gate reads outcome.resolution.resolved[] when present, else falls back to: log '<n> resolved' n>=1 + the added jar's fabric.mod.json id == cloth-config + sha512."
+  ]
+}

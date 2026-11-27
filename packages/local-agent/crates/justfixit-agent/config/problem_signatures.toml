@@ -1,0 +1,33 @@
+# justfixit.AI Problem Signature Configuration
+#
+# Controls the local embedding-based problem signature matching system.
+# This is the "45% fast path" — common problems resolved without LLM calls.
+#
+# To customize, place a copy at ~/.justfixit/config/problem_signatures.toml.
+# The agent loads this file at startup; changes require a restart.
+
+[settings]
+# Embedding model used for symptom vectorization.
+# BGE-small-en-v1.5 produces 384-dimensional embeddings (~130 MB download, ~300 MB RAM).
+embedding_model = "BGE-small-en-v1.5"
+embedding_dimensions = 384
+
+# Minimum confidence score (0.0-1.0) for a match to be returned.
+# Signatures with confidence below this threshold are ignored.
+# Higher = fewer but more reliable matches.
+confidence_threshold = 0.75
+
+# Maximum L2 distance for vector search results.
+# Results farther than this are discarded.
+# Lower = stricter matching.
+distance_threshold = 1.5
+
+# Maximum number of candidate results to retrieve from vector search.
+max_results = 5
+
+[paths]
+# LanceDB database directory (relative to ~/.justfixit/db/).
+db_dir = "signatures"
+
+# Fastembed model cache directory (relative to ~/.justfixit/).
+model_cache_dir = "models/embeddings"

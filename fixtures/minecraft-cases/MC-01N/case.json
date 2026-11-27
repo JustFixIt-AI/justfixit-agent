@@ -1,0 +1,50 @@
+{
+  "id": "MC-01N",
+  "title": "Fabric 1.20.4: required dependency has no Modrinth project / no 1.20.4 Fabric build -> NothingResolved, nothing changed",
+  "driver": "mc01n_unresolvable_dependency_nothing_fixed",
+  "stage": {
+    "keep_latest_log": true
+  },
+  "expect": {
+    "scan_categories": [
+      "missing_dependency"
+    ],
+    "scan_names": [
+      "jfx-no-such-dep-7f3a"
+    ],
+    "fix": {
+      "assert_on": "per_package[] + resolution report, NOT the top-level 'success' string",
+      "package_id_contains": "missing-dependency",
+      "per_package_status": "NothingResolved",
+      "per_package_status_not": "Success",
+      "run_summary": "nothing_fixed",
+      "resolved": [],
+      "failed_contains": {
+        "mod_id": "jfx-no-such-dep-7f3a",
+        "reason_matches": "^(no matching project found on Modrinth|no version found for MC 1\\.20\\.4 with fabric loader)$"
+      },
+      "changed_paths": [],
+      "added": [],
+      "modified": [],
+      "removed": []
+    },
+    "rescan_still_names": [
+      "jfx-no-such-dep-7f3a"
+    ],
+    "undo": {
+      "byte_identical": true
+    }
+  },
+  "fixture_build": {
+    "script": "fixtures/minecraft-cases/build_fixtures.py",
+    "sha256": {
+      "instance/mods/jfx-orphan-dependent-1.0.0.jar": "cf94ffe54edea8370e2ea6c47b7a3502a988c860127741036b3c1aa6e5f4c587"
+    }
+  },
+  "todo": "TODO(first live run): logs/latest.log is REBUILT from fabric-loader 0.15.7 source strings (Messages.properties:16,30,56,100,107; FabricLoaderImpl:195), not captured. Prefix/timestamps and stack line numbers past FabricLoaderImpl.java:195 are illustrative. On the first live qa:mac-minecraft run, launch this instance once, copy the real latest.log over instance/logs/latest.log, keep only the four message lines as assertions, and delete this TODO.",
+  "notes": [
+    "Negative sibling of MC-01 (QA mc01-replacement.md).",
+    "NothingResolved (PerPackageStatus) and the nothing_fixed run status are required; without them this case fails by design.",
+    "Regression guard: find_best_project must use an exact slug/project_id only (not results.first()), so a search hit for 'jfx-no-such-dep-7f3a' must end in failed, never an unrelated install."
+  ]
+}

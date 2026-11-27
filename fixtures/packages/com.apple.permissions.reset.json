@@ -1,0 +1,143 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.apple.permissions.reset",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Reset macOS App Permissions",
+    "description": "Resets the macOS Privacy and Permissions database (TCC.db) to resolve issues where applications cannot access the camera, microphone, screen recording, files, or other protected resources despite being granted permission. Also resets PPPC (Privacy Preferences Policy Control) entries that may have become corrupted after a macOS upgrade.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "software-repair",
+    "risk_level": "medium",
+    "estimated_time_minutes": 5,
+    "requires_reboot": true,
+    "tags": [
+      "permissions",
+      "privacy",
+      "tcc",
+      "camera",
+      "microphone",
+      "screen-recording",
+      "pppc",
+      "macos"
+    ]
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '/Library/Application Support/com.apple.TCC/TCC.db' == true",
+      "CHECK_FILE exists '~/Library/Application Support/com.apple.TCC/TCC.db' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_DISK space / 1"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting macOS permissions reset'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'All applications will need to re-request permissions after this fix'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Backing up current TCC database'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "BACKUP_FILE '~/Library/Application Support/com.apple.TCC/TCC.db' '~/Library/Application Support/com.apple.TCC/TCC.db.backup'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Deleting user TCC database to reset all permissions'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "DELETE_FILE '~/Library/Application Support/com.apple.TCC/TCC.db'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "KILL_PROCESS 'tccd'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 7,
+        "op": "LOG 'macOS permissions have been reset'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Permissions reset complete. Applications will ask for permissions again on next launch.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'A reboot is recommended for changes to fully take effect.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RESTORE_FILE '~/Library/Application Support/com.apple.TCC/TCC.db.backup' '~/Library/Application Support/com.apple.TCC/TCC.db'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "KILL_PROCESS 'tccd'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Rollback complete - previous TCC database restored'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists '~/Library/Application Support/com.apple.TCC/TCC.db' == true",
+      "CHECK_FILE exists '/Library/Application Support/com.apple.TCC/TCC.db' == true"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "555d4d787a2f635ee7805967f42b010ed6f231698b5ed83ca908042325c306bd664e916791df38858f653eefb279075fceee495f711e517946f2faa010e04205",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "justfixit.ai",
+      "signature": "555d4d787a2f635ee7805967f42b010ed6f231698b5ed83ca908042325c306bd664e916791df38858f653eefb279075fceee495f711e517946f2faa010e04205",
+      "certificate": ""
+    },
+    "content_hash": "sha256:e1a7c1f24413ddf2359a36829c2020e970cd527e33db61a4aa44e03cb38a946a",
+    "signature_format": "ed25519"
+  }
+}

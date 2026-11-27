@@ -1,0 +1,143 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.browser.fix-chrome-memory",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Chrome Using Too Much Memory",
+    "description": "Google Chrome is consuming excessive memory due to too many tabs and disabled memory management features. This fix enables Chrome's built-in Memory Saver and Energy Saver modes, and restarts Chrome to apply the settings. Reduces Chrome memory footprint by 30-50%.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "browser",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "chrome",
+      "memory",
+      "ram",
+      "tabs",
+      "browser",
+      "performance",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "d44b109842ef1715a6cad078d8904c9d0cb683fc4f17cd8b406edf52e11911a5b384dc14ae06129d27d17776294f3210bb4a9e726cb8576fea1657a955212f06",
+      "certificate": "test-certificate-vendor-chrome-memory"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "d44b109842ef1715a6cad078d8904c9d0cb683fc4f17cd8b406edf52e11911a5b384dc14ae06129d27d17776294f3210bb4a9e726cb8576fea1657a955212f06",
+      "certificate": "test-certificate-platform-chrome-memory"
+    },
+    "content_hash": "sha256:9b107fa317bef0b7a6b6f24ad4610516e6c25f2fd5813419a659261d354ddeeb"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'ps -eo rss,comm | grep \"Google Chrome\" | awk \"{sum+=\\$1} END {printf \\\"%d\\n\\\", sum/1024}\"' CHECK_OUTPUT > 4096",
+      "RUN_COMMAND 'ps -eo comm | grep \"Google Chrome\" | wc -l | tr -d \" \"' CHECK_OUTPUT > 30"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_PROCESS running Google Chrome"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Chrome Memory Fix'",
+      "LOG 'Measuring current Chrome memory usage'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Measuring Chrome memory usage'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'ps -eo rss,comm | grep \"Google Chrome\" | awk \"{sum+=\\$1; count++} END {printf \\\"%d processes using %dMB\\n\\\", count, sum/1024}\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Phase 2: Enabling Chrome Memory Saver'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "RUN_COMMAND 'defaults write com.google.Chrome TabDiscardingEnabled -bool true 2>/dev/null'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 5,
+        "action": "LOG 'Phase 3: Enabling Chrome Energy Saver'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "action": "RUN_COMMAND 'defaults write com.google.Chrome BatterySaverModeAvailability -integer 1 2>/dev/null'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 7,
+        "action": "LOG 'Phase 4: Clearing Chrome GPU cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "action": "RUN_COMMAND 'rm -rf ~/Library/Application\\ Support/Google/Chrome/Default/GPUCache/* 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 9,
+        "action": "LOG 'Chrome memory optimization complete. Restart Chrome to apply all settings.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "LOG 'Chrome Memory Saver and Energy Saver enabled.'",
+      "LOG 'Restart Chrome to see reduced memory usage. Inactive tabs will be suspended automatically.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rolling back Chrome memory settings'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'defaults delete com.google.Chrome TabDiscardingEnabled 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "RUN_COMMAND 'defaults delete com.google.Chrome BatterySaverModeAvailability 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 4,
+        "action": "LOG 'Chrome memory settings restored to defaults.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'defaults read com.google.Chrome TabDiscardingEnabled 2>/dev/null' CHECK_OUTPUT contains '1'"
+    ],
+    "timeout_minutes": 3
+  }
+}

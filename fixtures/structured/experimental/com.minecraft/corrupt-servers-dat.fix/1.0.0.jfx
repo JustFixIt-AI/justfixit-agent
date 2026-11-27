@@ -1,0 +1,173 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.corrupt-servers-dat.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Restore Corrupt Multiplayer Server List",
+    "description": "Recovers a lost or corrupt multiplayer server list caused by damaged NBT data in servers.dat, which makes the Multiplayer screen show no servers or crash when opened. Minecraft keeps its own last-good copy at servers.dat_old; this fix backs up the corrupt servers.dat to servers.dat.corrupt-backup, then copies servers.dat_old over servers.dat, restoring the saved server entries in place. No settings are lost — this is a repair from Minecraft's own automatic backup.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "servers.dat",
+      "multiplayer",
+      "server-list",
+      "nbt",
+      "corrupt",
+      "recovery"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "fe3535fd03b10b7127324bb27a3c7adb2d62c22d196807ceb6d77374ec7e11fc9d08f2d2c605af32edbbda436dfda37cc9b1c5d89a64ab8918fc1e3ee6ee2409",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "fe3535fd03b10b7127324bb27a3c7adb2d62c22d196807ceb6d77374ec7e11fc9d08f2d2c605af32edbbda436dfda37cc9b1c5d89a64ab8918fc1e3ee6ee2409",
+      "certificate": ""
+    },
+    "content_hash": "sha256:0902ba2658cddd24757465c950e205c90a81493eaccdecc0694f58a490d8f541"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/servers.dat_old' == true",
+      "CHECK_STRING crash_log CONTAINS 'servers.dat'",
+      "CHECK_STRING crash_log CONTAINS 'load server list'",
+      "CHECK_STRING crash_log CONTAINS 'Not in GZIP format'",
+      "CHECK_STRING crash_log CONTAINS 'ZipException'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/servers.dat_old' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting multiplayer server list recovery"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/servers.dat_old"
+        },
+        "capture": "dat_old_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Minecraft last-good server list found at servers.dat_old: $dat_old_exists"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/servers.dat",
+          "dest": "$mc_dir/servers.dat.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/servers.dat_old",
+          "dest": "$mc_dir/servers.dat"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "Restored servers.dat from Minecraft's own servers.dat_old backup. The corrupt copy was saved to servers.dat.corrupt-backup."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Server list recovery complete. Open the Multiplayer screen to confirm your servers are back. Any server added after Minecraft last wrote servers.dat_old will need to be re-added manually."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/servers.dat.corrupt-backup",
+          "dest": "$mc_dir/servers.dat"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - servers.dat restored from pre-fix backup servers.dat.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/servers.dat"
+        },
+        "capture": "servers_dat_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/servers.dat.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

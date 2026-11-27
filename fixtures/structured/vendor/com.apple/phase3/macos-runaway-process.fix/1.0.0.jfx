@@ -1,0 +1,130 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.performance.kill-runaway-process",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Stop Frozen and Runaway Programs",
+    "description": "A program on your Mac is stuck and using all your CPU, making everything else slow. This fix identifies the top CPU consumer, sends a graceful quit signal (SIGTERM), and if it is still running after 5 seconds, force-kills it. The affected program can be restarted from the Dock.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "medium",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "runaway",
+      "frozen",
+      "cpu",
+      "process",
+      "hang",
+      "performance",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "69d2315e88585ddd9e5a0e37bd7f4d7a5ff49cf5b64450a763d9fdc0d2ffcd2763b06e9f7a7c6fdb8e5502c43172189bdc7439fe8e5192eb97afe03dc0b57b0f",
+      "certificate": "test-certificate-vendor-runaway-process"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "69d2315e88585ddd9e5a0e37bd7f4d7a5ff49cf5b64450a763d9fdc0d2ffcd2763b06e9f7a7c6fdb8e5502c43172189bdc7439fe8e5192eb97afe03dc0b57b0f",
+      "certificate": "test-certificate-platform-runaway-process"
+    },
+    "content_hash": "sha256:60fb2b7a385f174aa4a184cefae6aa23461bb46d933a717112fab2b86ea5a348"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'ps -eo pcpu,comm -r | awk \"NR==2 {print int(\\$1)}\"' CHECK_OUTPUT > 80"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Runaway Process Fix'",
+      "RUN_COMMAND 'echo \"Load average:\" && uptime | awk -F\"load averages:\" \"{print \\$2}\"'",
+      "RUN_COMMAND 'echo \"CPU cores:\" && sysctl -n hw.ncpu'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Identifying top CPU consumers'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'ps -eo pid,pcpu,etime,comm -r | awk \"NR>1 && NR<=6 {printf \\\"PID %s: %s%% CPU, uptime %s — %s\\n\\\", \\$1, \\$2, \\$3, \\$4}\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Phase 2: Identifying the runaway process'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "RUN_COMMAND 'TOP_PID=$(ps -eo pid,pcpu -r | awk \"NR==2 {print \\$1}\"); TOP_NAME=$(ps -p $TOP_PID -o comm= 2>/dev/null); TOP_CPU=$(ps -p $TOP_PID -o pcpu= 2>/dev/null); echo \"Runaway: PID $TOP_PID ($TOP_NAME) at ${TOP_CPU}% CPU\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 5,
+        "action": "LOG 'Phase 3: Sending graceful quit (SIGTERM) to top CPU consumer'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "action": "RUN_COMMAND 'TOP_PID=$(ps -eo pid,pcpu -r | awk \"NR==2 {print \\$1}\"); TOP_NAME=$(ps -p $TOP_PID -o comm= 2>/dev/null); case \"$TOP_NAME\" in */kernel_task|*/launchd|*/WindowServer|*/loginwindow) echo \"SKIPPED: $TOP_NAME is a system process\"; exit 0;; esac; kill -TERM $TOP_PID 2>/dev/null && echo \"SIGTERM sent to PID $TOP_PID ($TOP_NAME)\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 7,
+        "action": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "action": "LOG 'Phase 4: Force-killing if still running'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "action": "RUN_COMMAND 'TOP_PID=$(ps -eo pid,pcpu -r | awk \"NR==2 {print \\$1}\"); kill -0 $TOP_PID 2>/dev/null && kill -KILL $TOP_PID 2>/dev/null && echo \"Force-killed PID $TOP_PID\" || echo \"Process already exited\"'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 10,
+        "action": "LOG 'Runaway process fix complete.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "RUN_COMMAND 'echo \"Load average after:\" && uptime | awk -F\"load averages:\" \"{print \\$2}\"'",
+      "LOG 'Runaway process terminated. Restart the app from your Dock or Applications folder if needed.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Rollback: Restart the killed application from /Applications or the Dock.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'ps -eo pcpu -r | awk \"NR==2 {print int(\\$1)}\"' CHECK_OUTPUT < 80"
+    ],
+    "timeout_minutes": 3
+  }
+}

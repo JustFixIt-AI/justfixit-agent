@@ -1,0 +1,175 @@
+[workspace]
+resolver = "2"
+exclude = [
+    "crates/justfixit-minecraft-wasm",
+    "crates/justfixit-jfx/fuzz",
+]
+members = [
+    "crates/justfixit-types",
+    "crates/justfixit-minecraft-core",
+    "crates/justfixit-minecraft-native",
+    "crates/justfixit-minecraft",
+    "crates/justfixit-wit",
+    "crates/justfixit-wasm-host",
+    "crates/justfixit-agent",
+    "crates/justfixit-desktop/src-tauri",
+    "crates/justfixit-jfx",
+    "crates/justfixit-rag",
+]
+
+# ─── Workspace-level lints ───────────────────────────────────────
+# All member crates inherit these via [lints] workspace = true
+[workspace.lints.rust]
+unsafe_code = "deny"  # deny (not forbid) so memory_protection.rs can locally allow for libc FFI
+unused = { level = "warn", priority = -1 }
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+# Enable pedantic group, then selectively allow noisy lints
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+doc_markdown = "allow"
+# Restriction lints worth enforcing
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+unwrap_used = "warn"
+todo = "warn"
+unimplemented = "warn"
+# Nursery lints that are stable enough to use
+nursery = { level = "warn", priority = -1 }
+option_if_let_else = "allow"
+use_self = "allow"
+redundant_pub_crate = "allow"
+
+# ─── Build profiles ─────────────────────────────────────────────
+[profile.release]
+lto = "thin"
+# Shipped binaries stay stripped. Line tables plus packed split-debuginfo
+# leave <bin>.dSYM next to each binary on macOS (dsymutil runs before strip),
+# and build-desktop.sh uploads those to Sentry so crashes symbolicate.
+strip = true
+debug = "line-tables-only"
+split-debuginfo = "packed"
+codegen-units = 1
+panic = "abort"
+overflow-checks = true  # Prevent silent integer overflow — security-critical
+
+[profile.dev]
+opt-level = 0
+debug = true
+
+# Optimize dependencies even in dev mode for faster runtime
+[profile.dev.package."*"]
+opt-level = 2
+
+# ─── Workspace dependencies ─────────────────────────────────────
+[workspace.dependencies]
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+toml = "0.8"
+indexmap = { version = "2", features = ["serde"] }
+
+# Error handling
+thiserror = "2"
+anyhow = "1"
+
+# Logging & tracing
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tracing-opentelemetry = "0.29"
+
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+tokio-test = "0.4"
+futures = "0.3"
+
+# HTTP
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+
+# CLI
+clap = { version = "4", features = ["derive", "color", "env"] }
+colored = "3"
+
+# Regex
+regex = "1"
+regex-lite = "0.1"
+globset = "0.4"
+
+# Retry & version resolution
+backon = "1"
+semver = "1"
+
+# Cryptography & security
+sha2 = "0.10"
+hex = "0.4"
+serde_jcs = "0.1"          # RFC 8785 (JCS) canonical JSON — cross-language content_hash agreement
+hmac = "0.12"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+aes-gcm = "0.10"
+argon2 = "0.5"
+base64 = "0.22"
+rand = "0.8"
+secrecy = { version = "0.10", features = ["serde"] }
+shlex = "1"            # Shell word escaping — replaces manual .replace() chains for osascript
+subtle = "2"          # Constant-time comparisons (ConstantTimeEq) — prevents timing side-channels
+zeroize = { version = "1", features = ["derive"] }  # Zero sensitive data on drop
+
+# Date/time & identifiers
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
+
+# AI / LLM
+llama-cpp-2 = { version = "=0.1.146", features = ["sampler"] }
+fastembed = "4"
+
+# MCP (Model Context Protocol)
+rmcp = { version = "1.3", features = ["server", "transport-io"] }
+
+# Vector database
+lancedb = "0.27"
+arrow-array = "57"
+arrow-schema = "57"
+
+# Observability
+opentelemetry = "0.28"
+opentelemetry_sdk = { version = "0.28", features = ["rt-tokio"] }
+opentelemetry-otlp = { version = "0.28", features = ["grpc-tonic", "metrics"] }
+sentry = { version = "0.38", default-features = false, features = ["backtrace", "contexts", "reqwest", "rustls", "panic", "log", "release-health"] }
+sentry-tracing = "0.38"
+
+# System
+sysinfo = "0.32"
+dirs = "5"
+libc = "0.2"
+notify = { version = "7", default-features = false, features = ["macos_fsevent"] }
+tempfile = "3"
+
+# Compression & encoding
+zip = { version = "2", default-features = false, features = ["deflate"] }
+flate2 = "1"
+urlencoding = "2"
+
+# WASM runtime
+wasmtime = { version = "44.0.2", default-features = false, features = ["cranelift", "component-model", "runtime", "std"] }
+wasmtime-wasi = { version = "44.0.2" }
+
+# Windows-only
+wmi = "0.14"
+windows-service = "0.7"
+windows = { version = "0.58", features = ["Win32_System_EventLog", "Win32_Foundation"] }
+winreg = "0.55"
+
+# XML parsing
+quick-xml = "0.37"
+
+# Testing (workspace dev-dependencies)
+proptest = "1"
+insta = { version = "1", features = ["json"] }

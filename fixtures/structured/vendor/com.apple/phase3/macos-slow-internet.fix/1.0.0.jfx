@@ -1,0 +1,144 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.network.fix-slow-internet",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Slow Internet Speed",
+    "description": "Your internet feels slow even though your WiFi signal is strong. This fix optimizes TCP settings (delayed ACK, MSS), sets optimal MTU, flushes DNS, and configures fast DNS servers (Cloudflare + Google). Targets the network stack rather than the WiFi radio.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "internet",
+      "speed",
+      "slow",
+      "tcp",
+      "mtu",
+      "dns",
+      "network",
+      "macos"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "9b1ff795011e85739577fefbe38aa1e4625f319086f146f27e9657a16999787a4f827bbcc1b446868a5489f20b682811c0fdda358dec682821f1ee90d7144a04",
+      "certificate": "test-certificate-vendor-slow-internet"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "9b1ff795011e85739577fefbe38aa1e4625f319086f146f27e9657a16999787a4f827bbcc1b446868a5489f20b682811c0fdda358dec682821f1ee90d7144a04",
+      "certificate": "test-certificate-platform-slow-internet"
+    },
+    "content_hash": "sha256:abe5af1a204eac826c73379acac1bc2f2bbe7832100859958543653ec4758cc7"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "RUN_COMMAND 'sysctl net.inet.tcp.delayed_ack 2>/dev/null | awk \"{print \\$2}\"' CHECK_OUTPUT > 0"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Internet Speed Optimization'",
+      "RUN_COMMAND 'echo \"WiFi mode:\" && system_profiler SPAirPortDataType 2>/dev/null | grep \"PHY Mode\" | head -1'",
+      "RUN_COMMAND 'echo \"Current MTU:\" && networksetup -getMTU en0 2>/dev/null'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'Phase 1: Optimizing TCP delayed ACK'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'sudo sysctl -w net.inet.tcp.delayed_ack=0 2>/dev/null && echo \"TCP delayed ACK disabled\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Phase 2: Optimizing TCP MSS'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "RUN_COMMAND 'sudo sysctl -w net.inet.tcp.mssdflt=1440 2>/dev/null && echo \"TCP MSS set to 1440\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 5,
+        "action": "LOG 'Phase 3: Setting optimal MTU'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "action": "RUN_COMMAND 'SERVICE=$(networksetup -listallnetworkservices 2>/dev/null | grep -E \"Wi-Fi|Ethernet\" | head -1); sudo networksetup -setMTU \"$SERVICE\" 1500 2>/dev/null && echo \"MTU set to 1500\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 7,
+        "action": "LOG 'Phase 4: Flushing DNS and setting fast DNS servers'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "action": "RUN_COMMAND 'sudo dscacheutil -flushcache 2>/dev/null && sudo killall -HUP mDNSResponder 2>/dev/null && echo \"DNS flushed\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 9,
+        "action": "RUN_COMMAND 'SERVICE=$(networksetup -listallnetworkservices 2>/dev/null | grep -E \"Wi-Fi|Ethernet\" | head -1); networksetup -setdnsservers \"$SERVICE\" 1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4 2>/dev/null && echo \"DNS set to Cloudflare + Google\"'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 10,
+        "action": "LOG 'Internet speed optimization complete.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "RUN_COMMAND 'echo \"TCP delayed_ack:\" && sysctl net.inet.tcp.delayed_ack 2>/dev/null'",
+      "LOG 'Network settings optimized. TCP tuning resets on reboot; DNS settings persist.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "RUN_COMMAND 'sudo sysctl -w net.inet.tcp.delayed_ack=3 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 2,
+        "action": "RUN_COMMAND 'SERVICE=$(networksetup -listallnetworkservices 2>/dev/null | grep -E \"Wi-Fi|Ethernet\" | head -1); networksetup -setdnsservers \"$SERVICE\" empty 2>/dev/null'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "action": "LOG 'TCP settings and DNS restored to defaults.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "RUN_COMMAND 'sysctl net.inet.tcp.delayed_ack 2>/dev/null | awk \"{print \\$2}\"' CHECK_OUTPUT contains '0'"
+    ],
+    "timeout_minutes": 3
+  }
+}

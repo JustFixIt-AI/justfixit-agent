@@ -1,0 +1,201 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.shader-crash.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Shader-Related Crash",
+    "description": "Resolves Minecraft crashes caused by incompatible or broken shader packs. Detects shader-related OpenGL errors, GLSL compilation failures, and OptiFine/Iris rendering crashes by parsing crash logs. Disables all shader packs by renaming the shaderpacks directory, allowing Minecraft to launch with default rendering. Shaders can be re-enabled one at a time after verifying stability.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "shaders",
+      "optifine",
+      "iris",
+      "opengl",
+      "glsl",
+      "crash",
+      "rendering"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "21b87d617aad670ca764e384f76c033031342ca1512c5db76f393926cb622e09ea2b4a979a3a7ec079546a0a3d443ffbcc116afe3f6070042d4b24aa81caba05",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "21b87d617aad670ca764e384f76c033031342ca1512c5db76f393926cb622e09ea2b4a979a3a7ec079546a0a3d443ffbcc116afe3f6070042d4b24aa81caba05",
+      "certificate": ""
+    },
+    "content_hash": "sha256:b4900b05b9b74b50e853531081c1a43a21749f86210c48edd3fdea7c384fd173"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/shaderpacks' == true",
+      "CHECK_STRING crash_log CONTAINS 'OpenGL'",
+      "CHECK_STRING crash_log CONTAINS 'GLSL'",
+      "CHECK_STRING crash_log CONTAINS 'shaders'",
+      "CHECK_STRING crash_log CONTAINS 'Iris'",
+      "CHECK_STRING crash_log CONTAINS 'optifine'",
+      "CHECK_STRING crash_log CONTAINS 'Framebuffer not complete'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/shaderpacks' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting shader crash fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/shaderpacks"
+        },
+        "capture": "shaders_exist",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_DIR",
+        "args": {
+          "source": "$mc_dir/shaderpacks",
+          "dest": "$mc_dir/shaderpacks.backup"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 2,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/shaderpacks",
+          "dest": "$mc_dir/shaderpacks.disabled"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "CREATE_DIR",
+        "args": {
+          "path": "$mc_dir/shaderpacks"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "LOG",
+        "args": {
+          "message": "Shader packs disabled. Original shaders moved to shaderpacks.disabled/"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Shader crash fix complete. Minecraft will now launch with default rendering. To re-enable shaders, copy individual packs back from shaderpacks.disabled/ one at a time."
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Full backup stored at $mc_dir/shaderpacks.backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "DELETE_DIR",
+        "args": {
+          "path": "$mc_dir/shaderpacks"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RENAME_DIR",
+        "args": {
+          "source": "$mc_dir/shaderpacks.disabled",
+          "dest": "$mc_dir/shaderpacks"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - shaderpacks directory restored"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/shaderpacks"
+        },
+        "capture": "new_shaders_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/shaderpacks.disabled"
+        },
+        "capture": "disabled_dir_exists",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/shaderpacks.backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 2
+  }
+}

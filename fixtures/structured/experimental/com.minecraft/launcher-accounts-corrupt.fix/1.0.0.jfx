@@ -1,0 +1,164 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.minecraft.launcher-accounts-corrupt.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Corrupt Launcher Accounts File (Login Loop)",
+    "description": "Resolves the Minecraft Launcher login loop and 'expired credentials' errors caused by a corrupt launcher_accounts.json file, which stores saved sign-in tokens. Backs up the corrupt file to launcher_accounts.json.corrupt-backup in the same folder, then removes it so the launcher creates a fresh one on next start. The user MUST sign in to their Microsoft account again after this fix - saved logins are cleared. No worlds, mods, or game settings are touched.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos",
+      "linux"
+    ],
+    "category": "minecraft",
+    "risk_level": "medium",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "minecraft",
+      "launcher",
+      "launcher_accounts",
+      "login-loop",
+      "expired-credentials",
+      "account",
+      "corrupt"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "72947de541588a6e78da8a51b266e5685349927f2f46d050faa4ea28b91a6ac93ea65422eb91018e6a4def126f4981b02d98fefa791917324dec04c0bd03bd0a",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "72947de541588a6e78da8a51b266e5685349927f2f46d050faa4ea28b91a6ac93ea65422eb91018e6a4def126f4981b02d98fefa791917324dec04c0bd03bd0a",
+      "certificate": ""
+    },
+    "content_hash": "sha256:b63b8ab8f09bfa965212e8e70e21bdb12e9f9d48132e6bdabdcbbf9b0981b1ff"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists '$MC_DIR/launcher_accounts.json' == true",
+      "CHECK_STRING launcher_log CONTAINS 'launcher_accounts'",
+      "CHECK_STRING launcher_log CONTAINS 'expired credentials'",
+      "CHECK_STRING launcher_log CONTAINS 'Invalid session'",
+      "CHECK_STRING launcher_log CONTAINS 'Failed to refresh account'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15', 'ubuntu-22', 'ubuntu-24', 'fedora-39', 'fedora-40']",
+    "CHECK_FILE exists '$MC_DIR/launcher_accounts.json' == true",
+    "CHECK_DISK space '$MC_DIR' 50"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Starting corrupt launcher_accounts.json fix"
+        },
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "DETECT_MC_DIR",
+        "capture": "mc_dir",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_accounts.json"
+        },
+        "capture": "accounts_exists",
+        "on_fail": "ABORT"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "BACKUP_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_accounts.json",
+          "dest": "$mc_dir/launcher_accounts.json.corrupt-backup"
+        },
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "DELETE_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_accounts.json"
+        },
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG",
+        "args": {
+          "message": "Corrupt launcher_accounts.json removed. The old file was backed up to $mc_dir/launcher_accounts.json.corrupt-backup. The launcher will create a fresh accounts file on next start - you will need to sign in to your Microsoft account again."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG",
+        "args": {
+          "message": "Fix complete. Open the Minecraft Launcher and sign in to your Microsoft account when asked - this is expected and only needs to be done once. Your worlds, mods, and game settings are untouched."
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "COPY_FILE",
+        "args": {
+          "source": "$mc_dir/launcher_accounts.json.corrupt-backup",
+          "dest": "$mc_dir/launcher_accounts.json"
+        },
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG",
+        "args": {
+          "message": "Rollback complete - launcher_accounts.json restored from launcher_accounts.json.corrupt-backup"
+        },
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_accounts.json.corrupt-backup"
+        },
+        "capture": "backup_exists",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE",
+        "args": {
+          "path": "$mc_dir/launcher_accounts.json"
+        },
+        "capture": "corrupt_file_still_present",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 1
+  }
+}

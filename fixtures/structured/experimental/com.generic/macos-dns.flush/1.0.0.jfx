@@ -1,0 +1,116 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.macos-dns.flush",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Flush macOS DNS Cache",
+    "description": "Flushes the macOS DNS cache using both dscacheutil and mDNSResponder to resolve DNS resolution failures. Fixes issues where websites fail to load, DNS entries are stale after switching networks, or custom DNS settings are not being picked up. Works across all modern macOS versions.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "dns",
+      "flush",
+      "cache",
+      "network",
+      "macos",
+      "mDNSResponder",
+      "dscacheutil"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "c1afbfd1a94256166ffbf31c39bf40300cbfb613a082edd7115381f1f45817a8a844ec4951205d19f5171f4e5819947a189746660c3f2e958b3f4d76480e2805",
+      "certificate": "test-certificate-vendor-macos-dns"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "c1afbfd1a94256166ffbf31c39bf40300cbfb613a082edd7115381f1f45817a8a844ec4951205d19f5171f4e5819947a189746660c3f2e958b3f4d76480e2805",
+      "certificate": "test-certificate-platform-macos-dns"
+    },
+    "content_hash": "sha256:56999bcc9cd7751b9ed3478a55abe1932a10853a5de3f0b38fe82579b82900b8"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_DNS resolves 'www.google.com' == false",
+      "CHECK_NETWORK connectivity '8.8.8.8' == true",
+      "CHECK_PROCESS running 'mDNSResponder' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting macOS DNS cache flush'",
+      "CHECK_PROCESS running 'mDNSResponder'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "FLUSH_DNS",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 2,
+        "action": "RUN_SYSTEM_TOOL 'dscacheutil' '-flushcache'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "action": "KILL_PROCESS 'mDNSResponder'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 4,
+        "action": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "action": "VERIFY CHECK_PROCESS running 'mDNSResponder' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 6,
+        "action": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 7,
+        "action": "LOG 'macOS DNS cache flushed successfully'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
+      "LOG 'DNS cache flushed. Websites should resolve correctly now.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "LOG 'DNS flush is non-destructive. No rollback needed - cache will repopulate automatically.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DNS resolves 'www.google.com' == true",
+      "CHECK_PROCESS running 'mDNSResponder' == true"
+    ],
+    "timeout_minutes": 3
+  }
+}

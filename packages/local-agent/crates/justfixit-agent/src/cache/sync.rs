@@ -80,24 +80,103 @@ pub struct CatalogSync {
   client: reqwest::Client,
 }
 
+const MAX_CATALOG_BYTES: usize = 16 * 1024 * 1024; // 16 MiB
+const MAX_PACKAGE_BYTES: usize = 16 * 1024 * 1024; // 16 MiB
+
+async fn read_body_bounded(
+  mut resp: reqwest::Response,
+  max_bytes: usize,
+) -> Result<Vec<u8>, SyncError> {
+  if let Some(len) = resp.content_length() {
+    if len > max_bytes as u64 {
+      return Err(SyncError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("response body too large ({len} bytes > {max_bytes})"),
+      )));
+    }
+  }
+  let mut buf = Vec::new();
+  while let Some(chunk) = resp.chunk().await? {
+    if buf.len().saturating_add(chunk.len()) > max_bytes {
+      return Err(SyncError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("response body exceeded {max_bytes} byte limit"),
+      )));
+    }
+    buf.extend_from_slice(&chunk);
+  }
+  Ok(buf)
+}
+
+pub(crate) fn is_trusted_catalog_url(raw: &str) -> bool {
+  let Ok(parsed) = reqwest::Url::parse(raw) else {
+    return false;
+  };
+  if !parsed.username().is_empty() || parsed.password().is_some() {
+    return false;
+  }
+  let Some(host) = parsed.host_str() else {
+    return false;
+  };
+  let host_lower = host.to_ascii_lowercase();
+  match parsed.scheme() {
+    "https" => {
+      if cfg!(any(debug_assertions, test)) {
+        true
+      } else {
+        host_lower == "justfixit.ai"
+          || host_lower.ends_with(".justfixit.ai")
+          || host_lower == "github.com"
+          || host_lower == "objects.githubusercontent.com"
+          || host_lower == "release-assets.githubusercontent.com"
+      }
+    }
+    "http" if cfg!(any(debug_assertions, test)) => {
+      host_lower == "localhost"
+        || host_lower == "127.0.0.1"
+        || host_lower == "::1"
+        || host_lower == "[::1]"
+    }
+    _ => false,
+  }
+}
+
 impl CatalogSync {
   /// Create a new `CatalogSync` that pulls from `cdn_base_url`.
   ///
   /// Loads any previously saved ETag from `cache_dir/catalog.etag`.
   pub fn new(cdn_base_url: &str, cache_dir: &Path) -> Self {
     let etag = load_etag_from_disk(cache_dir);
+    let builder = reqwest::Client::builder()
+      .pool_max_idle_per_host(10)
+      .pool_idle_timeout(std::time::Duration::from_secs(90))
+      .connect_timeout(std::time::Duration::from_secs(10))
+      .timeout(std::time::Duration::from_secs(30))
+      .redirect(reqwest::redirect::Policy::none());
+    #[cfg(not(any(debug_assertions, test)))]
+    let builder = builder.https_only(true);
     Self {
       cdn_base_url: cdn_base_url.trim_end_matches('/').to_string(),
       cache_dir: cache_dir.to_path_buf(),
       etag,
       pending_etag: None,
-      client: reqwest::Client::builder()
-        .pool_max_idle_per_host(10)
-        .pool_idle_timeout(std::time::Duration::from_secs(90))
-        .timeout(std::time::Duration::from_secs(30))
+      client: builder
         .build()
         .expect("reqwest client build should not fail"),
     }
+  }
+
+  fn ensure_trusted_base(&self) -> Result<(), SyncError> {
+    if !is_trusted_catalog_url(&self.cdn_base_url) {
+      return Err(SyncError::Io(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        format!(
+          "untrusted or insecure catalog URL rejected: {}",
+          self.cdn_base_url
+        ),
+      )));
+    }
+    Ok(())
   }
 
   /// Check the CDN for catalog updates using HTTP HEAD + If-None-Match.
@@ -106,6 +185,7 @@ impl CatalogSync {
   /// network error (graceful degradation). Returns `Ok(Some(update))`
   /// when a new catalog is available.
   pub async fn check_for_updates(&self) -> Result<Option<CatalogUpdate>, SyncError> {
+    self.ensure_trusted_base()?;
     let url = format!("{}/catalog.json", self.cdn_base_url);
 
     let mut req = self.client.head(&url);
@@ -116,7 +196,7 @@ impl CatalogSync {
     let resp = match req.send().await {
       Ok(r) => r,
       Err(e) => {
-        tracing::warn!("catalog update check failed (network): {e}");
+        tracing::warn!("catalog update check failed (network): {}", e.without_url());
         return Ok(None);
       }
     };
@@ -149,6 +229,7 @@ impl CatalogSync {
   /// JSON — `SyncService::sync_and_reindex` already soft-fails that into an
   /// empty report so cloud auth gaps never panic the agent.
   pub async fn download_catalog(&mut self) -> Result<Catalog, SyncError> {
+    self.ensure_trusted_base()?;
     let url = format!("{}/catalog.json", self.cdn_base_url);
 
     let mut req = self.client.get(&url);
@@ -167,8 +248,8 @@ impl CatalogSync {
       });
     }
     if !status.is_success() {
-      let body = resp.text().await.unwrap_or_else(|_| String::new());
-      let body = body.chars().take(200).collect::<String>();
+      let raw = read_body_bounded(resp, 4096).await.unwrap_or_default();
+      let body = String::from_utf8_lossy(&raw).chars().take(200).collect();
       return Err(SyncError::HttpStatus {
         status: status.as_u16(),
         body,
@@ -181,7 +262,7 @@ impl CatalogSync {
       .and_then(|v| v.to_str().ok())
       .map(|s| s.to_string());
 
-    let body = resp.bytes().await?;
+    let body = read_body_bounded(resp, MAX_CATALOG_BYTES).await?;
     let catalog: Catalog = serde_json::from_slice(&body)?;
     Ok(catalog)
   }
@@ -197,6 +278,9 @@ impl CatalogSync {
     version: &str,
     expected_hash: &str,
   ) -> Result<Vec<u8>, SyncError> {
+    self.ensure_trusted_base()?;
+    super::package_cache::split_package_id(id)?;
+    super::package_cache::validate_package_version(version)?;
     let url = format!("{}/packages/{}/{}.jfx", self.cdn_base_url, id, version);
 
     let resp = self.client.get(&url).send().await?;
@@ -204,13 +288,13 @@ impl CatalogSync {
     if !status.is_success() {
       // Without this a 404 page was hashed and reported as a hash mismatch,
       // which hid the real problem (the object was never published).
-      let body = resp.text().await.unwrap_or_default();
+      let raw = read_body_bounded(resp, 4096).await.unwrap_or_default();
       return Err(SyncError::HttpStatus {
         status: status.as_u16(),
-        body: body.chars().take(200).collect(),
+        body: String::from_utf8_lossy(&raw).chars().take(200).collect(),
       });
     }
-    let data = resp.bytes().await?.to_vec();
+    let data = read_body_bounded(resp, MAX_PACKAGE_BYTES).await?;
 
     let actual_hash = format!("sha256:{}", hex_sha256(&data));
     if actual_hash != expected_hash {

@@ -3,6 +3,6 @@ source: crates/justfixit-jfx/tests/snapshot_platform.rs
 expression: "snapshot_cmd(&t, &op)"
 ---
 executable: apt-get
-args: ["install", "-y", "curl"]
+args: ["install", "-y", "--", "curl"]
 requires_admin: true
 description: Install package curl

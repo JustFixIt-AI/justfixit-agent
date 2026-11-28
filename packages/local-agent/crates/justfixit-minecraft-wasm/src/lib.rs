@@ -46,16 +46,16 @@ impl FileSystem for WasmFileSystem {
         host_fs::file_size(path)
     }
 
-    fn write_file(&self, path: &str, content: &[u8]) -> Result<(), String> {
-        host_fs::write_file(path, content)
+    fn write_file(&self, _path: &str, _content: &[u8]) -> Result<(), String> {
+        Err("write-file is not permitted in the read-only WASM diagnostic sandbox".to_string())
     }
 
-    fn copy_file(&self, from: &str, to: &str) -> Result<(), String> {
-        host_fs::copy_file(from, to)
+    fn copy_file(&self, _from: &str, _to: &str) -> Result<(), String> {
+        Err("copy-file is not permitted in the read-only WASM diagnostic sandbox".to_string())
     }
 
-    fn create_dir_all(&self, path: &str) -> Result<(), String> {
-        host_fs::create_dir_all(path)
+    fn create_dir_all(&self, _path: &str) -> Result<(), String> {
+        Err("create-dir-all is not permitted in the read-only WASM diagnostic sandbox".to_string())
     }
 }
 
@@ -80,6 +80,10 @@ impl ArchiveReader for WasmArchiveReader {
 
     fn read_entry_text(&self, handle: &ArchiveHandle, name: &str) -> Option<String> {
         host_archive::read_entry_text(handle.id, name)
+    }
+
+    fn close(&self, handle: &ArchiveHandle) {
+        host_archive::close(handle.id);
     }
 }
 

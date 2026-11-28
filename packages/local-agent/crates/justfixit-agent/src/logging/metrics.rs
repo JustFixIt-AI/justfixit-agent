@@ -91,6 +91,9 @@ impl AgentMetrics {
 /// been initialised. When the provider is the default no-op, the returned
 /// instruments silently discard all recordings.
 pub fn init_agent_metrics() -> Option<AgentMetrics> {
+  if !super::otel::is_telemetry_enabled() {
+    return None;
+  }
   let endpoint = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
     .ok()
     .filter(|v| !v.is_empty());

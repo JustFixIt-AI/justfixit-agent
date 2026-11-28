@@ -88,8 +88,8 @@ registries = []
 [bans]
 # Warn on multiple versions of the same crate (dependency resolution conflicts)
 multiple-versions = "warn"
-# Warn on wildcard dependencies
-wildcards = "allow"
+# Deny wildcard dependencies (#198)
+wildcards = "deny"
 # Allow specific crates to have multiple versions
 allow = []
 # Highlight which dependency is pulling in the duplicate

@@ -115,16 +115,20 @@ pub fn configure_pinned_client(
     .min_tls_version(reqwest::tls::Version::TLS_1_2)
     .https_only(true);
 
-  // Note: reqwest with rustls-tls doesn't support per-pin SPKI verification
-  // natively. For production SPKI pinning, we would add a custom rustls
-  // verifier. For now, we enforce HTTPS-only + hostname validation + TLS 1.2
-  // minimum. The pins are stored for use when the custom verifier lands.
+  // Enforce fail-closed behavior (#197): reqwest's rustls backend does not yet
+  // hook a custom SPKI ServerCertVerifier here, so refusing `report_only: false`
+  // when pins are supplied prevents silently shipping an unpinned client under
+  // the guise of active certificate pinning.
   if !pin_config.pins.is_empty() {
-    info!(
-        pin_count = pin_config.pins.len(),
-        hosts = ?pin_config.pinned_hosts,
-        report_only = pin_config.report_only,
-        "certificate pinning configured (SPKI pins loaded for future verifier)"
+    if !pin_config.report_only {
+      return Err(TlsError::PinningNotImplemented(
+        "enforced SPKI certificate pinning (report_only = false) is not implemented in this transport".into(),
+      ));
+    }
+    tracing::warn!(
+      pin_count = pin_config.pins.len(),
+      hosts = ?pin_config.pinned_hosts,
+      "certificate pinning in report-only mode: SPKI verifier not yet active; relying on system WebPKI + TLS 1.2+"
     );
   }
 
@@ -139,6 +143,8 @@ pub fn configure_pinned_client(
 pub enum TlsError {
   #[error("certificate loading failed: {0}")]
   CertLoadFailed(String),
+  #[error("certificate pinning unsupported: {0}")]
+  PinningNotImplemented(String),
 }
 
 #[cfg(test)]
@@ -186,5 +192,15 @@ mod tests {
     };
     let result = configure_pinned_client(&tls, &pins);
     assert!(result.is_ok());
+
+    let enforced = CertPinConfig {
+      pins: vec!["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into()],
+      pinned_hosts: vec!["api.justfixit.ai".into()],
+      report_only: false,
+    };
+    assert!(matches!(
+      configure_pinned_client(&tls, &enforced),
+      Err(TlsError::PinningNotImplemented(_))
+    ));
   }
 }

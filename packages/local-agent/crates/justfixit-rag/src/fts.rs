@@ -102,7 +102,10 @@ impl<'a> FtsSearcher<'a> {
       return Ok(Vec::new());
     }
 
-    let query_text = symptoms.join(" OR ");
+    let query_text = build_safe_fts5_query(symptoms);
+    if query_text.is_empty() {
+      return Ok(Vec::new());
+    }
     let query = SearchQuery {
       query: query_text,
       doc_types: None,
@@ -226,6 +229,52 @@ impl<'a> FtsSearcher<'a> {
 
     Ok(rows)
   }
+}
+
+/// Build a safe FTS5 MATCH expression from raw untrusted symptom strings (#198).
+///
+/// Extracts alphanumeric/safe tokens within each symptom and quotes each as an
+/// FTS5 string literal (joined by space = implicit AND within a symptom, and
+/// `OR` across symptoms, preserving original `symptoms.join(" OR ")` semantics).
+/// FTS5 operators (`NEAR`, `NOT`, `AND`, `OR`), column filters (`col:`),
+/// prefix wildcards (`*`), and unbalanced quotes cannot inject syntax or trigger
+/// SQLite FTS5 parse errors.
+#[must_use]
+pub fn build_safe_fts5_query(symptoms: &[String]) -> String {
+  let mut clauses: Vec<String> = Vec::new();
+  let mut total_terms = 0usize;
+  for symptom in symptoms {
+    let mut words: Vec<String> = Vec::new();
+    for raw_word in symptom.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-') {
+      let word = raw_word.trim_matches('-');
+      if word.is_empty() {
+        continue;
+      }
+      // Always quote as an FTS5 string literal (escaping any `"` defensively)
+      // and cap individual token length to prevent multi-MB single-token queries.
+      let bounded: String = word.chars().take(128).collect();
+      let escaped = bounded.replace('"', "\"\"");
+      let quoted = format!("\"{escaped}\"");
+      if !words.contains(&quoted) {
+        words.push(quoted);
+        total_terms += 1;
+      }
+      if total_terms >= 64 {
+        break;
+      }
+    }
+    if !words.is_empty() {
+      if words.len() == 1 {
+        clauses.push(words.remove(0));
+      } else {
+        clauses.push(format!("({})", words.join(" ")));
+      }
+    }
+    if total_terms >= 64 {
+      break;
+    }
+  }
+  clauses.join(" OR ")
 }
 
 /// SRCH-04: True if `agent_version` satisfies the stored `constraint`.
@@ -814,5 +863,28 @@ mod tests {
       ids.contains(&"sig-universal"),
       "unconstrained package must always match; got: {ids:?}"
     );
+  }
+
+  #[test]
+  fn search_for_diagnosis_blocks_fts5_injection() {
+    let corpus = populated_corpus();
+    let searcher = FtsSearcher::new(corpus.connection());
+    let malicious = vec![
+      "DNS".to_string(),
+      "DNS\" OR \"1\"=\"1".to_string(),
+      "NEAR/3 (description:secret*)".to_string(),
+      "NOT \"unterminated".to_string(),
+    ];
+    let safe_query = build_safe_fts5_query(&malicious);
+    assert!(safe_query.contains("\"DNS\""));
+    assert!(safe_query.contains("\"NOT\""));
+    assert!(!safe_query.contains(':'));
+    assert!(!safe_query.contains('*'));
+
+    // Must execute cleanly against SQLite FTS5 without syntax error.
+    let results = searcher
+      .search_for_diagnosis(&malicious, "macos", 10)
+      .expect("malicious symptoms must not trigger FTS5 parse error");
+    assert!(!results.is_empty(), "quoted DNS term should still match");
   }
 }

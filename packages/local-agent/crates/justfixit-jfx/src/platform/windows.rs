@@ -2,7 +2,13 @@
 //!
 //! Translates JFX operations into Windows-native commands (sc.exe, reg.exe, etc.).
 
-use super::{JfxOperation, PlatformCommand, PlatformTranslator, TranslateError, is_denied_path};
+use super::{
+  JfxOperation, PlatformCommand, PlatformTranslator, TranslateError, escape_regex_key,
+  validate_adapter_name, validate_config_key, validate_config_value, validate_dns_server,
+  validate_hostname_or_ip, validate_identifier, validate_system_tool, validate_system_tool_args,
+  validate_windows_browser_path, validate_windows_drive, validate_windows_path_arg,
+  validate_windows_registry_path, validate_windows_registry_token,
+};
 
 /// Windows platform translator.
 #[derive(Debug)]
@@ -17,194 +23,271 @@ impl PlatformTranslator for WindowsTranslator {
   fn translate(&self, op: &JfxOperation) -> Result<PlatformCommand, TranslateError> {
     match op {
       // ── Services ──
-      JfxOperation::RestartService { name } => Ok(PlatformCommand {
-        executable: "sc.exe".into(),
-        args: vec!["stop".into(), name.clone()],
-        requires_admin: true,
-        description: format!("Restart service {name} (stop phase)"),
-      }),
-      JfxOperation::StartService { name } => Ok(PlatformCommand {
-        executable: "sc.exe".into(),
-        args: vec!["start".into(), name.clone()],
-        requires_admin: true,
-        description: format!("Start service {name}"),
-      }),
-      JfxOperation::StopService { name } => Ok(PlatformCommand {
-        executable: "sc.exe".into(),
-        args: vec!["stop".into(), name.clone()],
-        requires_admin: true,
-        description: format!("Stop service {name}"),
-      }),
-      JfxOperation::EnableService { name } => Ok(PlatformCommand {
-        executable: "sc.exe".into(),
-        args: vec!["config".into(), name.clone(), "start=auto".into()],
-        requires_admin: true,
-        description: format!("Enable service {name}"),
-      }),
-      JfxOperation::DisableService { name } => Ok(PlatformCommand {
-        executable: "sc.exe".into(),
-        args: vec!["config".into(), name.clone(), "start=disabled".into()],
-        requires_admin: true,
-        description: format!("Disable service {name}"),
-      }),
+      JfxOperation::RestartService { name } => {
+        let name = validate_identifier(name, "service name")?;
+        Ok(PlatformCommand {
+          executable: "sc.exe".into(),
+          args: vec!["stop".into(), name.into()],
+          requires_admin: true,
+          description: format!("Restart service {name} (stop phase)"),
+        })
+      }
+      JfxOperation::StartService { name } => {
+        let name = validate_identifier(name, "service name")?;
+        Ok(PlatformCommand {
+          executable: "sc.exe".into(),
+          args: vec!["start".into(), name.into()],
+          requires_admin: true,
+          description: format!("Start service {name}"),
+        })
+      }
+      JfxOperation::StopService { name } => {
+        let name = validate_identifier(name, "service name")?;
+        Ok(PlatformCommand {
+          executable: "sc.exe".into(),
+          args: vec!["stop".into(), name.into()],
+          requires_admin: true,
+          description: format!("Stop service {name}"),
+        })
+      }
+      JfxOperation::EnableService { name } => {
+        let name = validate_identifier(name, "service name")?;
+        Ok(PlatformCommand {
+          executable: "sc.exe".into(),
+          args: vec!["config".into(), name.into(), "start=auto".into()],
+          requires_admin: true,
+          description: format!("Enable service {name}"),
+        })
+      }
+      JfxOperation::DisableService { name } => {
+        let name = validate_identifier(name, "service name")?;
+        Ok(PlatformCommand {
+          executable: "sc.exe".into(),
+          args: vec!["config".into(), name.into(), "start=disabled".into()],
+          requires_admin: true,
+          description: format!("Disable service {name}"),
+        })
+      }
 
       // ── Process ──
-      JfxOperation::KillProcess { name } => Ok(PlatformCommand {
-        executable: "taskkill.exe".into(),
-        args: vec!["/F".into(), "/IM".into(), name.clone()],
-        requires_admin: true,
-        description: format!("Kill process {name}"),
-      }),
+      JfxOperation::KillProcess { name } => {
+        let name = validate_identifier(name, "process name")?;
+        Ok(PlatformCommand {
+          executable: "taskkill.exe".into(),
+          args: vec!["/F".into(), "/IM".into(), name.into()],
+          requires_admin: true,
+          description: format!("Kill process {name}"),
+        })
+      }
       JfxOperation::WaitForProcess { name, timeout_secs } => {
+        let name = validate_identifier(name, "process name")?;
         let timeout = timeout_secs.unwrap_or(60);
         Ok(PlatformCommand {
           executable: "powershell.exe".into(),
           args: vec![
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
             "-Command".into(),
-            format!("Wait-Process -Name \"{name}\" -Timeout {timeout}"),
+            format!("Wait-Process -Name '{name}' -Timeout {timeout}"),
           ],
           requires_admin: false,
           description: format!("Wait for process {name} (timeout {timeout}s)"),
         })
       }
-      JfxOperation::StopProcess { name } => Ok(PlatformCommand {
-        executable: "taskkill.exe".into(),
-        args: vec!["/IM".into(), name.clone()],
-        requires_admin: false,
-        description: format!("Stop process {name}"),
-      }),
-
-      // ── Files ──
-      JfxOperation::DeleteFile { path } => {
-        if is_denied_path(path) {
-          return Err(TranslateError::DeniedPath(path.clone()));
-        }
+      JfxOperation::StopProcess { name } => {
+        let name = validate_identifier(name, "process name")?;
         Ok(PlatformCommand {
-          executable: "cmd.exe".into(),
-          args: vec!["/c".into(), "del".into(), "/F".into(), path.clone()],
+          executable: "taskkill.exe".into(),
+          args: vec!["/IM".into(), name.into()],
+          requires_admin: false,
+          description: format!("Stop process {name}"),
+        })
+      }
+
+      // ── Files (no cmd.exe metacharacter interpretation; strict path validation + single-quoted -LiteralPath) ──
+      JfxOperation::DeleteFile { path } => {
+        let path = validate_windows_path_arg(path)?;
+        Ok(PlatformCommand {
+          executable: "powershell.exe".into(),
+          args: vec![
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            format!("Remove-Item -LiteralPath '{path}' -Force"),
+          ],
           requires_admin: false,
           description: format!("Delete file {path}"),
         })
       }
-      JfxOperation::CopyFile { source, dest } => Ok(PlatformCommand {
-        executable: "cmd.exe".into(),
-        args: vec![
-          "/c".into(),
-          "copy".into(),
-          "/Y".into(),
-          source.clone(),
-          dest.clone(),
-        ],
-        requires_admin: false,
-        description: format!("Copy {source} to {dest}"),
-      }),
-      JfxOperation::MoveFile { source, dest } => Ok(PlatformCommand {
-        executable: "cmd.exe".into(),
-        args: vec![
-          "/c".into(),
-          "move".into(),
-          "/Y".into(),
-          source.clone(),
-          dest.clone(),
-        ],
-        requires_admin: false,
-        description: format!("Move {source} to {dest}"),
-      }),
-      JfxOperation::CreateDirectory { path } => Ok(PlatformCommand {
-        executable: "cmd.exe".into(),
-        args: vec!["/c".into(), "mkdir".into(), path.clone()],
-        requires_admin: false,
-        description: format!("Create directory {path}"),
-      }),
-      JfxOperation::SetPermissions { path, mode } => Ok(PlatformCommand {
-        executable: "icacls.exe".into(),
-        args: vec![path.clone(), "/grant".into(), mode.clone()],
-        requires_admin: true,
-        description: format!("Set permissions on {path}"),
-      }),
-      JfxOperation::BackupFile { path, dest } => {
-        let fallback = format!("{path}.bak");
-        let backup = dest.as_deref().unwrap_or(&fallback);
+      JfxOperation::CopyFile { source, dest } => {
+        let source = validate_windows_path_arg(source)?;
+        let dest = validate_windows_path_arg(dest)?;
         Ok(PlatformCommand {
-          executable: "cmd.exe".into(),
+          executable: "powershell.exe".into(),
           args: vec![
-            "/c".into(),
-            "copy".into(),
-            "/Y".into(),
-            path.clone(),
-            backup.to_string(),
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            format!("Copy-Item -LiteralPath '{source}' -Destination '{dest}' -Force"),
+          ],
+          requires_admin: false,
+          description: format!("Copy {source} to {dest}"),
+        })
+      }
+      JfxOperation::MoveFile { source, dest } => {
+        let source = validate_windows_path_arg(source)?;
+        let dest = validate_windows_path_arg(dest)?;
+        Ok(PlatformCommand {
+          executable: "powershell.exe".into(),
+          args: vec![
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            format!("Move-Item -LiteralPath '{source}' -Destination '{dest}' -Force"),
+          ],
+          requires_admin: false,
+          description: format!("Move {source} to {dest}"),
+        })
+      }
+      JfxOperation::CreateDirectory { path } => {
+        let path = validate_windows_path_arg(path)?;
+        Ok(PlatformCommand {
+          executable: "powershell.exe".into(),
+          args: vec![
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            format!("New-Item -ItemType Directory -Path '{path}' -Force | Out-Null"),
+          ],
+          requires_admin: false,
+          description: format!("Create directory {path}"),
+        })
+      }
+      JfxOperation::SetPermissions { path, mode } => {
+        let path = validate_windows_path_arg(path)?;
+        let mode = validate_identifier(mode, "permission mode")?;
+        Ok(PlatformCommand {
+          executable: "icacls.exe".into(),
+          args: vec![path.into(), "/grant".into(), mode.into()],
+          requires_admin: true,
+          description: format!("Set permissions on {path}"),
+        })
+      }
+      JfxOperation::BackupFile { path, dest } => {
+        let path = validate_windows_path_arg(path)?;
+        let fallback = format!("{path}.bak");
+        let backup = match dest.as_deref() {
+          Some(d) => validate_windows_path_arg(d)?,
+          None => fallback.as_str(),
+        };
+        Ok(PlatformCommand {
+          executable: "powershell.exe".into(),
+          args: vec![
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            format!("Copy-Item -LiteralPath '{path}' -Destination '{backup}' -Force"),
           ],
           requires_admin: false,
           description: format!("Backup {path} to {backup}"),
         })
       }
       JfxOperation::RestoreFile { path, dest } => {
+        let path = validate_windows_path_arg(path)?;
         let fallback = format!("{path}.bak");
-        let source = dest.as_deref().unwrap_or(&fallback);
+        let source = match dest.as_deref() {
+          Some(d) => validate_windows_path_arg(d)?,
+          None => fallback.as_str(),
+        };
         Ok(PlatformCommand {
-          executable: "cmd.exe".into(),
+          executable: "powershell.exe".into(),
           args: vec![
-            "/c".into(),
-            "copy".into(),
-            "/Y".into(),
-            source.to_string(),
-            path.clone(),
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            format!("Copy-Item -LiteralPath '{source}' -Destination '{path}' -Force"),
           ],
           requires_admin: false,
           description: format!("Restore {path} from {source}"),
         })
       }
-      JfxOperation::ModifyConfig { path, key, value } => Ok(PlatformCommand {
-        executable: "powershell.exe".into(),
-        args: vec![
-          "-Command".into(),
-          format!(
-            "(Get-Content \"{path}\") -replace '^{key}=.*', '{key}={value}' | Set-Content \"{path}\""
-          ),
-        ],
-        requires_admin: false,
-        description: format!("Modify config {path}: {key}={value}"),
-      }),
-      JfxOperation::SetPermission { path, mode } => Ok(PlatformCommand {
-        executable: "icacls.exe".into(),
-        args: vec![path.clone(), "/grant".into(), mode.clone()],
-        requires_admin: true,
-        description: format!("Set permission {mode} on {path}"),
-      }),
+      JfxOperation::ModifyConfig { path, key, value } => {
+        let path = validate_windows_path_arg(path)?;
+        let key = validate_config_key(key)?;
+        let value = validate_config_value(value)?;
+        let escaped_key = escape_regex_key(key);
+        Ok(PlatformCommand {
+          executable: "powershell.exe".into(),
+          args: vec![
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            format!(
+              "(Get-Content -LiteralPath '{path}') -replace '^{escaped_key}=.*', '{key}={value}' | Set-Content -LiteralPath '{path}'"
+            ),
+          ],
+          requires_admin: false,
+          description: format!("Modify config {path}: {key}={value}"),
+        })
+      }
+      JfxOperation::SetPermission { path, mode } => {
+        let path = validate_windows_path_arg(path)?;
+        let mode = validate_identifier(mode, "permission mode")?;
+        Ok(PlatformCommand {
+          executable: "icacls.exe".into(),
+          args: vec![path.into(), "/grant".into(), mode.into()],
+          requires_admin: true,
+          description: format!("Set permission {mode} on {path}"),
+        })
+      }
 
       // ── Registry ──
-      JfxOperation::SetRegistry { path, key, value } => Ok(PlatformCommand {
-        executable: "reg.exe".into(),
-        args: vec![
-          "add".into(),
-          path.clone(),
-          "/v".into(),
-          key.clone(),
-          "/d".into(),
-          value.clone(),
-          "/f".into(),
-        ],
-        requires_admin: true,
-        description: format!("Set registry {path}\\{key} = {value}"),
-      }),
-      JfxOperation::DeleteRegistry { path } => Ok(PlatformCommand {
-        executable: "reg.exe".into(),
-        args: vec!["delete".into(), path.clone(), "/f".into()],
-        requires_admin: true,
-        description: format!("Delete registry key {path}"),
-      }),
-      JfxOperation::CheckRegistry { path } => Ok(PlatformCommand {
-        executable: "reg.exe".into(),
-        args: vec!["query".into(), path.clone()],
-        requires_admin: false,
-        description: format!("Check registry key {path}"),
-      }),
-      JfxOperation::ReadRegistry { path } => Ok(PlatformCommand {
-        executable: "reg.exe".into(),
-        args: vec!["query".into(), path.clone()],
-        requires_admin: false,
-        description: format!("Read registry key {path}"),
-      }),
+      JfxOperation::SetRegistry { path, key, value } => {
+        let path = validate_windows_registry_path(path)?;
+        let key = validate_windows_registry_token(key, false, "key")?;
+        let value = validate_windows_registry_token(value, true, "value")?;
+        Ok(PlatformCommand {
+          executable: "reg.exe".into(),
+          args: vec![
+            "add".into(),
+            path.into(),
+            "/v".into(),
+            key.into(),
+            "/d".into(),
+            value.into(),
+            "/f".into(),
+          ],
+          requires_admin: true,
+          description: format!("Set registry {path}\\{key} = {value}"),
+        })
+      }
+      JfxOperation::DeleteRegistry { path } => {
+        let path = validate_windows_registry_path(path)?;
+        Ok(PlatformCommand {
+          executable: "reg.exe".into(),
+          args: vec!["delete".into(), path.into(), "/f".into()],
+          requires_admin: true,
+          description: format!("Delete registry key {path}"),
+        })
+      }
+      JfxOperation::CheckRegistry { path } => {
+        let path = validate_windows_registry_path(path)?;
+        Ok(PlatformCommand {
+          executable: "reg.exe".into(),
+          args: vec!["query".into(), path.into()],
+          requires_admin: false,
+          description: format!("Check registry key {path}"),
+        })
+      }
+      JfxOperation::ReadRegistry { path } => {
+        let path = validate_windows_registry_path(path)?;
+        Ok(PlatformCommand {
+          executable: "reg.exe".into(),
+          args: vec!["query".into(), path.into()],
+          requires_admin: false,
+          description: format!("Read registry key {path}"),
+        })
+      }
 
       // ── Network ──
       JfxOperation::FlushDns => Ok(PlatformCommand {
@@ -213,111 +296,139 @@ impl PlatformTranslator for WindowsTranslator {
         requires_admin: true,
         description: "Flush DNS cache".into(),
       }),
-      JfxOperation::ResetNetworkAdapter { name } => Ok(PlatformCommand {
-        executable: "netsh.exe".into(),
-        args: vec![
-          "interface".into(),
-          "set".into(),
-          "interface".into(),
-          format!("\"{name}\""),
-          "disable".into(),
-        ],
-        requires_admin: true,
-        description: format!("Reset network adapter {name}"),
-      }),
-      JfxOperation::SetDnsServer { adapter, server } => Ok(PlatformCommand {
-        executable: "netsh.exe".into(),
-        args: vec![
-          "interface".into(),
-          "ip".into(),
-          "set".into(),
-          "dns".into(),
-          format!("\"{adapter}\""),
-          "static".into(),
-          server.clone(),
-        ],
-        requires_admin: true,
-        description: format!("Set DNS server to {server} on {adapter}"),
-      }),
+      JfxOperation::ResetNetworkAdapter { name } => {
+        let name = validate_adapter_name(name)?;
+        Ok(PlatformCommand {
+          executable: "netsh.exe".into(),
+          args: vec![
+            "interface".into(),
+            "set".into(),
+            "interface".into(),
+            name.into(),
+            "disable".into(),
+          ],
+          requires_admin: true,
+          description: format!("Reset network adapter {name}"),
+        })
+      }
+      JfxOperation::SetDnsServer { adapter, server } => {
+        let adapter = validate_adapter_name(adapter)?;
+        let server = validate_dns_server(server, false)?;
+        Ok(PlatformCommand {
+          executable: "netsh.exe".into(),
+          args: vec![
+            "interface".into(),
+            "ip".into(),
+            "set".into(),
+            "dns".into(),
+            adapter.into(),
+            "static".into(),
+            server.into(),
+          ],
+          requires_admin: true,
+          description: format!("Set DNS server to {server} on {adapter}"),
+        })
+      }
 
       // ── Software ──
-      JfxOperation::InstallPackage { name, .. } => Ok(PlatformCommand {
-        executable: "winget.exe".into(),
-        args: vec![
-          "install".into(),
-          "--id".into(),
-          name.clone(),
-          "--silent".into(),
-          "--accept-package-agreements".into(),
-        ],
-        requires_admin: true,
-        description: format!("Install package {name}"),
-      }),
-      JfxOperation::UninstallPackage { name } => Ok(PlatformCommand {
-        executable: "winget.exe".into(),
-        args: vec![
-          "uninstall".into(),
-          "--id".into(),
-          name.clone(),
-          "--silent".into(),
-        ],
-        requires_admin: true,
-        description: format!("Uninstall package {name}"),
-      }),
-      JfxOperation::UpdatePackage { name, .. } => Ok(PlatformCommand {
-        executable: "winget.exe".into(),
-        args: vec![
-          "upgrade".into(),
-          "--id".into(),
-          name.clone(),
-          "--silent".into(),
-          "--accept-package-agreements".into(),
-        ],
-        requires_admin: true,
-        description: format!("Update package {name}"),
-      }),
-      JfxOperation::RepairPackage { name } => Ok(PlatformCommand {
-        executable: "powershell.exe".into(),
-        args: vec![
-          "-Command".into(),
-          format!(
-            "Get-Package \"{name}\" | ForEach-Object {{ & $_.Meta.Attributes[\"UninstallString\"] /repair }}"
-          ),
-        ],
-        requires_admin: true,
-        description: format!("Repair package {name}"),
-      }),
+      JfxOperation::InstallPackage { name, .. } => {
+        let name = validate_identifier(name, "package name")?;
+        Ok(PlatformCommand {
+          executable: "winget.exe".into(),
+          args: vec![
+            "install".into(),
+            "--id".into(),
+            name.into(),
+            "--silent".into(),
+            "--accept-package-agreements".into(),
+          ],
+          requires_admin: true,
+          description: format!("Install package {name}"),
+        })
+      }
+      JfxOperation::UninstallPackage { name } => {
+        let name = validate_identifier(name, "package name")?;
+        Ok(PlatformCommand {
+          executable: "winget.exe".into(),
+          args: vec![
+            "uninstall".into(),
+            "--id".into(),
+            name.into(),
+            "--silent".into(),
+          ],
+          requires_admin: true,
+          description: format!("Uninstall package {name}"),
+        })
+      }
+      JfxOperation::UpdatePackage { name, .. } => {
+        let name = validate_identifier(name, "package name")?;
+        Ok(PlatformCommand {
+          executable: "winget.exe".into(),
+          args: vec![
+            "upgrade".into(),
+            "--id".into(),
+            name.into(),
+            "--silent".into(),
+            "--accept-package-agreements".into(),
+          ],
+          requires_admin: true,
+          description: format!("Update package {name}"),
+        })
+      }
+      JfxOperation::RepairPackage { name } => {
+        let name = validate_identifier(name, "package name")?;
+        Ok(PlatformCommand {
+          executable: "winget.exe".into(),
+          args: vec![
+            "upgrade".into(),
+            "--id".into(),
+            name.into(),
+            "--force".into(),
+            "--silent".into(),
+            "--accept-package-agreements".into(),
+          ],
+          requires_admin: true,
+          description: format!("Repair package {name}"),
+        })
+      }
 
       // ── Cache ──
-      JfxOperation::ClearBrowserCache { browser } => Ok(PlatformCommand {
+      JfxOperation::ClearBrowserCache { browser } => {
+        let browser = validate_windows_browser_path(browser)?;
+        Ok(PlatformCommand {
+          executable: "powershell.exe".into(),
+          args: vec![
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            format!(
+              "Remove-Item -Path (Join-Path $env:LOCALAPPDATA '{browser}\\User Data\\Default\\Cache\\*') -Recurse -Force"
+            ),
+          ],
+          requires_admin: false,
+          description: format!("Clear browser cache for {browser}"),
+        })
+      }
+      JfxOperation::ClearTempFiles => Ok(PlatformCommand {
         executable: "powershell.exe".into(),
         args: vec![
+          "-NoProfile".into(),
+          "-NonInteractive".into(),
           "-Command".into(),
-          format!(
-            "Remove-Item -Path \"$env:LOCALAPPDATA\\{browser}\\User Data\\Default\\Cache\\*\" -Recurse -Force"
-          ),
-        ],
-        requires_admin: false,
-        description: format!("Clear browser cache for {browser}"),
-      }),
-      JfxOperation::ClearTempFiles => Ok(PlatformCommand {
-        executable: "cmd.exe".into(),
-        args: vec![
-          "/c".into(),
-          "del".into(),
-          "/q/f/s".into(),
-          "%TEMP%\\*".into(),
+          "Remove-Item -Path (Join-Path $env:TEMP '*') -Recurse -Force -ErrorAction SilentlyContinue"
+            .into(),
         ],
         requires_admin: false,
         description: "Clear temp files".into(),
       }),
       JfxOperation::ClearThumbnailCache => Ok(PlatformCommand {
-        executable: "cmd.exe".into(),
+        executable: "powershell.exe".into(),
         args: vec![
-          "/c".into(),
-          "del".into(),
-          "/f/s/q".into(),
-          "%LOCALAPPDATA%\\Microsoft\\Windows\\Explorer\\thumbcache_*.db".into(),
+          "-NoProfile".into(),
+          "-NonInteractive".into(),
+          "-Command".into(),
+          "Remove-Item -Path (Join-Path $env:LOCALAPPDATA 'Microsoft\\Windows\\Explorer\\thumbcache_*.db') -Force -ErrorAction SilentlyContinue"
+            .into(),
         ],
         requires_admin: false,
         description: "Clear thumbnail cache".into(),
@@ -330,53 +441,67 @@ impl PlatformTranslator for WindowsTranslator {
         requires_admin: true,
         description: "Reboot system".into(),
       }),
-      JfxOperation::RunSystemTool { tool, args } => Ok(PlatformCommand {
-        executable: format!("{tool}.exe"),
-        args: args.clone(),
-        requires_admin: true,
-        description: format!("Run system tool: {tool}"),
-      }),
+      JfxOperation::RunSystemTool { tool, args } => {
+        let canonical = validate_system_tool(tool)?;
+        validate_system_tool_args(args)?;
+        Ok(PlatformCommand {
+          executable: format!("{canonical}.exe"),
+          args: args.clone(),
+          requires_admin: true,
+          description: format!("Run system tool: {canonical}"),
+        })
+      }
 
       // ── Diagnostics ──
-      JfxOperation::CheckService { name } => Ok(PlatformCommand {
-        executable: "sc.exe".into(),
-        args: vec!["query".into(), name.clone()],
-        requires_admin: false,
-        description: format!("Check service {name}"),
-      }),
-      JfxOperation::CheckProcess { name } => Ok(PlatformCommand {
-        executable: "tasklist.exe".into(),
-        args: vec!["/FI".into(), format!("IMAGENAME eq {name}")],
-        requires_admin: false,
-        description: format!("Check process {name}"),
-      }),
-      JfxOperation::CheckFile { path } => Ok(PlatformCommand {
-        executable: "cmd.exe".into(),
-        args: vec![
-          "/c".into(),
-          "if".into(),
-          "exist".into(),
-          path.clone(),
-          "echo".into(),
-          "EXISTS".into(),
-        ],
-        requires_admin: false,
-        description: format!("Check file exists: {path}"),
-      }),
-      JfxOperation::CheckDisk { path, .. } => {
-        let drive = path.as_deref().unwrap_or("C:");
+      JfxOperation::CheckService { name } => {
+        let name = validate_identifier(name, "service name")?;
+        Ok(PlatformCommand {
+          executable: "sc.exe".into(),
+          args: vec!["query".into(), name.into()],
+          requires_admin: false,
+          description: format!("Check service {name}"),
+        })
+      }
+      JfxOperation::CheckProcess { name } => {
+        let name = validate_identifier(name, "process name")?;
+        Ok(PlatformCommand {
+          executable: "tasklist.exe".into(),
+          args: vec!["/FI".into(), format!("IMAGENAME eq {name}")],
+          requires_admin: false,
+          description: format!("Check process {name}"),
+        })
+      }
+      JfxOperation::CheckFile { path } => {
+        let path = validate_windows_path_arg(path)?;
         Ok(PlatformCommand {
           executable: "powershell.exe".into(),
           args: vec![
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
             "-Command".into(),
-            format!("Get-PSDrive {drive} | Select-Object Free"),
+            format!("if (Test-Path -LiteralPath '{path}') {{ Write-Output 'EXISTS' }}"),
           ],
           requires_admin: false,
-          description: format!("Check disk space for {drive}"),
+          description: format!("Check file exists: {path}"),
+        })
+      }
+      JfxOperation::CheckDisk { path, .. } => {
+        let drive_letter = validate_windows_drive(path.as_deref().unwrap_or("C:"))?;
+        Ok(PlatformCommand {
+          executable: "powershell.exe".into(),
+          args: vec![
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            format!("Get-PSDrive -Name '{drive_letter}' | Select-Object Free"),
+          ],
+          requires_admin: false,
+          description: format!("Check disk space for {drive_letter}:"),
         })
       }
       JfxOperation::CheckNetwork { target } => {
-        let host = target.as_deref().unwrap_or("8.8.8.8");
+        let host =
+          validate_hostname_or_ip(target.as_deref().unwrap_or("8.8.8.8"), "network target")?;
         Ok(PlatformCommand {
           executable: "ping.exe".into(),
           args: vec!["-n".into(), "1".into(), host.into()],
@@ -385,7 +510,7 @@ impl PlatformTranslator for WindowsTranslator {
         })
       }
       JfxOperation::CheckDns { domain } => {
-        let host = domain.as_deref().unwrap_or("google.com");
+        let host = validate_hostname_or_ip(domain.as_deref().unwrap_or("google.com"), "DNS domain")?;
         Ok(PlatformCommand {
           executable: "nslookup.exe".into(),
           args: vec![host.into()],
@@ -396,21 +521,33 @@ impl PlatformTranslator for WindowsTranslator {
       JfxOperation::CheckPort { port } => Ok(PlatformCommand {
         executable: "powershell.exe".into(),
         args: vec![
+          "-NoProfile".into(),
+          "-NonInteractive".into(),
           "-Command".into(),
           format!("Test-NetConnection -Port {port} -InformationLevel Quiet"),
         ],
         requires_admin: false,
         description: format!("Check port {port}"),
       }),
-      JfxOperation::ReadFileContent { path } => Ok(PlatformCommand {
-        executable: "cmd.exe".into(),
-        args: vec!["/c".into(), "type".into(), path.clone()],
-        requires_admin: false,
-        description: format!("Read file content: {path}"),
-      }),
+      JfxOperation::ReadFileContent { path } => {
+        let path = validate_windows_path_arg(path)?;
+        Ok(PlatformCommand {
+          executable: "powershell.exe".into(),
+          args: vec![
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            format!("Get-Content -LiteralPath '{path}' -Raw"),
+          ],
+          requires_admin: false,
+          description: format!("Read file content: {path}"),
+        })
+      }
       JfxOperation::ListInstalledSoftware => Ok(PlatformCommand {
         executable: "powershell.exe".into(),
         args: vec![
+          "-NoProfile".into(),
+          "-NonInteractive".into(),
           "-Command".into(),
           "Get-Package | Select-Object Name,Version".into(),
         ],
@@ -420,6 +557,8 @@ impl PlatformTranslator for WindowsTranslator {
       JfxOperation::GetOsVersion => Ok(PlatformCommand {
         executable: "powershell.exe".into(),
         args: vec![
+          "-NoProfile".into(),
+          "-NonInteractive".into(),
           "-Command".into(),
           "[System.Environment]::OSVersion.VersionString".into(),
         ],
@@ -432,26 +571,31 @@ impl PlatformTranslator for WindowsTranslator {
         requires_admin: false,
         description: "Get system info".into(),
       }),
-      JfxOperation::CheckPermission { path } => Ok(PlatformCommand {
-        executable: "powershell.exe".into(),
-        args: vec![
-          "-Command".into(),
-          format!("Test-Path -Path \"{path}\" -IsValid"),
-        ],
-        requires_admin: false,
-        description: format!("Check permission of {path}"),
-      }),
+      JfxOperation::CheckPermission { path } => {
+        let path = validate_windows_path_arg(path)?;
+        Ok(PlatformCommand {
+          executable: "icacls.exe".into(),
+          args: vec![path.into()],
+          requires_admin: false,
+          description: format!("Check permission of {path}"),
+        })
+      }
 
       // ── Flow Control ──
       JfxOperation::Wait { seconds } => Ok(PlatformCommand {
         executable: "powershell.exe".into(),
-        args: vec!["-Command".into(), format!("Start-Sleep -Seconds {seconds}")],
+        args: vec![
+          "-NoProfile".into(),
+          "-NonInteractive".into(),
+          "-Command".into(),
+          format!("Start-Sleep -Seconds {seconds}"),
+        ],
         requires_admin: false,
         description: format!("Wait {seconds} seconds"),
       }),
       JfxOperation::Log { message } => Ok(PlatformCommand {
-        executable: "cmd.exe".into(),
-        args: vec!["/c".into(), "echo".into(), message.clone()],
+        executable: "noop".into(),
+        args: vec![],
         requires_admin: false,
         description: format!("Log: {message}"),
       }),
@@ -561,8 +705,11 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "powershell.exe");
-    assert!(cmd.args[1].contains("Wait-Process"));
-    assert!(cmd.args[1].contains("30"));
+    assert_eq!(cmd.args[0], "-NoProfile");
+    assert_eq!(cmd.args[1], "-NonInteractive");
+    assert_eq!(cmd.args[2], "-Command");
+    assert!(cmd.args[3].contains("Wait-Process"));
+    assert!(cmd.args[3].contains("30"));
   }
 
   // ── Files ──
@@ -574,8 +721,16 @@ mod tests {
         path: "C:\\Temp\\junk.txt".into(),
       })
       .unwrap();
-    assert_eq!(cmd.executable, "cmd.exe");
-    assert_eq!(cmd.args, ["/c", "del", "/F", "C:\\Temp\\junk.txt"]);
+    assert_eq!(cmd.executable, "powershell.exe");
+    assert_eq!(
+      cmd.args,
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Remove-Item -LiteralPath 'C:\\Temp\\junk.txt' -Force"
+      ]
+    );
   }
 
   #[test]
@@ -616,8 +771,16 @@ mod tests {
         dest: "C:\\b.txt".into(),
       })
       .unwrap();
-    assert_eq!(cmd.executable, "cmd.exe");
-    assert_eq!(cmd.args, ["/c", "copy", "/Y", "C:\\a.txt", "C:\\b.txt"]);
+    assert_eq!(cmd.executable, "powershell.exe");
+    assert_eq!(
+      cmd.args,
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Copy-Item -LiteralPath 'C:\\a.txt' -Destination 'C:\\b.txt' -Force"
+      ]
+    );
   }
 
   #[test]
@@ -628,7 +791,16 @@ mod tests {
         dest: "C:\\b.txt".into(),
       })
       .unwrap();
-    assert_eq!(cmd.args, ["/c", "move", "/Y", "C:\\a.txt", "C:\\b.txt"]);
+    assert_eq!(cmd.executable, "powershell.exe");
+    assert_eq!(
+      cmd.args,
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Move-Item -LiteralPath 'C:\\a.txt' -Destination 'C:\\b.txt' -Force"
+      ]
+    );
   }
 
   #[test]
@@ -638,7 +810,8 @@ mod tests {
         path: "C:\\NewDir".into(),
       })
       .unwrap();
-    assert_eq!(cmd.args, ["/c", "mkdir", "C:\\NewDir"]);
+    assert_eq!(cmd.executable, "powershell.exe");
+    assert!(cmd.args[3].contains("New-Item -ItemType Directory -Path 'C:\\NewDir'"));
   }
 
   #[test]
@@ -732,7 +905,7 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "netsh.exe");
-    assert!(cmd.args.contains(&"\"Wi-Fi\"".to_string()));
+    assert!(cmd.args.contains(&"Wi-Fi".to_string()));
     assert!(cmd.requires_admin);
   }
 
@@ -794,9 +967,10 @@ mod tests {
         name: "SomeApp".into(),
       })
       .unwrap();
-    assert_eq!(cmd.executable, "powershell.exe");
-    assert!(cmd.args[1].contains("Get-Package"));
-    assert!(cmd.args[1].contains("/repair"));
+    assert_eq!(cmd.executable, "winget.exe");
+    assert_eq!(cmd.args[0], "upgrade");
+    assert!(cmd.args.contains(&"--force".to_string()));
+    assert!(cmd.args.contains(&"SomeApp".to_string()));
   }
 
   // ── Cache ──
@@ -809,22 +983,22 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "powershell.exe");
-    assert!(cmd.args[1].contains("Remove-Item"));
-    assert!(cmd.args[1].contains("Google\\Chrome"));
+    assert!(cmd.args[3].contains("Remove-Item"));
+    assert!(cmd.args[3].contains("Google\\Chrome"));
   }
 
   #[test]
   fn clear_temp_files() {
     let cmd = t().translate(&JfxOperation::ClearTempFiles).unwrap();
-    assert_eq!(cmd.executable, "cmd.exe");
-    assert!(cmd.args.contains(&"%TEMP%\\*".to_string()));
+    assert_eq!(cmd.executable, "powershell.exe");
+    assert!(cmd.args[3].contains("$env:TEMP"));
   }
 
   #[test]
   fn clear_thumbnail_cache() {
     let cmd = t().translate(&JfxOperation::ClearThumbnailCache).unwrap();
-    assert_eq!(cmd.executable, "cmd.exe");
-    assert!(cmd.args.iter().any(|a| a.contains("thumbcache_")));
+    assert_eq!(cmd.executable, "powershell.exe");
+    assert!(cmd.args[3].contains("thumbcache_"));
   }
 
   // ── System ──
@@ -880,8 +1054,8 @@ mod tests {
         path: "C:\\test.txt".into(),
       })
       .unwrap();
-    assert_eq!(cmd.executable, "cmd.exe");
-    assert!(cmd.args.contains(&"C:\\test.txt".to_string()));
+    assert_eq!(cmd.executable, "powershell.exe");
+    assert!(cmd.args[3].contains("Test-Path -LiteralPath 'C:\\test.txt'"));
   }
 
   #[test]
@@ -893,7 +1067,7 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "powershell.exe");
-    assert!(cmd.args[1].contains("Get-PSDrive"));
+    assert!(cmd.args[3].contains("Get-PSDrive"));
   }
 
   #[test]
@@ -922,8 +1096,8 @@ mod tests {
       .translate(&JfxOperation::CheckPort { port: 443 })
       .unwrap();
     assert_eq!(cmd.executable, "powershell.exe");
-    assert!(cmd.args[1].contains("Test-NetConnection"));
-    assert!(cmd.args[1].contains("443"));
+    assert!(cmd.args[3].contains("Test-NetConnection"));
+    assert!(cmd.args[3].contains("443"));
   }
 
   #[test]
@@ -933,22 +1107,30 @@ mod tests {
         path: "C:\\test.txt".into(),
       })
       .unwrap();
-    assert_eq!(cmd.executable, "cmd.exe");
-    assert_eq!(cmd.args, ["/c", "type", "C:\\test.txt"]);
+    assert_eq!(cmd.executable, "powershell.exe");
+    assert_eq!(
+      cmd.args,
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Get-Content -LiteralPath 'C:\\test.txt' -Raw"
+      ]
+    );
   }
 
   #[test]
   fn list_installed_software() {
     let cmd = t().translate(&JfxOperation::ListInstalledSoftware).unwrap();
     assert_eq!(cmd.executable, "powershell.exe");
-    assert!(cmd.args[1].contains("Get-Package"));
+    assert!(cmd.args[3].contains("Get-Package"));
   }
 
   #[test]
   fn get_os_version() {
     let cmd = t().translate(&JfxOperation::GetOsVersion).unwrap();
     assert_eq!(cmd.executable, "powershell.exe");
-    assert!(cmd.args[1].contains("OSVersion"));
+    assert!(cmd.args[3].contains("OSVersion"));
   }
 
   #[test]
@@ -963,8 +1145,8 @@ mod tests {
   fn wait() {
     let cmd = t().translate(&JfxOperation::Wait { seconds: 10 }).unwrap();
     assert_eq!(cmd.executable, "powershell.exe");
-    assert!(cmd.args[1].contains("Start-Sleep"));
-    assert!(cmd.args[1].contains("10"));
+    assert!(cmd.args[3].contains("Start-Sleep"));
+    assert!(cmd.args[3].contains("10"));
   }
 
   #[test]
@@ -974,8 +1156,8 @@ mod tests {
         message: "hello".into(),
       })
       .unwrap();
-    assert_eq!(cmd.executable, "cmd.exe");
-    assert_eq!(cmd.args, ["/c", "echo", "hello"]);
+    assert_eq!(cmd.executable, "noop");
+    assert!(cmd.args.is_empty());
   }
 
   #[test]
@@ -997,7 +1179,7 @@ mod tests {
         path: "C:\\Users\\alice\\Desktop\\file.txt".into(),
       })
       .unwrap();
-    assert_eq!(cmd.args[3], "C:\\Users\\alice\\Desktop\\file.txt");
+    assert!(cmd.args[3].contains("C:\\Users\\alice\\Desktop\\file.txt"));
   }
 
   #[test]
@@ -1007,6 +1189,106 @@ mod tests {
         path: "C:\\Program Files (x86)\\App\\file.txt".into(),
       })
       .unwrap();
-    assert_eq!(cmd.args[3], "C:\\Program Files (x86)\\App\\file.txt");
+    assert!(cmd.args[3].contains("C:\\Program Files (x86)\\App\\file.txt"));
+  }
+
+  // ── Security regressions (#187) ──
+
+  #[test]
+  fn sec187_rejects_cmd_and_powershell_injection_on_windows() {
+    assert!(matches!(
+      t().translate(&JfxOperation::DeleteFile {
+        path: "C:\\Temp\\a.txt & calc.exe".into(),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::DeleteFile {
+        path: "C:\\Temp\\a'; Start-Process calc; '".into(),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::WaitForProcess {
+        name: "explorer'; calc.exe #".into(),
+        timeout_secs: Some(5),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::RepairPackage {
+        name: "App'; Start-Process calc #".into(),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::ClearBrowserCache {
+        browser: "..\\..\\Windows".into(),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::CheckDisk {
+        path: Some("C'; Start-Process calc #".into()),
+        min_gb: None,
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::RunSystemTool {
+        tool: "powershell".into(),
+        args: vec![],
+      }),
+      Err(TranslateError::DisallowedTool(_))
+    ));
+    // PowerShell treats Unicode right single quotation mark (U+2019) as a string delimiter
+    assert!(matches!(
+      t().translate(&JfxOperation::DeleteFile {
+        path: "C:\\Temp\\a\u{2019} ; Start-Process calc ; \u{2019}".into(),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::ModifyConfig {
+        path: "C:\\Temp\\app.ini".into(),
+        key: "mode".into(),
+        value: "ok\u{2019}; calc.exe".into(),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::SetRegistry {
+        path: "/f".into(),
+        key: "k".into(),
+        value: "v".into(),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
+    // Forward-slash & traversal denied-path bypasses + icacls leading '/' option injection
+    assert!(matches!(
+      t().translate(&JfxOperation::DeleteFile {
+        path: "C:/Windows".into(),
+      }),
+      Err(TranslateError::DeniedPath(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::DeleteFile {
+        path: "C:\\Temp\\..\\Windows\\System32".into(),
+      }),
+      Err(TranslateError::DeniedPath(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::CheckPermission {
+        path: "/reset".into(),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::SetPermissions {
+        path: "C:\\Users\\*".into(),
+        mode: "Users:F".into(),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
   }
 }

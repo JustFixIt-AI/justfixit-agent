@@ -96,11 +96,11 @@ pub async fn restart_service(name: &str) -> Result<(), PlatformError> {
 // VSS Snapshots
 // ---------------------------------------------------------------------------
 
-/// Create a Volume Shadow Copy via `vssadmin create shadow /for=C:`.
+/// Create a Volume Shadow Copy via `%SystemRoot%\System32\vssadmin.exe create shadow /for=C:`.
 pub async fn create_snapshot(description: &str) -> Result<String, PlatformError> {
   info!(description = %description, "creating VSS snapshot");
 
-  let output = tokio::process::Command::new("vssadmin")
+  let output = tokio::process::Command::new(vss::vssadmin_path())
     .args(["create", "shadow", "/for=C:"])
     .output()
     .await
@@ -153,6 +153,7 @@ pub async fn rollback_snapshot_paths(
           .map(|s| super::vss_rollback::ShadowCopyRef {
             shadow_copy_id: s.shadow_copy_id,
             device_object: s.device_object,
+            originating_volume: (!s.originating_volume.is_empty()).then_some(s.originating_volume),
           })
           .collect(),
       )
@@ -176,9 +177,14 @@ pub async fn rollback_snapshot(platform_id: &str) -> Result<(), PlatformError> {
 
 /// Delete a VSS shadow copy.
 pub async fn delete_snapshot(platform_id: &str) -> Result<(), PlatformError> {
+  if !super::vss_rollback::is_valid_shadow_id(platform_id) {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "invalid VSS shadow copy ID: {platform_id}"
+    )));
+  }
   info!(shadow_id = %platform_id, "deleting VSS snapshot");
 
-  let output = tokio::process::Command::new("vssadmin")
+  let output = tokio::process::Command::new(vss::vssadmin_path())
     .args([
       "delete",
       "shadows",

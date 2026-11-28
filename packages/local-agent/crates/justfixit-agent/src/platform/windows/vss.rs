@@ -5,6 +5,8 @@
 //! and copies files back to their original locations.
 
 use super::PlatformError;
+use crate::platform::vss_rollback;
+use std::path::Path;
 use tracing::{info, warn};
 
 #[derive(Debug, Clone)]
@@ -16,14 +18,43 @@ pub struct VssSnapshot {
   pub device_object: String,
 }
 
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+  if meta.file_type().is_symlink() {
+    return true;
+  }
+  #[cfg(windows)]
+  {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+      return true;
+    }
+  }
+  false
+}
+
+/// Resolve `%SystemRoot%\System32\vssadmin.exe` instead of relying on `PATH` (#192).
+pub(super) fn vssadmin_path() -> std::path::PathBuf {
+  let root =
+    std::env::var_os("SystemRoot").unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
+  std::path::PathBuf::from(root)
+    .join("System32")
+    .join("vssadmin.exe")
+}
+
 /// Create a VSS shadow copy for the given volume (e.g., "C:").
 ///
-/// Runs `vssadmin create shadow /for=<volume>` and parses the output to
+/// Runs `vssadmin.exe create shadow /for=<volume>` and parses the output to
 /// extract the shadow copy ID and device object path.
 pub async fn create_vss_snapshot(volume: &str) -> Result<VssSnapshot, PlatformError> {
+  if !vss_rollback::is_valid_vss_volume(volume) {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "invalid Windows volume identifier: {volume}"
+    )));
+  }
   info!(volume = %volume, "creating VSS shadow copy");
 
-  let output = tokio::process::Command::new("vssadmin")
+  let output = tokio::process::Command::new(vssadmin_path())
     .args(["create", "shadow", &format!("/for={volume}")])
     .output()
     .await
@@ -40,19 +71,27 @@ pub async fn create_vss_snapshot(volume: &str) -> Result<VssSnapshot, PlatformEr
   parse_vss_create_output(&stdout, volume)
 }
 
-/// Roll back files from a VSS shadow copy to their original locations.
+/// Roll back files from a VSS shadow copy to their original locations using
+/// native Rust file I/O (never `cmd.exe /C copy`).
 ///
-/// Mounts the shadow copy via its device object path
-/// (`\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy{N}\`) and copies
-/// each file in `target_paths` back from the shadow copy to its original path.
-///
-/// If `target_paths` is empty, this is a no-op with a warning (full-volume
-/// restore is not supported via this method -- use Windows Recovery for that).
+/// Validates `shadow_id`, `device_object`, and every target path before copying,
+/// refuses symlinks and Windows reparse points on source/destination/parents,
+/// and returns `Err` if any target path fails to restore.
 pub async fn rollback_vss_snapshot(
   shadow_id: &str,
   device_object: &str,
   target_paths: &[String],
 ) -> Result<(), PlatformError> {
+  if !vss_rollback::is_valid_shadow_id(shadow_id) {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "invalid VSS shadow copy ID: {shadow_id}"
+    )));
+  }
+  if !vss_rollback::is_valid_vss_device_object(device_object) {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "invalid VSS shadow copy device object: {device_object}"
+    )));
+  }
   info!(shadow_id = %shadow_id, paths = target_paths.len(), "rolling back from VSS snapshot");
 
   if target_paths.is_empty() {
@@ -60,44 +99,144 @@ pub async fn rollback_vss_snapshot(
     return Ok(());
   }
 
-  // The device_object looks like: \\?\GLOBALROOT\Device\HarddiskVolumeShadowCopyN\
-  // We append the relative path (minus drive letter) to access files in the shadow copy.
+  let device_prefix = if device_object.ends_with('\\') {
+    device_object.to_string()
+  } else {
+    format!("{device_object}\\")
+  };
+
+  let mut validated_pairs: Vec<(String, String, String)> = Vec::with_capacity(target_paths.len());
   for path in target_paths {
-    let relative = strip_drive_letter(path);
-    let shadow_path = format!("{device_object}{relative}");
+    let rel = vss_rollback::validate_vss_restore_path(path)?;
+    validated_pairs.push((device_prefix.clone(), rel, path.clone()));
+  }
 
-    info!(
-      source = %shadow_path,
-      dest = %path,
-      "restoring file from VSS shadow copy"
-    );
-
-    let result = tokio::process::Command::new("cmd")
-      .args(["/C", "copy", "/Y", &shadow_path, path])
-      .output()
-      .await
-      .map_err(|e| {
-        PlatformError::SnapshotFailed(format!("failed to copy {shadow_path} -> {path}: {e}"))
-      })?;
-
-    if !result.status.success() {
-      let stderr = String::from_utf8_lossy(&result.stderr);
-      warn!(
-        path = %path,
-        stderr = %stderr,
-        "failed to restore file from shadow copy -- continuing with remaining files"
-      );
+  let errors = tokio::task::spawn_blocking(move || {
+    let mut errs = Vec::new();
+    for (dev_prefix, rel, dest_path) in validated_pairs {
+      let shadow_path = format!("{dev_prefix}{rel}");
+      if let Err(e) = copy_from_shadow_native(&dev_prefix, &rel, &dest_path) {
+        warn!(source = %shadow_path, dest = %dest_path, error = %e, "failed to restore file from shadow copy");
+        errs.push(format!("{dest_path}: {e}"));
+      } else {
+        info!(source = %shadow_path, dest = %dest_path, "restored file from VSS shadow copy");
+      }
     }
+    errs
+  })
+  .await
+  .map_err(|e| PlatformError::SnapshotFailed(format!("VSS restore task failed: {e}")))?;
+
+  if !errors.is_empty() {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "VSS rollback failed for {} path(s): {}",
+      errors.len(),
+      errors.join("; ")
+    )));
   }
 
   Ok(())
 }
 
+/// Copy a single regular file from a validated VSS shadow device path back to
+/// its live path without following symlinks or reparse points on any ancestor
+/// or leaf component of either the shadow source or destination (#192).
+fn copy_from_shadow_native(
+  device_prefix: &str,
+  rel_path: &str,
+  dest_path: &str,
+) -> Result<(), String> {
+  // Walk every intermediate component inside the shadow copy device path so a
+  // pre-existing NTFS junction inside the snapshot cannot redirect reads onto
+  // the live filesystem.
+  let mut shadow_cursor = device_prefix.trim_end_matches('\\').to_string();
+  let segments: Vec<&str> = rel_path.split('\\').filter(|s| !s.is_empty()).collect();
+  if segments.is_empty() {
+    return Err("empty shadow relative path".to_string());
+  }
+  for (idx, seg) in segments.iter().enumerate() {
+    shadow_cursor.push('\\');
+    shadow_cursor.push_str(seg);
+    let meta = std::fs::symlink_metadata(&shadow_cursor)
+      .map_err(|e| format!("stat shadow component {shadow_cursor}: {e}"))?;
+    if is_symlink_or_reparse(&meta) {
+      return Err(format!(
+        "refusing to traverse symlink/reparse component in shadow copy: {shadow_cursor}"
+      ));
+    }
+    if idx + 1 == segments.len() && !meta.file_type().is_file() {
+      return Err(format!(
+        "refusing to restore non-regular shadow entry: {shadow_cursor}"
+      ));
+    }
+  }
+  let shadow_path = shadow_cursor;
+
+  let dest = Path::new(dest_path);
+  // Check every destination parent for symlinks/reparse points; fail closed on
+  // any non-NotFound stat error.
+  let mut ancestor = dest.parent();
+  while let Some(dir) = ancestor {
+    if dir.as_os_str().is_empty() || dir.parent().is_none() {
+      break;
+    }
+    match std::fs::symlink_metadata(dir) {
+      Ok(m) => {
+        if is_symlink_or_reparse(&m) {
+          return Err(format!(
+            "refusing to restore through symlink/reparse parent directory: {}",
+            dir.display()
+          ));
+        }
+      }
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+      Err(e) => {
+        return Err(format!(
+          "failed to inspect destination parent {}: {e}",
+          dir.display()
+        ));
+      }
+    }
+    ancestor = dir.parent();
+  }
+
+  match std::fs::symlink_metadata(dest) {
+    Ok(dst_meta) => {
+      if is_symlink_or_reparse(&dst_meta) {
+        return Err(format!(
+          "refusing to overwrite symlink/reparse destination: {dest_path}"
+        ));
+      }
+      if dst_meta.file_type().is_dir() {
+        return Err(format!(
+          "refusing to overwrite directory with regular file: {dest_path}"
+        ));
+      }
+    }
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+      if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)
+          .map_err(|err| format!("create parent {}: {err}", parent.display()))?;
+      }
+    }
+    Err(e) => return Err(format!("stat destination {dest_path}: {e}")),
+  }
+
+  std::fs::copy(&shadow_path, dest)
+    .map(|_| ())
+    .map_err(|e| format!("copy {shadow_path} -> {dest_path}: {e}"))
+}
+
 /// Delete a VSS shadow copy by its ID.
 pub async fn delete_vss_snapshot(shadow_id: &str) -> Result<(), PlatformError> {
+  if !vss_rollback::is_valid_shadow_id(shadow_id) {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "invalid VSS shadow copy ID: {shadow_id}"
+    )));
+  }
   info!(shadow_id = %shadow_id, "deleting VSS shadow copy");
 
-  let output = tokio::process::Command::new("vssadmin")
+  let output = tokio::process::Command::new(vssadmin_path())
     .args([
       "delete",
       "shadows",
@@ -120,7 +259,7 @@ pub async fn delete_vss_snapshot(shadow_id: &str) -> Result<(), PlatformError> {
 
 /// List all VSS shadow copies on the system.
 pub async fn list_vss_snapshots() -> Result<Vec<VssSnapshot>, PlatformError> {
-  let output = tokio::process::Command::new("vssadmin")
+  let output = tokio::process::Command::new(vssadmin_path())
     .args(["list", "shadows"])
     .output()
     .await
@@ -200,6 +339,7 @@ pub fn parse_vss_list_output(output: &str) -> Vec<VssSnapshot> {
   let mut snapshots = Vec::new();
   let mut current_id: Option<String> = None;
   let mut current_volume: Option<String> = None;
+  let mut current_orig_vol: Option<String> = None;
   let mut current_time: Option<String> = None;
 
   for line in output.lines() {
@@ -212,7 +352,7 @@ pub fn parse_vss_list_output(output: &str) -> Vec<VssSnapshot> {
         snapshots.push(VssSnapshot {
           shadow_copy_id: prev_id,
           shadow_copy_volume: vol.clone(),
-          originating_volume: String::new(),
+          originating_volume: current_orig_vol.take().unwrap_or_default(),
           creation_time: current_time.take(),
           device_object: format!("{vol}\\"),
         });
@@ -222,6 +362,16 @@ pub fn parse_vss_list_output(output: &str) -> Vec<VssSnapshot> {
       current_time = Some(time);
     } else if let Some(vol) = extract_inline_field_ci(trimmed, "shadow copy volume:") {
       current_volume = Some(vol);
+    } else if let Some(orig) = extract_inline_field_ci(trimmed, "original volume:") {
+      // Example: "Original Volume: (C:)\\?\Volume{...}\" -> "C:"
+      if let Some(start) = orig.find('(')
+        && let Some(end) = orig[start + 1..].find(')')
+      {
+        let candidate = &orig[start + 1..start + 1 + end];
+        if vss_rollback::is_valid_vss_volume(candidate) {
+          current_orig_vol = Some(candidate.to_ascii_uppercase());
+        }
+      }
     }
   }
 
@@ -231,7 +381,7 @@ pub fn parse_vss_list_output(output: &str) -> Vec<VssSnapshot> {
     snapshots.push(VssSnapshot {
       shadow_copy_id: id,
       shadow_copy_volume: vol.clone(),
-      originating_volume: String::new(),
+      originating_volume: current_orig_vol.unwrap_or_default(),
       creation_time: current_time,
       device_object: format!("{vol}\\"),
     });
@@ -271,6 +421,7 @@ fn extract_inline_field_ci(line: &str, label: &str) -> Option<String> {
 
 /// Strip the drive letter prefix from a Windows path.
 /// "C:\Windows\System32\file.txt" -> "\Windows\System32\file.txt"
+#[cfg(test)]
 fn strip_drive_letter(path: &str) -> &str {
   if path.len() >= 2 && path.as_bytes()[1] == b':' {
     &path[2..]

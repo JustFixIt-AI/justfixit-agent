@@ -24,11 +24,132 @@ use super::PlatformError;
 pub struct ShadowCopyRef {
   pub shadow_copy_id: String,
   pub device_object: String,
+  /// Drive letter volume the shadow copy originated from (e.g., `"C:"`), when known.
+  pub originating_volume: Option<String>,
 }
 
-/// Validate a VSS shadow-copy ID: a GUID wrapped in braces, e.g. `{...}`.
+/// Validate a VSS shadow-copy ID: `{<alnum-or-hyphen>}` with no whitespace,
+/// path separators, or shell metacharacters.
 pub fn is_valid_shadow_id(platform_id: &str) -> bool {
-  platform_id.starts_with('{') && platform_id.ends_with('}') && platform_id.len() > 2
+  let Some(inner) = platform_id
+    .strip_prefix('{')
+    .and_then(|s| s.strip_suffix('}'))
+  else {
+    return false;
+  };
+  !inner.is_empty()
+    && inner.len() <= 64
+    && inner
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Validate a Windows volume identifier for `vssadmin create shadow /for=<vol>`
+/// (strictly `<ASCII letter>:` such as `C:`).
+pub fn is_valid_vss_volume(volume: &str) -> bool {
+  let b = volume.as_bytes();
+  b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
+/// Validate a VSS shadow copy device object path:
+/// `\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy<digits>` (with optional trailing `\`).
+pub fn is_valid_vss_device_object(device_object: &str) -> bool {
+  const PREFIX: &str = r"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy";
+  let trimmed = device_object.strip_suffix('\\').unwrap_or(device_object);
+  let Some(num) = trimmed.strip_prefix(PREFIX) else {
+    return false;
+  };
+  !num.is_empty() && num.len() <= 10 && num.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_reserved_windows_device_name(seg: &str) -> bool {
+  let stem = seg.split('.').next().unwrap_or(seg);
+  let upper = stem.to_ascii_uppercase();
+  matches!(
+    upper.as_str(),
+    "CON"
+      | "PRN"
+      | "AUX"
+      | "NUL"
+      | "COM1"
+      | "COM2"
+      | "COM3"
+      | "COM4"
+      | "COM5"
+      | "COM6"
+      | "COM7"
+      | "COM8"
+      | "COM9"
+      | "LPT1"
+      | "LPT2"
+      | "LPT3"
+      | "LPT4"
+      | "LPT5"
+      | "LPT6"
+      | "LPT7"
+      | "LPT8"
+      | "LPT9"
+  )
+}
+
+/// Validate a Windows target path to restore from a VSS shadow copy.
+/// Must be a drive-rooted path (`<letter>:\...`) with no `..`, NUL/control
+/// characters, UNC/device prefixes, ADS `:`, trailing dots/spaces, or Windows
+/// reserved device names. When `expected_volume` is provided (e.g. `"C:"`),
+/// requires the drive letter to match case-insensitively (#192).
+pub fn validate_vss_restore_path_for_volume(
+  path: &str,
+  expected_volume: Option<&str>,
+) -> Result<String, PlatformError> {
+  if path.is_empty()
+    || path.chars().any(|c| c.is_control())
+    || path.starts_with(r"\\")
+    || path.starts_with("//")
+  {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "unsafe VSS restore path rejected: {path}"
+    )));
+  }
+  let b = path.as_bytes();
+  if b.len() < 4 || !b[0].is_ascii_alphabetic() || b[1] != b':' || (b[2] != b'\\' && b[2] != b'/') {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "VSS restore path must be a drive-rooted absolute path: {path}"
+    )));
+  }
+  if let Some(vol) = expected_volume
+    && is_valid_vss_volume(vol)
+  {
+    let expected_drive = vol.as_bytes()[0].to_ascii_uppercase();
+    let target_drive = b[0].to_ascii_uppercase();
+    if target_drive != expected_drive {
+      return Err(PlatformError::SnapshotFailed(format!(
+        "VSS restore path volume mismatch (target {}: vs snapshot {}): {path}",
+        target_drive as char, vol
+      )));
+    }
+  }
+  let rest = &path[3..];
+  if rest.is_empty()
+    || rest.split(['\\', '/']).any(|seg| {
+      seg.is_empty()
+        || seg == "."
+        || seg == ".."
+        || seg.contains(':')
+        || seg.ends_with('.')
+        || seg.ends_with(' ')
+        || is_reserved_windows_device_name(seg)
+    })
+  {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "VSS restore path contains unsafe segments: {path}"
+    )));
+  }
+  Ok(rest.replace('/', "\\"))
+}
+
+/// Validate a Windows target path to restore from a VSS shadow copy (volume-agnostic).
+pub fn validate_vss_restore_path(path: &str) -> Result<String, PlatformError> {
+  validate_vss_restore_path_for_volume(path, None)
 }
 
 /// Resolve a shadow copy by ID and perform a file-level restore of
@@ -69,6 +190,11 @@ where
       ))
     })?;
 
+  let expected_vol = snapshot.originating_volume.as_deref();
+  for path in changed_paths {
+    validate_vss_restore_path_for_volume(path, expected_vol)?;
+  }
+
   // FIX-G: actually invoke the restore (was previously skipped). The
   // changed_paths are propagated through — no longer dropped.
   restore_fn(
@@ -89,10 +215,12 @@ mod tests {
       ShadowCopyRef {
         shadow_copy_id: "{aaaaaaaa-0000-0000-0000-000000000000}".into(),
         device_object: r"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy1".into(),
+        originating_volume: Some("C:".into()),
       },
       ShadowCopyRef {
         shadow_copy_id: "{bbbbbbbb-0000-0000-0000-000000000000}".into(),
         device_object: r"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy2".into(),
+        originating_volume: Some("C:".into()),
       },
     ]
   }
@@ -175,8 +303,46 @@ mod tests {
   #[test]
   fn id_validation() {
     assert!(is_valid_shadow_id("{abc}"));
+    assert!(is_valid_shadow_id("{b1234567-89ab-cdef-0123-456789abcdef}"));
     assert!(!is_valid_shadow_id("abc"));
     assert!(!is_valid_shadow_id("{}"));
     assert!(!is_valid_shadow_id(""));
+    assert!(!is_valid_shadow_id("{abc} & calc.exe"));
+    assert!(!is_valid_shadow_id("{abc/../def}"));
+  }
+
+  #[test]
+  fn vss_volume_device_and_path_validation() {
+    assert!(is_valid_vss_volume("C:"));
+    assert!(is_valid_vss_volume("d:"));
+    assert!(!is_valid_vss_volume("C:\\"));
+    assert!(!is_valid_vss_volume("C: & whoami"));
+    assert!(!is_valid_vss_volume(""));
+
+    assert!(is_valid_vss_device_object(
+      r"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy1"
+    ));
+    assert!(is_valid_vss_device_object(
+      r"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy42\"
+    ));
+    assert!(!is_valid_vss_device_object(
+      r"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy1\..\evil"
+    ));
+    assert!(!is_valid_vss_device_object(r"\\attacker\share\"));
+
+    assert_eq!(
+      validate_vss_restore_path(r"C:\Users\me\Documents\report.docx").unwrap(),
+      r"Users\me\Documents\report.docx"
+    );
+    assert!(validate_vss_restore_path_for_volume(r"C:\Users\me\a.txt", Some("C:")).is_ok());
+    assert!(validate_vss_restore_path_for_volume(r"D:\Users\me\a.txt", Some("C:")).is_err());
+    assert!(validate_vss_restore_path(r"C:\Users\..\Windows\System32\cmd.exe").is_err());
+    assert!(validate_vss_restore_path(r"\\attacker\share\evil.dll").is_err());
+    assert!(validate_vss_restore_path(r"C:\file.txt:ads").is_err());
+    assert!(validate_vss_restore_path(r"C:\Users\me\foo.").is_err());
+    assert!(validate_vss_restore_path(r"C:\Users\me\foo ").is_err());
+    assert!(validate_vss_restore_path(r"C:\Users\me\CON").is_err());
+    assert!(validate_vss_restore_path(r"C:\Users\me\nul.txt").is_err());
+    assert!(validate_vss_restore_path("relative\\path.txt").is_err());
   }
 }

@@ -3,6 +3,6 @@ source: crates/justfixit-jfx/tests/snapshot_platform.rs
 expression: "snapshot_cmd(&t, &op)"
 ---
 executable: rm
-args: ["-f", "/tmp/junk.log"]
+args: ["-f", "--", "/tmp/junk.log"]
 requires_admin: false
 description: Delete file /tmp/junk.log

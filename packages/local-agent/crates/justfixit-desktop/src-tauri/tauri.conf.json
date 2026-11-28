@@ -25,7 +25,7 @@
   },
   "app": {
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://oauth2.googleapis.com https://accounts.google.com https://appleid.apple.com"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
     },
     "withGlobalTauri": false,
     "windows": [
@@ -48,7 +48,7 @@
   },
   "plugins": {
     "shell": {
-      "open": true
+      "open": "https://([a-z0-9-]+\\.)?justfixit\\.ai(/[A-Za-z0-9._~:/?#\\[\\]@!$&'()*+,;=%-]*)?"
     },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFGRjM2QjAzRTgxQzkxN0EKUldSNmtSem9BMnZ6SDV6a0ZPeGxhclpZbG9oVmF4Z3UrcVJjZEFpb0RpTUIxbUlHWjROdTJLVUoK",

@@ -11,7 +11,9 @@
 //! calling `manifest::fetch_or_cached()`. A manual refresh that can be answered
 //! from a cache is not a refresh.
 
-use crate::bootstrap::{trusted_signing_keys, verify_ed25519_any, verify_sha256};
+use crate::bootstrap::{
+  read_verified_file_bytes, trusted_signing_keys, verify_ed25519_any, MAX_CATALOG_BYTES,
+};
 use crate::manifest;
 use crate::platform;
 
@@ -64,9 +66,9 @@ pub async fn refresh() -> Result<CatalogInfo, CatalogError> {
   std::fs::create_dir_all(&cache_dir)?;
   let path = cache_dir.join("catalog.json");
 
-  // A `placeholder` hash means a local dev manifest; there is nothing to fetch.
-  let is_dev = catalog.sha256.starts_with("placeholder");
-  if is_dev || (path.exists() && verify_sha256(&path, &catalog.sha256)) {
+  // A `placeholder` hash is ONLY honored in debug builds (#189).
+  let is_dev = cfg!(debug_assertions) && catalog.sha256.starts_with("placeholder");
+  if is_dev {
     let fixes = count_fixes(&std::fs::read(&path)?)?;
     return Ok(CatalogInfo {
       version: catalog.version.clone(),
@@ -74,8 +76,26 @@ pub async fn refresh() -> Result<CatalogInfo, CatalogError> {
       updated: false,
     });
   }
+  if let Some(verified_bytes) = read_verified_file_bytes(
+    &path,
+    &catalog.sha256,
+    &catalog.ed25519_sig,
+    MAX_CATALOG_BYTES,
+  ) {
+    let fixes = count_fixes(&verified_bytes)?;
+    return Ok(CatalogInfo {
+      version: catalog.version.clone(),
+      fixes,
+      updated: false,
+    });
+  }
 
-  let response = reqwest::get(&catalog.url)
+  manifest::validate_trusted_https_url(&catalog.url).map_err(CatalogError::Download)?;
+  let client =
+    manifest::build_hardened_client(60).map_err(|e| CatalogError::Download(e.to_string()))?;
+  let response = client
+    .get(&catalog.url)
+    .send()
     .await
     .map_err(|e| CatalogError::Download(e.to_string()))?;
   if !response.status().is_success() {
@@ -84,15 +104,32 @@ pub async fn refresh() -> Result<CatalogInfo, CatalogError> {
       response.status()
     )));
   }
-  let body = response
-    .bytes()
-    .await
-    .map_err(|e| CatalogError::Download(e.to_string()))?;
+  if response
+    .content_length()
+    .is_some_and(|len| len > MAX_CATALOG_BYTES)
+  {
+    return Err(CatalogError::Download(
+      "catalog exceeds maximum allowed size".into(),
+    ));
+  }
+
+  use futures_util::StreamExt;
+  let mut stream = response.bytes_stream();
+  let mut body = Vec::new();
+  while let Some(chunk) = stream.next().await {
+    let chunk = chunk.map_err(|e| CatalogError::Download(e.to_string()))?;
+    if body.len().saturating_add(chunk.len()) as u64 > MAX_CATALOG_BYTES {
+      return Err(CatalogError::Download(
+        "catalog stream exceeded maximum allowed size".into(),
+      ));
+    }
+    body.extend_from_slice(&chunk);
+  }
 
   // Verify BEFORE writing. The old catalog stays in place if this fails, so a
   // tampered or truncated download cannot leave the agent with no fixes.
   let digest = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&body));
-  if digest != catalog.sha256 {
+  if !digest.eq_ignore_ascii_case(&catalog.sha256) {
     return Err(CatalogError::ChecksumMismatch);
   }
   if !verify_ed25519_any(&body, &catalog.ed25519_sig, trusted_signing_keys()) {
@@ -100,7 +137,11 @@ pub async fn refresh() -> Result<CatalogInfo, CatalogError> {
   }
 
   let fixes = count_fixes(&body)?;
-  std::fs::write(&path, &body)?;
+  let mut tmp = tempfile::NamedTempFile::new_in(&cache_dir)?;
+  use std::io::Write;
+  tmp.write_all(&body)?;
+  tmp.flush()?;
+  tmp.persist(&path).map_err(|e| CatalogError::Io(e.error))?;
 
   Ok(CatalogInfo {
     version: catalog.version.clone(),

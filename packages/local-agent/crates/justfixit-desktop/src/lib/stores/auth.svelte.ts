@@ -7,9 +7,7 @@ export interface AuthUser {
   photoURL: string | null;
 }
 
-interface TokenResponse {
-  id_token: string;
-  refresh_token: string;
+interface AuthSessionInfo {
   expires_in: number;
   email: string;
   display_name: string;
@@ -30,7 +28,7 @@ class AuthStore {
   async init() {
     this.loading = true;
     try {
-      const stored = await invoke<TokenResponse | null>("get_stored_token");
+      const stored = await invoke<AuthSessionInfo | null>("get_stored_token");
       if (stored) {
         this.user = {
           uid: stored.local_id,
@@ -49,7 +47,7 @@ class AuthStore {
 
   async signInWithGoogle() {
     try {
-      const result = await invoke<TokenResponse>("start_oauth", { provider: "google" });
+      const result = await invoke<AuthSessionInfo>("start_oauth", { provider: "google" });
       this.setUser(result);
     } catch (e: unknown) {
       throw new Error(e instanceof Error ? e.message : String(e));
@@ -58,7 +56,7 @@ class AuthStore {
 
   async signInWithApple() {
     try {
-      const result = await invoke<TokenResponse>("start_oauth", { provider: "apple" });
+      const result = await invoke<AuthSessionInfo>("start_oauth", { provider: "apple" });
       this.setUser(result);
     } catch (e: unknown) {
       throw new Error(e instanceof Error ? e.message : String(e));
@@ -84,7 +82,7 @@ class AuthStore {
     this.loading = false;
   }
 
-  private setUser(result: TokenResponse) {
+  private setUser(result: AuthSessionInfo) {
     this.user = {
       uid: result.local_id,
       email: result.email,
@@ -103,7 +101,7 @@ class AuthStore {
 
   private async refreshToken() {
     try {
-      const result = await invoke<TokenResponse>("refresh_auth_token");
+      const result = await invoke<AuthSessionInfo>("refresh_auth_token");
       this.setUser(result);
     } catch {
       this.user = null;

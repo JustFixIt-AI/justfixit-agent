@@ -78,42 +78,176 @@ fn changed_paths_of_op(op: &str) -> &'static [&'static str] {
 
 const DENIED_PREFIXES: &[&str] = &[
   "/etc",
+  "/private/etc",
   "/System",
   "/usr",
   "/bin",
   "/sbin",
   "/var",
+  "/private/var",
   "/Library/LaunchDaemons",
   "/Library/LaunchAgents",
   "C:\\Windows",
   "C:\\Program Files",
+  "C:\\Program Files (x86)",
 ];
 
+fn normalize_lexical_path(raw: &str) -> Result<String, JfxError> {
+  if raw.is_empty() || raw.chars().any(|c| c.is_control()) {
+    return Err(JfxError::PathDenied {
+      path: raw.to_string(),
+      prefix: "control-or-empty".to_string(),
+    });
+  }
+  // Normalize backslashes FIRST so mixed-slash UNC/device paths (`\/host\share`,
+  // `/\?\C:\...`, `\??\...`) are caught uniformly before segment parsing (#196).
+  let replaced = raw.replace('\\', "/");
+  if replaced.starts_with("//") || replaced.starts_with("/??/") {
+    return Err(JfxError::PathDenied {
+      path: raw.to_string(),
+      prefix: "unc-or-device".to_string(),
+    });
+  }
+  // Reject colons everywhere except a valid absolute Windows drive prefix `X:/...`
+  // (blocks drive-relative `C:foo` and NTFS Alternate Data Streams `file:stream`).
+  let bytes = replaced.as_bytes();
+  let has_drive_prefix =
+    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/';
+  let colon_scan_from = if has_drive_prefix { 2 } else { 0 };
+  if replaced[colon_scan_from..].contains(':') {
+    return Err(JfxError::PathDenied {
+      path: raw.to_string(),
+      prefix: "invalid-colon".to_string(),
+    });
+  }
+  // Reject parent traversal (`..`) and Windows trailing dot/space segments
+  // (`C:\Windows.\System32` would otherwise bypass lexical prefix checks).
+  for seg in replaced.split('/') {
+    if seg == ".." {
+      return Err(JfxError::PathDenied {
+        path: raw.to_string(),
+        prefix: "..".to_string(),
+      });
+    }
+    if !seg.is_empty() && seg != "." && (seg.ends_with('.') || seg.ends_with(' ')) {
+      return Err(JfxError::PathDenied {
+        path: raw.to_string(),
+        prefix: "trailing-dot-or-space".to_string(),
+      });
+    }
+  }
+  // Collapse redundant slashes and `.` segments while preserving leading `/` or drive prefix.
+  let is_abs = replaced.starts_with('/');
+  let mut parts: Vec<&str> = Vec::new();
+  for seg in replaced.split('/') {
+    if seg.is_empty() || seg == "." {
+      continue;
+    }
+    parts.push(seg);
+  }
+  let mut out = if is_abs {
+    format!("/{}", parts.join("/"))
+  } else {
+    parts.join("/")
+  };
+  if out.is_empty() && is_abs {
+    out.push('/');
+  }
+  Ok(out)
+}
+
+fn path_has_boundary_prefix(path: &str, prefix: &str, case_insensitive: bool) -> bool {
+  let p_trim = prefix.trim_end_matches('/');
+  if p_trim.is_empty() {
+    return false;
+  }
+  let (a, b) = if case_insensitive {
+    (path.to_ascii_lowercase(), p_trim.to_ascii_lowercase())
+  } else {
+    (path.to_string(), p_trim.to_string())
+  };
+  a == b || a.starts_with(&format!("{b}/"))
+}
+
+/// True only if `path` is a strict descendant (at least one child segment) of `dir`.
+fn is_strict_child_of(path: &str, dir: &str) -> bool {
+  let p = dir.trim_end_matches('/');
+  path
+    .strip_prefix(p)
+    .and_then(|rest| rest.strip_prefix('/'))
+    .is_some_and(|child| !child.is_empty())
+}
+
+/// True only for an anchored Windows per-user temp descendant:
+/// `<drive>:/users/<single-user-segment>/appdata/local/temp/<child>` (#196).
+fn is_anchored_windows_temp_child(normalized: &str) -> bool {
+  let lower = normalized.to_ascii_lowercase();
+  let bytes = lower.as_bytes();
+  if !(bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/') {
+    return false;
+  }
+  let Some(after_users) = lower[3..].strip_prefix("users/") else {
+    return false;
+  };
+  let Some((user_seg, rest)) = after_users.split_once('/') else {
+    return false;
+  };
+  if user_seg.is_empty() || user_seg == "." || user_seg == ".." {
+    return false;
+  }
+  rest
+    .strip_prefix("appdata/local/temp/")
+    .is_some_and(|child| !child.is_empty())
+}
+
+fn is_macos_var_folders_temp_child(normalized: &str) -> bool {
+  is_strict_child_of(normalized, "/var/folders")
+    || is_strict_child_of(normalized, "/private/var/folders")
+}
+
 fn validate_path(path: &str, instance_path: &str) -> Result<(), JfxError> {
-  let normalized = path.replace('\\', "/");
+  let normalized = normalize_lexical_path(path)?;
 
-  // Check temp paths BEFORE denied prefixes, since /var/folders is macOS temp
-  let is_temp = normalized.starts_with("/tmp")
-        || normalized.starts_with("/var/folders") // macOS temp
-        || normalized.contains("/AppData/Local/Temp"); // Windows temp
+  // Strict temp descendant checks (never matching root temp dirs themselves or
+  // unanchored substrings like `/etc/AppData/Local/Temp/x`, #196).
+  let is_var_folders_temp = is_macos_var_folders_temp_child(&normalized);
+  let is_temp = is_strict_child_of(&normalized, "/tmp")
+    || is_strict_child_of(&normalized, "/private/tmp")
+    || is_var_folders_temp
+    || is_anchored_windows_temp_child(&normalized);
 
-  if !is_temp {
-    for prefix in DENIED_PREFIXES {
-      let norm_prefix = prefix.replace('\\', "/");
-      if normalized.starts_with(&norm_prefix) {
-        return Err(JfxError::PathDenied {
-          path: path.to_string(),
-          prefix: prefix.to_string(),
-        });
-      }
+  // Enforce DENIED_PREFIXES unconditionally (exempting only `/var` & `/private/var`
+  // for macOS per-user `/var/folders/...` temp paths).
+  for prefix in DENIED_PREFIXES {
+    if is_var_folders_temp && (*prefix == "/var" || *prefix == "/private/var") {
+      continue;
+    }
+    let norm_prefix = prefix.replace('\\', "/");
+    if path_has_boundary_prefix(&normalized, &norm_prefix, true) {
+      return Err(JfxError::PathDenied {
+        path: path.to_string(),
+        prefix: prefix.to_string(),
+      });
     }
   }
 
-  // Path must be within instance directory or system temp
-  let norm_instance = instance_path.replace('\\', "/");
-  let is_within_instance = normalized.starts_with(&norm_instance);
+  // Fail closed when instance_path is empty; otherwise require path to be within
+  // instance_path (component-boundary matched) or a strict system temp child.
+  if instance_path.is_empty() {
+    if !is_temp {
+      return Err(JfxError::PathOutsideInstance {
+        path: path.to_string(),
+        instance: instance_path.to_string(),
+      });
+    }
+    return Ok(());
+  }
 
-  if !is_within_instance && !is_temp && !instance_path.is_empty() {
+  let norm_instance = normalize_lexical_path(instance_path)?;
+  let is_windows_like = norm_instance.len() >= 2 && norm_instance.as_bytes()[1] == b':';
+  let is_within_instance = path_has_boundary_prefix(&normalized, &norm_instance, is_windows_like);
+
+  if !is_within_instance && !is_temp {
     return Err(JfxError::PathOutsideInstance {
       path: path.to_string(),
       instance: instance_path.to_string(),
@@ -1397,5 +1531,63 @@ mod tests {
     };
     let json = serde_json::to_string(&log).expect("serialize");
     assert!(json.contains("Success"));
+  }
+
+  #[test]
+  fn test_validate_path_rejects_traversal_sibling_and_unc() {
+    assert!(validate_path("/home/user/.minecraft/mods/a.jar", "/home/user/.minecraft").is_ok());
+    // Sibling prefix bypass must be rejected
+    assert!(validate_path("/home/user/.minecraft-evil/a.jar", "/home/user/.minecraft").is_err());
+    // Traversal out of instance or temp must be rejected
+    assert!(
+      validate_path(
+        "/home/user/.minecraft/../../etc/passwd",
+        "/home/user/.minecraft"
+      )
+      .is_err()
+    );
+    assert!(validate_path("/tmp/../etc/passwd", "/home/user/.minecraft").is_err());
+    // macOS /private/etc and Windows UNC / case-insensitive denied prefixes
+    assert!(validate_path("/private/etc/passwd", "/home/user/.minecraft").is_err());
+    assert!(validate_path("c:\\windows\\system32\\cmd.exe", "C:\\Users\\a\\.minecraft").is_err());
+    assert!(validate_path("\\\\attacker\\share\\evil.jar", "C:\\Users\\a\\.minecraft").is_err());
+    // Mixed-slash UNC/device, unanchored AppData/Local/Temp, trailing dots, ADS, drive-relative, root temp
+    assert!(validate_path("\\/attacker\\share\\evil.jar", "C:\\Users\\a\\.minecraft").is_err());
+    assert!(validate_path("/\\attacker\\share\\evil.jar", "C:\\Users\\a\\.minecraft").is_err());
+    assert!(validate_path("/etc/AppData/Local/Temp/evil", "/home/user/.minecraft").is_err());
+    assert!(
+      validate_path(
+        "C:\\Windows\\System32\\AppData\\Local\\Temp\\evil.dll",
+        "C:\\Users\\a\\.minecraft"
+      )
+      .is_err()
+    );
+    assert!(
+      validate_path(
+        "C:\\Windows.\\System32\\cmd.exe",
+        "C:\\Users\\a\\.minecraft"
+      )
+      .is_err()
+    );
+    assert!(validate_path("C:evil.jar", "C:\\Users\\a\\.minecraft").is_err());
+    assert!(
+      validate_path(
+        "C:\\Users\\a\\.minecraft\\mods\\a.jar:ads",
+        "C:\\Users\\a\\.minecraft"
+      )
+      .is_err()
+    );
+    assert!(validate_path("/tmp", "/home/user/.minecraft").is_err());
+    assert!(validate_path("/var/folders", "/home/user/.minecraft").is_err());
+    assert!(validate_path("/home/user/other", "").is_err());
+    // Legitimate temp children still pass
+    assert!(validate_path("/tmp/jfx-backup/mod.jar", "/home/user/.minecraft").is_ok());
+    assert!(
+      validate_path(
+        "C:\\Users\\alice\\AppData\\Local\\Temp\\jfx-test\\mod.jar",
+        "C:\\Users\\alice\\.minecraft"
+      )
+      .is_ok()
+    );
   }
 }

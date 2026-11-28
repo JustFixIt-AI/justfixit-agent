@@ -51,16 +51,17 @@ fn check_full_disk_access() -> bool {
 #[cfg(target_os = "macos")]
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
-  fn AXIsProcessTrusted() -> bool;
+  // macOS `Boolean` is `unsigned char` (`u8`), NOT Rust `bool` (which has UB
+  // for values other than 0/1) (#198).
+  fn AXIsProcessTrusted() -> u8;
 }
 
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)] // ApplicationServices FFI (AXIsProcessTrusted) — no safe wrapper exists
 fn check_automation() -> bool {
   // Safety: AXIsProcessTrusted() takes no arguments, performs no allocation,
-  // and has no documented failure mode — it is not able to error, only
-  // return a status bool. Calling it does not prompt the user.
-  unsafe { AXIsProcessTrusted() }
+  // and returns macOS `Boolean` (`unsigned char`, non-zero = true) without prompting.
+  unsafe { AXIsProcessTrusted() != 0 }
 }
 
 #[cfg(not(target_os = "macos"))]

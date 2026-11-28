@@ -147,13 +147,19 @@ impl SqliteRagProvider {
     // so we apply a post-filter on the results for arch/os_version when set.
     if let (Some(embedder), true) = (self.embedder.as_ref(), self.vec_available) {
       if !symptoms.is_empty() {
-        let query_text = symptoms.join(" OR ");
+        let embed_text = symptoms.join(" ");
         let query_embedding = embedder
-          .embed(&query_text)
+          .embed(&embed_text)
           .map_err(|e| format!("RAG query embedding failed: {e}"))?;
+        let safe_fts_query = justfixit_rag::fts::build_safe_fts5_query(symptoms);
         let searcher = HybridSearcher::new(corpus.connection(), true);
         let hybrid = searcher
-          .search(&query_text, Some(&query_embedding), Some(platform), limit)
+          .search(
+            &safe_fts_query,
+            Some(&query_embedding),
+            Some(platform),
+            limit,
+          )
           .map_err(|e| format!("RAG hybrid search failed: {e}"))?;
         let results: Vec<_> = hybrid.into_iter().map(hybrid_to_search_result).collect();
         // SRCH-04: post-filter hybrid results for arch/os_version.

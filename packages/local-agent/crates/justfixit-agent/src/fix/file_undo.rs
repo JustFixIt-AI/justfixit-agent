@@ -91,15 +91,109 @@ pub fn suffix_under_root<'a>(path: &'a str, root: &str, case_insensitive: bool) 
   (same && inside).then_some(tail)
 }
 
+/// Maximum size of a `.session.json` descriptor read into memory (64 MiB).
+const MAX_SESSION_JSON_BYTES: u64 = 64 * 1024 * 1024;
+
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+  if meta.file_type().is_symlink() {
+    return true;
+  }
+  #[cfg(windows)]
+  {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+      return true;
+    }
+  }
+  false
+}
+
+/// Verify that `target` (walking every existing component under `home` and
+/// canonicalizing the deepest existing ancestor) contains no symlink/reparse
+/// point and resolves strictly inside canonical `home`.
+fn verify_target_confined_to_home(home: &Path, target: &Path) -> Result<(), String> {
+  let canon_home = std::fs::canonicalize(home).map_err(|e| {
+    format!(
+      "could not canonicalize home directory {}: {e}",
+      home.display()
+    )
+  })?;
+
+  // Walk intermediate components relative to `home` so a symlinked directory
+  // inside `$HOME` (e.g., `~/escape -> /etc`) is rejected before any backup/restore.
+  let rel = target.strip_prefix(home).map_err(|_| {
+    format!(
+      "{} is outside your user folder, so no safety backup can be made for it",
+      target.display()
+    )
+  })?;
+  let mut cursor = home.to_path_buf();
+  let mut missing = false;
+  for comp in rel.components() {
+    match comp {
+      std::path::Component::Normal(seg) => {
+        cursor.push(seg);
+        if !missing {
+          match std::fs::symlink_metadata(&cursor) {
+            Ok(m) if is_symlink_or_reparse(&m) => {
+              return Err(format!(
+                "refusing to back up path through symlink: {}",
+                cursor.display()
+              ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing = true,
+            Err(e) => return Err(format!("could not inspect {}: {e}", cursor.display())),
+          }
+        }
+      }
+      _ => {
+        return Err(format!(
+          "refusing to back up non-normal path component in {}",
+          target.display()
+        ));
+      }
+    }
+  }
+
+  // Canonicalize the deepest existing ancestor and confirm it sits inside canonical `home`.
+  let mut probe = target;
+  loop {
+    match std::fs::canonicalize(probe) {
+      Ok(canon_probe) => {
+        if !canon_probe.starts_with(&canon_home) {
+          return Err(format!(
+            "{} resolves outside your user folder ({})",
+            target.display(),
+            canon_probe.display()
+          ));
+        }
+        break;
+      }
+      Err(_) => match probe.parent() {
+        Some(p) if !p.as_os_str().is_empty() => probe = p,
+        _ => {
+          return Err(format!(
+            "could not resolve ancestor of {} within user folder",
+            target.display()
+          ));
+        }
+      },
+    }
+  }
+
+  Ok(())
+}
+
 /// Back up the paths a generic fix names, as one file-backup session rooted
 /// at `home` (sessions go to `<home>/.justfixit-backups/`):
 /// a directory is backed up as a tree (so a rollback also removes what the
 /// fix added inside it), a file is copied, and a path that does not exist yet
 /// is recorded so a rollback removes it if the fix creates it.
 ///
-/// Refuses (nothing has run yet) when a target is outside `home` or is `home`
-/// itself, or when the copy would exceed `max_bytes`. The caller decides what
-/// "no targets" means; an empty session is valid.
+/// Refuses (nothing has run yet) when a target is outside `home`, traverses a
+/// symlink, or is `home` itself, or when the copy would exceed `max_bytes`.
 pub fn backup_fix_targets(
   home: &Path,
   targets: &[String],
@@ -116,6 +210,7 @@ pub fn backup_fix_targets(
     // Re-anchor on `root` so the backup keys match the session root exactly
     // (a Windows path may differ from the profile path only in letter case).
     let p = format!("{}{}", root.trim_end_matches(['/', '\\']), suffix);
+    verify_target_confined_to_home(home, Path::new(&p))?;
     if !resolved.contains(&p) {
       resolved.push(p);
     }
@@ -128,11 +223,17 @@ pub fn backup_fix_targets(
 
   for p in &resolved {
     match std::fs::symlink_metadata(p) {
+      Ok(m) if is_symlink_or_reparse(&m) => {
+        return Err(format!("refusing to back up symlink target: {p}"));
+      }
       Ok(m) if m.file_type().is_dir() => {
         backup.backup_tree(p, &fs, max_bytes)?;
       }
-      Ok(_) => {
+      Ok(m) if m.file_type().is_file() => {
         backup.backup_file(p, &fs)?;
+      }
+      Ok(_) => {
+        return Err(format!("refusing to back up non-regular target: {p}"));
       }
       Err(e) if e.kind() == std::io::ErrorKind::NotFound => backup.record_absent(p)?,
       Err(e) => return Err(format!("could not read {p} to back it up: {e}")),
@@ -164,7 +265,8 @@ pub fn restore_and_clean(backup: &FileBackup) -> Result<FileRestoreReport, Strin
   let fs = NativeFileSystem;
   let files_restored = backup.restore_all(&fs)?;
   let created = backup.paths_created_since_backup(&fs)?;
-  let (artifacts_removed, cleanup_failures) = remove_created_paths(&created);
+  let (artifacts_removed, cleanup_failures) =
+    remove_created_paths_confined(Some(Path::new(backup.instance_root())), &created);
   for f in &cleanup_failures {
     warn!(error = %f, "rollback cleanup: could not remove a fix artifact");
   }
@@ -175,15 +277,101 @@ pub fn restore_and_clean(backup: &FileBackup) -> Result<FileRestoreReport, Strin
   })
 }
 
+/// Verify every intermediate ancestor of `target` under `root` is a real
+/// directory (not a symlink/reparse point) before removing `target` (#192).
+fn verify_created_path_ancestors(root: &Path, target: &Path) -> Result<(), String> {
+  let root_lossy = root.to_string_lossy();
+  let clean_root = Path::new(root_lossy.trim_end_matches(['/', '\\']));
+  if let Ok(m) = std::fs::symlink_metadata(clean_root)
+    && is_symlink_or_reparse(&m)
+  {
+    return Err(format!(
+      "refusing cleanup under symlinked root: {}",
+      clean_root.display()
+    ));
+  }
+  let rel = target.strip_prefix(clean_root).map_err(|_| {
+    format!(
+      "refusing cleanup of path outside backup root: {}",
+      target.display()
+    )
+  })?;
+  let comps: Vec<_> = rel.components().collect();
+  if comps.is_empty() {
+    return Err(format!(
+      "refusing to remove backup root: {}",
+      target.display()
+    ));
+  }
+  let mut cursor = clean_root.to_path_buf();
+  for comp in comps.iter().take(comps.len().saturating_sub(1)) {
+    match comp {
+      std::path::Component::Normal(seg) => {
+        cursor.push(seg);
+        match std::fs::symlink_metadata(&cursor) {
+          Ok(m) if is_symlink_or_reparse(&m) => {
+            return Err(format!(
+              "refusing cleanup through symlinked ancestor: {}",
+              cursor.display()
+            ));
+          }
+          Ok(_) => {}
+          Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+          Err(e) => return Err(format!("stat ancestor {}: {e}", cursor.display())),
+        }
+      }
+      _ => {
+        return Err(format!(
+          "refusing cleanup of non-normal path: {}",
+          target.display()
+        ));
+      }
+    }
+  }
+  Ok(())
+}
+
 /// Remove paths a fix created, after the backup has been restored. Never
 /// follows symlinks: a symlink is removed as a link, and `remove_dir_all`
 /// does not traverse links. Returns (removed, failures).
 pub fn remove_created_paths(created: &[CreatedPath]) -> (usize, Vec<String>) {
+  remove_created_paths_confined(None, created)
+}
+
+fn remove_created_paths_confined(
+  root: Option<&Path>,
+  created: &[CreatedPath],
+) -> (usize, Vec<String>) {
   let mut removed = 0usize;
   let mut failures = Vec::new();
   for c in created {
-    let path = Path::new(&c.path);
+    let trimmed = c.path.trim_end_matches(['/', '\\']);
+    let path = Path::new(trimmed);
+    if let Some(r) = root
+      && let Err(e) = verify_created_path_ancestors(r, path)
+    {
+      failures.push(e);
+      continue;
+    }
     let result = match std::fs::symlink_metadata(path) {
+      Ok(m) if is_symlink_or_reparse(&m) => {
+        // Never recurse into symlinks or Windows directory junctions; unlink the link itself.
+        // On Windows, `FileType::is_dir()` is false for directory symlinks/junctions,
+        // so check `FILE_ATTRIBUTE_DIRECTORY` directly via `MetadataExt` (#192).
+        #[cfg(windows)]
+        let r = {
+          use std::os::windows::fs::MetadataExt;
+          const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+          if m.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            std::fs::remove_dir(path)
+          } else {
+            std::fs::remove_file(path)
+          }
+        };
+        #[cfg(not(windows))]
+        let r = std::fs::remove_file(path);
+        r
+      }
       Ok(m) if m.file_type().is_dir() => std::fs::remove_dir_all(path),
       Ok(_) => std::fs::remove_file(path),
       Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -218,9 +406,108 @@ fn record_path(base_dir: &Path, handle: &str) -> PathBuf {
     .join(format!("{}.json", &digest[..32]))
 }
 
+fn read_regular_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+  use std::io::Read;
+  let pre_meta =
+    std::fs::symlink_metadata(path).map_err(|e| format!("stat {}: {e}", path.display()))?;
+  if is_symlink_or_reparse(&pre_meta) || !pre_meta.file_type().is_file() {
+    return Err(format!(
+      "refusing to read symlink or non-regular file {}",
+      path.display()
+    ));
+  }
+  let mut opts = std::fs::OpenOptions::new();
+  opts.read(true);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+  }
+  let file = opts
+    .open(path)
+    .map_err(|e| format!("open {}: {e}", path.display()))?;
+  // Re-verify opened FD metadata (`fstat`) to eliminate stat-vs-open TOCTOU (#192).
+  let fd_meta = file
+    .metadata()
+    .map_err(|e| format!("fstat {}: {e}", path.display()))?;
+  if !fd_meta.file_type().is_file() {
+    return Err(format!(
+      "refusing to read non-regular file {}",
+      path.display()
+    ));
+  }
+  if fd_meta.len() > max_bytes {
+    return Err(format!(
+      "file {} exceeds size cap ({} > {max_bytes})",
+      path.display(),
+      fd_meta.len()
+    ));
+  }
+  let mut bytes = Vec::with_capacity(fd_meta.len().min(max_bytes) as usize);
+  file
+    .take(max_bytes.saturating_add(1))
+    .read_to_end(&mut bytes)
+    .map_err(|e| format!("read {}: {e}", path.display()))?;
+  if bytes.len() as u64 > max_bytes {
+    return Err(format!(
+      "file {} grew past size cap ({max_bytes} bytes)",
+      path.display()
+    ));
+  }
+  Ok(bytes)
+}
+
+#[cfg(test)]
 fn sha256_file(path: &str) -> Result<String, String> {
-  let bytes = std::fs::read(path).map_err(|e| format!("read {path}: {e}"))?;
+  let bytes = read_regular_bounded(Path::new(path), MAX_SESSION_JSON_BYTES)?;
   Ok(format!("{:x}", Sha256::digest(&bytes)))
+}
+
+fn write_private_file(path: &Path, data: &[u8]) -> Result<(), String> {
+  use std::io::Write;
+  if let Some(parent) = path.parent() {
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+      if !parent.exists() {
+        std::fs::DirBuilder::new()
+          .recursive(true)
+          .mode(0o700)
+          .create(parent)
+          .map_err(|e| format!("create {}: {e}", parent.display()))?;
+      }
+      std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| format!("chmod {}: {e}", parent.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+      std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+  }
+  if let Ok(m) = std::fs::symlink_metadata(path)
+    && is_symlink_or_reparse(&m)
+  {
+    return Err(format!("refusing to overwrite symlink {}", path.display()));
+  }
+  let mut opts = std::fs::OpenOptions::new();
+  opts.write(true).create(true).truncate(true);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+  }
+  let mut f = opts
+    .open(path)
+    .map_err(|e| format!("open {}: {e}", path.display()))?;
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    f.set_permissions(std::fs::Permissions::from_mode(0o600))
+      .map_err(|e| format!("chmod {}: {e}", path.display()))?;
+  }
+  f.write_all(data)
+    .map_err(|e| format!("write {}: {e}", path.display()))?;
+  Ok(())
 }
 
 /// Save the backup session and register an undo record for it. Returns the
@@ -231,7 +518,10 @@ pub fn register(
   system_snapshot: Option<&str>,
 ) -> Result<String, String> {
   let fs = NativeFileSystem;
-  let session_path = backup.save_session(&fs)?;
+  // Hash the exact serialized bytes we wrote — never re-read from the
+  // user-writable backup directory (eliminates write-then-hash TOCTOU) (#192).
+  let (session_path, session_bytes) = backup.save_session_bytes(&fs)?;
+  let session_sha256 = format!("{:x}", Sha256::digest(&session_bytes));
   let name = Path::new(backup.backup_dir())
     .file_name()
     .map(|n| n.to_string_lossy().into_owned())
@@ -261,38 +551,40 @@ pub fn register(
   let record = UndoRecord {
     handle: handle.clone(),
     instance_root: backup.instance_root().to_string(),
-    session_sha256: sha256_file(&session_path)?,
+    session_sha256,
     session_path,
     system_snapshot: system_snapshot.map(String::from),
   };
   let path = record_path(base_dir, &handle);
-  if let Some(parent) = path.parent() {
-    std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
-  }
   let json = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
-  std::fs::write(&path, json).map_err(|e| format!("write {}: {e}", path.display()))?;
+  write_private_file(&path, &json)?;
   info!(handle = %handle, session = %record.session_path, "undo record registered");
   Ok(handle)
 }
 
 /// Look up the undo record for a handle, if this agent registered one.
 pub fn lookup(base_dir: &Path, handle: &str) -> Option<UndoRecord> {
-  let bytes = std::fs::read(record_path(base_dir, handle)).ok()?;
+  let bytes = read_regular_bounded(&record_path(base_dir, handle), 1024 * 1024).ok()?;
   let record: UndoRecord = serde_json::from_slice(&bytes).ok()?;
   (record.handle == handle).then_some(record)
 }
 
 /// Load the backup a record points at, after checking the descriptor is the
 /// one that was registered and belongs to the recorded instance.
+///
+/// Reads the session descriptor ONCE, verifies its SHA-256 against the pinned
+/// digest in constant time, and parses those exact bytes to prevent TOCTOU.
 pub fn load_backup(record: &UndoRecord) -> Result<FileBackup, String> {
-  let actual = sha256_file(&record.session_path)?;
-  if actual != record.session_sha256 {
+  use subtle::ConstantTimeEq;
+  let bytes = read_regular_bounded(Path::new(&record.session_path), MAX_SESSION_JSON_BYTES)?;
+  let actual = format!("{:x}", Sha256::digest(&bytes));
+  if !bool::from(actual.as_bytes().ct_eq(record.session_sha256.as_bytes())) {
     return Err(format!(
       "backup session {} changed since the fix was applied; refusing to restore from it",
       record.session_path
     ));
   }
-  let backup = FileBackup::load_session(&record.session_path, &NativeFileSystem)?;
+  let backup = FileBackup::load_session_from_bytes(&record.session_path, &bytes)?;
   if backup.instance_root() != record.instance_root {
     return Err("backup session belongs to a different instance".into());
   }
@@ -1040,5 +1332,49 @@ mod tests {
     assert_ne!(tree(a.path()), before);
     undo_file_backup(base.path(), &handle).await;
     assert_eq!(tree(a.path()), before);
+  }
+
+  // ── Security hardening (#192) regression tests ───────────────────
+
+  #[cfg(unix)]
+  #[test]
+  fn backup_fix_targets_rejects_symlink_escaping_home() {
+    use std::os::unix::fs::symlink;
+    let home = tempfile::TempDir::new().unwrap();
+    let outside = tempfile::TempDir::new().unwrap();
+    let secret = outside.path().join("secret.txt");
+    std::fs::write(&secret, b"outside").unwrap();
+
+    // Symlinked directory inside home pointing outside
+    let escape_dir = home.path().join("escape");
+    symlink(outside.path(), &escape_dir).unwrap();
+    let escaped_target = escape_dir.join("secret.txt").display().to_string();
+    let err = backup_fix_targets(home.path(), &[escaped_target], u64::MAX).unwrap_err();
+    assert!(err.contains("symlink"), "expected symlink error: {err}");
+
+    // Symlinked file inside home pointing outside
+    let file_link = home.path().join("link.txt");
+    symlink(&secret, &file_link).unwrap();
+    let err =
+      backup_fix_targets(home.path(), &[file_link.display().to_string()], u64::MAX).unwrap_err();
+    assert!(err.contains("symlink"), "expected symlink error: {err}");
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn register_sets_private_permissions_on_undo_dir_and_record() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = tempfile::TempDir::new().unwrap();
+    let (_tmp, b) = instance();
+    let handle = register(base.path(), &b, None).unwrap();
+    let rec_path = record_path(base.path(), &handle);
+    let rec_mode = std::fs::metadata(&rec_path).unwrap().permissions().mode() & 0o777;
+    let dir_mode = std::fs::metadata(rec_path.parent().unwrap())
+      .unwrap()
+      .permissions()
+      .mode()
+      & 0o777;
+    assert_eq!(rec_mode, 0o600);
+    assert_eq!(dir_mode, 0o700);
   }
 }

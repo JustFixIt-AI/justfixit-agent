@@ -21,10 +21,38 @@ pub(crate) struct OtelConfig {
   service_name: String,
 }
 
+/// Check whether outbound telemetry is enabled (matches `main.rs::telemetry_enabled`
+/// and desktop `telemetry.rs`): disabled by `JUSTFIXIT_TELEMETRY=0|off|false|no`,
+/// non-zero `DO_NOT_TRACK`, or `"telemetry": false` in `~/.justfixit/settings.json` (#197).
+pub(crate) fn is_telemetry_enabled() -> bool {
+  let off = |v: String| {
+    matches!(
+      v.trim().to_ascii_lowercase().as_str(),
+      "0" | "off" | "false" | "no"
+    )
+  };
+  if std::env::var("JUSTFIXIT_TELEMETRY").is_ok_and(off) {
+    return false;
+  }
+  if std::env::var("DO_NOT_TRACK").is_ok_and(|v| !v.trim().is_empty() && v.trim() != "0") {
+    return false;
+  }
+  let settings = dirs::home_dir().map(|h| h.join(".justfixit").join("settings.json"));
+  let disabled_in_settings = settings
+    .and_then(|p| std::fs::read_to_string(p).ok())
+    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+    .and_then(|v| v.get("telemetry").and_then(serde_json::Value::as_bool))
+    == Some(false);
+  !disabled_in_settings
+}
+
 impl OtelConfig {
   /// Parse configuration from environment variables. Returns `None` when
-  /// `OTEL_EXPORTER_OTLP_ENDPOINT` is absent or empty.
+  /// telemetry is opted out or `OTEL_EXPORTER_OTLP_ENDPOINT` is absent/empty.
   pub(crate) fn from_env() -> Option<Self> {
+    if !is_telemetry_enabled() {
+      return None;
+    }
     let endpoint = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok()?;
     if endpoint.is_empty() {
       return None;

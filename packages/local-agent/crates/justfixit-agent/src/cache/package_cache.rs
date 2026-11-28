@@ -47,6 +47,146 @@ pub struct PackageCache {
   catalog: Catalog,
 }
 
+const MAX_CACHED_PACKAGE_BYTES: u64 = 16 * 1024 * 1024;
+static CACHE_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Verify that `root` and every ancestor directory component up to `target`
+/// exist without traversing symlinks (#196).
+fn verify_no_symlink_ancestors(root: &Path, target: &Path) -> Result<(), CacheError> {
+  if let Ok(meta) = std::fs::symlink_metadata(root) {
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+      return Err(CacheError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "refusing to use symlink or non-directory cache root",
+      )));
+    }
+  }
+  let rel = target.strip_prefix(root).map_err(|_| {
+    CacheError::Io(std::io::Error::new(
+      std::io::ErrorKind::InvalidInput,
+      "cached package path escapes cache root",
+    ))
+  })?;
+  let mut cur = root.to_path_buf();
+  for comp in rel.components() {
+    match comp {
+      std::path::Component::Normal(seg) => {
+        cur.push(seg);
+        let meta = match std::fs::symlink_metadata(&cur) {
+          Ok(m) => m,
+          Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(CacheError::FileNotCached(target.display().to_string()));
+          }
+          Err(e) => return Err(CacheError::Io(e)),
+        };
+        if meta.file_type().is_symlink() {
+          return Err(CacheError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing to traverse symlink in package cache",
+          )));
+        }
+      }
+      _ => {
+        return Err(CacheError::Io(std::io::Error::new(
+          std::io::ErrorKind::InvalidInput,
+          "invalid non-normal component in cache path",
+        )));
+      }
+    }
+  }
+  Ok(())
+}
+
+/// Create each directory segment under `root` one by one, refusing symlinks at
+/// every level (#196).
+fn ensure_safe_dir_chain(root: &Path, parent: &Path) -> Result<(), CacheError> {
+  if let Ok(meta) = std::fs::symlink_metadata(root) {
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+      return Err(CacheError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "refusing to write into symlink cache root",
+      )));
+    }
+  } else {
+    std::fs::create_dir_all(root)?;
+  }
+  let rel = parent.strip_prefix(root).map_err(|_| {
+    CacheError::Io(std::io::Error::new(
+      std::io::ErrorKind::InvalidInput,
+      "target directory escapes cache root",
+    ))
+  })?;
+  let mut cur = root.to_path_buf();
+  for comp in rel.components() {
+    let std::path::Component::Normal(seg) = comp else {
+      return Err(CacheError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "invalid non-normal component in cache directory chain",
+      )));
+    };
+    cur.push(seg);
+    match std::fs::symlink_metadata(&cur) {
+      Ok(meta) => {
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+          return Err(CacheError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing to traverse symlink or non-directory in package cache",
+          )));
+        }
+      }
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        std::fs::create_dir(&cur)?;
+      }
+      Err(e) => return Err(CacheError::Io(e)),
+    }
+  }
+  Ok(())
+}
+
+fn read_regular_file_bounded(root: &Path, path: &Path) -> Result<Vec<u8>, CacheError> {
+  use std::io::Read;
+  verify_no_symlink_ancestors(root, path)?;
+
+  let mut opts = std::fs::OpenOptions::new();
+  opts.read(true);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    opts.custom_flags(libc::O_NOFOLLOW);
+  }
+  let file = match opts.open(path) {
+    Ok(f) => f,
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+      return Err(CacheError::FileNotCached(path.display().to_string()));
+    }
+    Err(e) => return Err(CacheError::Io(e)),
+  };
+  let meta = file.metadata()?;
+  if !meta.file_type().is_file() {
+    return Err(CacheError::Io(std::io::Error::new(
+      std::io::ErrorKind::InvalidInput,
+      "refusing to read non-regular cached package",
+    )));
+  }
+  if meta.len() > MAX_CACHED_PACKAGE_BYTES {
+    return Err(CacheError::Io(std::io::Error::new(
+      std::io::ErrorKind::InvalidData,
+      "cached package exceeds maximum size",
+    )));
+  }
+
+  let mut buf = Vec::with_capacity(meta.len().min(MAX_CACHED_PACKAGE_BYTES) as usize);
+  let mut limited = file.take(MAX_CACHED_PACKAGE_BYTES + 1);
+  limited.read_to_end(&mut buf)?;
+  if (buf.len() as u64) > MAX_CACHED_PACKAGE_BYTES {
+    return Err(CacheError::Io(std::io::Error::new(
+      std::io::ErrorKind::InvalidData,
+      "cached package exceeded maximum size while reading",
+    )));
+  }
+  Ok(buf)
+}
+
 impl PackageCache {
   /// Open or create a package cache at `base_dir/cache/`.
   ///
@@ -102,6 +242,7 @@ impl PackageCache {
   pub fn package_path(&self, id: &str, version: &str, tier: u8) -> Result<PathBuf, CacheError> {
     let tier_name = Self::tier_dir(tier)?;
     let (domain_prefix, package_name) = split_package_id(id)?;
+    validate_package_version(version)?;
 
     Ok(
       self
@@ -128,11 +269,13 @@ impl PackageCache {
       resolve_version_for_platform(entry, version, current_platform(), current_arch())?;
     let path = self.package_path(id, &resolved, entry.tier)?;
 
-    if !path.exists() {
-      return Err(CacheError::FileNotCached(path.display().to_string()));
-    }
+    read_regular_file_bounded(&self.cache_dir, &path)
+  }
 
-    Ok(std::fs::read(&path)?)
+  /// Safely read a cached package file at `path` under `self.cache_dir`
+  /// without following symlinks and bounded to `MAX_CACHED_PACKAGE_BYTES` (#196).
+  pub(crate) fn read_cached_file_if_present(&self, path: &Path) -> Option<Vec<u8>> {
+    read_regular_file_bounded(&self.cache_dir, path).ok()
   }
 
   /// Save a JFX package to the cache. Creates the directory hierarchy and
@@ -156,13 +299,38 @@ impl PackageCache {
     let path = self.package_path(id, version, tier)?;
 
     if let Some(parent) = path.parent() {
-      std::fs::create_dir_all(parent)?;
+      ensure_safe_dir_chain(&self.cache_dir, parent)?;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+      if meta.file_type().is_symlink() {
+        return Err(CacheError::Io(std::io::Error::new(
+          std::io::ErrorKind::InvalidInput,
+          "refusing to overwrite symlink in package cache",
+        )));
+      }
     }
 
-    // Atomic write: write to .tmp then rename
-    let tmp_path = path.with_extension("jfx.tmp");
-    std::fs::write(&tmp_path, data)?;
-    std::fs::rename(&tmp_path, &path)?;
+    // Atomic write: unique create_new temp file (no pre-remove race) then rename.
+    let seq = CACHE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_path = path.with_extension(format!("jfx.{}.{}.tmp", std::process::id(), seq));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::OpenOptionsExt;
+      opts.mode(0o600);
+    }
+    let mut tmp = opts.open(&tmp_path)?;
+    if let Err(e) = std::io::Write::write_all(&mut tmp, data).and_then(|()| tmp.sync_all()) {
+      drop(tmp);
+      let _ = std::fs::remove_file(&tmp_path);
+      return Err(CacheError::Io(e));
+    }
+    drop(tmp);
+    if let Err(e) = std::fs::rename(&tmp_path, &path) {
+      let _ = std::fs::remove_file(&tmp_path);
+      return Err(CacheError::Io(e));
+    }
 
     // Update catalog entry
     let hash = format!("sha256:{}", hex_sha256(data));
@@ -225,11 +393,31 @@ impl PackageCache {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Split a reverse-domain package ID into (domain_prefix, package_name).
+/// Validate a package ID and split reverse-domain notation into
+/// `(domain_prefix, package_name)`.
 ///
-/// The first two dot-separated segments are the domain prefix.
-/// Everything after is the package name (re-joined with dots).
-fn split_package_id(id: &str) -> Result<(&str, &str), CacheError> {
+/// Rejects path traversal (`..`), path separators (`/`, `\`), drive/colon chars,
+/// control characters, leading/trailing/empty dot segments, and non-ASCII chars (#196).
+pub(crate) fn split_package_id(id: &str) -> Result<(&str, &str), CacheError> {
+  if id.is_empty() || id.len() > 128 {
+    return Err(CacheError::InvalidPackageId(format!(
+      "package ID must be 1..=128 characters: {id}"
+    )));
+  }
+  if !id
+    .bytes()
+    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+  {
+    return Err(CacheError::InvalidPackageId(format!(
+      "package ID contains disallowed characters: {id}"
+    )));
+  }
+  if id.starts_with('.') || id.ends_with('.') || id.contains("..") {
+    return Err(CacheError::InvalidPackageId(format!(
+      "package ID contains invalid dot sequence: {id}"
+    )));
+  }
+
   let mut dots = 0;
   let mut split_pos = None;
   for (i, c) in id.char_indices() {
@@ -248,12 +436,35 @@ fn split_package_id(id: &str) -> Result<(&str, &str), CacheError> {
 
   let domain = &id[..pos];
   let rest = &id[pos + 1..];
-  if rest.is_empty() {
+  if domain.split('.').any(|s| s.is_empty()) || rest.split('.').any(|s| s.is_empty()) {
     return Err(CacheError::InvalidPackageId(format!(
-      "empty package name after domain: {id}"
+      "empty segment in package ID: {id}"
     )));
   }
   Ok((domain, rest))
+}
+
+/// Validate a package version string before using it in URLs or filesystem paths (#196).
+pub(crate) fn validate_package_version(version: &str) -> Result<(), CacheError> {
+  if version.is_empty() || version.len() > 64 {
+    return Err(CacheError::InvalidPackageId(format!(
+      "version must be 1..=64 characters: {version}"
+    )));
+  }
+  if version.starts_with('.') || version.contains("..") {
+    return Err(CacheError::InvalidPackageId(format!(
+      "version contains disallowed dot sequence: {version}"
+    )));
+  }
+  if !version
+    .bytes()
+    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+  {
+    return Err(CacheError::InvalidPackageId(format!(
+      "version contains disallowed characters: {version}"
+    )));
+  }
+  Ok(())
 }
 
 fn hex_sha256(data: &[u8]) -> String {
@@ -527,5 +738,24 @@ mod tests {
       resolve_version_for_platform(entry, None, "windows", "x86_64").unwrap(),
       "1.0.0"
     );
+  }
+
+  #[test]
+  fn rejects_traversal_in_package_id_and_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = PackageCache::new(dir.path()).unwrap();
+    assert!(
+      cache
+        .package_path("com.test.../../evil", "1.0.0", 1)
+        .is_err()
+    );
+    assert!(cache.package_path("com.test.foo/bar", "1.0.0", 1).is_err());
+    assert!(cache.package_path("com.test.foo", "../1.0.0", 1).is_err());
+    assert!(
+      cache
+        .package_path("com.test.foo", "1.0.0/../../evil", 1)
+        .is_err()
+    );
+    assert!(cache.package_path("com.test.foo", "..", 1).is_err());
   }
 }

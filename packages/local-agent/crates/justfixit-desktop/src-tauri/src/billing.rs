@@ -34,27 +34,61 @@ pub struct BillingInfo {
   pub cancel_at_period_end: bool,
 }
 
+/// Allowed hosts for the Stripe-hosted billing portal opened via `open::that` (#194).
+fn validate_billing_portal_url(raw: &str) -> Result<String, String> {
+  let trimmed = raw.trim();
+  let parsed =
+    reqwest::Url::parse(trimmed).map_err(|e| format!("Invalid billing portal URL: {e}"))?;
+  if parsed.scheme() != "https" {
+    return Err("Billing portal URL must use https://".to_string());
+  }
+  if !parsed.username().is_empty() || parsed.password().is_some() {
+    return Err("Billing portal URL must not contain embedded credentials".to_string());
+  }
+  if parsed.port().is_some_and(|p| p != 443) {
+    return Err("Billing portal URL must use the standard HTTPS port".to_string());
+  }
+  let host = parsed
+    .host_str()
+    .ok_or_else(|| "Billing portal URL missing host".to_string())?
+    .to_ascii_lowercase();
+  let allowed = host == "billing.stripe.com"
+    || host == "checkout.stripe.com"
+    || crate::manifest::is_allowed_host(&host);
+  if !allowed {
+    return Err(format!("Untrusted billing portal host rejected: {host}"));
+  }
+  Ok(parsed.to_string())
+}
+
+fn build_billing_client() -> Result<reqwest::Client, String> {
+  reqwest::Client::builder()
+    .https_only(true)
+    .connect_timeout(std::time::Duration::from_secs(10))
+    .timeout(std::time::Duration::from_secs(10))
+    .redirect(reqwest::redirect::Policy::none())
+    .build()
+    .map_err(|e| format!("Failed to build HTTP client: {}", e.without_url()))
+}
+
 /// Returns `None` when the user isn't signed in (there's nothing to query —
 /// billing is tied to the Firebase account, not the device) rather than an
 /// error, since Settings always calls this on mount regardless of sign-in
 /// state, same convention as `account.load()`/`permissions.load()`.
 #[tauri::command]
 pub async fn get_billing_info() -> Result<Option<BillingInfo>, String> {
-  let Some(token) = auth::get_stored_token().await? else {
+  let Some(token) = auth::get_stored_token_internal().await? else {
     return Ok(None);
   };
 
-  let client = reqwest::Client::builder()
-    .timeout(std::time::Duration::from_secs(10))
-    .build()
-    .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+  let client = build_billing_client()?;
 
   let resp = client
     .get(BILLING_URL)
     .bearer_auth(&token.id_token)
     .send()
     .await
-    .map_err(|e| format!("Failed to reach billing service: {e}"))?;
+    .map_err(|e| format!("Failed to reach billing service: {}", e.without_url()))?;
 
   if !resp.status().is_success() {
     return Err(format!("Billing service returned {}", resp.status()));
@@ -63,7 +97,7 @@ pub async fn get_billing_info() -> Result<Option<BillingInfo>, String> {
   let info = resp
     .json::<BillingInfo>()
     .await
-    .map_err(|e| format!("Failed to parse billing response: {e}"))?;
+    .map_err(|e| format!("Failed to parse billing response: {}", e.without_url()))?;
   Ok(Some(info))
 }
 
@@ -72,21 +106,18 @@ pub async fn get_billing_info() -> Result<Option<BillingInfo>, String> {
 /// never checked out — see `open_pricing_page` for that case instead).
 #[tauri::command]
 pub async fn open_billing_portal() -> Result<(), String> {
-  let Some(token) = auth::get_stored_token().await? else {
+  let Some(token) = auth::get_stored_token_internal().await? else {
     return Err("Not signed in".to_string());
   };
 
-  let client = reqwest::Client::builder()
-    .timeout(std::time::Duration::from_secs(10))
-    .build()
-    .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+  let client = build_billing_client()?;
 
   let resp = client
     .post(BILLING_PORTAL_URL)
     .bearer_auth(&token.id_token)
     .send()
     .await
-    .map_err(|e| format!("Failed to reach billing service: {e}"))?;
+    .map_err(|e| format!("Failed to reach billing service: {}", e.without_url()))?;
 
   if !resp.status().is_success() {
     return Err(format!("Billing service returned {}", resp.status()));
@@ -95,14 +126,46 @@ pub async fn open_billing_portal() -> Result<(), String> {
   let session = resp
     .json::<PortalSessionResponse>()
     .await
-    .map_err(|e| format!("Failed to parse portal response: {e}"))?;
+    .map_err(|e| format!("Failed to parse portal response: {}", e.without_url()))?;
 
-  open::that(&session.url).map_err(|e| format!("Failed to open browser: {e}"))
+  let safe_url = validate_billing_portal_url(&session.url)?;
+  open::that_detached(&safe_url).map_err(|e| format!("Failed to open browser: {e}"))
 }
 
 /// Opens the public pricing page — the upgrade path for a free user, who
 /// has no Stripe customer yet for the portal flow above.
 #[tauri::command]
 pub async fn open_pricing_page() -> Result<(), String> {
-  open::that(PRICING_PAGE_URL).map_err(|e| format!("Failed to open browser: {e}"))
+  open::that_detached(PRICING_PAGE_URL).map_err(|e| format!("Failed to open browser: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn billing_portal_url_allows_stripe_and_justfixit_https() {
+    assert!(validate_billing_portal_url("https://billing.stripe.com/p/session/test_123").is_ok());
+    assert!(validate_billing_portal_url("https://checkout.stripe.com/c/pay/cs_test_123").is_ok());
+    assert!(validate_billing_portal_url("https://justfixit.ai/billing").is_ok());
+    assert!(validate_billing_portal_url("https://app.justfixit.ai/billing").is_ok());
+  }
+
+  #[test]
+  fn billing_portal_url_rejects_untrusted_schemes_and_hosts() {
+    for bad in [
+      "file:///Applications/Calculator.app",
+      "javascript:alert(1)",
+      "http://billing.stripe.com/p/session/test",
+      "https://evil.example.com/billing",
+      "https://billing.stripe.com.evil.com/p/session",
+      "https://user:pass@billing.stripe.com/p/session",
+      "https://billing.stripe.com:8443/p/session",
+    ] {
+      assert!(
+        validate_billing_portal_url(bad).is_err(),
+        "must reject unsafe billing portal URL: {bad}"
+      );
+    }
+  }
 }

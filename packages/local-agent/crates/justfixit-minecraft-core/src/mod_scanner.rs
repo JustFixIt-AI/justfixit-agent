@@ -160,18 +160,29 @@ impl ModScanner {
     jar_path: &str,
     ar: &dyn ArchiveReader,
   ) -> Result<Option<ModInfo>, ModScanError> {
+    struct ArchiveCloseGuard<'a> {
+      ar: &'a dyn ArchiveReader,
+      handle: ArchiveHandle,
+    }
+    impl Drop for ArchiveCloseGuard<'_> {
+      fn drop(&mut self) {
+        self.ar.close(&self.handle);
+      }
+    }
+
     let handle = ar.open(jar_path).map_err(|e| ModScanError::Zip {
       path: jar_path.to_string(),
       message: e,
     })?;
+    let guard = ArchiveCloseGuard { ar, handle };
 
     // Try Fabric first
-    if let Ok(info) = self.try_fabric(&handle, ar, jar_path) {
+    if let Ok(info) = self.try_fabric(&guard.handle, ar, jar_path) {
       return Ok(Some(info));
     }
 
     // Try Forge/NeoForge
-    if let Ok(info) = self.try_forge(&handle, ar, jar_path) {
+    if let Ok(info) = self.try_forge(&guard.handle, ar, jar_path) {
       return Ok(Some(info));
     }
 
@@ -617,5 +628,63 @@ displayName = "Just Enough Items"
   fn test_loader_mismatch_empty_list() {
     let mismatches = ModScanner::detect_loader_mismatches(&[]);
     assert!(mismatches.is_empty());
+  }
+
+  #[test]
+  fn scan_directory_closes_handles_past_max_handle_cap() {
+    use std::cell::RefCell;
+
+    struct CappedArchive {
+      open: RefCell<std::collections::HashSet<u64>>,
+      next_id: RefCell<u64>,
+      max_open: usize,
+      inner: NativeArchive,
+    }
+
+    impl ArchiveReader for CappedArchive {
+      fn open(&self, path: &str) -> Result<ArchiveHandle, String> {
+        let mut open = self.open.borrow_mut();
+        if open.len() >= self.max_open {
+          return Err("handle limit reached".into());
+        }
+        let mut handle = self.inner.open(path)?;
+        let mut next = self.next_id.borrow_mut();
+        *next += 1;
+        handle.id = *next;
+        open.insert(handle.id);
+        Ok(handle)
+      }
+      fn entries(&self, handle: &ArchiveHandle) -> Vec<String> {
+        self.inner.entries(handle)
+      }
+      fn read_entry(&self, handle: &ArchiveHandle, name: &str) -> Option<Vec<u8>> {
+        self.inner.read_entry(handle, name)
+      }
+      fn read_entry_text(&self, handle: &ArchiveHandle, name: &str) -> Option<String> {
+        self.inner.read_entry_text(handle, name)
+      }
+      fn close(&self, handle: &ArchiveHandle) {
+        self.open.borrow_mut().remove(&handle.id);
+      }
+    }
+
+    let tmp = TempDir::new().expect("create temp dir");
+    for i in 0..40 {
+      let json = format!(r#"{{"id":"mod{i}","version":"1.0.0","name":"Mod {i}"}}"#);
+      create_fabric_jar(tmp.path(), &format!("mod-{i}.jar"), &json);
+    }
+    let fs = NativeFs;
+    let ar = CappedArchive {
+      open: RefCell::new(std::collections::HashSet::new()),
+      next_id: RefCell::new(0),
+      max_open: 4,
+      inner: NativeArchive,
+    };
+    let scanner = ModScanner::new();
+    let mods = scanner
+      .scan_directory(&tmp.path().display().to_string(), &fs, &ar)
+      .expect("scan 40 jars under 4-handle cap");
+    assert_eq!(mods.len(), 40);
+    assert!(ar.open.borrow().is_empty(), "all handles must be closed");
   }
 }

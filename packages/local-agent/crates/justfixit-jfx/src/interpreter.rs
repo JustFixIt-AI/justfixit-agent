@@ -309,7 +309,80 @@ fn build_if_block_map(steps: &[JfxStep]) -> IndexMap<usize, usize> {
 // Variable substitution
 // ---------------------------------------------------------------------------
 
-/// Replace $var_name references with stored values.
+/// Characters forbidden inside runtime variable values substituted into
+/// non-`LOG` operations (prevents second-order command/argument injection, #187, #188).
+const FORBIDDEN_SUBSTITUTION_CHARS: &[char] = &[
+  '\0', '\r', '\n', ';', '|', '&', '`', '$', '(', ')', '<', '>', '\'', '"', '{', '}', '!', '^',
+  '%', '→',
+];
+
+/// Return `true` iff `name` is a valid variable identifier (`[A-Za-z_][A-Za-z0-9_]*`).
+fn is_valid_var_name(name: &str) -> bool {
+  let mut bytes = name.bytes();
+  let Some(first) = bytes.next() else {
+    return false;
+  };
+  (first.is_ascii_alphabetic() || first == b'_')
+    && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Replace `$var_name` references with stored values in a single left-to-right pass.
+///
+/// Uses full identifier-boundary matching (`[A-Za-z0-9_]+`) so `$a` never collides
+/// with `$ab` and substituted text is never re-scanned.
+///
+/// For non-`LOG` operations, rejects any referenced variable whose runtime value
+/// contains control chars, whitespace (prevents second-order argument splitting),
+/// variable-capture arrows (`→` / `->`), or shell/quoting metacharacters (#187, #188).
+fn substitute_variables_checked(
+  input: &str,
+  vars: &IndexMap<String, String>,
+) -> Result<String, String> {
+  let is_log = input
+    .split_whitespace()
+    .next()
+    .is_some_and(|op| op.eq_ignore_ascii_case("LOG"));
+  let bytes = input.as_bytes();
+  let mut out = String::with_capacity(input.len());
+  let mut i = 0;
+
+  while i < bytes.len() {
+    if bytes[i] == b'$' {
+      let start = i + 1;
+      let mut end = start;
+      while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+        end += 1;
+      }
+      if end > start {
+        let name = &input[start..end];
+        if let Some(value) = vars.get(name) {
+          if !is_log
+            && (value.chars().any(|c| {
+              c.is_control() || c.is_whitespace() || FORBIDDEN_SUBSTITUTION_CHARS.contains(&c)
+            }) || value.contains("->"))
+          {
+            return Err(format!(
+              "refusing to substitute tainted variable `${name}` containing unsafe characters or whitespace"
+            ));
+          }
+          out.push_str(value);
+          i = end;
+          continue;
+        }
+      }
+    }
+    let Some(ch) = input[i..].chars().next() else {
+      break;
+    };
+    out.push(ch);
+    i += ch.len_utf8();
+  }
+
+  Ok(out)
+}
+
+/// Legacy unchecked substitution retained for `$var` comparisons and unit tests.
+#[cfg(test)]
 fn substitute_variables(input: &str, vars: &IndexMap<String, String>) -> String {
   let mut result = input.to_string();
   for (name, value) in vars {
@@ -454,15 +527,14 @@ impl JfxInterpreter {
 
       let step = &plan.steps[i];
       let step_start = Instant::now();
-      let resolved_op = substitute_variables(&step.op, &variables);
-      let op_name = resolved_op.split_whitespace().next().unwrap_or("");
+      let raw_op_name = step.op.split_whitespace().next().unwrap_or("");
 
       // ── END_IF: just a marker, skip ──
-      if op_name == "END_IF" {
+      if raw_op_name == "END_IF" {
         debug!(step = i, "END_IF marker");
         output_log.push(StepLog {
           step_index: i,
-          operation: resolved_op.clone(),
+          operation: step.op.clone(),
           command: String::new(),
           stdout: String::new(),
           stderr: String::new(),
@@ -475,12 +547,16 @@ impl JfxInterpreter {
         continue;
       }
 
-      // ── IF: evaluate condition, skip block if false ──
-      if op_name == "IF" {
-        let condition = resolved_op.trim().strip_prefix("IF").unwrap_or("").trim();
-        debug!(step = i, condition, "evaluating IF condition");
+      // ── IF: evaluate raw condition so `$var` / `$var == rhs` are resolved directly without executing captured text (#188) ──
+      if raw_op_name == "IF" {
+        let raw_condition = step.op.trim().strip_prefix("IF").unwrap_or("").trim();
+        debug!(
+          step = i,
+          condition = raw_condition,
+          "evaluating IF condition"
+        );
 
-        let condition_met = self.evaluate_condition(condition, &variables).await;
+        let condition_met = self.evaluate_condition(raw_condition, &variables).await;
 
         if !condition_met {
           let end_if_index = if_block_map.get(&i).copied();
@@ -492,7 +568,7 @@ impl JfxInterpreter {
 
           output_log.push(StepLog {
             step_index: i,
-            operation: resolved_op.clone(),
+            operation: step.op.clone(),
             command: String::new(),
             stdout: String::new(),
             stderr: String::new(),
@@ -530,7 +606,7 @@ impl JfxInterpreter {
         // Condition true — continue into block
         output_log.push(StepLog {
           step_index: i,
-          operation: resolved_op.clone(),
+          operation: step.op.clone(),
           command: String::new(),
           stdout: String::new(),
           stderr: String::new(),
@@ -542,6 +618,34 @@ impl JfxInterpreter {
         i += 1;
         continue;
       }
+
+      let resolved_op = match substitute_variables_checked(&step.op, &variables) {
+        Ok(s) => s,
+        Err(reason) => {
+          warn!(step = i, %reason, "blocked tainted variable substitution");
+          output_log.push(StepLog {
+            step_index: i,
+            operation: step.op.clone(),
+            command: String::new(),
+            stdout: String::new(),
+            stderr: reason.clone(),
+            exit_code: -1,
+            duration: step_start.elapsed(),
+            outcome: StepOutcome::Blocked,
+          });
+          return ExecutionResult {
+            success: false,
+            steps_completed,
+            steps_total: plan.steps.len(),
+            steps_skipped,
+            error: Some(reason),
+            output_log,
+            rollback_performed: false,
+            total_duration: start.elapsed(),
+            snapshot_id,
+          };
+        }
+      };
 
       // ── Normal step execution ──
       info!(step = i, op = %resolved_op, "executing step");
@@ -722,40 +826,106 @@ impl JfxInterpreter {
     }
   }
 
-  /// Evaluate an IF condition. Returns true if the condition is met.
+  /// Enforce autonomy mode approval gate (fail-closed if approval provider is absent, #188).
+  async fn check_autonomy(
+    &self,
+    step_index: usize,
+    parsed: &ParsedOperation,
+    cmd: &PlatformCommand,
+  ) -> Result<(), String> {
+    match self.config.autonomy_mode {
+      AutonomyMode::Supervised => {
+        let Some(ref approval) = self.approval else {
+          warn!(
+            step = step_index,
+            "supervised mode requires an approval provider; failing closed"
+          );
+          return Err("approval provider required in supervised mode".into());
+        };
+        if !approval.request_approval(parsed, cmd).await {
+          return Err("user denied approval".into());
+        }
+        Ok(())
+      }
+      AutonomyMode::Tiered => {
+        if cmd.requires_admin {
+          let Some(ref approval) = self.approval else {
+            warn!(
+              step = step_index,
+              "tiered mode requires an approval provider for admin steps; failing closed"
+            );
+            return Err("approval provider required for admin step in tiered mode".into());
+          };
+          if !approval.request_approval(parsed, cmd).await {
+            return Err("user denied approval for high-risk step".into());
+          }
+        }
+        Ok(())
+      }
+      AutonomyMode::FullAuto => Ok(()),
+    }
+  }
+
+  /// Evaluate an IF / VERIFY condition. Returns true if the condition is met.
+  ///
+  /// Handles `$var == rhs` and `$var` directly against `variables` BEFORE any
+  /// variable substitution so captured text can never be executed as a JFX command (#188).
   async fn evaluate_condition(
     &self,
     condition: &str,
     variables: &IndexMap<String, String>,
   ) -> bool {
+    let condition = condition.trim();
+
     // Check for variable comparison: $var == value
     if let Some((lhs, rhs)) = condition.split_once("==") {
       let lhs = lhs.trim();
       let rhs = rhs.trim().trim_matches('"').trim_matches('\'');
       if let Some(var_name) = lhs.strip_prefix('$') {
-        return variables.get(var_name).is_some_and(|v| v.trim() == rhs);
+        if is_valid_var_name(var_name) {
+          return variables.get(var_name).is_some_and(|v| v.trim() == rhs);
+        }
+        return false;
       }
       return lhs == rhs;
     }
 
-    // Check for variable existence: $var
+    // Check for variable existence: $var (never falls through to command execution)
     if let Some(var_name) = condition.strip_prefix('$') {
-      return variables
-        .get(var_name.trim())
-        .is_some_and(|v| !v.is_empty());
+      let var_name = var_name.trim();
+      return is_valid_var_name(var_name) && variables.get(var_name).is_some_and(|v| !v.is_empty());
     }
 
-    // Try running the condition as a command
-    let Ok(parsed) = self.parser.parse(condition) else {
+    // Substitute variables into diagnostic command arguments safely
+    let Ok(resolved_cond) = substitute_variables_checked(condition, variables) else {
+      warn!(condition, "blocked tainted variable in IF/VERIFY condition");
       return false;
     };
+
+    // Try running the condition as a read-only diagnostic command (#188)
+    let Ok(parsed) = self.parser.parse(&resolved_cond) else {
+      return false;
+    };
+
+    if !crate::operations::is_read_only(&parsed.operation) {
+      warn!(
+        operation = parsed.operation.operation_name(),
+        "blocked non-read-only operation inside IF/VERIFY condition"
+      );
+      return false;
+    }
 
     let Ok(cmd) = self.translator.translate(&parsed.operation) else {
       return false;
     };
 
+    if let SafetyVerdict::Block { reason } = self.safety.check(&cmd) {
+      warn!(%reason, "condition/verify command blocked by safety pipeline");
+      return false;
+    }
+
     if self.config.dry_run {
-      debug!(condition, "dry-run: assuming IF condition true");
+      debug!(condition = %resolved_cond, "dry-run: assuming IF condition true");
       return true;
     }
 
@@ -872,42 +1042,18 @@ impl JfxInterpreter {
       }
     }
 
-    // 4. Autonomy gate
-    match self.config.autonomy_mode {
-      AutonomyMode::Supervised => {
-        if let Some(ref approval) = self.approval
-          && !approval.request_approval(&parsed, &cmd).await
-        {
-          return StepExecutionResult::Blocked(StepLog {
-            step_index: index,
-            operation: resolved_op.to_string(),
-            command: command_str,
-            stdout: String::new(),
-            stderr: "user denied approval".into(),
-            exit_code: -1,
-            duration: step_start.elapsed(),
-            outcome: StepOutcome::Blocked,
-          });
-        }
-      }
-      AutonomyMode::Tiered => {
-        if cmd.requires_admin
-          && let Some(ref approval) = self.approval
-          && !approval.request_approval(&parsed, &cmd).await
-        {
-          return StepExecutionResult::Blocked(StepLog {
-            step_index: index,
-            operation: resolved_op.to_string(),
-            command: command_str,
-            stdout: String::new(),
-            stderr: "user denied approval for high-risk step".into(),
-            exit_code: -1,
-            duration: step_start.elapsed(),
-            outcome: StepOutcome::Blocked,
-          });
-        }
-      }
-      AutonomyMode::FullAuto => {} // No approval needed
+    // 4. Autonomy gate (fail-closed if approval provider is absent, #188)
+    if let Err(reason) = self.check_autonomy(index, &parsed, &cmd).await {
+      return StepExecutionResult::Blocked(StepLog {
+        step_index: index,
+        operation: resolved_op.to_string(),
+        command: command_str,
+        stdout: String::new(),
+        stderr: reason,
+        exit_code: -1,
+        duration: step_start.elapsed(),
+        outcome: StepOutcome::Blocked,
+      });
     }
 
     // 5. Execute (or dry-run)
@@ -968,10 +1114,9 @@ impl JfxInterpreter {
       variables.insert(var_name.clone(), value);
     }
 
-    // 8. Verify step (if verify criteria defined)
+    // 8. Verify step (if verify criteria defined; evaluate_condition handles $var directly)
     if let Some(ref verify) = step.verify {
-      let verify_resolved = substitute_variables(verify, variables);
-      let verify_passed = self.evaluate_condition(&verify_resolved, variables).await;
+      let verify_passed = self.evaluate_condition(verify, variables).await;
       if !verify_passed {
         return StepExecutionResult::Failed(
           StepLog {
@@ -979,7 +1124,7 @@ impl JfxInterpreter {
             operation: resolved_op.to_string(),
             command: command_str,
             stdout: exec_result.stdout,
-            stderr: format!("step verify failed: {verify_resolved}"),
+            stderr: format!("step verify failed: {verify}"),
             exit_code: exec_result.exit_code,
             duration: step_start.elapsed(),
             outcome: StepOutcome::Failed,
@@ -1002,6 +1147,7 @@ impl JfxInterpreter {
   }
 
   /// Execute rollback steps. Best-effort — failures are logged but don't stop rollback.
+  /// Enforces safe variable substitution, safety pipeline checks, and dry-run mode (#188).
   async fn execute_rollback(
     &self,
     rollback_steps: &[JfxStep],
@@ -1011,8 +1157,24 @@ impl JfxInterpreter {
     info!(steps = rollback_steps.len(), "executing rollback");
 
     for (i, step) in rollback_steps.iter().enumerate() {
-      let resolved_op = substitute_variables(&step.op, variables);
       let step_start = Instant::now();
+      let resolved_op = match substitute_variables_checked(&step.op, variables) {
+        Ok(s) => s,
+        Err(reason) => {
+          warn!(step = i, %reason, "rollback step blocked: tainted variable substitution");
+          logs.push(StepLog {
+            step_index: 1000 + i,
+            operation: step.op.clone(),
+            command: String::new(),
+            stdout: String::new(),
+            stderr: reason,
+            exit_code: -1,
+            duration: step_start.elapsed(),
+            outcome: StepOutcome::Blocked,
+          });
+          continue;
+        }
+      };
 
       let parsed = match self.parser.parse(&resolved_op) {
         Ok(p) => p,
@@ -1031,6 +1193,38 @@ impl JfxInterpreter {
           continue;
         }
       };
+
+      // Handle WAIT / LOG inline in rollback just as in execute_step
+      if let JfxOperation::Wait { seconds } = &parsed.operation {
+        if !self.config.dry_run {
+          tokio::time::sleep(Duration::from_secs(u64::from(*seconds))).await;
+        }
+        logs.push(StepLog {
+          step_index: 1000 + i,
+          operation: resolved_op,
+          command: format!("WAIT {seconds}s"),
+          stdout: String::new(),
+          stderr: String::new(),
+          exit_code: 0,
+          duration: step_start.elapsed(),
+          outcome: StepOutcome::RolledBack,
+        });
+        continue;
+      }
+      if let JfxOperation::Log { message } = &parsed.operation {
+        info!(step = 1000 + i, message, "JFX rollback LOG");
+        logs.push(StepLog {
+          step_index: 1000 + i,
+          operation: resolved_op,
+          command: format!("LOG: {message}"),
+          stdout: message.clone(),
+          stderr: String::new(),
+          exit_code: 0,
+          duration: step_start.elapsed(),
+          outcome: StepOutcome::RolledBack,
+        });
+        continue;
+      }
 
       let cmd = match self.translator.translate(&parsed.operation) {
         Ok(c) => c,
@@ -1051,6 +1245,54 @@ impl JfxInterpreter {
       };
 
       let command_str = format!("{} {}", cmd.executable, cmd.args.join(" "));
+
+      // Enforce safety pipeline on rollback steps (#188)
+      if let SafetyVerdict::Block { reason } = self.safety.check(&cmd) {
+        warn!(step = i, %reason, "rollback step blocked by safety pipeline");
+        logs.push(StepLog {
+          step_index: 1000 + i,
+          operation: resolved_op,
+          command: command_str,
+          stdout: String::new(),
+          stderr: reason,
+          exit_code: -1,
+          duration: step_start.elapsed(),
+          outcome: StepOutcome::Blocked,
+        });
+        continue;
+      }
+
+      // Enforce autonomy gate on rollback steps (#188 — prevents Supervised/Tiered bypass)
+      if let Err(reason) = self.check_autonomy(1000 + i, &parsed, &cmd).await {
+        warn!(step = i, %reason, "rollback step blocked by autonomy gate");
+        logs.push(StepLog {
+          step_index: 1000 + i,
+          operation: resolved_op,
+          command: command_str,
+          stdout: String::new(),
+          stderr: reason,
+          exit_code: -1,
+          duration: step_start.elapsed(),
+          outcome: StepOutcome::Blocked,
+        });
+        continue;
+      }
+
+      // Honor dry-run mode on rollback steps (#188)
+      if self.config.dry_run {
+        info!(step = i, command = %command_str, "dry-run: would execute rollback step");
+        logs.push(StepLog {
+          step_index: 1000 + i,
+          operation: resolved_op,
+          command: command_str,
+          stdout: "[dry-run]".into(),
+          stderr: String::new(),
+          exit_code: 0,
+          duration: step_start.elapsed(),
+          outcome: StepOutcome::RolledBack,
+        });
+        continue;
+      }
 
       match self.executor.execute(&cmd, self.config.step_timeout).await {
         Ok(result) => {
@@ -1094,10 +1336,9 @@ impl JfxInterpreter {
     info!(criteria_count = criteria.len(), "running verify block");
 
     for criterion in criteria {
-      let resolved = substitute_variables(criterion, variables);
-      let passed = self.evaluate_condition(&resolved, variables).await;
+      let passed = self.evaluate_condition(criterion, variables).await;
       if !passed {
-        warn!(criterion = %resolved, "verification criterion failed");
+        warn!(criterion = %criterion, "verification criterion failed");
         return false;
       }
     }
@@ -1161,6 +1402,22 @@ mod tests {
             .to_string();
           JfxOperation::Verify { criteria }
         }
+        "CHECK_SERVICE" => {
+          let name = trimmed
+            .split_whitespace()
+            .last()
+            .unwrap_or("service")
+            .to_string();
+          JfxOperation::CheckService { name }
+        }
+        "DELETE_FILE" => {
+          let path = trimmed
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("/tmp/file")
+            .to_string();
+          JfxOperation::DeleteFile { path }
+        }
         "FAIL" => {
           return Err(InterpreterError::Parse("simulated parse error".into()));
         }
@@ -1214,6 +1471,18 @@ mod tests {
             description: format!("{tool} operation"),
           })
         }
+        JfxOperation::CheckService { name } => Ok(PlatformCommand {
+          executable: "check_service".into(),
+          args: vec![name.clone()],
+          requires_admin: false,
+          description: format!("CHECK_SERVICE {name}"),
+        }),
+        JfxOperation::DeleteFile { path } => Ok(PlatformCommand {
+          executable: "delete_file".into(),
+          args: vec![path.clone()],
+          requires_admin: false,
+          description: format!("DELETE_FILE {path}"),
+        }),
         JfxOperation::Verify { criteria } => Ok(PlatformCommand {
           executable: "verify".into(),
           args: vec![criteria.clone()],
@@ -2713,5 +2982,289 @@ mod tests {
     assert!(!result.rollback_performed);
     assert!(result.snapshot_id.is_none()); // No snapshot provider
     assert!(!result.output_log.is_empty());
+  }
+
+  // ── Security regressions (#188) ──
+
+  #[tokio::test]
+  async fn sec188_if_condition_blocks_mutating_op_without_executing() {
+    let (interp, exec) = make_interpreter(
+      MockExecutor::always_succeed(),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+    let plan = simple_plan(vec![
+      step(1, "IF DELETE_FILE /tmp/victim"),
+      step(2, "FLUSH_DNS"),
+      step(3, "END_IF"),
+    ]);
+    let result = interp.execute(&plan).await;
+    assert!(result.success);
+    assert_eq!(
+      exec.get_call_count(),
+      0,
+      "mutating op in IF must never execute"
+    );
+    assert_eq!(result.steps_skipped, 3);
+  }
+
+  #[tokio::test]
+  async fn sec188_step_verify_blocks_mutating_op_without_executing() {
+    let (interp, exec) = make_interpreter(
+      MockExecutor::always_succeed(),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+    let mut s = step(1, "FLUSH_DNS");
+    s.verify = Some("DELETE_FILE /tmp/victim".into());
+    let plan = simple_plan(vec![s]);
+    let result = interp.execute(&plan).await;
+    assert!(!result.success);
+    // Only FLUSH_DNS executes; DELETE_FILE in step.verify must NOT execute.
+    assert_eq!(exec.get_call_count(), 1);
+  }
+
+  #[tokio::test]
+  async fn sec188_if_condition_enforces_safety_checker() {
+    let (interp, exec) = make_interpreter(
+      MockExecutor::always_succeed(),
+      MockSafety::block(vec!["check_service"]),
+      default_config(),
+    );
+    let plan = simple_plan(vec![
+      step(1, "IF CHECK_SERVICE cups"),
+      step(2, "FLUSH_DNS"),
+      step(3, "END_IF"),
+    ]);
+    let result = interp.execute(&plan).await;
+    assert!(result.success);
+    assert_eq!(
+      exec.get_call_count(),
+      0,
+      "blocked condition command must not execute"
+    );
+    assert_eq!(result.steps_skipped, 3);
+  }
+
+  #[tokio::test]
+  async fn sec188_supervised_and_tiered_fail_closed_without_approval_provider() {
+    let (interp_sup, exec_sup) = make_interpreter(
+      MockExecutor::always_succeed(),
+      MockSafety::allow_all(),
+      InterpreterConfig {
+        autonomy_mode: AutonomyMode::Supervised,
+        ..default_config()
+      },
+    );
+    let plan = simple_plan(vec![step(1, "FLUSH_DNS")]);
+    let res_sup = interp_sup.execute(&plan).await;
+    assert!(
+      !res_sup.success,
+      "Supervised without approval provider must fail closed"
+    );
+    assert_eq!(exec_sup.get_call_count(), 0);
+    assert_eq!(res_sup.output_log[0].outcome, StepOutcome::Blocked);
+
+    let (interp_tiered, exec_tiered) = make_interpreter(
+      MockExecutor::always_succeed(),
+      MockSafety::allow_all(),
+      InterpreterConfig {
+        autonomy_mode: AutonomyMode::Tiered,
+        ..default_config()
+      },
+    );
+    let admin_plan = simple_plan(vec![step(1, "ADMIN_CMD restart")]);
+    let res_tiered = interp_tiered.execute(&admin_plan).await;
+    assert!(
+      !res_tiered.success,
+      "Tiered admin step without approval provider must fail closed"
+    );
+    assert_eq!(exec_tiered.get_call_count(), 0);
+    assert_eq!(res_tiered.output_log[0].outcome, StepOutcome::Blocked);
+  }
+
+  #[tokio::test]
+  async fn sec188_rollback_enforces_safety_and_dry_run() {
+    // 1. Safety block during rollback
+    let (interp, exec) = make_interpreter(
+      MockExecutor::new(vec![Ok(CommandResult {
+        exit_code: 1,
+        stdout: String::new(),
+        stderr: "boom".into(),
+      })]),
+      MockSafety::block(vec!["delete_file"]),
+      default_config(),
+    );
+    let mut plan = simple_plan(vec![step_with_on_fail(1, "BAD_CMD", "ROLLBACK")]);
+    plan.rollback_steps = vec![step(1, "DELETE_FILE /etc/passwd")];
+    let result = interp.execute(&plan).await;
+    assert!(!result.success);
+    assert!(result.rollback_performed);
+    assert_eq!(
+      exec.get_call_count(),
+      1,
+      "blocked rollback step must not execute"
+    );
+    assert!(
+      result
+        .output_log
+        .iter()
+        .any(|l| l.step_index == 1000 && l.outcome == StepOutcome::Blocked)
+    );
+
+    // 2. Dry-run suppresses real execution in execute_rollback
+    let (interp_dry, exec_dry) = make_interpreter(
+      MockExecutor::always_succeed(),
+      MockSafety::allow_all(),
+      dry_run_config(),
+    );
+    let mut dry_plan = simple_plan(vec![step_with_on_fail(1, "FAIL", "ROLLBACK")]);
+    dry_plan.rollback_steps = vec![step(1, "UNDO_CMD")];
+    let dry_res = interp_dry.execute(&dry_plan).await;
+    assert!(!dry_res.success);
+    assert!(dry_res.rollback_performed);
+    assert_eq!(
+      exec_dry.get_call_count(),
+      0,
+      "dry-run must not execute rollback commands"
+    );
+  }
+
+  #[tokio::test]
+  async fn sec188_tainted_variable_substitution_is_blocked() {
+    let (interp, exec) = make_interpreter(
+      MockExecutor::new(vec![Ok(CommandResult {
+        exit_code: 0,
+        stdout: "/tmp/a; rm -rf /\n".into(),
+        stderr: String::new(),
+      })]),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+    let plan = simple_plan(vec![
+      step(1, "FIND_FILE pattern → $path"),
+      step(2, "DELETE_FILE $path"),
+    ]);
+    let result = interp.execute(&plan).await;
+    assert!(!result.success, "tainted $path with ';' must block step 2");
+    assert_eq!(exec.get_call_count(), 1);
+    assert_eq!(result.output_log[1].outcome, StepOutcome::Blocked);
+  }
+
+  #[tokio::test]
+  async fn sec188_rollback_enforces_supervised_and_tiered_autonomy() {
+    // Supervised without approval provider: failing translate triggers ROLLBACK,
+    // which MUST fail closed and never execute rollback commands.
+    let (interp_sup, exec_sup) = make_interpreter(
+      MockExecutor::always_succeed(),
+      MockSafety::allow_all(),
+      InterpreterConfig {
+        autonomy_mode: AutonomyMode::Supervised,
+        ..default_config()
+      },
+    );
+    let mut plan = simple_plan(vec![step_with_on_fail(1, "TRANSLATE_FAIL", "ROLLBACK")]);
+    plan.rollback_steps = vec![step(1, "ADMIN_CMD reboot")];
+    let res_sup = interp_sup.execute(&plan).await;
+    assert!(!res_sup.success);
+    assert!(res_sup.rollback_performed);
+    assert_eq!(
+      exec_sup.get_call_count(),
+      0,
+      "rollback must not bypass Supervised approval gate"
+    );
+    assert!(
+      res_sup
+        .output_log
+        .iter()
+        .any(|l| l.step_index == 1000 && l.outcome == StepOutcome::Blocked)
+    );
+
+    // Tiered without approval provider: non-admin failing step triggers ROLLBACK
+    // containing an admin rollback step, which MUST fail closed.
+    let (interp_tiered, exec_tiered) = make_interpreter(
+      MockExecutor::new(vec![Ok(CommandResult {
+        exit_code: 1,
+        stdout: String::new(),
+        stderr: "failed".into(),
+      })]),
+      MockSafety::allow_all(),
+      InterpreterConfig {
+        autonomy_mode: AutonomyMode::Tiered,
+        ..default_config()
+      },
+    );
+    let mut tiered_plan = simple_plan(vec![step_with_on_fail(1, "CHECK_SERVICE cups", "ROLLBACK")]);
+    tiered_plan.rollback_steps = vec![step(1, "ADMIN_CMD reboot")];
+    let res_tiered = interp_tiered.execute(&tiered_plan).await;
+    assert!(!res_tiered.success);
+    assert!(res_tiered.rollback_performed);
+    assert_eq!(
+      exec_tiered.get_call_count(),
+      1,
+      "admin rollback step must not bypass Tiered approval gate"
+    );
+    assert!(
+      res_tiered
+        .output_log
+        .iter()
+        .any(|l| l.step_index == 1000 && l.outcome == StepOutcome::Blocked)
+    );
+  }
+
+  #[tokio::test]
+  async fn sec188_if_var_checks_existence_without_executing_captured_command() {
+    let (interp, exec) = make_interpreter(
+      MockExecutor::new(vec![Ok(CommandResult {
+        exit_code: 0,
+        stdout: "CHECK_SERVICE cups\n".into(),
+        stderr: String::new(),
+      })]),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+    let plan = simple_plan(vec![
+      step(1, "FIND_FILE pattern → $var"),
+      step(2, "IF $var"),
+      step(3, "LOG existed"),
+      step(4, "END_IF"),
+    ]);
+    let result = interp.execute(&plan).await;
+    assert!(result.success);
+    // Only step 1 executes; IF $var checks non-empty existence and NEVER parses/executes $var!
+    assert_eq!(exec.get_call_count(), 1);
+    assert_eq!(result.steps_completed, 4);
+  }
+
+  #[tokio::test]
+  async fn sec188_whitespace_and_prefix_collision_in_variable_substitution() {
+    // 1. Whitespace in captured variable blocked for non-LOG ops (prevents arg splitting)
+    let (interp, exec) = make_interpreter(
+      MockExecutor::new(vec![Ok(CommandResult {
+        exit_code: 0,
+        stdout: "/tmp/a /etc/cron.d/evil\n".into(),
+        stderr: String::new(),
+      })]),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+    let plan = simple_plan(vec![
+      step(1, "FIND_FILE pattern → $src"),
+      step(2, "DELETE_FILE $src"),
+    ]);
+    let result = interp.execute(&plan).await;
+    assert!(
+      !result.success,
+      "whitespace arg splitting in $src must be blocked"
+    );
+    assert_eq!(exec.get_call_count(), 1);
+    assert_eq!(result.output_log[1].outcome, StepOutcome::Blocked);
+
+    // 2. Prefix collision: $a must not corrupt $ab
+    let mut vars = IndexMap::new();
+    vars.insert("a".to_string(), "short".to_string());
+    vars.insert("ab".to_string(), "full_value".to_string());
+    let resolved = substitute_variables_checked("DELETE_FILE /tmp/$ab/$a", &vars).unwrap();
+    assert_eq!(resolved, "DELETE_FILE /tmp/full_value/short");
   }
 }

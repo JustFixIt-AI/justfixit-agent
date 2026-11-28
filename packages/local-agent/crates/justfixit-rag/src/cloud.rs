@@ -6,13 +6,62 @@ use crate::error::{RagError, Result};
 use crate::fts::SearchResult;
 use crate::types::DocType;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+const MAX_CLOUD_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+fn is_safe_gcp_segment(s: &str) -> bool {
+  !s.is_empty()
+    && s.len() <= 128
+    && s != "."
+    && s != ".."
+    && s
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    && !s.contains("..")
+}
+
+async fn read_response_bounded(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
+  if let Some(len) = resp.content_length()
+    && len > max_bytes as u64
+  {
+    return Err(RagError::CloudApi(format!(
+      "Cloud response too large ({len} bytes > {max_bytes})"
+    )));
+  }
+  let mut buf = Vec::new();
+  while let Some(chunk) = resp
+    .chunk()
+    .await
+    .map_err(|e| RagError::CloudApi(e.without_url().to_string()))?
+  {
+    if buf.len().saturating_add(chunk.len()) > max_bytes {
+      return Err(RagError::CloudApi(format!(
+        "Cloud response exceeded {max_bytes} byte limit"
+      )));
+    }
+    buf.extend_from_slice(&chunk);
+  }
+  Ok(buf)
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CloudRagConfig {
   pub project_id: String,
   pub region: String,
   pub corpus_id: String,
   pub api_key: Option<String>,
   pub enabled: bool,
+}
+
+impl std::fmt::Debug for CloudRagConfig {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("CloudRagConfig")
+      .field("project_id", &self.project_id)
+      .field("region", &self.region)
+      .field("corpus_id", &self.corpus_id)
+      .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+      .field("enabled", &self.enabled)
+      .finish()
+  }
 }
 
 impl Default for CloudRagConfig {
@@ -43,11 +92,27 @@ pub struct CloudRagClient {
 
 impl CloudRagClient {
   pub fn new(config: CloudRagConfig) -> Self {
-    let client = reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
+      .connect_timeout(std::time::Duration::from_secs(10))
       .timeout(std::time::Duration::from_secs(30))
+      .redirect(reqwest::redirect::Policy::none())
+      .https_only(true);
+    let client = builder
       .build()
-      .unwrap_or_default();
+      .expect("CloudRagClient HTTP client build should not fail");
     Self { config, client }
+  }
+
+  fn validate_vertex_coords(&self) -> Result<()> {
+    if !is_safe_gcp_segment(&self.config.region)
+      || !is_safe_gcp_segment(&self.config.project_id)
+      || !is_safe_gcp_segment(&self.config.corpus_id)
+    {
+      return Err(RagError::CloudApi(
+        "Invalid Vertex AI region, project_id, or corpus_id".into(),
+      ));
+    }
+    Ok(())
   }
 
   #[must_use]
@@ -66,6 +131,7 @@ impl CloudRagClient {
     if !self.config.enabled {
       return Err(RagError::CloudDisabled);
     }
+    self.validate_vertex_coords()?;
 
     let url = format!(
       "https://{region}-aiplatform.googleapis.com/v1beta1/projects/{project}/locations/{region}/ragCorpora/{corpus}:search",
@@ -81,7 +147,11 @@ impl CloudRagClient {
         }
     });
 
-    debug!(url = %url, query = %query, limit, "Querying Vertex AI RAG Engine");
+    debug!(
+      limit,
+      query_len = query.len(),
+      "Querying Vertex AI RAG Engine"
+    );
 
     let mut request = self.client.post(&url).json(&body);
 
@@ -89,18 +159,26 @@ impl CloudRagClient {
       request = request.bearer_auth(key);
     }
 
-    let response = request.send().await?;
+    let response = request
+      .send()
+      .await
+      .map_err(|e| RagError::CloudApi(e.without_url().to_string()))?;
 
     if !response.status().is_success() {
       let status = response.status();
-      let body_text = response.text().await.unwrap_or_else(|_| "no body".into());
-      warn!(status = %status, body = %body_text, "Vertex AI RAG Engine error");
+      let raw = read_response_bounded(response, 4096)
+        .await
+        .unwrap_or_default();
+      let body_text: String = String::from_utf8_lossy(&raw).chars().take(200).collect();
+      warn!(status = %status, "Vertex AI RAG Engine error");
       return Err(RagError::CloudApi(format!(
         "Vertex AI returned {status}: {body_text}"
       )));
     }
 
-    let result: VertexSearchResponse = response.json().await?;
+    let raw = read_response_bounded(response, MAX_CLOUD_RESPONSE_BYTES).await?;
+    let result: VertexSearchResponse =
+      serde_json::from_slice(&raw).map_err(|e| RagError::CloudApi(e.to_string()))?;
     Ok(result.into_chunks())
   }
 
@@ -109,6 +187,7 @@ impl CloudRagClient {
     if !self.config.enabled {
       return Err(RagError::CloudDisabled);
     }
+    self.validate_vertex_coords()?;
 
     let url = format!(
       "https://{region}-aiplatform.googleapis.com/v1beta1/projects/{project}/locations/{region}/ragCorpora/{corpus}/ragFiles:upload",
@@ -123,17 +202,25 @@ impl CloudRagClient {
       request = request.bearer_auth(key);
     }
 
-    let response = request.send().await?;
+    let response = request
+      .send()
+      .await
+      .map_err(|e| RagError::CloudApi(e.without_url().to_string()))?;
 
     if !response.status().is_success() {
       let status = response.status();
-      let body_text = response.text().await.unwrap_or_else(|_| "no body".into());
+      let raw = read_response_bounded(response, 4096)
+        .await
+        .unwrap_or_default();
+      let body_text: String = String::from_utf8_lossy(&raw).chars().take(200).collect();
       return Err(RagError::CloudApi(format!(
         "Upload failed {status}: {body_text}"
       )));
     }
 
-    let result: serde_json::Value = response.json().await?;
+    let raw = read_response_bounded(response, MAX_CLOUD_RESPONSE_BYTES).await?;
+    let result: serde_json::Value =
+      serde_json::from_slice(&raw).map_err(|e| RagError::CloudApi(e.to_string()))?;
     let file_id = result
       .get("ragFile")
       .and_then(|rf| rf.get("name"))
@@ -149,6 +236,7 @@ impl CloudRagClient {
     if !self.config.enabled {
       return Err(RagError::CloudDisabled);
     }
+    self.validate_vertex_coords()?;
 
     let url = format!(
       "https://{region}-aiplatform.googleapis.com/v1beta1/projects/{project}/locations/{region}/ragCorpora/{corpus}",
@@ -163,7 +251,10 @@ impl CloudRagClient {
       request = request.bearer_auth(key);
     }
 
-    let response = request.send().await?;
+    let response = request
+      .send()
+      .await
+      .map_err(|e| RagError::CloudApi(e.without_url().to_string()))?;
     Ok(response.status().is_success())
   }
 }

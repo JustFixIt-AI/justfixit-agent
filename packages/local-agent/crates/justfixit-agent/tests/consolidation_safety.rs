@@ -110,12 +110,12 @@ async fn real_fix_failure_triggers_snapshot_and_rollback() {
 
   let outcome = match executor::execute_package(&signed, &key, false).await {
     Ok(o) => o,
-    // VSS shadow copies need elevation the Windows CI runner doesn't have;
-    // snapshot failure there is an environment limit, not a regression
-    // (macOS tmutil and the Linux stub always succeed).
-    Err(ExecutorError::SnapshotFailed(e)) if cfg!(windows) => {
+    // VSS shadow copies need elevation the Windows CI runner doesn't have, and
+    // Linux platform snapshots fail closed as Unsupported (#192) so fallback
+    // FileBackup intentionally refuses out-of-home `std::env::temp_dir()` paths.
+    Err(ExecutorError::SnapshotFailed(e)) if cfg!(any(windows, target_os = "linux")) => {
       eprintln!(
-        "SKIP-WINDOWS-SNAPSHOT real_fix_failure_triggers_snapshot_and_rollback: snapshot unavailable: {e}"
+        "SKIP-SNAPSHOT real_fix_failure_triggers_snapshot_and_rollback: snapshot unavailable on this OS/env: {e}"
       );
       return;
     }

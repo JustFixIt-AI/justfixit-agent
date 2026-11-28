@@ -28,7 +28,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
-use tracing::{debug, info, warn};
+#[cfg(any(debug_assertions, test))]
+use tracing::warn;
+use tracing::{debug, info};
 
 // ---------------------------------------------------------------------------
 // Backend singleton
@@ -111,20 +113,38 @@ impl GgufProvider {
   /// Verify SHA-256 integrity of a GGUF file before loading.
   ///
   /// Reads the file in 8MB chunks to avoid loading multi-GB models
-  /// entirely into memory just for hashing.
+  /// entirely into memory just for hashing. Release builds fail closed when
+  /// no expected SHA-256 hash is configured (#197).
   fn verify_integrity(&self, model_path: &Path, model_tag: &str) -> Result<(), LlmError> {
+    let meta = std::fs::symlink_metadata(model_path)
+      .map_err(|e| LlmError::LoadFailed(format!("cannot open for hash verification: {}", e)))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+      return Err(LlmError::LoadFailed(format!(
+        "refusing to load symlink or non-regular GGUF model: {}",
+        model_path.display()
+      )));
+    }
+
     let hashes = self.expected_hashes.lock().expect("lock poisoned");
 
     let expected = match hashes.get(model_tag) {
       Some(hash) => hash.clone(),
       None => {
-        warn!(
-            model = %model_tag,
-            path = %model_path.display(),
-            "no expected SHA-256 hash configured — skipping integrity check. \
-             Set sha256 in hardware_tiers.toml to enable verification."
-        );
-        return Ok(());
+        #[cfg(not(any(debug_assertions, test)))]
+        {
+          return Err(LlmError::LoadFailed(format!(
+            "refusing to load GGUF model '{model_tag}' without a configured expected SHA-256 hash in release build"
+          )));
+        }
+        #[cfg(any(debug_assertions, test))]
+        {
+          warn!(
+              model = %model_tag,
+              path = %model_path.display(),
+              "no expected SHA-256 hash configured — skipping integrity check in debug/test build."
+          );
+          return Ok(());
+        }
       }
     };
     drop(hashes);
@@ -135,7 +155,15 @@ impl GgufProvider {
         "verifying GGUF file integrity (SHA-256)"
     );
 
-    let file = std::fs::File::open(model_path)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::OpenOptionsExt;
+      opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts
+      .open(model_path)
       .map_err(|e| LlmError::LoadFailed(format!("cannot open for hash verification: {}", e)))?;
 
     let mut reader = std::io::BufReader::with_capacity(8 * 1024 * 1024, file);
@@ -166,14 +194,90 @@ impl GgufProvider {
     self.models_dir.is_dir()
   }
 
-  /// Resolve a model tag (config key or filename) to a full GGUF path.
-  fn resolve_model_path(&self, model_tag: &str) -> PathBuf {
+  /// Resolve and validate a model tag (config key or filename) to a full GGUF path (#197).
+  ///
+  /// Rejects `..`, control characters, Windows drive-relative/rooted relative
+  /// tags (`\evil.gguf`, `D:evil.gguf`), symlinked ancestor directories under
+  /// `models_dir`, and out-of-`models_dir` absolute paths in release builds.
+  fn resolve_model_path_checked(&self, model_tag: &str) -> Result<PathBuf, LlmError> {
+    if model_tag.is_empty() || model_tag.chars().any(|c| c.is_control()) {
+      return Err(LlmError::LoadFailed(
+        "invalid empty or control-character model tag".into(),
+      ));
+    }
     let path = Path::new(model_tag);
-    if path.is_absolute() {
+    if path
+      .components()
+      .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+      return Err(LlmError::LoadFailed(format!(
+        "refusing path traversal in GGUF model tag: {model_tag}"
+      )));
+    }
+    let resolved = if path.is_absolute() {
+      #[cfg(not(any(debug_assertions, test)))]
+      {
+        if !path.starts_with(&self.models_dir) {
+          return Err(LlmError::LoadFailed(format!(
+            "refusing to load GGUF model outside models_dir in release build: {}",
+            path.display()
+          )));
+        }
+      }
       path.to_path_buf()
     } else {
-      self.models_dir.join(model_tag)
-    }
+      // Relative tags MUST consist solely of Normal/CurDir segments (blocks
+      // Windows `\evil.gguf` RootDir and `D:evil.gguf` Prefix where
+      // `is_absolute()` is false yet `Path::join` discards `models_dir`).
+      if path.components().any(|c| {
+        !matches!(
+          c,
+          std::path::Component::Normal(_) | std::path::Component::CurDir
+        )
+      }) || model_tag.contains(':')
+        || model_tag.starts_with('\\')
+        || model_tag.starts_with('/')
+      {
+        return Err(LlmError::LoadFailed(format!(
+          "refusing rooted or drive-relative GGUF model tag: {model_tag}"
+        )));
+      }
+      let joined = self.models_dir.join(path);
+      // Verify no intermediate directory under models_dir is a symlink.
+      if let Ok(rel) = joined.strip_prefix(&self.models_dir) {
+        let mut cur = self.models_dir.clone();
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+          if meta.file_type().is_symlink() {
+            return Err(LlmError::LoadFailed(
+              "refusing to load GGUF model through symlinked models_dir".into(),
+            ));
+          }
+        }
+        for comp in rel.components() {
+          if let std::path::Component::Normal(seg) = comp {
+            cur.push(seg);
+            if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+              if meta.file_type().is_symlink() {
+                return Err(LlmError::LoadFailed(format!(
+                  "refusing to traverse symlink in GGUF model path: {}",
+                  cur.display()
+                )));
+              }
+            }
+          }
+        }
+      }
+      joined
+    };
+    Ok(resolved)
+  }
+
+  /// Resolve a model tag (config key or filename) to a full GGUF path.
+  #[cfg(test)]
+  fn resolve_model_path(&self, model_tag: &str) -> PathBuf {
+    self
+      .resolve_model_path_checked(model_tag)
+      .unwrap_or_else(|_| self.models_dir.join(model_tag))
   }
 
   /// Build a prompt string from completion request messages.
@@ -225,7 +329,7 @@ impl LlmProvider for GgufProvider {
   ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), LlmError>> + Send + '_>> {
     let tag = model_tag.to_string();
     Box::pin(async move {
-      let model_path = self.resolve_model_path(&tag);
+      let model_path = self.resolve_model_path_checked(&tag)?;
 
       if !model_path.exists() {
         return Err(LlmError::LoadFailed(format!(
@@ -579,6 +683,20 @@ mod tests {
     let provider = GgufProvider::new(PathBuf::from("/models"), 4096, -1);
     let path = provider.resolve_model_path("/other/dir/qwen.gguf");
     assert_eq!(path, PathBuf::from("/other/dir/qwen.gguf"));
+  }
+
+  #[test]
+  fn resolve_model_path_rejects_traversal() {
+    let provider = GgufProvider::new(PathBuf::from("/models"), 4096, -1);
+    assert!(provider.resolve_model_path_checked("../evil.gguf").is_err());
+    assert!(
+      provider
+        .resolve_model_path_checked("sub/../../evil.gguf")
+        .is_err()
+    );
+    assert!(provider.resolve_model_path_checked("D:evil.gguf").is_err());
+    assert!(provider.resolve_model_path_checked("\\evil.gguf").is_err());
+    assert!(provider.resolve_model_path_checked("").is_err());
   }
 
   #[test]

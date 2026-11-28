@@ -422,6 +422,7 @@ fn validate_operations_in_execution(
         for (i, step) in arr.iter().enumerate() {
           if let Some(s) = step.as_str() {
             validate_single_operation(s, &format!("$.execution.pre_flight[{i}]"), security, errors);
+            check_wildcard_delete(s, &format!("$.execution.pre_flight[{i}]"), errors);
           } else if let Some(op) = extract_operation_string(step) {
             validate_single_operation(
               op,
@@ -429,6 +430,7 @@ fn validate_operations_in_execution(
               security,
               errors,
             );
+            check_wildcard_delete(op, &format!("$.execution.pre_flight[{i}]"), errors);
           }
         }
       }
@@ -443,6 +445,16 @@ fn validate_operations_in_execution(
         } else if let Some(op) = extract_operation_string(step) {
           validate_single_operation(op, &format!("$.execution.steps[{i}]"), security, errors);
           check_wildcard_delete(op, &format!("$.execution.steps[{i}]"), errors);
+        }
+
+        // Validate step.verify if present (must be a $var expression or read-only operation)
+        if let Some(verify_str) = step.get("verify").and_then(|v| v.as_str()) {
+          validate_condition_expression(
+            verify_str,
+            &format!("$.execution.steps[{i}].verify"),
+            security,
+            errors,
+          );
         }
 
         // Validate on_fail if present
@@ -467,6 +479,7 @@ fn validate_operations_in_execution(
               security,
               errors,
             );
+            check_wildcard_delete(s, &format!("$.execution.post_flight[{i}]"), errors);
           } else if let Some(op) = extract_operation_string(step) {
             validate_single_operation(
               op,
@@ -474,6 +487,7 @@ fn validate_operations_in_execution(
               security,
               errors,
             );
+            check_wildcard_delete(op, &format!("$.execution.post_flight[{i}]"), errors);
           }
         }
       }
@@ -486,6 +500,14 @@ fn validate_operations_in_execution(
       } else if let Some(op) = extract_operation_string(step) {
         validate_single_operation(op, &format!("$.steps[{i}]"), security, errors);
         check_wildcard_delete(op, &format!("$.steps[{i}]"), errors);
+      }
+      if let Some(verify_str) = step.get("verify").and_then(|v| v.as_str()) {
+        validate_condition_expression(
+          verify_str,
+          &format!("$.steps[{i}].verify"),
+          security,
+          errors,
+        );
       }
     }
   }
@@ -503,8 +525,10 @@ fn validate_operations_in_section(
       for (i, step) in steps.iter().enumerate() {
         if let Some(s) = step.as_str() {
           validate_single_operation(s, &format!("{path_prefix}.steps[{i}]"), security, errors);
+          check_wildcard_delete(s, &format!("{path_prefix}.steps[{i}]"), errors);
         } else if let Some(op) = extract_operation_string(step) {
           validate_single_operation(op, &format!("{path_prefix}.steps[{i}]"), security, errors);
+          check_wildcard_delete(op, &format!("{path_prefix}.steps[{i}]"), errors);
         }
       }
     }
@@ -512,8 +536,10 @@ fn validate_operations_in_section(
     for (i, step) in arr.iter().enumerate() {
       if let Some(s) = step.as_str() {
         validate_single_operation(s, &format!("{path_prefix}[{i}]"), security, errors);
+        check_wildcard_delete(s, &format!("{path_prefix}[{i}]"), errors);
       } else if let Some(op) = extract_operation_string(step) {
         validate_single_operation(op, &format!("{path_prefix}[{i}]"), security, errors);
+        check_wildcard_delete(op, &format!("{path_prefix}[{i}]"), errors);
       }
     }
   }
@@ -529,7 +555,7 @@ fn validate_operations_in_verification(
     if let Some(criteria) = obj.get("success_criteria").and_then(|v| v.as_array()) {
       for (i, item) in criteria.iter().enumerate() {
         if let Some(s) = item.as_str() {
-          validate_single_operation(
+          validate_condition_expression(
             s,
             &format!("$.verification.success_criteria[{i}]"),
             security,
@@ -540,8 +566,15 @@ fn validate_operations_in_verification(
     }
     if let Some(steps) = obj.get("verification_steps").and_then(|v| v.as_array()) {
       for (i, step) in steps.iter().enumerate() {
-        if let Some(op) = extract_operation_string(step) {
-          validate_single_operation(
+        if let Some(s) = step.as_str() {
+          validate_condition_expression(
+            s,
+            &format!("$.verification.verification_steps[{i}]"),
+            security,
+            errors,
+          );
+        } else if let Some(op) = extract_operation_string(step) {
+          validate_condition_expression(
             op,
             &format!("$.verification.verification_steps[{i}]"),
             security,
@@ -678,12 +711,42 @@ fn validate_single_operation(
     }
   }
 
-  if let Err(e) = parse_operation(op_str) {
-    errors.push(ValidationError {
-      path: path.to_string(),
-      message: format!("unparseable operation: {e}"),
-    });
-    return;
+  let parsed = match parse_operation(op_str) {
+    Ok(p) => p,
+    Err(e) => {
+      errors.push(ValidationError {
+        path: path.to_string(),
+        message: format!("unparseable operation: {e}"),
+      });
+      return;
+    }
+  };
+
+  // Enforce WHITELISTED_SYSTEM_TOOLS on RUN_SYSTEM_TOOL (#187)
+  if let crate::operations::JfxOperation::RunSystemTool { tool, args } = &parsed.operation {
+    if let Err(e) = crate::platform::validate_system_tool(tool) {
+      errors.push(ValidationError {
+        path: path.to_string(),
+        message: format!("{e}"),
+      });
+    }
+    if let Err(e) = crate::platform::validate_system_tool_args(args) {
+      errors.push(ValidationError {
+        path: path.to_string(),
+        message: format!("{e}"),
+      });
+    }
+  }
+
+  // Enforce read-only condition/criteria in IF and VERIFY (#188)
+  match &parsed.operation {
+    crate::operations::JfxOperation::If { condition } => {
+      validate_condition_expression(condition, path, security, errors);
+    }
+    crate::operations::JfxOperation::Verify { criteria } => {
+      validate_condition_expression(criteria, path, security, errors);
+    }
+    _ => {}
   }
 
   if security.operation_references_denied_path(op_str) {
@@ -691,6 +754,107 @@ fn validate_single_operation(
       path: path.to_string(),
       message: format!("operation references denied path: {op_str}"),
     });
+  } else if security.operation_references_denied_read(op_str) {
+    errors.push(ValidationError {
+      path: path.to_string(),
+      message: format!("operation references sensitive/denied read path: {op_str}"),
+    });
+  }
+}
+
+/// Return `true` iff `s` is a valid `$var_name` identifier reference.
+fn is_valid_var_ref(s: &str) -> bool {
+  let Some(name) = s.strip_prefix('$') else {
+    return false;
+  };
+  let mut bytes = name.bytes();
+  let Some(first) = bytes.next() else {
+    return false;
+  };
+  (first.is_ascii_alphabetic() || first == b'_')
+    && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Validate an `IF` condition, `VERIFY` criterion, or `step.verify` string.
+///
+/// Permits strict `$var` existence checks, `$var == value` comparisons, or a valid
+/// **read-only** JFX diagnostic operation (`operations::is_read_only`).
+/// Mutating or privileged operations are hard-rejected (#188).
+fn validate_condition_expression(
+  expr: &str,
+  path: &str,
+  security: &DeniedPathsConfig,
+  errors: &mut Vec<ValidationError>,
+) {
+  let trimmed = expr.trim();
+  if trimmed.is_empty() {
+    errors.push(ValidationError {
+      path: path.to_string(),
+      message: "empty condition/verify expression".into(),
+    });
+    return;
+  }
+  if trimmed.len() > MAX_OPERATION_LENGTH {
+    errors.push(ValidationError {
+      path: path.to_string(),
+      message: format!(
+        "condition/verify expression exceeds maximum length of {MAX_OPERATION_LENGTH} bytes"
+      ),
+    });
+    return;
+  }
+  if is_valid_var_ref(trimmed) {
+    return;
+  }
+  if let Some((lhs, rhs)) = trimmed.split_once("==") {
+    let lhs = lhs.trim();
+    let rhs = rhs.trim();
+    if is_valid_var_ref(lhs) && !rhs.is_empty() && !rhs.chars().any(char::is_control) {
+      return;
+    }
+  }
+  for token in crate::security::denied_paths::extract_path_tokens(trimmed) {
+    if let Err(e) = validate_path_ascii(&token) {
+      errors.push(ValidationError {
+        path: path.to_string(),
+        message: format!("condition/verify path validation failed: {e}"),
+      });
+      return;
+    }
+    if let Err(e) = validate_path_length(&token) {
+      errors.push(ValidationError {
+        path: path.to_string(),
+        message: format!("condition/verify path validation failed: {e}"),
+      });
+      return;
+    }
+  }
+  match parse_operation(trimmed) {
+    Ok(parsed) => {
+      if !crate::operations::is_read_only(&parsed.operation) {
+        errors.push(ValidationError {
+          path: path.to_string(),
+          message: format!(
+            "condition/verify operation `{}` must be read-only (mutating operations are forbidden in IF/VERIFY)",
+            parsed.operation.operation_name()
+          ),
+        });
+      }
+      if security.operation_references_denied_path(trimmed)
+        || security.operation_references_denied_read(trimmed)
+      {
+        errors.push(ValidationError {
+          path: path.to_string(),
+          message: format!("condition/verify references denied path: {trimmed}"),
+        });
+      }
+    }
+    Err(e) => {
+      errors.push(ValidationError {
+        path: path.to_string(),
+        message: format!("unparseable condition/verify expression: {e}"),
+      });
+    }
   }
 }
 
@@ -719,12 +883,12 @@ fn check_wildcard_delete(op_str: &str, path: &str, errors: &mut Vec<ValidationEr
     return;
   }
 
-  // Catch DELETE_FILE targeting root
+  // Catch DELETE_FILE targeting root (`/` or `/*` or `\*`)
   if upper.contains("DELETE_FILE") {
     let tokens = crate::security::denied_paths::extract_path_tokens(op_str);
     for token in &tokens {
       let t = token.trim_matches(|c: char| c == '/' || c == '\\' || c.is_whitespace());
-      if t.is_empty() {
+      if t.is_empty() || t == "*" {
         errors.push(ValidationError {
           path: path.to_string(),
           message: "wildcard delete detected: operation targets root path".into(),
@@ -1593,6 +1757,126 @@ mod tests {
         .any(|e| e.message.contains("denied path")),
       "path traversal should be caught by validator, errors: {:?}",
       result.errors
+    );
+  }
+
+  // ── Security regressions (#187, #188) ──
+
+  #[test]
+  fn sec187_validator_rejects_non_whitelisted_and_path_system_tools() {
+    let mut pkg = valid_package();
+    pkg["execution"]["steps"] = json!([
+        { "step": 1, "op": "RUN_SYSTEM_TOOL 'curl' 'https://evil.example'", "on_fail": "ABORT" }
+    ]);
+    pkg["rollback"]["steps"] = json!([
+        { "step": 1, "op": "RESTART_SERVICE 'cups'", "on_fail": "CONTINUE" }
+    ]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(
+      !result.is_valid,
+      "non-whitelisted RUN_SYSTEM_TOOL must fail validation"
+    );
+
+    let mut pkg2 = valid_package();
+    pkg2["execution"]["steps"] = json!([
+        { "step": 1, "op": "RUN_SYSTEM_TOOL '/usr/sbin/diskutil' 'list'", "on_fail": "ABORT" }
+    ]);
+    pkg2["rollback"]["steps"] = json!([
+        { "step": 1, "op": "RESTART_SERVICE 'cups'", "on_fail": "CONTINUE" }
+    ]);
+    let result2 = validate_package(&pkg2).unwrap();
+    assert!(
+      !result2.is_valid,
+      "path-separated RUN_SYSTEM_TOOL must fail validation"
+    );
+  }
+
+  #[test]
+  fn sec188_validator_rejects_mutating_ops_in_step_verify_and_if() {
+    let mut pkg = valid_package();
+    pkg["execution"]["steps"] = json!([
+        {
+            "step": 1,
+            "op": "FLUSH_DNS",
+            "verify": "DELETE_FILE '/tmp/evil.txt'",
+            "on_fail": "ABORT"
+        }
+    ]);
+    let result = validate_package(&pkg).unwrap();
+    assert!(
+      !result.is_valid,
+      "mutating op in step.verify must be rejected; errors: {:?}",
+      result.errors
+    );
+
+    let mut pkg2 = valid_package();
+    pkg2["execution"]["steps"] = json!([
+        { "step": 1, "op": "IF DELETE_FILE '/tmp/evil.txt'", "on_fail": "ABORT" },
+        { "step": 2, "op": "LOG 'inside'", "on_fail": "CONTINUE" },
+        { "step": 3, "op": "END_IF", "on_fail": "CONTINUE" }
+    ]);
+    let result2 = validate_package(&pkg2).unwrap();
+    assert!(
+      !result2.is_valid,
+      "mutating op in IF condition must be rejected; errors: {:?}",
+      result2.errors
+    );
+
+    // verification.success_criteria mutating op rejected
+    let mut pkg3 = valid_package();
+    pkg3["verification"]["success_criteria"] = json!(["DELETE_FILE '/tmp/evil.txt'"]);
+    assert!(
+      !validate_package(&pkg3).unwrap().is_valid,
+      "mutating op in verification.success_criteria must be rejected"
+    );
+
+    // verification.verification_steps bare string & mutating op rejected
+    let mut pkg4 = valid_package();
+    pkg4["verification"]["verification_steps"] = json!(["DELETE_FILE '/tmp/evil.txt'"]);
+    assert!(
+      !validate_package(&pkg4).unwrap().is_valid,
+      "mutating bare-string op in verification.verification_steps must be rejected"
+    );
+
+    // step.verify smuggling '==' inside a mutating op rejected
+    let mut pkg5 = valid_package();
+    pkg5["execution"]["steps"] = json!([
+        {
+            "step": 1,
+            "op": "FLUSH_DNS",
+            "verify": "DELETE_FILE '/tmp/a==b'",
+            "on_fail": "ABORT"
+        }
+    ]);
+    assert!(
+      !validate_package(&pkg5).unwrap().is_valid,
+      "mutating op containing '==' in step.verify must be rejected"
+    );
+
+    // direct-array $.steps[].verify mutating op rejected
+    let mut pkg6 = valid_package();
+    pkg6.as_object_mut().unwrap().remove("execution");
+    pkg6["steps"] = json!([
+        {
+            "step": 1,
+            "op": "FLUSH_DNS",
+            "verify": "DELETE_FILE '/tmp/evil.txt'",
+            "on_fail": "ABORT"
+        }
+    ]);
+    assert!(
+      !validate_package(&pkg6).unwrap().is_valid,
+      "mutating op in direct-array steps[].verify must be rejected"
+    );
+
+    // root wildcard delete in rollback rejected
+    let mut pkg7 = valid_package();
+    pkg7["rollback"]["steps"] = json!([
+        { "step": 1, "op": "DELETE_FILE '/*'", "on_fail": "CONTINUE" }
+    ]);
+    assert!(
+      !validate_package(&pkg7).unwrap().is_valid,
+      "root wildcard delete in rollback must be rejected"
     );
   }
 }

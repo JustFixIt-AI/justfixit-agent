@@ -70,45 +70,36 @@ pub async fn restart_service(name: &str) -> Result<(), PlatformError> {
 // LVM Snapshots
 // ---------------------------------------------------------------------------
 
-/// Create an LVM snapshot.
+/// Create a system snapshot on Linux.
 ///
-/// In production this would call `lvcreate --snapshot`. For safety and
-/// portability, this is a stub that logs the intent and returns a
-/// generated identifier.
+/// Linux LVM/Btrfs system snapshots are not yet implemented. Fail closed with
+/// `PlatformError::Unsupported` so `RollbackPoint::create` falls back to real
+/// file-level backups (`fix::file_undo`) rather than reporting a fake snapshot
+/// that cannot actually restore files (#192).
 pub async fn create_snapshot(description: &str) -> Result<String, PlatformError> {
-  info!(description = %description, "creating LVM snapshot (stub)");
-
-  // Stub: generate a snapshot ID without actually creating an LVM snapshot.
-  // A production implementation would:
-  //   1. Identify the root LV
-  //   2. lvcreate --size 5G --snapshot --name justfixit-snap /dev/vg/root
-  let snapshot_id = format!(
-    "justfixit-snap-{}",
-    chrono::Utc::now().format("%Y%m%d%H%M%S")
+  warn!(
+    description = %description,
+    "Linux system snapshots are not implemented — falling back to file-level backup"
   );
-
-  info!(snapshot_id = %snapshot_id, "LVM snapshot created (stub)");
-  Ok(snapshot_id)
+  Err(PlatformError::Unsupported)
 }
 
-/// Roll back to an LVM snapshot.
+/// Roll back to a system snapshot on Linux.
 pub async fn rollback_snapshot(platform_id: &str) -> Result<(), PlatformError> {
-  info!(snapshot_id = %platform_id, "rolling back LVM snapshot (stub)");
-  warn!("LVM rollback is a stub — production would use lvconvert --merge");
-  // Stub validates that the snapshot ID looks like one we created
-  if !platform_id.starts_with("justfixit-snap-") {
-    return Err(PlatformError::SnapshotFailed(format!(
-      "snapshot not found: {platform_id}"
-    )));
-  }
-  Ok(())
+  warn!(
+    snapshot_id = %platform_id,
+    "Linux system snapshot rollback is not implemented"
+  );
+  Err(PlatformError::Unsupported)
 }
 
-/// Delete an LVM snapshot.
+/// Delete a system snapshot on Linux.
 pub async fn delete_snapshot(platform_id: &str) -> Result<(), PlatformError> {
-  info!(snapshot_id = %platform_id, "deleting LVM snapshot (stub)");
-  warn!("LVM delete is a stub — production would use lvremove");
-  Ok(())
+  warn!(
+    snapshot_id = %platform_id,
+    "Linux system snapshot deletion is not implemented"
+  );
+  Err(PlatformError::Unsupported)
 }
 
 // ---------------------------------------------------------------------------

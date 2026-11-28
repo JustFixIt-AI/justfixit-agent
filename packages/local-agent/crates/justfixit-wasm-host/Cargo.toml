@@ -6,14 +6,20 @@ description = "Wasmtime host runtime for justfixit.AI diagnostic WASM modules"
 license = "Apache-2.0"
 
 [dependencies]
+ed25519-dalek = { workspace = true }
+hex = { workspace = true }
+justfixit-jfx = { path = "../justfixit-jfx" }
 justfixit-minecraft-core = { path = "../justfixit-minecraft-core" }
-justfixit-minecraft-native = { path = "../justfixit-minecraft-native" }
 justfixit-wit = { path = "../justfixit-wit" }
 wasmtime = { workspace = true }
 wasmtime-wasi = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+zip = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [lints]
 workspace = true

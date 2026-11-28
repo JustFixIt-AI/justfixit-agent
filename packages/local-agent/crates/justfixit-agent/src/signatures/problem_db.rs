@@ -258,8 +258,14 @@ impl ProblemDb {
     query = query.limit(limit);
 
     if let Some(plat) = platform {
-      // Match either the specific platform or "all"
-      let filter = format!("platform = '{}' OR platform = 'all'", plat);
+      // Strictly allowlist platform values before SQL filter interpolation (#198).
+      let normalized = plat.trim().to_ascii_lowercase();
+      if !matches!(normalized.as_str(), "windows" | "macos" | "linux" | "all") {
+        return Err(SignatureError::DatabaseQuery(format!(
+          "invalid platform filter: {plat}"
+        )));
+      }
+      let filter = format!("platform = '{normalized}' OR platform = 'all'");
       query = query.only_if(filter);
     }
 
@@ -306,6 +312,17 @@ impl ProblemDb {
         ));
       }
     };
+
+    if signature_id.is_empty()
+      || signature_id.len() > 128
+      || !signature_id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+      return Err(SignatureError::DatabaseQuery(format!(
+        "invalid signature_id: {signature_id}"
+      )));
+    }
 
     debug!(id = signature_id, success, "recording fix outcome");
 

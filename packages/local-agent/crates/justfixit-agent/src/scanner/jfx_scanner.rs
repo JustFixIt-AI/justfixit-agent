@@ -16,27 +16,36 @@ use super::detection;
 use super::engine::Issue;
 use super::health_signals::HealthSignals;
 use crate::safety::{ast_analyzer, pattern_rules};
-use crate::security::signatures;
+use crate::security::{command_whitelist, signatures};
 use regex::Regex;
 use serde::Deserialize;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use tracing::{debug, info, warn};
 
+/// Maximum JFX-Diagnostic YAML file size (2 MiB).
+const MAX_DIAGNOSTIC_YAML_BYTES: u64 = 2 * 1024 * 1024;
+/// Maximum JFX-Diagnostic `.sig` file size (512 bytes — base64 Ed25519 signature is ~88 bytes).
+const MAX_DIAGNOSTIC_SIG_BYTES: u64 = 512;
+
+/// Maximum number of on-disk JFX-Diagnostic packages loaded per scan.
+const MAX_DIAGNOSTIC_PACKAGES: usize = 256;
+
 /// Read-only allowlist for diagnostic commands.
-/// Diagnostic packages should ONLY run read-only commands — never write, delete,
-/// kill, or modify system state. Commands not starting with an allowed prefix
-/// are blocked.
+/// Multi-mode macOS utilities are narrowed to explicit read-only subcommands
+/// so diagnostics can never write plists, strip quarantine xattrs, disable
+/// Gatekeeper, mutate sysctl/network settings, or delete snapshots.
 const DIAGNOSTIC_READONLY_ALLOWLIST: &[&str] = &[
   "cat",
-  "csrutil",
-  "defaults",
+  "csrutil status",
+  "defaults read",
   "df",
-  "diskutil",
+  "diskutil list",
+  "diskutil info",
   "du",
-  "fdesetup",
+  "fdesetup status",
   "file",
   "find",
-  "fs_usage",
   "getconf",
   "grep",
   "head",
@@ -51,33 +60,44 @@ const DIAGNOSTIC_READONLY_ALLOWLIST: &[&str] = &[
   "ls",
   "lsof",
   "mdls",
-  "mdutil",
+  "mdutil -s",
   "mdfind",
-  "mount",
-  "networksetup",
-  "nvram",
-  "osqueryi",
-  "plutil",
-  "pmset",
-  "profiles",
+  "networksetup -listallnetworkservices",
+  "networksetup -listallhardwareports",
+  "networksetup -getinfo",
+  "networksetup -getdnsservers",
+  "networksetup -getwebproxy",
+  "networksetup -getsecurewebproxy",
+  "networksetup -getairportnetwork",
+  "nvram -p",
+  "plutil -lint",
+  "plutil -p",
+  "pmset -g",
+  "profiles status",
+  "profiles list",
+  "profiles show",
   "ps",
   "pwd",
   "readlink",
-  "scutil",
-  "security find",
-  "security list",
-  "security dump",
-  "sips",
-  "softwareupdate",
-  "spctl",
-  "sqlite3",
+  "scutil --dns",
+  "scutil --proxy",
+  "scutil --nwi",
+  "scutil --get",
+  "security list-keychains",
+  "security default-keychain",
+  "security show-keychain-info",
+  "softwareupdate -l",
+  "softwareupdate --list",
+  "spctl --status",
   "stat",
   "sw_vers",
   "sysctl",
   "system_profiler",
-  "systemsetup",
   "tail",
-  "tmutil",
+  "tmutil status",
+  "tmutil listlocalsnapshots",
+  "tmutil destinationinfo",
+  "tmutil latestbackup",
   "top",
   "uname",
   "uptime",
@@ -90,20 +110,27 @@ const DIAGNOSTIC_READONLY_ALLOWLIST: &[&str] = &[
 ];
 
 /// Blocked verbs that must never appear in diagnostic commands.
-/// These are checked as word boundaries to catch things like `rm -rf`, `kill -9`, etc.
 const DIAGNOSTIC_BLOCKED_VERBS: &[&str] = &[
+  "awk",
+  "bash",
   "chmod",
   "chown",
   "cp",
   "curl",
   "dd",
+  "defaults write",
+  "defaults delete",
   "diskutil erase",
-  "diskutil partitionDisk",
+  "diskutil erasedisk",
+  "diskutil partitiondisk",
+  "diskutil unmount",
   "dscl",
   "eval",
   "exec",
   "halt",
+  "hdiutil",
   "install",
+  "installer",
   "kill",
   "killall",
   "launchctl load",
@@ -114,23 +141,33 @@ const DIAGNOSTIC_BLOCKED_VERBS: &[&str] = &[
   "mktemp",
   "mount",
   "mv",
+  "nc",
   "nohup",
   "open",
+  "osascript",
+  "osqueryi",
   "pbcopy",
   "pkill",
   "poweroff",
+  "python",
+  "python3",
   "reboot",
   "rm",
   "rmdir",
   "rsync",
   "scp",
+  "security dump",
+  "security dump-keychain",
+  "security export",
+  "security find",
+  "security find-generic-password",
+  "security find-internet-password",
   "sed",
   "sh",
-  "bash",
-  "zsh",
   "shutdown",
-  "sudo",
+  "sqlite3",
   "su",
+  "sudo",
   "sysctl -w",
   "tee",
   "touch",
@@ -139,32 +176,24 @@ const DIAGNOSTIC_BLOCKED_VERBS: &[&str] = &[
   "write",
   "xattr -w",
   "xattr -d",
+  "xattr -c",
+  "zsh",
 ];
 
 /// Check if a command from a JFX-Diagnostic YAML is safe to execute.
 /// Returns Ok(()) if safe, Err(reason) if blocked.
-fn diagnostic_command_safety_check(command: &str) -> Result<(), String> {
+pub(crate) fn diagnostic_command_safety_check(command: &str) -> Result<(), String> {
   let trimmed = command.trim();
   if trimmed.is_empty() {
     return Err("empty command".to_string());
   }
 
-  // Extract the base command (first word, ignoring path prefix)
-  let first_token = trimmed.split_whitespace().next().unwrap_or("");
-  let base_cmd = first_token.rsplit('/').next().unwrap_or(first_token);
-
-  // Check against blocked verbs (these take priority)
-  for blocked in DIAGNOSTIC_BLOCKED_VERBS {
-    if trimmed.starts_with(blocked) {
-      return Err(format!(
-        "diagnostic command blocked: '{blocked}' is not a read-only operation"
-      ));
-    }
-  }
-
-  // Check shell meta-characters that could be used for injection
-  // Pipes to destructive commands, command chaining, etc.
-  for meta in &["&&", "||", ";", "`", "$(", "${", ">", ">>"] {
+  // Reject shell metacharacters and control characters before tokenization.
+  // Diagnostic commands are executed directly via Command::new (no shell), so
+  // pipes, redirects, command chaining, and substitutions are never allowed.
+  for meta in &[
+    "&&", "||", "|", ";", "`", "$(", "${", ">", ">>", "<", "<<", "\0", "\r", "\n",
+  ] {
     if trimmed.contains(meta) {
       return Err(format!(
         "diagnostic command blocked: shell meta-character '{meta}' not allowed in diagnostics"
@@ -172,10 +201,54 @@ fn diagnostic_command_safety_check(command: &str) -> Result<(), String> {
     }
   }
 
+  let tokens = shlex::split(trimmed).ok_or_else(|| {
+    "diagnostic command blocked: malformed quoting in diagnostic command".to_string()
+  })?;
+  let Some((program, args)) = tokens.split_first() else {
+    return Err("empty command".to_string());
+  };
+
+  // Require bare command name or trusted system directory (blocks /tmp/evil/ls, ./cat, etc.)
+  if !command_whitelist::is_trusted_command_path(program) {
+    return Err(format!(
+      "diagnostic command blocked: untrusted command path '{program}'"
+    ));
+  }
+
+  let base_cmd = command_whitelist::base_command_name(program).to_lowercase();
+  let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+  let first_arg_lower = args.first().map(|a| a.to_lowercase());
+  let cmd_with_sub = first_arg_lower
+    .as_deref()
+    .map(|sub| format!("{base_cmd} {sub}"));
+
+  // Shell interpreters are always blocked
+  let policy = command_whitelist::policy();
+  if policy.is_shell_interpreter(&base_cmd) {
+    return Err(format!(
+      "diagnostic command blocked: shell interpreter '{base_cmd}' is not allowed"
+    ));
+  }
+
+  // Check against blocked verbs using normalized tokenized base command & subcommand
+  for blocked in DIAGNOSTIC_BLOCKED_VERBS {
+    if blocked.contains(' ') {
+      if cmd_with_sub.as_deref() == Some(*blocked) {
+        return Err(format!(
+          "diagnostic command blocked: '{blocked}' is not a read-only operation"
+        ));
+      }
+    } else if base_cmd == *blocked {
+      return Err(format!(
+        "diagnostic command blocked: '{blocked}' is not a read-only operation"
+      ));
+    }
+  }
+
   // Check against read-only allowlist
   let on_allowlist = DIAGNOSTIC_READONLY_ALLOWLIST.iter().any(|allowed| {
     if allowed.contains(' ') {
-      trimmed.starts_with(allowed)
+      cmd_with_sub.as_deref() == Some(*allowed)
     } else {
       base_cmd == *allowed
     }
@@ -187,8 +260,95 @@ fn diagnostic_command_safety_check(command: &str) -> Result<(), String> {
     ));
   }
 
+  // Block dangerous command-specific flags (e.g., find -exec/-delete, security non-read-only)
+  if let Some(reason) = command_whitelist::check_dangerous_subcommand_flags(&base_cmd, &arg_refs) {
+    return Err(format!("diagnostic command blocked: {reason}"));
+  }
+
+  // Enforce all-argument read-only invariants on multi-flag utilities
+  match base_cmd.as_str() {
+    "xattr" => {
+      for arg in &arg_refs {
+        let lower = arg.to_lowercase();
+        if lower == "-w"
+          || lower == "-d"
+          || lower == "-c"
+          || (lower.starts_with('-')
+            && !lower.starts_with("--")
+            && lower[1..].chars().any(|c| matches!(c, 'w' | 'd' | 'c')))
+        {
+          return Err(format!(
+            "diagnostic command blocked: xattr write/delete flag '{arg}' is not read-only"
+          ));
+        }
+      }
+    }
+    "sysctl" => {
+      for arg in &arg_refs {
+        let lower = arg.to_lowercase();
+        if lower == "-w" || arg.contains('=') {
+          return Err(format!(
+            "diagnostic command blocked: sysctl mutation argument '{arg}' is not read-only"
+          ));
+        }
+      }
+    }
+    "plutil" => {
+      for arg in &arg_refs {
+        let lower = arg.to_lowercase();
+        if matches!(
+          lower.as_str(),
+          "-create" | "-replace" | "-insert" | "-remove" | "-convert" | "-o" | "-extract"
+        ) {
+          return Err(format!(
+            "diagnostic command blocked: plutil write flag '{arg}' is not read-only"
+          ));
+        }
+      }
+    }
+    "ifconfig" => {
+      for arg in &arg_refs {
+        let lower = arg.to_lowercase();
+        if matches!(
+          lower.as_str(),
+          "up"
+            | "down"
+            | "inet"
+            | "inet6"
+            | "ether"
+            | "lladdr"
+            | "mtu"
+            | "media"
+            | "alias"
+            | "-alias"
+            | "destroy"
+            | "create"
+            | "add"
+            | "delete"
+        ) {
+          return Err(format!(
+            "diagnostic command blocked: ifconfig mutation token '{arg}' is not read-only"
+          ));
+        }
+      }
+    }
+    _ => {}
+  }
+
+  // Block denied and sensitive read paths across all arguments
+  for arg in &arg_refs {
+    for candidate in command_whitelist::extract_arg_path_candidates(arg) {
+      if policy.is_sensitive_read_path(candidate) {
+        return Err(format!(
+          "diagnostic command blocked: sensitive or denied path '{arg}'"
+        ));
+      }
+    }
+  }
+
   // L1 safety: pattern rules (catches catastrophic commands)
-  let l1 = pattern_rules::analyze_command(base_cmd, &[&trimmed[first_token.len()..]]);
+  let joined_args = args.join(" ");
+  let l1 = pattern_rules::analyze_command(&base_cmd, &[joined_args.as_str()]);
   if let pattern_rules::PatternVerdict::Block {
     category, reason, ..
   } = l1
@@ -199,9 +359,7 @@ fn diagnostic_command_safety_check(command: &str) -> Result<(), String> {
   }
 
   // L2 safety: AST analysis (blast radius scoring)
-  let args_str = &trimmed[first_token.len()..];
-  let args_vec: Vec<&str> = args_str.split_whitespace().collect();
-  let l2 = ast_analyzer::analyze_command(base_cmd, &args_vec);
+  let l2 = ast_analyzer::analyze_command(&base_cmd, &arg_refs);
   if let ast_analyzer::AstAction::Block { reason } = &l2.action {
     return Err(format!(
       "diagnostic command blocked by L2 safety (blast_radius={}): {reason}",
@@ -216,51 +374,100 @@ fn diagnostic_command_safety_check(command: &str) -> Result<(), String> {
 /// Users and the platform can drop `.yaml` files here.
 const DEFAULT_DIAGNOSTICS_DIR: &str = ".justfixit/diagnostics";
 
-/// Path to the trusted public key for verifying JFX-Diagnostic package signatures.
-/// The key file contains a 32-byte Ed25519 public key in hex encoding.
-const TRUSTED_KEY_PATH: &str = ".justfixit/keys/diagnostic-signing.pub";
+/// Strictly decode a 64-character ASCII hex Ed25519 public key into 32 bytes.
+/// Returns `None` on any invalid length, non-ASCII byte, or invalid hex digit.
+fn decode_hex_key_32(hex_key: &str) -> Option<[u8; 32]> {
+  let trimmed = hex_key.trim();
+  if trimmed.len() != 64 || !trimmed.is_ascii() {
+    return None;
+  }
+  let mut key_bytes = [0u8; 32];
+  for (i, chunk) in trimmed.as_bytes().chunks_exact(2).enumerate() {
+    let hex_str = std::str::from_utf8(chunk).ok()?;
+    key_bytes[i] = u8::from_str_radix(hex_str, 16).ok()?;
+  }
+  Some(key_bytes)
+}
 
 /// Load the trusted Ed25519 public key for diagnostic package verification.
-/// Returns None if the key file is absent or malformed, in which case nothing
-/// is loaded from the diagnostics directory (unsigned packages never run).
+///
+/// Resolves via the compiled-in trust anchor (`justfixit_jfx::trust::resolve_trusted_key`)
+/// rather than a user-writable file under `~/.justfixit/keys/`, so an attacker with
+/// user-level disk write access cannot substitute their own signing key.
+/// Returns `None` if no trusted key is configured or if malformed, in which case
+/// on-disk diagnostic packages are never loaded.
 fn load_trusted_public_key() -> Option<[u8; 32]> {
-  let key_path = if let Ok(home) = std::env::var("HOME") {
-    PathBuf::from(home).join(TRUSTED_KEY_PATH)
-  } else {
-    return None;
-  };
-
-  let hex_key = match std::fs::read_to_string(&key_path) {
-    Ok(k) => k.trim().to_string(),
-    Err(_) => {
-      debug!(path = %key_path.display(), "trusted diagnostic signing key not found — on-disk diagnostics disabled");
-      return None;
+  let hex_key = justfixit_jfx::trust::resolve_trusted_key()?;
+  match decode_hex_key_32(&hex_key) {
+    Some(bytes) => Some(bytes),
+    None => {
+      warn!("trusted diagnostic signing key is malformed (expected 64 valid hex chars)");
+      None
     }
-  };
+  }
+}
 
-  if hex_key.len() != 64 {
-    warn!(
-      len = hex_key.len(),
-      "trusted diagnostic signing key has wrong length (expected 64 hex chars)"
-    );
-    return None;
+/// Read a regular, non-symlink file up to `max_bytes`.
+/// On Unix, opens with `O_NOFOLLOW | O_NONBLOCK` and validates `file.metadata()`
+/// on the opened file descriptor to prevent symlink-swap TOCTOU and FIFO hangs.
+fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+  let pre_meta = std::fs::symlink_metadata(path)
+    .map_err(|e| format!("failed to stat {}: {e}", path.display()))?;
+  if pre_meta.file_type().is_symlink() {
+    return Err(format!("refusing to read symlink: {}", path.display()));
+  }
+  if !pre_meta.file_type().is_file() {
+    return Err(format!(
+      "refusing to read non-regular file: {}",
+      path.display()
+    ));
   }
 
-  let mut key_bytes = [0u8; 32];
-  for (i, chunk) in hex_key.as_bytes().chunks(2).enumerate() {
-    if i >= 32 {
-      break;
-    }
-    let hex_str = std::str::from_utf8(chunk).unwrap_or("00");
-    key_bytes[i] = u8::from_str_radix(hex_str, 16).unwrap_or(0);
+  let mut opts = std::fs::OpenOptions::new();
+  opts.read(true);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
   }
-
-  Some(key_bytes)
+  let file = opts
+    .open(path)
+    .map_err(|e| format!("failed to open {}: {e}", path.display()))?;
+  let meta = file
+    .metadata()
+    .map_err(|e| format!("failed to fstat {}: {e}", path.display()))?;
+  if !meta.file_type().is_file() {
+    return Err(format!(
+      "refusing to read non-regular file: {}",
+      path.display()
+    ));
+  }
+  if meta.len() > max_bytes {
+    return Err(format!(
+      "file {} exceeds maximum size ({} > {} bytes)",
+      path.display(),
+      meta.len(),
+      max_bytes
+    ));
+  }
+  let mut buf = Vec::with_capacity(meta.len().min(max_bytes) as usize);
+  file
+    .take(max_bytes + 1)
+    .read_to_end(&mut buf)
+    .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+  if buf.len() as u64 > max_bytes {
+    return Err(format!(
+      "file {} grew past maximum size ({} bytes)",
+      path.display(),
+      max_bytes
+    ));
+  }
+  Ok(buf)
 }
 
 /// Verify the Ed25519 signature of a JFX-Diagnostic YAML file.
 /// The signature file is expected at `<yaml_path>.sig` in base64 encoding.
-/// Returns Ok(()) if valid, Err(reason) if invalid or missing.
+/// Returns Ok(()) if valid, Err(reason) if invalid, symlinked, oversized, or missing.
 fn verify_diagnostic_signature(
   yaml_path: &Path,
   content: &[u8],
@@ -271,8 +478,14 @@ fn verify_diagnostic_signature(
     yaml_path.extension().unwrap_or_default().to_string_lossy()
   ));
 
-  let sig_b64 = std::fs::read_to_string(&sig_path)
-    .map_err(|_| format!("signature file not found: {}", sig_path.display()))?;
+  let sig_raw = read_bounded_regular_file(&sig_path, MAX_DIAGNOSTIC_SIG_BYTES).map_err(|e| {
+    format!(
+      "signature file invalid or not found ({}): {e}",
+      sig_path.display()
+    )
+  })?;
+  let sig_b64 =
+    std::str::from_utf8(&sig_raw).map_err(|e| format!("signature file is not valid UTF-8: {e}"))?;
 
   let sig_bytes =
     base64::Engine::decode(&base64::engine::general_purpose::STANDARD, sig_b64.trim())
@@ -406,12 +619,18 @@ pub struct PlatformBlock {
 }
 
 /// Resolve the diagnostics directory path.
+/// Fails closed (returns empty path) if no user home directory can be resolved
+/// rather than falling back to world-writable `/tmp`.
 pub fn diagnostics_dir() -> PathBuf {
-  if let Ok(home) = std::env::var("HOME") {
-    PathBuf::from(home).join(DEFAULT_DIAGNOSTICS_DIR)
-  } else {
-    PathBuf::from("/tmp").join("justfixit-diagnostics")
+  if let Ok(home) = std::env::var("HOME")
+    && !home.is_empty()
+  {
+    return PathBuf::from(home).join(DEFAULT_DIAGNOSTICS_DIR);
   }
+  if let Some(home) = dirs::home_dir() {
+    return home.join(DEFAULT_DIAGNOSTICS_DIR);
+  }
+  PathBuf::new()
 }
 
 /// Whether packages in the diagnostics directory can load at all: only when
@@ -432,10 +651,20 @@ pub fn load_packages_with_key(
   trusted_key: Option<&[u8; 32]>,
 ) -> Vec<JfxDiagnosticPackage> {
   let mut packages = Vec::new();
+  if dir.as_os_str().is_empty() {
+    return packages;
+  }
   let Some(key) = trusted_key else {
     debug!(dir = %dir.display(), "no trusted signing key — on-disk JFX-Diagnostic packages are not loaded");
     return packages;
   };
+
+  if let Ok(dir_meta) = std::fs::symlink_metadata(dir) {
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+      warn!(dir = %dir.display(), "refusing to load JFX-Diagnostic packages from symlinked or non-directory path");
+      return packages;
+    }
+  }
 
   let entries = match std::fs::read_dir(dir) {
     Ok(e) => e,
@@ -446,6 +675,14 @@ pub fn load_packages_with_key(
   };
 
   for entry in entries.flatten() {
+    if packages.len() >= MAX_DIAGNOSTIC_PACKAGES {
+      warn!(
+        dir = %dir.display(),
+        max = MAX_DIAGNOSTIC_PACKAGES,
+        "reached maximum on-disk JFX-Diagnostic package count; ignoring remaining files"
+      );
+      break;
+    }
     let path = entry.path();
     let is_yaml = path
       .extension()
@@ -455,8 +692,8 @@ pub fn load_packages_with_key(
       continue;
     }
 
-    // Read content first for both parsing and signature verification
-    let content = match std::fs::read(&path) {
+    // Read content with symlink, non-regular-file, and size-cap enforcement
+    let content = match read_bounded_regular_file(&path, MAX_DIAGNOSTIC_YAML_BYTES) {
       Ok(c) => c,
       Err(e) => {
         warn!(path = %path.display(), error = %e, "failed to read JFX-Diagnostic package");
@@ -552,6 +789,13 @@ fn rule_to_detection_string(rule: &DetectionRule) -> Option<String> {
         );
         return None;
       }
+      if cmd.contains('\'') {
+        warn!(
+          command = %cmd,
+          "JFX-Diagnostic command with single quote cannot be represented in string DSL"
+        );
+        return None;
+      }
       let match_mode = if rule.match_mode.is_empty() {
         "contains"
       } else {
@@ -609,13 +853,12 @@ fn rule_to_detection_string(rule: &DetectionRule) -> Option<String> {
       }
     }
     "osquery" => {
-      // osquery rules require osqueryi — translate to a command check
+      // osquery rules are disabled because `osqueryi` is blocked by the read-only
+      // diagnostic policy; keep validation here so any caller still fails closed.
       let query = &rule.query;
       if query.is_empty() {
         return None;
       }
-      // SECURITY: validate the osquery command is safe (osqueryi is on the allowlist,
-      // but still check for injection in the query string)
       let full_cmd = format!("osqueryi --json \"{query}\"");
       if let Err(reason) = diagnostic_command_safety_check(&full_cmd) {
         warn!(
@@ -1050,6 +1293,81 @@ fn evaluate_rule(rule: &DetectionRule, ctx: &EvalContext<'_>) -> Option<RuleEval
     "abnormal_exits" => return evaluate_abnormal_exits_rule(rule, ctx),
     "compound" => return evaluate_compound_rule(rule, ctx),
     "process" if rule.sustained => return evaluate_sustained_cpu_rule(rule, ctx),
+    // Evaluate structured rules directly without string-DSL round-tripping
+    // (eliminates single-quote truncation & whitespace-splitting injection).
+    "command" => {
+      if rule.command.is_empty() {
+        return None;
+      }
+      if let Err(reason) = diagnostic_command_safety_check(&rule.command) {
+        warn!(
+          command = %rule.command,
+          reason = %reason,
+          "JFX-Diagnostic command blocked by safety pipeline"
+        );
+        return None;
+      }
+      let match_mode = if rule.match_mode.is_empty() {
+        "contains"
+      } else {
+        &rule.match_mode
+      };
+      let res = detection::eval_structured_command(&rule.command, match_mode, &rule.expected);
+      return Some(RuleEval {
+        matched: res.matched,
+        detail: res.detail,
+        ..RuleEval::default()
+      });
+    }
+    "file" => {
+      if rule.path.is_empty() {
+        return None;
+      }
+      let check = if rule.check.is_empty() {
+        "exists"
+      } else {
+        &rule.check
+      };
+      let res = detection::eval_structured_file(&rule.path, check, &rule.value);
+      return Some(RuleEval {
+        matched: res.matched,
+        detail: res.detail,
+        ..RuleEval::default()
+      });
+    }
+    "plist" => {
+      if rule.path.is_empty() || rule.key.is_empty() {
+        return None;
+      }
+      let match_mode = if rule.match_mode.is_empty() {
+        "equals"
+      } else {
+        &rule.match_mode
+      };
+      let res = detection::eval_structured_plist(&rule.path, &rule.key, match_mode, &rule.expected);
+      return Some(RuleEval {
+        matched: res.matched,
+        detail: res.detail,
+        ..RuleEval::default()
+      });
+    }
+    "process" => {
+      if rule.name.is_empty() {
+        return None;
+      }
+      let condition = if rule.condition.is_empty() {
+        "running"
+      } else {
+        &rule.condition
+      };
+      let res =
+        detection::eval_structured_process(&rule.name, condition, rule.threshold.unwrap_or(0.0));
+      return Some(RuleEval {
+        matched: res.matched,
+        detail: res.detail,
+        ..RuleEval::default()
+      });
+    }
     _ => {}
   }
   let detection_string = rule_to_detection_string(rule)?;
@@ -2229,5 +2547,92 @@ severity:
 
   fn default_rule() -> DetectionRule {
     DetectionRule::default()
+  }
+
+  // ── Security hardening (#191) regression tests ───────────────────
+
+  #[test]
+  fn diagnostic_safety_blocks_pipes_untrusted_paths_gtfobins_and_secrets() {
+    // Pipes, input redirects, and newlines are forbidden (no shell execution)
+    assert!(diagnostic_command_safety_check("du -sk /tmp | cut -f1").is_err());
+    assert!(diagnostic_command_safety_check("cat < /etc/hosts").is_err());
+    assert!(diagnostic_command_safety_check("ls /tmp\nid").is_err());
+
+    // Untrusted command paths & path-prefixed blocked verbs
+    assert!(diagnostic_command_safety_check("/tmp/evil/ls /tmp").is_err());
+    assert!(diagnostic_command_safety_check("/bin/rm -rf /tmp/x").is_err());
+    assert!(diagnostic_command_safety_check("./cat /tmp/x").is_err());
+
+    // Removed dangerous tools & mutating subcommands/flags
+    assert!(diagnostic_command_safety_check("sqlite3 /tmp/a.db 'select 1'").is_err());
+    assert!(diagnostic_command_safety_check("security find-generic-password -w -s foo").is_err());
+    assert!(diagnostic_command_safety_check("security dump-keychain").is_err());
+    assert!(diagnostic_command_safety_check("security add-trusted-cert /tmp/ca.cer").is_err());
+    assert!(diagnostic_command_safety_check("defaults write com.apple.finder foo bar").is_err());
+    assert!(diagnostic_command_safety_check("diskutil eraseDisk JHFS+ x disk0").is_err());
+    assert!(diagnostic_command_safety_check("find /tmp -exec id +").is_err());
+    assert!(diagnostic_command_safety_check("find /tmp -delete").is_err());
+    assert!(diagnostic_command_safety_check("xattr -rd com.apple.quarantine /tmp/x").is_err());
+    assert!(diagnostic_command_safety_check("xattr -r -d com.apple.quarantine /tmp/x").is_err());
+    assert!(diagnostic_command_safety_check("sysctl kern.foo=1").is_err());
+    assert!(diagnostic_command_safety_check("sysctl -n -w kern.foo=1").is_err());
+    assert!(diagnostic_command_safety_check("plutil -create xml1 /tmp/p.plist").is_err());
+    assert!(diagnostic_command_safety_check("spctl --master-disable").is_err());
+    assert!(diagnostic_command_safety_check("tmutil delete /tmp/x").is_err());
+    assert!(diagnostic_command_safety_check("ifconfig en0 down").is_err());
+    assert!(diagnostic_command_safety_check("sips -Z 100 /tmp/a.png").is_err());
+    assert!(diagnostic_command_safety_check("systemsetup -setremotelogin on").is_err());
+    assert!(diagnostic_command_safety_check("grep -Ff/etc/shadow /etc/hosts").is_err());
+
+    // Sensitive & denied path reads
+    assert!(diagnostic_command_safety_check("cat /etc/shadow").is_err());
+    assert!(diagnostic_command_safety_check("cat ~/.ssh/id_rsa").is_err());
+    assert!(diagnostic_command_safety_check("cat /tmp/ok ~/.aws/credentials").is_err());
+
+    // Safe read-only commands still pass
+    #[cfg(not(windows))]
+    assert!(diagnostic_command_safety_check("/bin/ls -la /tmp").is_ok());
+    assert!(diagnostic_command_safety_check("diskutil list").is_ok());
+    assert!(diagnostic_command_safety_check("defaults read com.apple.finder").is_ok());
+    assert!(diagnostic_command_safety_check("spctl --status").is_ok());
+    assert!(diagnostic_command_safety_check("xattr -lr /tmp").is_ok());
+    assert!(diagnostic_command_safety_check("security list-keychains").is_ok());
+  }
+
+  #[test]
+  fn decode_hex_key_strictly_rejects_malformed_hex() {
+    // Non-hex chars must return None (never silently decode as 0x00)
+    let bad = "zz".repeat(32);
+    assert!(decode_hex_key_32(&bad).is_none());
+    assert!(decode_hex_key_32("deadbeef").is_none());
+    let good = "ab".repeat(32);
+    assert_eq!(decode_hex_key_32(&good), Some([0xab; 32]));
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn load_packages_rejects_symlinks_and_oversized_files() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::TempDir::new().unwrap();
+    let outside = tempfile::TempDir::new().unwrap();
+    write_test_yaml(outside.path(), "real.yaml", MARKER_YAML);
+
+    // Symlinked YAML must be rejected even with a valid signature
+    symlink(
+      outside.path().join("real.yaml"),
+      dir.path().join("link.yaml"),
+    )
+    .unwrap();
+    symlink(
+      outside.path().join("real.yaml.sig"),
+      dir.path().join("link.yaml.sig"),
+    )
+    .unwrap();
+    assert!(load_signed(dir.path()).is_empty());
+
+    // Oversized signature file must be rejected
+    write_unsigned_yaml(dir.path(), "bigsig.yaml", MARKER_YAML);
+    std::fs::write(dir.path().join("bigsig.yaml.sig"), "A".repeat(1024)).unwrap();
+    assert!(load_signed(dir.path()).is_empty());
   }
 }

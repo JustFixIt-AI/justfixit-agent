@@ -97,11 +97,13 @@ static PATTERNS: LazyLock<Vec<SecretPattern>> = LazyLock::new(|| {
       kind: SecretKind::BearerToken,
       regex: Regex::new(r"(?i)bearer\s+[A-Za-z0-9_.=/-]{20,}").unwrap(),
     },
-    // PEM private keys
+    // PEM private keys (full block: header, base64 body, and footer if present, #197)
     SecretPattern {
       kind: SecretKind::PrivateKey,
-      regex: Regex::new(r"-----BEGIN\s+(?:RSA\s+|EC\s+|DSA\s+|OPENSSH\s+)?PRIVATE\s+KEY-----")
-        .unwrap(),
+      regex: Regex::new(
+        r"(?s)-----BEGIN\s+(?:RSA\s+|EC\s+|DSA\s+|OPENSSH\s+|ENCRYPTED\s+|ED25519\s+|PKCS8\s+|PGP\s+)?PRIVATE\s+KEY-----[\s\S]*?(?:-----END\s+(?:RSA\s+|EC\s+|DSA\s+|OPENSSH\s+|ENCRYPTED\s+|ED25519\s+|PKCS8\s+|PGP\s+)?PRIVATE\s+KEY-----|$)",
+      )
+      .unwrap(),
     },
     // Slack tokens (xoxb-, xoxp-, xoxs-, xoxa-)
     SecretPattern {
@@ -337,6 +339,12 @@ mod tests {
       matches.iter().any(|m| m.kind == SecretKind::PrivateKey),
       "should detect private key"
     );
+    let redacted = redact_secrets(text);
+    assert!(
+      !redacted.contains("MIIEpAIBAAKCAQEA"),
+      "PEM body must be redacted: {redacted}"
+    );
+    assert_eq!(redacted, "[REDACTED]");
   }
 
   #[test]

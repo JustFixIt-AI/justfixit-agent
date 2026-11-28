@@ -18,7 +18,7 @@ use justfixit_agent::agent;
 use justfixit_agent::logging::{self, LogConfig};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use tracing::{error, info, warn};
+use tracing::{error, info};
 
 /// Initialize Sentry error reporting from SENTRY_DSN env var.
 /// Returns a guard that must be held for the lifetime of the program.
@@ -82,6 +82,7 @@ fn init_sentry() -> Option<sentry::ClientInitGuard> {
       auto_session_tracking: true,
       session_mode: sentry::SessionMode::Application,
       send_default_pii: false,
+      before_send: Some(std::sync::Arc::new(logging::scrub_sentry_event)),
       ..Default::default()
     },
   ));
@@ -111,6 +112,7 @@ enum CliMode {
 ///
 /// `parse_args()` is a thin wrapper that passes `std::env::args().skip(1)`.
 fn parse_args_from(args: &[String]) -> Result<CliArgs, String> {
+  #[cfg_attr(not(any(debug_assertions, test, feature = "dev")), allow(unused_mut))]
   let mut fix_file: Option<PathBuf> = None;
   let mut dry_run = false;
   let mut debug = false;
@@ -127,11 +129,20 @@ fn parse_args_from(args: &[String]) -> Result<CliArgs, String> {
         explicit_mode = Some(CliMode::Service);
       }
       "--fix-file" => {
-        i += 1;
-        if i >= args.len() {
-          return Err("--fix-file requires a path argument".into());
+        #[cfg(not(any(debug_assertions, test, feature = "dev")))]
+        {
+          return Err(
+            "--fix-file (ephemeral dev re-sign mode) is disabled in release builds".into(),
+          );
         }
-        fix_file = Some(PathBuf::from(&args[i]));
+        #[cfg(any(debug_assertions, test, feature = "dev"))]
+        {
+          i += 1;
+          if i >= args.len() {
+            return Err("--fix-file requires a path argument".into());
+          }
+          fix_file = Some(PathBuf::from(&args[i]));
+        }
       }
       "--dry-run" => {
         dry_run = true;
@@ -144,11 +155,10 @@ fn parse_args_from(args: &[String]) -> Result<CliArgs, String> {
           i += 1;
           ipc = Some(PathBuf::from(&args[i]));
         } else {
-          let default_path = dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join(".justfixit")
-            .join("agent.sock");
-          ipc = Some(default_path);
+          let home = dirs::home_dir().ok_or_else(|| {
+            "cannot determine home directory for default IPC socket path".to_string()
+          })?;
+          ipc = Some(home.join(".justfixit").join("agent.sock"));
         }
       }
       other => {
@@ -223,11 +233,11 @@ async fn main() -> ExitCode {
 
   // Start IPC server if requested
   let (_ipc_shutdown_tx, ipc_handle) = if let Some(ref socket_path) = cli.ipc {
-    if let Some(parent) = socket_path.parent()
-      && let Err(e) = std::fs::create_dir_all(parent)
-    {
-      error!(error = %e, path = %parent.display(), "failed to create IPC socket directory");
-      return ExitCode::FAILURE;
+    if let Some(parent) = socket_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+      if let Err(e) = justfixit_agent::comms::ipc_server::ensure_private_dir(parent) {
+        error!(error = %e, path = %parent.display(), "failed to create private IPC socket directory");
+        return ExitCode::FAILURE;
+      }
     }
 
     let (tx, rx) = tokio::sync::watch::channel(false);
@@ -310,7 +320,7 @@ async fn run_service_mode() -> ExitCode {
   }
   #[cfg(not(windows))]
   {
-    warn!("--service is Windows-only; running as daemon instead");
+    tracing::warn!("--service is Windows-only; running as daemon instead");
     run_daemon().await
   }
 }
@@ -320,8 +330,9 @@ async fn run_service_mode() -> ExitCode {
 /// Uses an ephemeral dev keypair for signature verification. The package is
 /// re-signed in memory with the ephemeral key so the full executor pipeline
 /// runs end-to-end, including real Ed25519 verification.
+#[cfg(any(debug_assertions, test, feature = "dev"))]
 async fn run_fix_file(path: &std::path::Path, dry_run: bool) -> ExitCode {
-  warn!("using ephemeral dev keypair — real signature verification is not configured");
+  tracing::warn!("using ephemeral dev keypair — real signature verification is not configured");
 
   info!(
       path = %path.display(),
@@ -352,6 +363,14 @@ async fn run_fix_file(path: &std::path::Path, dry_run: bool) -> ExitCode {
   } else {
     ExitCode::FAILURE
   }
+}
+
+#[cfg(not(any(debug_assertions, test, feature = "dev")))]
+#[allow(clippy::unused_async)]
+async fn run_fix_file(_path: &std::path::Path, _dry_run: bool) -> ExitCode {
+  error!("--fix-file is disabled in release builds");
+  eprintln!("error: --fix-file is disabled in release builds");
+  ExitCode::FAILURE
 }
 
 #[cfg(test)]

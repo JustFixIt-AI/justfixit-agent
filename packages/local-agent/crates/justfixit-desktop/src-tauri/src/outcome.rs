@@ -18,25 +18,23 @@ pub struct FixOutcome {
   pub error: Option<String>,
 }
 
-fn outcomes_path() -> PathBuf {
-  let home = dirs::home_dir().unwrap_or_else(|| "/tmp".into());
-  home.join(".justfixit").join("audit").join("outcomes.jsonl")
+fn outcomes_path() -> Result<PathBuf, String> {
+  let home = dirs::home_dir().ok_or_else(|| "Unable to resolve home directory".to_string())?;
+  Ok(home.join(".justfixit").join("audit").join("outcomes.jsonl"))
 }
 
 pub fn record_outcome(outcome: &FixOutcome) -> Result<(), String> {
-  let path = outcomes_path();
+  let path = outcomes_path()?;
   if let Some(parent) = path.parent() {
-    std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create audit dir: {e}"))?;
+    crate::logging::ensure_private_dir(parent)
+      .map_err(|e| format!("Failed to create private audit dir: {e}"))?;
   }
 
   let json =
     serde_json::to_string(outcome).map_err(|e| format!("Failed to serialize outcome: {e}"))?;
 
   use std::io::Write;
-  let mut file = std::fs::OpenOptions::new()
-    .create(true)
-    .append(true)
-    .open(&path)
+  let mut file = crate::logging::open_private_append(&path)
     .map_err(|e| format!("Failed to open outcomes.jsonl: {e}"))?;
 
   writeln!(file, "{json}").map_err(|e| format!("Failed to write outcome: {e}"))?;

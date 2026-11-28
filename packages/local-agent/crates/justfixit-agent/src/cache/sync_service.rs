@@ -83,7 +83,7 @@ pub fn resolve_catalog_url() -> Option<String> {
 fn normalize_base(url: &str) -> Option<String> {
   let url = url.trim().trim_end_matches('/');
   let url = url.strip_suffix("/catalog.json").unwrap_or(url);
-  (url.starts_with("https://") || url.starts_with("http://")).then(|| url.to_string())
+  super::sync::is_trusted_catalog_url(url).then(|| url.to_string())
 }
 
 /// Pure core of [`resolve_catalog_url`], for tests.
@@ -184,7 +184,7 @@ impl SyncService {
             continue;
           }
         };
-        let on_disk = std::fs::read(&path).ok();
+        let on_disk = cache.read_cached_file_if_present(&path);
         if on_disk
           .as_deref()
           .is_some_and(|bytes| hash_matches(bytes, &ver_entry.hash))
@@ -203,7 +203,7 @@ impl SyncService {
         };
 
         // ── SignatureGate (fail-closed) BEFORE caching/indexing ──────────
-        if let Err(e) = self.verify_signature(&bytes) {
+        if let Err(e) = self.verify_signature(pkg_id, ver, &bytes) {
           warn!(package = %pkg_id, version = %ver, error = %e, "signature verification REJECTED; package not cached");
           failures += 1;
           continue;
@@ -264,16 +264,27 @@ impl SyncService {
     Ok(report)
   }
 
-  /// Verify a downloaded package's signature through the load-time gate.
-  /// Fail-closed: no trusted key → rejected.
-  fn verify_signature(&self, bytes: &[u8]) -> Result<(), String> {
+  /// Verify a downloaded package's signature through the load-time gate and
+  /// bind the verified package's `package_id` and `version` to the catalog entry (#196).
+  /// Fail-closed: no trusted key or ID/version mismatch → rejected.
+  fn verify_signature(
+    &self,
+    expected_id: &str,
+    expected_version: &str,
+    bytes: &[u8],
+  ) -> Result<(), String> {
     let trusted = self
       .trusted_pubkey_hex
       .as_deref()
       .ok_or_else(|| "no trusted public key configured".to_string())?;
-    justfixit_jfx::load_verified(bytes, trusted)
-      .map(|_| ())
-      .map_err(|e| e.to_string())
+    let loaded = justfixit_jfx::load_verified(bytes, trusted).map_err(|e| e.to_string())?;
+    if loaded.package_id != expected_id || loaded.version != expected_version {
+      return Err(format!(
+        "signed package identity mismatch: catalog requested {expected_id}@{expected_version}, got {}@{}",
+        loaded.package_id, loaded.version
+      ));
+    }
+    Ok(())
   }
 
   /// Rebuild the on-disk JFX problem-signature index (SRCH-01) from the
@@ -804,6 +815,40 @@ mod tests {
       .await
       .expect("offline sync must be graceful");
     assert!(report.packages_added.is_empty());
+  }
+
+  #[test]
+  fn verify_signature_rejects_package_id_or_version_mismatch() {
+    let signing_key = SigningKey::generate(&mut OsRng);
+    let pubkey_hex = hex(&signing_key.verifying_key().to_bytes());
+    let pkg_bytes = signed_package(&signing_key).into_bytes();
+
+    let dir = tempfile::tempdir().unwrap();
+    let index_path = dir.path().join("jfx-index.db");
+    let service = SyncService::new(
+      dir.path(),
+      &index_path,
+      "http://127.0.0.1:1",
+      Some(pubkey_hex),
+    );
+
+    // Exact match passes
+    assert!(
+      service
+        .verify_signature("com.generic.dns-cache.flush", "1.0.0", &pkg_bytes)
+        .is_ok()
+    );
+    // Swapped package_id or version must fail closed (#196)
+    assert!(
+      service
+        .verify_signature("com.generic.other.fix", "1.0.0", &pkg_bytes)
+        .is_err()
+    );
+    assert!(
+      service
+        .verify_signature("com.generic.dns-cache.flush", "2.0.0", &pkg_bytes)
+        .is_err()
+    );
   }
 }
 

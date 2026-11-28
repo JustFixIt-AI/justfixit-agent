@@ -45,6 +45,10 @@ fn load_auth_config() -> AuthConfig {
 fn load_auth_config_file() -> Option<AuthConfig> {
   let home = dirs::home_dir()?;
   let path = home.join(".justfixit").join("auth_config.json");
+  let meta = std::fs::symlink_metadata(&path).ok()?;
+  if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > 64 * 1024 {
+    return None;
+  }
   let content = std::fs::read_to_string(&path).ok()?;
   serde_json::from_str(&content).ok()
 }
@@ -85,7 +89,7 @@ impl std::fmt::Debug for AuthConfig {
   }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct TokenResponse {
   pub id_token: String,
   pub refresh_token: String,
@@ -94,6 +98,58 @@ pub struct TokenResponse {
   pub display_name: String,
   pub photo_url: Option<String>,
   pub local_id: String,
+}
+
+impl std::fmt::Debug for TokenResponse {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("TokenResponse")
+      .field("id_token", &"[REDACTED]")
+      .field("refresh_token", &"[REDACTED]")
+      .field("expires_in", &self.expires_in)
+      .field("email", &self.email)
+      .field("display_name", &self.display_name)
+      .field("photo_url", &self.photo_url)
+      .field("local_id", &self.local_id)
+      .finish()
+  }
+}
+
+/// Token-free session projection returned by Tauri auth IPC commands (D-10, #194).
+///
+/// The frontend needs only display metadata and `expires_in` to schedule a
+/// Rust-side refresh. Raw `id_token` and `refresh_token` never cross the Tauri
+/// IPC boundary into the WebView.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct AuthSessionInfo {
+  pub expires_in: u64,
+  pub email: String,
+  pub display_name: String,
+  pub photo_url: Option<String>,
+  pub local_id: String,
+}
+
+impl From<&TokenResponse> for AuthSessionInfo {
+  fn from(token: &TokenResponse) -> Self {
+    Self {
+      expires_in: token.expires_in,
+      email: token.email.clone(),
+      display_name: token.display_name.clone(),
+      photo_url: token.photo_url.clone(),
+      local_id: token.local_id.clone(),
+    }
+  }
+}
+
+impl From<TokenResponse> for AuthSessionInfo {
+  fn from(token: TokenResponse) -> Self {
+    Self {
+      expires_in: token.expires_in,
+      email: token.email,
+      display_name: token.display_name,
+      photo_url: token.photo_url,
+      local_id: token.local_id,
+    }
+  }
 }
 
 /// Token-free projection of `TokenResponse` for the frontend (D-10 security
@@ -107,7 +163,7 @@ pub struct CurrentUser {
   pub photo_url: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[allow(dead_code)]
 struct OAuthTokenResponse {
   access_token: Option<String>,
@@ -117,7 +173,25 @@ struct OAuthTokenResponse {
   token_type: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+impl std::fmt::Debug for OAuthTokenResponse {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("OAuthTokenResponse")
+      .field(
+        "access_token",
+        &self.access_token.as_ref().map(|_| "[REDACTED]"),
+      )
+      .field("id_token", &self.id_token.as_ref().map(|_| "[REDACTED]"))
+      .field(
+        "refresh_token",
+        &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+      )
+      .field("expires_in", &self.expires_in)
+      .field("token_type", &self.token_type)
+      .finish()
+  }
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
 struct FirebaseSignInResponse {
@@ -131,12 +205,35 @@ struct FirebaseSignInResponse {
   federated_id: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+impl std::fmt::Debug for FirebaseSignInResponse {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("FirebaseSignInResponse")
+      .field("local_id", &self.local_id)
+      .field("email", &self.email)
+      .field("id_token", &"[REDACTED]")
+      .field("refresh_token", &"[REDACTED]")
+      .field("expires_in", &self.expires_in)
+      .finish_non_exhaustive()
+  }
+}
+
+#[derive(Deserialize)]
 struct FirebaseRefreshResponse {
   id_token: String,
   refresh_token: String,
   expires_in: String,
   user_id: String,
+}
+
+impl std::fmt::Debug for FirebaseRefreshResponse {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("FirebaseRefreshResponse")
+      .field("id_token", &"[REDACTED]")
+      .field("refresh_token", &"[REDACTED]")
+      .field("expires_in", &self.expires_in)
+      .field("user_id", &self.user_id)
+      .finish()
+  }
 }
 
 /// Whether a failed token refresh means the stored session is genuinely
@@ -256,13 +353,13 @@ fn base64_url_encode(bytes: &[u8]) -> String {
 const KEYRING_SERVICE: &str = "ai.justfixit.desktop";
 const KEYRING_USER: &str = "auth_token";
 
-fn token_file_path() -> PathBuf {
-  let home = dirs::home_dir().unwrap_or_else(|| "/tmp".into());
-  home.join(".justfixit").join("auth_token.enc")
+fn token_file_path() -> Option<PathBuf> {
+  dirs::home_dir().map(|h| h.join(".justfixit").join("auth_token.enc"))
 }
 
 /// Save token to OS credential store (macOS Keychain, Windows Credential Manager,
-/// Linux Secret Service). Falls back to encrypted file if keyring is unavailable.
+/// Linux Secret Service). In release builds (#194), fails closed if the OS
+/// credential store is unavailable instead of writing plaintext tokens to disk.
 fn save_token(token: &TokenResponse) -> Result<(), String> {
   let json = serde_json::to_string(token).map_err(|e| format!("Serialize error: {e}"))?;
 
@@ -282,53 +379,55 @@ fn save_token(token: &TokenResponse) -> Result<(), String> {
           Ok(readback) if readback == json => {
             log::info!("save_token: keychain write verified by read-back");
             // Clean up legacy plaintext file if it exists
-            let _ = std::fs::remove_file(token_file_path());
+            if let Some(path) = token_file_path() {
+              let _ = std::fs::remove_file(path);
+            }
             return Ok(());
           }
           Ok(_) => {
-            log::warn!(
-              "save_token: keychain read-back returned different content than written — falling back to file"
-            );
+            log::warn!("save_token: keychain read-back returned different content than written");
           }
           Err(e) => {
             log::warn!(
-              "save_token: keychain set_password() reported success but read-back failed ({e}) — falling back to file"
+              "save_token: keychain set_password() reported success but read-back failed ({e})"
             );
           }
         }
       }
       Err(e) => {
-        log::warn!("Keychain storage failed, falling back to file: {e}");
+        log::warn!("Keychain storage failed: {e}");
       }
     }
   }
 
-  log::info!(
-    "save_token: writing to file fallback ({})",
-    token_file_path().display()
-  );
-  save_token_file(&json)
-}
-
-fn save_token_file(json: &str) -> Result<(), String> {
-  let dir = token_file_path()
-    .parent()
-    .unwrap_or(&PathBuf::from("/tmp"))
-    .to_owned();
-  std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create dir: {e}"))?;
-  std::fs::write(token_file_path(), json.as_bytes())
-    .map_err(|e| format!("Failed to write token: {e}"))?;
-  #[cfg(unix)]
+  #[cfg(not(debug_assertions))]
   {
-    use std::os::unix::fs::PermissionsExt;
-    let perms = std::fs::Permissions::from_mode(0o600);
-    std::fs::set_permissions(token_file_path(), perms)
-      .map_err(|e| format!("Failed to set permissions: {e}"))?;
+    Err(
+      "OS credential store is unavailable; refusing to persist authentication tokens in plaintext"
+        .to_string(),
+    )
   }
-  Ok(())
+
+  #[cfg(debug_assertions)]
+  {
+    let path = token_file_path()
+      .ok_or_else(|| "Unable to resolve home directory for dev token fallback".to_string())?;
+    log::warn!(
+      "save_token: keychain unavailable in debug build; writing dev-only fallback ({})",
+      path.display()
+    );
+    save_token_file(&path, &json)
+  }
 }
 
-/// Load token from OS credential store, falling back to file.
+#[cfg(debug_assertions)]
+fn save_token_file(path: &std::path::Path, json: &str) -> Result<(), String> {
+  crate::logging::write_private_atomic(path, json.as_bytes())
+    .map_err(|e| format!("Failed to write token: {e}"))
+}
+
+/// Load token from OS credential store, migrating any pre-existing legacy file
+/// into the keychain when possible.
 fn load_token() -> Option<TokenResponse> {
   #[cfg(feature = "keychain")]
   {
@@ -341,19 +440,25 @@ fn load_token() -> Option<TokenResponse> {
           }
           Err(e) => log::warn!("load_token: keychain entry present but failed to parse: {e}"),
         },
-        Err(e) => log::info!("load_token: no usable keychain entry ({e}), trying file fallback"),
+        Err(e) => log::info!("load_token: no usable keychain entry ({e}), checking legacy file"),
       },
       Err(e) => log::warn!("load_token: keyring::Entry::new failed: {e}"),
     }
   }
 
-  // Fallback: try legacy file
-  let data = match std::fs::read_to_string(token_file_path()) {
+  // Fallback / migration: try legacy file (refusing symlinks & oversized files)
+  let path = token_file_path()?;
+  let meta = std::fs::symlink_metadata(&path).ok()?;
+  if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > 64 * 1024 {
+    log::warn!("load_token: refusing legacy token file (symlink, non-file, or oversized)");
+    return None;
+  }
+  let data = match std::fs::read_to_string(&path) {
     Ok(d) => d,
     Err(e) => {
       log::info!(
         "load_token: no file fallback either ({} — {e}); nothing to load",
-        token_file_path().display()
+        path.display()
       );
       return None;
     }
@@ -365,15 +470,15 @@ fn load_token() -> Option<TokenResponse> {
       return None;
     }
   };
-  log::info!("load_token: found in file fallback");
+  log::info!("load_token: found in legacy file");
 
-  // Migrate to keychain if possible
+  // Migrate to keychain if possible (verify read-back before removing legacy file)
   #[cfg(feature = "keychain")]
   {
     if let Ok(json) = serde_json::to_string(&token) {
       if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
-        if entry.set_password(&json).is_ok() {
-          let _ = std::fs::remove_file(token_file_path());
+        if entry.set_password(&json).is_ok() && entry.get_password().is_ok_and(|rb| rb == json) {
+          let _ = std::fs::remove_file(&path);
         }
       }
     }
@@ -389,14 +494,16 @@ fn delete_token() {
       let _ = entry.delete_credential();
     }
   }
-  let _ = std::fs::remove_file(token_file_path());
+  if let Some(path) = token_file_path() {
+    let _ = std::fs::remove_file(path);
+  }
 }
 
 #[tauri::command]
 pub async fn start_oauth(
   state: tauri::State<'_, AuthState>,
   provider: String,
-) -> Result<TokenResponse, String> {
+) -> Result<AuthSessionInfo, String> {
   log::info!("start_oauth: beginning sign-in flow (provider={provider})");
   let (verifier, challenge) = generate_pkce();
 
@@ -405,7 +512,6 @@ pub async fn start_oauth(
 
   // listen_for_callback binds an ephemeral port, builds the auth URL,
   // opens the browser, waits for the OAuth redirect, and exchanges the code.
-  // For MVP, we use a localhost HTTP server to capture the redirect.
   let token = match listen_for_callback(&provider, &verifier, &challenge).await {
     Ok(token) => token,
     Err(e) => {
@@ -420,7 +526,7 @@ pub async fn start_oauth(
     return Err(e);
   }
   log::info!("start_oauth: token saved successfully (provider={provider})");
-  Ok(token)
+  Ok(AuthSessionInfo::from(token))
 }
 
 /// Desktop OAuth sign-in flow (industry standard for native apps).
@@ -503,71 +609,120 @@ async fn listen_for_callback(
   };
 
   log::info!("listen_for_callback: opening system browser for {provider} OAuth consent");
-  if let Err(e) = open::that(&auth_url) {
+  if let Err(e) = open::that_detached(&auth_url) {
     log::error!("listen_for_callback: failed to open browser: {e}");
     return Err(format!("Failed to open browser: {e}"));
   }
 
-  // Wait for the callback (timeout: 120s)
+  // Wait for the callback within a total 120s deadline across bounded attempts (#194).
+  // Use buffered line reading up to `\n` (max 8 KiB) so TCP fragmentation cannot
+  // truncate `code` or `state`, and tolerate stray browser preconnects / `/favicon.ico`.
+  const MAX_CALLBACK_ATTEMPTS: usize = 256;
+  const MAX_REQUEST_LINE_BYTES: u64 = 8192;
+  const PER_CONN_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+  let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
+
   log::info!(
     "listen_for_callback: waiting up to 120s for the OAuth redirect to hit the loopback listener"
   );
-  let (mut stream, peer) = match tokio::time::timeout(
-    std::time::Duration::from_secs(120),
-    listener.accept(),
-  )
-  .await
-  {
-    Err(_) => {
-      log::warn!(
-        "listen_for_callback: timed out after 120s waiting for browser redirect to {redirect_uri} — the browser never reached our loopback listener"
-      );
-      return Err("Sign-in timed out. Please try again.".to_string());
-    }
-    Ok(Err(e)) => {
-      log::error!("listen_for_callback: failed to accept connection: {e}");
-      return Err(format!("Failed to accept connection: {e}"));
-    }
-    Ok(Ok(pair)) => pair,
-  };
-  log::info!("listen_for_callback: accepted callback connection from {peer:?}");
 
-  let mut buf = vec![0u8; 4096];
-  let n = match stream.read(&mut buf).await {
-    Ok(n) => n,
-    Err(e) => {
-      log::error!("listen_for_callback: failed to read callback request: {e}");
-      return Err(format!("Failed to read request: {e}"));
+  let mut captured_code: Option<String> = None;
+  for _attempt in 0..MAX_CALLBACK_ATTEMPTS {
+    let (mut stream, peer) = match tokio::time::timeout_at(deadline, listener.accept()).await {
+      Err(_) => {
+        log::warn!(
+          "listen_for_callback: timed out after 120s waiting for browser redirect to {redirect_uri}"
+        );
+        return Err("Sign-in timed out. Please try again.".to_string());
+      }
+      Ok(Err(e)) => {
+        log::error!("listen_for_callback: failed to accept connection: {e}");
+        return Err(format!("Failed to accept connection: {e}"));
+      }
+      Ok(Ok(pair)) => pair,
+    };
+    if !peer.ip().is_loopback() {
+      log::warn!("listen_for_callback: ignoring non-loopback connection from {peer:?}");
+      continue;
     }
-  };
-  let request = String::from_utf8_lossy(&buf[..n]);
-  // Never log the query string — it carries the OAuth authorization code
-  // and state token, both effectively single-use credentials, and this log
-  // line now reaches Sentry (not just local stderr) via the log wiring above.
-  let first_line = request.lines().next().unwrap_or("");
-  let redacted_line = first_line.split('?').next().unwrap_or(first_line);
-  log::info!("listen_for_callback: received callback ({redacted_line})");
 
-  let code = match extract_code_from_request(&request, &state_token) {
-    Ok(code) => code,
-    Err(e) => {
-      log::error!("listen_for_callback: extract_code_from_request failed: {e}");
-      return Err(e);
+    let mut line_buf = Vec::with_capacity(512);
+    let read_res = tokio::time::timeout(PER_CONN_READ_TIMEOUT, async {
+      use tokio::io::AsyncBufReadExt;
+      let reader = tokio::io::BufReader::new(&mut stream);
+      reader
+        .take(MAX_REQUEST_LINE_BYTES)
+        .read_until(b'\n', &mut line_buf)
+        .await
+    })
+    .await;
+    match read_res {
+      Ok(Ok(n)) if n > 0 => {}
+      Ok(Ok(_)) => continue,
+      Ok(Err(e)) => {
+        log::warn!("listen_for_callback: read error on loopback connection: {e}");
+        continue;
+      }
+      Err(_) => {
+        log::warn!("listen_for_callback: timed out reading request from loopback peer");
+        continue;
+      }
     }
-  };
-  log::info!("listen_for_callback: extracted authorization code, exchanging for tokens");
+    if !line_buf.ends_with(b"\n") {
+      log::warn!("listen_for_callback: ignoring incomplete or oversized loopback request line");
+      let resp = "HTTP/1.1 414 URI Too Long\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+      let _ = stream.write_all(resp.as_bytes()).await;
+      continue;
+    }
+    let request = String::from_utf8_lossy(&line_buf);
+    // Never log the query string — it carries the OAuth authorization code
+    // and state token, both effectively single-use credentials, and this log
+    // line reaches Sentry via the log wiring.
+    let first_line = request.lines().next().unwrap_or("");
+    let redacted_line = first_line.split('?').next().unwrap_or(first_line);
+    log::info!("listen_for_callback: received loopback request ({redacted_line})");
 
-  // Show success page
-  let html = r#"<!DOCTYPE html><html><head><style>
+    match parse_callback_request(&request, &state_token) {
+      CallbackOutcome::Ignore => {
+        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = stream.write_all(resp.as_bytes()).await;
+      }
+      CallbackOutcome::InvalidState => {
+        log::warn!("listen_for_callback: ignoring callback with invalid/missing state");
+        let resp = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = stream.write_all(resp.as_bytes()).await;
+      }
+      CallbackOutcome::OAuthError(msg) => {
+        let html = "<!DOCTYPE html><html><body><h1>Sign-in failed</h1><p>You can close this tab and return to JustFixIt.</p></body></html>";
+        let resp = format!(
+          "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+          html.len(),
+          html
+        );
+        let _ = stream.write_all(resp.as_bytes()).await;
+        return Err(msg);
+      }
+      CallbackOutcome::Code(code) => {
+        let html = r#"<!DOCTYPE html><html><head><style>
 body{background:#0a0e27;color:white;font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
 .card{text-align:center;padding:40px}h1{font-size:24px;margin-bottom:8px}p{color:rgba(255,255,255,0.5)}
 </style></head><body><div class="card"><h1>Signed in!</h1><p>You can close this tab and return to JustFixIt.</p></div></body></html>"#;
-  let response = format!(
-    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-    html.len(),
-    html
-  );
-  let _ = stream.write_all(response.as_bytes()).await;
+        let response = format!(
+          "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+          html.len(),
+          html
+        );
+        let _ = stream.write_all(response.as_bytes()).await;
+        captured_code = Some(code);
+        break;
+      }
+    }
+  }
+
+  let code = captured_code.ok_or_else(|| {
+    "Sign-in did not receive a valid OAuth callback. Please try again.".to_string()
+  })?;
+  log::info!("listen_for_callback: extracted authorization code, exchanging for tokens");
 
   // Exchange code for OAuth tokens
   let oauth_token = exchange_code(provider, &code, verifier, &redirect_uri).await?;
@@ -578,12 +733,38 @@ body{background:#0a0e27;color:white;font-family:-apple-system,sans-serif;display
   Ok(firebase_token)
 }
 
-fn extract_code_from_request(request: &str, expected_state: &str) -> Result<String, String> {
-  let first_line = request.lines().next().unwrap_or("");
-  let path = first_line.split_whitespace().nth(1).unwrap_or("");
-  let query = path.split('?').nth(1).unwrap_or("");
+#[derive(Debug, PartialEq, Eq)]
+enum CallbackOutcome {
+  /// Non-callback path (e.g. `/favicon.ico`) or non-GET method — reply 404 and keep waiting.
+  Ignore,
+  /// Missing or mismatched OAuth `state` — reply 400 and keep waiting so a local probe cannot DoS sign-in.
+  InvalidState,
+  /// Provider returned an error with a valid matching `state`.
+  OAuthError(String),
+  /// Valid callback with matching `state` and authorization code.
+  Code(String),
+}
 
-  // Validate state parameter to prevent CSRF
+fn parse_callback_request(request: &str, expected_state: &str) -> CallbackOutcome {
+  use subtle::ConstantTimeEq;
+
+  let first_line = request.lines().next().unwrap_or("");
+  let mut line_parts = first_line.split_whitespace();
+  let method = line_parts.next().unwrap_or("");
+  let path_and_query = line_parts.next().unwrap_or("");
+  if method != "GET" {
+    return CallbackOutcome::Ignore;
+  }
+
+  let (path, query) = match path_and_query.split_once('?') {
+    Some((p, q)) => (p, q),
+    None => (path_and_query, ""),
+  };
+  if path != "/auth/callback" {
+    return CallbackOutcome::Ignore;
+  }
+
+  // Validate state parameter in constant time to prevent CSRF (#194).
   let received_state = query.split('&').find_map(|p| {
     let mut kv = p.splitn(2, '=');
     if kv.next() == Some("state") {
@@ -592,23 +773,21 @@ fn extract_code_from_request(request: &str, expected_state: &str) -> Result<Stri
       None
     }
   });
-  match received_state {
-    Some(s) if urlencoding::decode(s).unwrap_or_default() == expected_state => {}
-    Some(_) => {
-      return Err("OAuth state mismatch — possible CSRF attack. Please try again.".to_string());
-    }
-    None => return Err("OAuth callback missing state parameter.".to_string()),
+  let state_ok = received_state
+    .and_then(|s| urlencoding::decode(s).ok())
+    .is_some_and(|decoded| bool::from(decoded.as_bytes().ct_eq(expected_state.as_bytes())));
+  if !state_ok {
+    return CallbackOutcome::InvalidState;
   }
 
   for param in query.split('&') {
     let mut parts = param.splitn(2, '=');
     if let (Some(key), Some(value)) = (parts.next(), parts.next()) {
       if key == "code" {
-        return Ok(
-          urlencoding::decode(value)
-            .map_err(|e| format!("URL decode error: {e}"))?
-            .into_owned(),
-        );
+        return match urlencoding::decode(value) {
+          Ok(decoded) if !decoded.is_empty() => CallbackOutcome::Code(decoded.into_owned()),
+          _ => CallbackOutcome::OAuthError("Invalid authorization code in callback".to_string()),
+        };
       }
       if key == "error" {
         let desc = query
@@ -623,12 +802,22 @@ fn extract_code_from_request(request: &str, expected_state: &str) -> Result<Stri
             }
           })
           .unwrap_or_else(|| value.to_string());
-        return Err(format!("Authentication failed: {desc}"));
+        return CallbackOutcome::OAuthError(format!("Authentication failed: {desc}"));
       }
     }
   }
 
-  Err("No authorization code in callback".to_string())
+  CallbackOutcome::OAuthError("No authorization code in callback".to_string())
+}
+
+fn build_auth_http_client() -> Result<reqwest::Client, String> {
+  reqwest::Client::builder()
+    .https_only(true)
+    .connect_timeout(std::time::Duration::from_secs(10))
+    .timeout(std::time::Duration::from_secs(15))
+    .redirect(reqwest::redirect::Policy::none())
+    .build()
+    .map_err(|e| format!("Failed to build HTTP client: {}", e.without_url()))
 }
 
 async fn exchange_code(
@@ -638,7 +827,7 @@ async fn exchange_code(
   redirect_uri: &str,
 ) -> Result<OAuthTokenResponse, String> {
   let cfg = load_auth_config();
-  let client = reqwest::Client::new();
+  let client = build_auth_http_client()?;
 
   let google_client_secret_exposed = cfg.google_client_secret.expose_secret().to_string();
   let (token_url, params) = match provider {
@@ -673,17 +862,17 @@ async fn exchange_code(
     .form(&params)
     .send()
     .await
-    .map_err(|e| format!("Token exchange failed: {e}"))?;
+    .map_err(|e| format!("Token exchange failed: {}", e.without_url()))?;
 
   if !resp.status().is_success() {
-    let body = resp.text().await.unwrap_or_default();
-    return Err(format!("Token exchange error: {body}"));
+    let status = resp.status();
+    return Err(format!("Token exchange error: HTTP {status}"));
   }
 
   resp
     .json::<OAuthTokenResponse>()
     .await
-    .map_err(|e| format!("Token parse error: {e}"))
+    .map_err(|e| format!("Token parse error: {}", e.without_url()))
 }
 
 async fn firebase_sign_in(
@@ -691,7 +880,7 @@ async fn firebase_sign_in(
   oauth_token: &OAuthTokenResponse,
 ) -> Result<TokenResponse, String> {
   let cfg = load_auth_config();
-  let client = reqwest::Client::new();
+  let client = build_auth_http_client()?;
 
   let id_token = oauth_token
     .id_token
@@ -724,22 +913,23 @@ async fn firebase_sign_in(
       "returnSecureToken": true,
   });
 
+  // Never include the request URL in errors — it contains `?key=<firebase_api_key>` (#194).
   let resp = client
     .post(&request_uri)
     .json(&body)
     .send()
     .await
-    .map_err(|e| format!("Firebase sign-in failed: {e}"))?;
+    .map_err(|e| format!("Firebase sign-in failed: {}", e.without_url()))?;
 
   if !resp.status().is_success() {
-    let body = resp.text().await.unwrap_or_default();
-    return Err(format!("Firebase sign-in error: {body}"));
+    let status = resp.status();
+    return Err(format!("Firebase sign-in error: HTTP {status}"));
   }
 
   let fb: FirebaseSignInResponse = resp
     .json()
     .await
-    .map_err(|e| format!("Firebase parse error: {e}"))?;
+    .map_err(|e| format!("Firebase parse error: {}", e.without_url()))?;
 
   let expires_in: u64 = fb
     .expires_in
@@ -787,8 +977,9 @@ fn test_mode_token() -> Option<TokenResponse> {
   None
 }
 
-#[tauri::command]
-pub async fn get_stored_token() -> Result<Option<TokenResponse>, String> {
+/// Rust-internal token loader/refresher used by `billing.rs` so raw Firebase
+/// tokens never cross the Tauri IPC boundary into the WebView (D-10, #194).
+pub(crate) async fn get_stored_token_internal() -> Result<Option<TokenResponse>, String> {
   if let Some(token) = test_mode_token() {
     return Ok(Some(token));
   }
@@ -813,17 +1004,9 @@ pub async fn get_stored_token() -> Result<Option<TokenResponse>, String> {
           // after a reboot, a flaky/5xx Firebase response, ...). Never
           // delete the stored token on this path — the refresh token
           // itself was never confirmed invalid.
-          //
-          // If the local agent daemon has been alive within the last 30
-          // days, treat the still-on-disk token as good enough to keep
-          // the user signed in rather than forcing a re-login just
-          // because the network wasn't up yet.
           if liveness::agent_liveness_within_grace_period() {
             Ok(Some(token))
           } else {
-            // No recent liveness signal to lean on — fall through to
-            // showing the sign-in screen, but still leave the token file
-            // untouched in case this machine comes back online later.
             Ok(None)
           }
         }
@@ -831,6 +1014,15 @@ pub async fn get_stored_token() -> Result<Option<TokenResponse>, String> {
     }
     None => Ok(None),
   }
+}
+
+#[tauri::command]
+pub async fn get_stored_token() -> Result<Option<AuthSessionInfo>, String> {
+  Ok(
+    get_stored_token_internal()
+      .await?
+      .map(AuthSessionInfo::from),
+  )
 }
 
 /// Decode-only account projection for the frontend (D-10). Reuses
@@ -888,18 +1080,21 @@ pub async fn get_device_name() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn refresh_auth_token() -> Result<TokenResponse, String> {
+pub async fn refresh_auth_token() -> Result<AuthSessionInfo, String> {
   let stored = load_token().ok_or("No stored token")?;
   let refreshed = refresh_token_internal(&stored.refresh_token)
     .await
     .map_err(|e| e.message)?;
   save_token(&refreshed)?;
-  Ok(refreshed)
+  Ok(AuthSessionInfo::from(refreshed))
 }
 
 async fn refresh_token_internal(refresh_token: &str) -> Result<TokenResponse, RefreshError> {
   let cfg = load_auth_config();
-  let client = reqwest::Client::new();
+  let client = build_auth_http_client().map_err(|message| RefreshError {
+    kind: RefreshFailureKind::Transient,
+    message,
+  })?;
 
   let url = format!(
     "{}?key={}",
@@ -907,6 +1102,7 @@ async fn refresh_token_internal(refresh_token: &str) -> Result<TokenResponse, Re
     cfg.firebase_api_key.expose_secret()
   );
 
+  // Strip request URL from reqwest errors so `?key=<firebase_api_key>` never leaks (#194).
   let resp = client
     .post(&url)
     .form(&[
@@ -918,7 +1114,7 @@ async fn refresh_token_internal(refresh_token: &str) -> Result<TokenResponse, Re
     .map_err(|e| RefreshError {
       // Request never completed — network down, DNS failure, timeout.
       kind: RefreshFailureKind::Transient,
-      message: format!("Refresh failed: {e}"),
+      message: format!("Refresh failed: {}", e.without_url()),
     })?;
 
   if !resp.status().is_success() {
@@ -927,13 +1123,13 @@ async fn refresh_token_internal(refresh_token: &str) -> Result<TokenResponse, Re
     let kind = classify_refresh_error(status, &body);
     return Err(RefreshError {
       kind,
-      message: format!("Refresh error: {body}"),
+      message: format!("Refresh error: HTTP {status}"),
     });
   }
 
   let fb: FirebaseRefreshResponse = resp.json().await.map_err(|e| RefreshError {
     kind: RefreshFailureKind::Transient,
-    message: format!("Refresh parse error: {e}"),
+    message: format!("Refresh parse error: {}", e.without_url()),
   })?;
 
   let expires_in: u64 = fb.expires_in.parse().unwrap_or(3600);
@@ -964,6 +1160,67 @@ pub async fn clear_stored_token() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn auth_session_info_projection_excludes_tokens() {
+    let token = TokenResponse {
+      id_token: "secret-id-jwt".to_string(),
+      refresh_token: "secret-refresh-token".to_string(),
+      expires_in: 3600,
+      email: "user@example.com".to_string(),
+      display_name: "Test User".to_string(),
+      photo_url: Some("https://example.com/p.png".to_string()),
+      local_id: "uid-123".to_string(),
+    };
+    let info = AuthSessionInfo::from(&token);
+    let value = serde_json::to_value(&info).expect("serialize AuthSessionInfo");
+    assert_eq!(value["local_id"], "uid-123");
+    assert_eq!(value["expires_in"], 3600);
+    assert!(
+      value.get("id_token").is_none(),
+      "AuthSessionInfo must never serialize id_token"
+    );
+    assert!(
+      value.get("refresh_token").is_none(),
+      "AuthSessionInfo must never serialize refresh_token"
+    );
+  }
+
+  #[test]
+  fn callback_parser_ignores_favicon_and_rejects_bad_state() {
+    assert_eq!(
+      parse_callback_request(
+        "GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        "s123"
+      ),
+      CallbackOutcome::Ignore
+    );
+    assert_eq!(
+      parse_callback_request(
+        "POST /auth/callback?state=s123&code=abc HTTP/1.1\r\n\r\n",
+        "s123"
+      ),
+      CallbackOutcome::Ignore
+    );
+    assert_eq!(
+      parse_callback_request(
+        "GET /auth/callback?state=wrong&code=abc HTTP/1.1\r\n\r\n",
+        "s123"
+      ),
+      CallbackOutcome::InvalidState
+    );
+    assert_eq!(
+      parse_callback_request("GET /auth/callback?code=abc HTTP/1.1\r\n\r\n", "s123"),
+      CallbackOutcome::InvalidState
+    );
+    assert_eq!(
+      parse_callback_request(
+        "GET /auth/callback?state=s123&code=good%2Dcode HTTP/1.1\r\n\r\n",
+        "s123"
+      ),
+      CallbackOutcome::Code("good-code".to_string())
+    );
+  }
 
   #[test]
   fn current_user_projection_excludes_tokens() {

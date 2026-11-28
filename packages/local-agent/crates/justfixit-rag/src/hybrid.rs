@@ -143,7 +143,7 @@ impl<'a> HybridSearcher<'a> {
     if symptoms.is_empty() {
       return Ok(Vec::new());
     }
-    let query_text = symptoms.join(" OR ");
+    let query_text = crate::fts::build_safe_fts5_query(symptoms);
     self.search(
       &query_text,
       query_embedding,
@@ -592,5 +592,21 @@ mod tests {
       .expect("search");
 
     assert!(results.is_empty());
+  }
+
+  #[test]
+  fn search_for_diagnosis_blocks_fts5_injection() {
+    let corpus = setup_hybrid_db();
+    let searcher = HybridSearcher::new(corpus.connection(), true);
+    let query_emb = make_semantic_embedding(1.0);
+    let malicious = vec![
+      "slow boot".to_string(),
+      "C:\\Windows\\System32:foo \"unterminated".to_string(),
+      "NEAR/3 (description:secret*) NOT".to_string(),
+    ];
+    let results = searcher
+      .search_for_diagnosis(&malicious, Some(&query_emb), "windows")
+      .expect("malicious symptoms must not fail FTS5 in hybrid search");
+    assert!(!results.is_empty());
   }
 }

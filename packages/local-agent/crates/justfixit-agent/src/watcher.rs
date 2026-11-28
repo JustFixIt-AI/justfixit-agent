@@ -21,8 +21,9 @@ pub struct WatchPaths {
 
 impl Default for WatchPaths {
   fn default() -> Self {
-    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
-    let base = home.join(".justfixit");
+    let base = dirs::home_dir()
+      .map(|h| h.join(".justfixit"))
+      .unwrap_or_else(|| PathBuf::from("/nonexistent-justfixit-no-home"));
     Self {
       diagnostics_dir: base.join("diagnostics"),
       config_dir: base.join("config"),

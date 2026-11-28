@@ -35,12 +35,20 @@ const DEFAULT_TRUSTED_PUBLIC_KEY_HEX_RAW: &str = match option_env!("JUSTFIXIT_RE
 const DEMO_TRUSTED_PUBLIC_KEY_HEX_RAW: &str =
   include_str!("../../../../../fixtures/structured/experimental/com.minecraft/DEMO_PUBLIC_KEY.hex");
 
-/// True for keys that must never verify anything in a release build: the
-/// committed demo anchor, and degenerate placeholders (a single repeated hex
-/// digit such as all-zeros).
+/// The committed fixture dev public key (`fixtures/dev-trusted-pubkey.hex`).
+/// Never a valid trust root for a release build (#189).
+const DEV_FIXTURE_PUBLIC_KEY_HEX: &str =
+  "2e2995f974ae60c1ab0250e8ef8598aabd2c1293c7ed88ed8515c5a5fd092383";
+
+/// Return `true` for keys that must never verify anything in a release build.
+///
+/// Matches the committed demo anchor, the committed `fixtures/dev-trusted-pubkey.hex`
+/// key, and degenerate placeholders (a single repeated hex digit such as all-zeros).
 pub fn is_demo_or_placeholder_key(key_hex: &str) -> bool {
   let key = key_hex.trim().to_ascii_lowercase();
-  if key == DEMO_TRUSTED_PUBLIC_KEY_HEX_RAW.trim().to_ascii_lowercase() {
+  if key == DEMO_TRUSTED_PUBLIC_KEY_HEX_RAW.trim().to_ascii_lowercase()
+    || key == DEV_FIXTURE_PUBLIC_KEY_HEX
+  {
     return true;
   }
   let mut chars = key.chars();
@@ -123,23 +131,41 @@ pub fn default_trusted_key_hex() -> &'static str {
 /// Resolve the trusted Ed25519 public key (64-char hex) for JFX signature
 /// verification.
 ///
-/// Precedence: [`TRUSTED_KEY_ENV_VAR`] (trimmed, non-empty) → (Phase 3,
-/// planned: signed remote config slots in here) → compiled-in default.
-/// Returns `None` only if every source is absent/blank (fail-closed backstop).
+/// Precedence:
+/// - In debug/test builds: [`TRUSTED_KEY_ENV_VAR`] (trimmed, non-empty) → compiled-in default.
+/// - In release builds (#189): [`TRUSTED_KEY_ENV_VAR`] is ignored (logged at warn if set)
+///   so an unprivileged local process cannot substitute an attacker-controlled Ed25519 key;
+///   only the compiled-in production trust anchor is honored.
+///
+/// Returns `None` only if every source is absent/blank or rejected by release policy.
 ///
 /// This resolves the *key value* only — the algorithm (Ed25519) is fixed and
 /// never selected from package data.
 pub fn resolve_trusted_key() -> Option<String> {
-  if let Ok(value) = std::env::var(TRUSTED_KEY_ENV_VAR) {
-    let value = value.trim();
-    if !value.is_empty() {
-      return enforce_release_policy(value.to_string());
+  #[cfg(any(debug_assertions, test))]
+  {
+    if let Ok(value) = std::env::var(TRUSTED_KEY_ENV_VAR) {
+      let value = value.trim();
+      if !value.is_empty() {
+        return enforce_release_policy(value.to_string());
+      }
+    }
+  }
+  #[cfg(not(any(debug_assertions, test)))]
+  {
+    if std::env::var_os(TRUSTED_KEY_ENV_VAR).is_some() {
+      static WARNED_ENV: std::sync::Once = std::sync::Once::new();
+      WARNED_ENV.call_once(|| {
+        tracing::warn!(
+          env_var = TRUSTED_KEY_ENV_VAR,
+          "ignoring runtime JFX trust-anchor env override in release build"
+        );
+      });
     }
   }
 
-  // Phase 3 (planned): consult signed remote config here, between the env
-  // override and the compiled-in default. Rotation must be endorsed by the
-  // outgoing key or shipped in a signed binary update.
+  // Phase 3 (planned): consult signed remote config here, endorsed by the
+  // compiled-in key or shipped in a signed binary update.
 
   let default = default_trusted_key_hex();
   if default.is_empty() {
@@ -237,6 +263,10 @@ mod tests {
     assert!(is_demo_or_placeholder_key(DEMO_TRUSTED_PUBLIC_KEY_HEX_RAW));
     assert!(is_demo_or_placeholder_key(
       &DEMO_TRUSTED_PUBLIC_KEY_HEX_RAW.to_uppercase()
+    ));
+    assert!(is_demo_or_placeholder_key(DEV_FIXTURE_PUBLIC_KEY_HEX));
+    assert!(is_demo_or_placeholder_key(
+      &DEV_FIXTURE_PUBLIC_KEY_HEX.to_uppercase()
     ));
     assert!(is_demo_or_placeholder_key(&"0".repeat(64)));
     assert!(is_demo_or_placeholder_key(""));

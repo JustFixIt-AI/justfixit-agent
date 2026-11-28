@@ -125,7 +125,7 @@ fn verify_package_signature(
   raw: &serde_json::Value,
   trusted_pubkey_hex: &str,
 ) -> Result<(), LoaderError> {
-  use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+  use ed25519_dalek::{Signature, VerifyingKey};
 
   let reject = |msg: &str| LoaderError::SignatureRejected(msg.to_string());
 
@@ -133,6 +133,22 @@ fn verify_package_signature(
     .get("signatures")
     .and_then(|v| v.as_object())
     .ok_or_else(|| reject("package has no `signatures` block"))?;
+
+  // SIGNATURE_CONTRACT.md §1.8: if `signature_format` is present, it MUST be
+  // `"ed25519"`. Hard-reject any other value or non-string type.
+  if let Some(fmt_val) = signatures.get("signature_format") {
+    match fmt_val.as_str() {
+      Some("ed25519") => {}
+      Some(other) => {
+        return Err(reject(&format!(
+          "unsupported signature_format `{other}` (only `ed25519` is permitted)"
+        )));
+      }
+      None => {
+        return Err(reject("signature_format must be the string `ed25519`"));
+      }
+    }
+  }
 
   let content_hash = signatures
     .get("content_hash")
@@ -153,12 +169,17 @@ fn verify_package_signature(
     ));
   }
 
-  // Prefer the platform signature, fall back to vendor.
-  let entry = signatures
-    .get("platform")
-    .or_else(|| signatures.get("vendor"))
-    .and_then(|v| v.as_object())
-    .ok_or_else(|| reject("no platform or vendor signature on package"))?;
+  // Prefer the platform signature, fall back to vendor ONLY when platform is
+  // absent or explicitly null (SIGNATURE_CONTRACT.md §1.6; matches TS parity).
+  let entry = match signatures.get("platform") {
+    Some(v) if !v.is_null() => v
+      .as_object()
+      .ok_or_else(|| reject("platform signature entry must be an object or null"))?,
+    _ => signatures
+      .get("vendor")
+      .and_then(|v| v.as_object())
+      .ok_or_else(|| reject("no platform or vendor signature on package"))?,
+  };
 
   let signature_hex = entry
     .get("signature")
@@ -177,15 +198,15 @@ fn verify_package_signature(
   let signature = Signature::from_bytes(&sig_bytes);
 
   verifying_key
-    .verify(content_hash.as_bytes(), &signature)
+    .verify_strict(content_hash.as_bytes(), &signature)
     .map_err(|_| reject("signature does not match content_hash under the trusted key"))
 }
 
 /// Decode a hex string to exactly `N` bytes. Returns `None` on length
-/// mismatch or invalid hex. Avoids a `hex` crate dependency in the loader —
-/// mirrors `justfixit-minecraft-native`'s `decode_hex_fixed`.
+/// mismatch, non-ASCII, or non-hex characters (never panics on UTF-8 boundaries
+/// and rejects leading `+` accepted by `u8::from_str_radix`).
 fn decode_hex_fixed<const N: usize>(s: &str) -> Option<[u8; N]> {
-  if s.len() != N * 2 {
+  if s.len() != N * 2 || !s.is_ascii() || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
     return None;
   }
   let mut out = [0u8; N];
@@ -270,7 +291,8 @@ mod tests {
       "signatures".to_string(),
       serde_json::json!({
         "platform": { "signer": "justfixit.ai", "signature": sig_hex, "certificate": "cert" },
-        "content_hash": content_hash
+        "content_hash": content_hash,
+        "signature_format": "ed25519"
       }),
     );
     serde_json::to_string(&full).expect("serialize signed test package")
@@ -371,5 +393,82 @@ mod tests {
     let pkg = load_verified(json.as_bytes(), &pubkey_hex)
       .expect("vendor-signed package must load via fallback");
     assert_eq!(pkg.package_id, "vendor-pkg");
+  }
+
+  #[test]
+  fn load_verified_rejects_non_ed25519_signature_format() {
+    let signing_key = SigningKey::generate(&mut OsRng);
+    let pubkey_hex = hex_encode(&signing_key.verifying_key().to_bytes());
+    let json = signed_package_json(&signing_key).replace("\"ed25519\"", "\"rsa-sha256\"");
+    let err = load_verified(json.as_bytes(), &pubkey_hex).unwrap_err();
+    assert!(matches!(err, LoaderError::SignatureRejected(_)));
+  }
+
+  #[test]
+  fn load_verified_accepts_vendor_when_platform_is_null() {
+    let signing_key = SigningKey::generate(&mut OsRng);
+    let pubkey_hex = hex_encode(&signing_key.verifying_key().to_bytes());
+    let body = serde_json::json!({
+      "package_id": "vendor-null-platform",
+      "version": "1.0.0",
+      "jfx_version": "1.0"
+    });
+    let content_hash = crate::canonical::recompute_content_hash(&body).unwrap();
+    let sig_hex = hex_encode(&signing_key.sign(content_hash.as_bytes()).to_bytes());
+    let mut full = body;
+    full.as_object_mut().unwrap().insert(
+      "signatures".to_string(),
+      serde_json::json!({
+        "platform": null,
+        "vendor": { "signer": "acme", "signature": sig_hex },
+        "content_hash": content_hash,
+        "signature_format": "ed25519"
+      }),
+    );
+    let pkg = load_verified(
+      serde_json::to_string(&full).unwrap().as_bytes(),
+      &pubkey_hex,
+    )
+    .expect("platform: null must fall back to vendor signature");
+    assert_eq!(pkg.package_id, "vendor-null-platform");
+  }
+
+  #[test]
+  fn decode_hex_fixed_rejects_multibyte_utf8_and_plus_prefix_without_panic() {
+    // 64 * 2 = 128 bytes of multi-byte UTF-8 ('é' is 2 bytes each, 64 chars = 128 bytes)
+    let multibyte = "é".repeat(64);
+    assert_eq!(multibyte.len(), 128);
+    assert!(decode_hex_fixed::<64>(&multibyte).is_none());
+    let plus_hex = format!("+a{}", "0".repeat(62));
+    assert!(decode_hex_fixed::<32>(&plus_hex).is_none());
+  }
+
+  #[test]
+  fn load_verified_rejects_non_null_non_object_platform_signature() {
+    let signing_key = SigningKey::generate(&mut OsRng);
+    let pubkey_hex = hex_encode(&signing_key.verifying_key().to_bytes());
+    let body = serde_json::json!({
+      "package_id": "invalid-platform-type",
+      "version": "1.0.0",
+      "jfx_version": "1.0"
+    });
+    let content_hash = crate::canonical::recompute_content_hash(&body).unwrap();
+    let sig_hex = hex_encode(&signing_key.sign(content_hash.as_bytes()).to_bytes());
+    let mut full = body;
+    full.as_object_mut().unwrap().insert(
+      "signatures".to_string(),
+      serde_json::json!({
+        "platform": "not-an-object",
+        "vendor": { "signer": "acme", "signature": sig_hex },
+        "content_hash": content_hash,
+        "signature_format": "ed25519"
+      }),
+    );
+    let err = load_verified(
+      serde_json::to_string(&full).unwrap().as_bytes(),
+      &pubkey_hex,
+    )
+    .unwrap_err();
+    assert!(matches!(err, LoaderError::SignatureRejected(_)));
   }
 }

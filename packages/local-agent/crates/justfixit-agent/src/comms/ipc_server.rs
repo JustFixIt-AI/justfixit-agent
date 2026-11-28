@@ -24,11 +24,56 @@ static START_TIME: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 /// ensure memory is zeroized on drop.
 static IPC_SECRET: std::sync::OnceLock<SecretString> = std::sync::OnceLock::new();
 
-/// Pending AI consent tokens: problem_id -> random token.
-/// Tokens are single-use and expire when consumed or on server restart.
+/// Pending consent token with issuance timestamp and optional bound plan digest (#193).
+#[derive(Debug, Clone)]
+struct StoredConsentToken {
+  token: String,
+  issued_at: Instant,
+  plan_digest: Option<String>,
+}
+
+/// Lifetime of any pending single-use consent token (10 minutes).
+const CONSENT_TOKEN_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Maximum number of concurrent pending consent tokens in memory.
+const MAX_CONSENT_TOKENS: usize = 256;
+
+/// Maximum number of pending proposed fix plans in memory.
+const MAX_PENDING_FIX_PLANS: usize = 128;
+
+/// Maximum single JSON-RPC request line size (1 MiB) — prevents pre-auth OOM DoS (#193).
+const MAX_IPC_LINE_BYTES: usize = 1024 * 1024;
+
+/// Maximum concurrent IPC connections accepted by the agent (#193).
+const MAX_CONCURRENT_IPC_CONNECTIONS: usize = 32;
+
+/// First-message read timeout on a newly connected (unauthenticated) IPC socket (#193).
+const IPC_INITIAL_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Idle read timeout on an authenticated persistent IPC connection (#193).
+const IPC_IDLE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Drop a connection after this many consecutive failed authentication/parse attempts (#193).
+const MAX_CONSECUTIVE_AUTH_FAILURES: u32 = 3;
+
+/// Global concurrency gate for IPC client connections (#193).
+static IPC_CONN_SEMAPHORE: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
+  std::sync::LazyLock::new(|| {
+    std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_IPC_CONNECTIONS))
+  });
+
+/// Pending consent tokens, strictly namespaced per consent kind (`__propose_consent__::`,
+/// `__discover_consent__::`, `__minecraft_consent__`, `__rollback_consent__::`).
+/// Tokens are single-use, bounded in count, and expire after [`CONSENT_TOKEN_TTL`].
 static AI_CONSENT_TOKENS: std::sync::LazyLock<
-  std::sync::Mutex<std::collections::HashMap<String, String>>,
+  std::sync::Mutex<std::collections::HashMap<String, StoredConsentToken>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// Key prefix for `propose_fix` -> `approve_and_execute_fix` consent tokens (#193).
+const PROPOSE_CONSENT_KEY_PREFIX: &str = "__propose_consent__";
+
+/// Key prefix for `request_discover_consent` -> `discover_and_fix` consent tokens (#193).
+const DISCOVER_CONSENT_KEY_PREFIX: &str = "__discover_consent__";
 
 /// Fixed store key for the Minecraft consent token.
 ///
@@ -57,19 +102,72 @@ const ROLLBACK_CONSENT_KEY_PREFIX: &str = "__rollback_consent__";
 
 /// Reserved prefix for internally-namespaced consent-store keys.
 ///
-/// `MINECRAFT_CONSENT_KEY` and `ROLLBACK_CONSENT_KEY_PREFIX` both live under
-/// this prefix. `problem_id` values passed to `request_discover_consent` are
-/// caller-controlled and used verbatim as the `AI_CONSENT_TOKENS` store key,
-/// so without this guard a caller could mint a discover-consent token with
-/// e.g. `problem_id = "__rollback_consent__::<snapshot>::<hash>"` and obtain
-/// a token stored at a valid rollback consent key — breaking kind-isolation
-/// between consent types. Verified against real `problem_id` producers
-/// (desktop UI uses `df-<rand>`; server-side diagnostics use
-/// `cpu-`/`mem-`/`disk-`/`net-`/`crash-` prefixes), none of which start with
-/// `__`, so rejecting the whole reserved namespace — not just the exact
-/// rollback prefix — is safe. Security review follow-up to commit
-/// fc422779 (rollback_fix IPC gating).
+/// Caller-supplied `problem_id` values must never begin with `__`.
 const RESERVED_CONSENT_KEY_PREFIX: &str = "__";
+
+fn propose_consent_key(problem_id: &str) -> String {
+  format!("{PROPOSE_CONSENT_KEY_PREFIX}::{problem_id}")
+}
+
+fn discover_consent_key(problem_id: &str) -> String {
+  format!("{DISCOVER_CONSENT_KEY_PREFIX}::{problem_id}")
+}
+
+/// Insert a single-use consent token into [`AI_CONSENT_TOKENS`], evicting expired
+/// entries and enforcing [`MAX_CONSENT_TOKENS`] (#193).
+fn store_consent_token(
+  key: String,
+  token: String,
+  plan_digest: Option<String>,
+) -> Result<(), &'static str> {
+  let mut map = AI_CONSENT_TOKENS
+    .lock()
+    .map_err(|_| "consent token store unavailable")?;
+  let now = Instant::now();
+  map.retain(|_, v| now.saturating_duration_since(v.issued_at) <= CONSENT_TOKEN_TTL);
+  if !map.contains_key(&key)
+    && map.len() >= MAX_CONSENT_TOKENS
+    && let Some(oldest_key) = map
+      .iter()
+      .min_by_key(|(_, v)| v.issued_at)
+      .map(|(k, _)| k.clone())
+  {
+    map.remove(&oldest_key);
+  }
+  map.insert(
+    key,
+    StoredConsentToken {
+      token,
+      issued_at: now,
+      plan_digest,
+    },
+  );
+  Ok(())
+}
+
+/// Look up, consume (single-use), check TTL, and constant-time compare a consent token (#193).
+/// Returns the optional bound plan digest on success.
+fn consume_consent_token(key: &str, provided: &str) -> Result<Option<String>, &'static str> {
+  use subtle::ConstantTimeEq;
+
+  let mut map = AI_CONSENT_TOKENS
+    .lock()
+    .map_err(|_| "consent token store unavailable")?;
+  let now = Instant::now();
+  map.retain(|_, v| now.saturating_duration_since(v.issued_at) <= CONSENT_TOKEN_TTL);
+
+  let Some(entry) = map.remove(key) else {
+    return Err("invalid or expired consent token");
+  };
+  if now.saturating_duration_since(entry.issued_at) > CONSENT_TOKEN_TTL {
+    return Err("invalid or expired consent token");
+  }
+  let ok: bool = entry.token.as_bytes().ct_eq(provided.as_bytes()).into();
+  if !ok {
+    return Err("invalid or expired consent token");
+  }
+  Ok(entry.plan_digest)
+}
 
 /// Compute the consent-store key binding a rollback consent token to its
 /// exact target (snapshot name + path set). Paths are sorted so ordering
@@ -181,24 +279,299 @@ fn generate_ipc_secret() -> String {
   generate_consent_token() // reuses the same CSPRNG-based hex generator
 }
 
-/// Write the IPC shared secret to a file with 0o600 permissions.
-/// The desktop app reads this file to authenticate its IPC requests.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn current_euid() -> u32 {
+  // SAFETY: `geteuid` is a thread-safe POSIX syscall with no preconditions.
+  unsafe { libc::geteuid() }
+}
+
+/// Ensure a private directory exists with `0o700` permissions on Unix, owned by
+/// the current effective UID, and not a symlink (#193).
+pub fn ensure_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    if std::fs::symlink_metadata(dir).is_err() {
+      std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    }
+    let meta = std::fs::symlink_metadata(dir)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+      return Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "refusing to use symlink or non-directory for private state",
+      ));
+    }
+    if meta.uid() != current_euid() {
+      return Err(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "refusing to use private directory owned by another user",
+      ));
+    }
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    Ok(())
+  }
+  #[cfg(not(unix))]
+  {
+    std::fs::create_dir_all(dir)
+  }
+}
+
+/// Open an append-only private file (`0o600` + `O_NOFOLLOW` on Unix), refusing
+/// symlinks (#193).
+fn open_private_append(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+  if let Ok(meta) = std::fs::symlink_metadata(path)
+    && meta.file_type().is_symlink()
+  {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::InvalidInput,
+      "refusing to open symlink for private file",
+    ));
+  }
+  let mut opts = std::fs::OpenOptions::new();
+  opts.create(true).append(true);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+  }
+  opts.open(path)
+}
+
+/// Tighten permissions on an existing private file to `0o600` on Unix (#193).
+fn tighten_private_file_perms(path: &std::path::Path) {
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+      && !meta.file_type().is_symlink()
+      && meta.file_type().is_file()
+    {
+      let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+  }
+  #[cfg(not(unix))]
+  {
+    let _ = path;
+  }
+}
+
+/// Write the IPC shared secret atomically with `0o600` permissions (no
+/// `0644 -> 0600` creation race and no symlink follow) (#193).
 fn write_secret_file(
   socket_path: &std::path::Path,
   secret: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+  use std::io::Write;
+
   let secret_path = ipc_secret_path(socket_path);
-  if let Some(parent) = secret_path.parent() {
-    std::fs::create_dir_all(parent)?;
+  let parent = secret_path.parent().ok_or_else(|| {
+    std::io::Error::new(
+      std::io::ErrorKind::InvalidInput,
+      "IPC secret path has no parent directory",
+    )
+  })?;
+  ensure_private_dir(parent)?;
+
+  if let Ok(meta) = std::fs::symlink_metadata(&secret_path)
+    && meta.file_type().is_symlink()
+  {
+    return Err(
+      std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "refusing to overwrite symlink at IPC secret path",
+      )
+      .into(),
+    );
   }
-  std::fs::write(&secret_path, secret.as_bytes())?;
+
+  let tmp_name = format!(".agent-secret-{}.tmp", &generate_consent_token()[..16]);
+  let tmp_path = parent.join(tmp_name);
+  let mut opts = std::fs::OpenOptions::new();
+  opts.write(true).create_new(true);
   #[cfg(unix)]
   {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&secret_path, std::fs::Permissions::from_mode(0o600))?;
+    use std::os::unix::fs::OpenOptionsExt;
+    opts.mode(0o600);
+  }
+  let mut file = opts.open(&tmp_path)?;
+  if let Err(e) = file
+    .write_all(secret.as_bytes())
+    .and_then(|()| file.sync_all())
+  {
+    drop(file);
+    let _ = std::fs::remove_file(&tmp_path);
+    return Err(e.into());
+  }
+  drop(file);
+  if let Err(e) = std::fs::rename(&tmp_path, &secret_path) {
+    let _ = std::fs::remove_file(&tmp_path);
+    return Err(e.into());
   }
   info!(path = %secret_path.display(), "IPC secret written");
   Ok(())
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn current_user_sid_string() -> std::io::Result<String> {
+  use std::ffi::c_void;
+  use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+  use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+  use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+  use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+  use windows::core::PWSTR;
+
+  struct HandleGuard(HANDLE);
+  impl Drop for HandleGuard {
+    fn drop(&mut self) {
+      if !self.0.is_invalid() {
+        // SAFETY: `self.0` is an owned process token handle from `OpenProcessToken`.
+        let _ = unsafe { CloseHandle(self.0) };
+      }
+    }
+  }
+
+  struct LocalFreeGuard(*mut c_void);
+  impl Drop for LocalFreeGuard {
+    fn drop(&mut self) {
+      if !self.0.is_null() {
+        // SAFETY: `self.0` was allocated by a Win32 Convert* API requiring `LocalFree`.
+        let _ = unsafe { LocalFree(Some(HLOCAL(self.0))) };
+      }
+    }
+  }
+
+  let mut token = HANDLE::default();
+  // SAFETY: `GetCurrentProcess()` returns a pseudo-handle valid for `OpenProcessToken`.
+  unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.map_err(|e| {
+    std::io::Error::new(
+      std::io::ErrorKind::PermissionDenied,
+      format!("OpenProcessToken failed: {e}"),
+    )
+  })?;
+  let _token_guard = HandleGuard(token);
+
+  let mut needed_len: u32 = 0;
+  // First call queries the required buffer size for `TOKEN_USER`.
+  let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut needed_len) };
+  if (needed_len as usize) < std::mem::size_of::<TOKEN_USER>() || needed_len > 64 * 1024 {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::PermissionDenied,
+      "GetTokenInformation returned invalid buffer length",
+    ));
+  }
+  // Pointer-aligned allocation so `TOKEN_USER` is always properly aligned.
+  let mut buf = vec![0usize; (needed_len as usize).div_ceil(std::mem::size_of::<usize>())];
+  let buf_bytes = (buf.len() * std::mem::size_of::<usize>()) as u32;
+  // SAFETY: `buf` is pointer-aligned and `buf_bytes >= needed_len`.
+  unsafe {
+    GetTokenInformation(
+      token,
+      TokenUser,
+      Some(buf.as_mut_ptr().cast::<c_void>()),
+      buf_bytes,
+      &mut needed_len,
+    )
+  }
+  .map_err(|e| {
+    std::io::Error::new(
+      std::io::ErrorKind::PermissionDenied,
+      format!("GetTokenInformation(TokenUser) failed: {e}"),
+    )
+  })?;
+
+  // SAFETY: `GetTokenInformation(TokenUser)` initialized a `TOKEN_USER` struct at `buf`.
+  let token_user = unsafe { std::ptr::read_unaligned(buf.as_ptr().cast::<TOKEN_USER>()) };
+  let mut sid_wstr = PWSTR::null();
+  // SAFETY: `token_user.User.Sid` is valid for the lifetime of `buf`.
+  unsafe { ConvertSidToStringSidW(token_user.User.Sid, &mut sid_wstr) }.map_err(|e| {
+    std::io::Error::new(
+      std::io::ErrorKind::PermissionDenied,
+      format!("ConvertSidToStringSidW failed: {e}"),
+    )
+  })?;
+  let _sid_guard = LocalFreeGuard(sid_wstr.0.cast::<c_void>());
+  // SAFETY: `sid_wstr` is a NUL-terminated UTF-16 string allocated by `ConvertSidToStringSidW`.
+  unsafe { sid_wstr.to_string() }.map_err(|e| {
+    std::io::Error::new(
+      std::io::ErrorKind::InvalidData,
+      format!("invalid UTF-16 SID string: {e}"),
+    )
+  })
+}
+
+/// Create a Windows Named Pipe server instance with `.reject_remote_clients(true)`
+/// and a protected owner-only DACL (`D:P(A;;GA;;;{current_user_sid})(A;;GA;;;SY)`)
+/// so other local users and SMB remote clients cannot open the pipe (#193).
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn create_owner_only_named_pipe(
+  name: &str,
+  first_instance: bool,
+) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+  use std::ffi::c_void;
+  use tokio::net::windows::named_pipe::ServerOptions;
+  use windows::Win32::Foundation::{FALSE, HLOCAL, LocalFree};
+  use windows::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+  };
+  use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+  use windows::core::PCWSTR;
+
+  struct LocalFreeGuard(*mut c_void);
+  impl Drop for LocalFreeGuard {
+    fn drop(&mut self) {
+      if !self.0.is_null() {
+        // SAFETY: `self.0` was allocated by `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
+        let _ = unsafe { LocalFree(Some(HLOCAL(self.0))) };
+      }
+    }
+  }
+
+  let sid_str = current_user_sid_string()?;
+
+  // Protected DACL (`D:P`) granting GENERIC_ALL strictly to the current user SID
+  // and LocalSystem (`SY`); denies Everyone / Users / Authenticated Users / Network.
+  let sddl = format!("D:P(A;;GA;;;{sid_str})(A;;GA;;;SY)\0");
+  let sddl_wide: Vec<u16> = sddl.encode_utf16().collect();
+  let mut sd = PSECURITY_DESCRIPTOR::default();
+  // SAFETY: `sddl_wide` is NUL-terminated UTF-16.
+  unsafe {
+    ConvertStringSecurityDescriptorToSecurityDescriptorW(
+      PCWSTR(sddl_wide.as_ptr()),
+      SDDL_REVISION_1,
+      &mut sd,
+      None,
+    )
+  }
+  .map_err(|e| {
+    std::io::Error::new(
+      std::io::ErrorKind::PermissionDenied,
+      format!("ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {e}"),
+    )
+  })?;
+  let _sd_guard = LocalFreeGuard(sd.0);
+
+  let mut sa = SECURITY_ATTRIBUTES {
+    nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+    lpSecurityDescriptor: sd.0,
+    bInheritHandle: FALSE,
+  };
+
+  let mut opts = ServerOptions::new();
+  opts.reject_remote_clients(true);
+  if first_instance {
+    opts.first_pipe_instance(true);
+  }
+  // SAFETY: `sa` points to a valid `SECURITY_ATTRIBUTES` whose `lpSecurityDescriptor`
+  // remains alive across `create_with_security_attributes_raw`.
+  unsafe {
+    opts.create_with_security_attributes_raw(name, (&mut sa as *mut SECURITY_ATTRIBUTES).cast())
+  }
 }
 
 /// Derive the secret file path from the socket path.
@@ -207,16 +580,23 @@ pub fn ipc_secret_path(socket_path: &std::path::Path) -> PathBuf {
   socket_path.with_extension("secret")
 }
 
-/// Derive the Windows named-pipe name from the socket path so the agent server
-/// and the desktop client agree on the endpoint without extra plumbing.
-/// e.g. ...\agent.sock -> \\.\pipe\justfixit-agent
+/// Derive the Windows named-pipe name from the socket path, scoped per user SID
+/// so another local user cannot squat a globally shared pipe name (#193).
+/// MUST match `justfixit-desktop/src-tauri/src/ipc.rs::pipe_name`.
 #[cfg(windows)]
-pub fn pipe_name(socket_path: &std::path::Path) -> String {
+pub fn pipe_name(socket_path: &std::path::Path) -> std::io::Result<String> {
+  use sha2::{Digest, Sha256};
   let stem = socket_path
     .file_stem()
     .and_then(|s| s.to_str())
     .unwrap_or("agent");
-  format!(r"\\.\pipe\justfixit-{stem}")
+  let sid = current_user_sid_string()?;
+  let hash: String = Sha256::digest(sid.as_bytes())
+    .iter()
+    .take(8)
+    .map(|b| format!("{b:02x}"))
+    .collect();
+  Ok(format!(r"\\.\pipe\justfixit-{stem}-{hash}"))
 }
 
 /// Validate the IPC auth token from a JSON-RPC request.
@@ -255,44 +635,80 @@ pub async fn run(
   socket_path: PathBuf,
   mut shutdown: watch::Receiver<bool>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-  // Generate and store the IPC shared secret for client authentication.
-  // The shared secret (validated in constant time on every request) is the
-  // primary auth gate on all platforms; the OS-level restriction (0o600 on
-  // Unix, the named pipe's default local-only ACL on Windows) is defense in
-  // depth, not the sole control.
-  let secret = generate_ipc_secret();
-  write_secret_file(&socket_path, &secret)?;
-  IPC_SECRET.get_or_init(|| SecretString::from(secret));
+  struct SecretFileGuard(PathBuf);
+  impl Drop for SecretFileGuard {
+    fn drop(&mut self) {
+      let _ = std::fs::remove_file(&self.0);
+    }
+  }
+
   START_TIME.get_or_init(Instant::now);
 
   #[cfg(unix)]
   {
-    // Remove stale socket file if it exists
-    if socket_path.exists() {
+    // Ensure socket parent dir is 0o700 and owned by current user BEFORE binding (#193).
+    if let Some(parent) = socket_path.parent() {
+      ensure_private_dir(parent)?;
+    }
+
+    // Refuse symlinks at socket_path; remove stale socket file if it exists.
+    if let Ok(meta) = std::fs::symlink_metadata(&socket_path) {
+      if meta.file_type().is_symlink() {
+        return Err(
+          std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing to remove or bind symlink at IPC socket path",
+          )
+          .into(),
+        );
+      }
       std::fs::remove_file(&socket_path)?;
     }
 
     let listener = UnixListener::bind(&socket_path)?;
 
-    // Restrict socket permissions to owner-only (0o600) to prevent
-    // other local processes from connecting and issuing commands.
+    // Restrict socket permissions to owner-only (0o600); fail closed if chmod fails (#193).
     {
       use std::os::unix::fs::PermissionsExt;
       let perms = std::fs::Permissions::from_mode(0o600);
-      if let Err(e) = std::fs::set_permissions(&socket_path, perms) {
-        warn!(error = %e, "failed to set socket permissions to 0o600");
-      }
+      std::fs::set_permissions(&socket_path, perms)?;
     }
 
-    info!(path = %socket_path.display(), "IPC server listening (unix socket, auth enabled)");
+    // Write shared secret ONLY after we own the bound listener; remove on any exit via guard.
+    let secret = generate_ipc_secret();
+    write_secret_file(&socket_path, &secret)?;
+    let _secret_guard = SecretFileGuard(ipc_secret_path(&socket_path));
+    IPC_SECRET.get_or_init(|| SecretString::from(secret));
+
+    let expected_uid = current_euid();
+    info!(path = %socket_path.display(), "IPC server listening (unix socket, auth + peer-UID enabled)");
 
     loop {
       tokio::select! {
           result = listener.accept() => {
               match result {
                   Ok((stream, _addr)) => {
+                      match stream.peer_cred() {
+                          Ok(cred) if cred.uid() == expected_uid => {}
+                          Ok(cred) => {
+                              warn!(
+                                  peer_uid = cred.uid(),
+                                  expected_uid,
+                                  "IPC connection rejected: peer UID mismatch"
+                              );
+                              continue;
+                          }
+                          Err(e) => {
+                              warn!(error = %e, "IPC connection rejected: unable to verify peer UID");
+                              continue;
+                          }
+                      }
+                      let Ok(permit) = IPC_CONN_SEMAPHORE.clone().try_acquire_owned() else {
+                          warn!("IPC connection rejected: maximum concurrent connections reached");
+                          continue;
+                      };
                       debug!("IPC client connected");
-                      tokio::spawn(handle_connection(stream));
+                      tokio::spawn(handle_connection(stream, permit));
                   }
                   Err(e) => {
                       error!(error = %e, "failed to accept IPC connection");
@@ -314,32 +730,59 @@ pub async fn run(
 
   #[cfg(windows)]
   {
-    use tokio::net::windows::named_pipe::ServerOptions;
-    let name = pipe_name(&socket_path);
+    let name = pipe_name(&socket_path)?;
 
-    // Create the first pipe instance, then a fresh instance per accepted
-    // client (the standard tokio named-pipe server accept loop).
-    let mut server = ServerOptions::new()
-      .first_pipe_instance(true)
-      .create(&name)?;
-    info!(pipe = %name, "IPC server listening (named pipe, auth enabled)");
+    // Bind the first pipe instance with owner-only DACL + reject_remote_clients(true)
+    // BEFORE writing `agent.secret`, so a squatting failure never leaves a readable
+    // secret on disk (#193).
+    let mut server = create_owner_only_named_pipe(&name, true)?;
+    let secret = generate_ipc_secret();
+    write_secret_file(&socket_path, &secret)?;
+    let _secret_guard = SecretFileGuard(ipc_secret_path(&socket_path));
+    IPC_SECRET.get_or_init(|| SecretString::from(secret));
+
+    info!(pipe = %name, "IPC server listening (named pipe, owner DACL + local-only + auth enabled)");
 
     loop {
       tokio::select! {
           result = server.connect() => {
               match result {
                   Ok(()) => {
-                      debug!("IPC client connected");
-                      // Hand the connected instance to the handler and create a
-                      // fresh instance to accept the next client.
                       let connected = server;
-                      server = ServerOptions::new().create(&name)?;
-                      tokio::spawn(handle_connection(connected));
+                      server = loop {
+                          match create_owner_only_named_pipe(&name, false) {
+                              Ok(next) => break next,
+                              Err(e) => {
+                                  error!(error = %e, "failed to create next IPC pipe instance; retrying");
+                                  tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                                  if *shutdown.borrow() {
+                                      return Ok(());
+                                  }
+                              }
+                          }
+                      };
+                      let Ok(permit) = IPC_CONN_SEMAPHORE.clone().try_acquire_owned() else {
+                          warn!("IPC connection rejected: maximum concurrent connections reached");
+                          drop(connected);
+                          continue;
+                      };
+                      debug!("IPC client connected");
+                      tokio::spawn(handle_connection(connected, permit));
                   }
                   Err(e) => {
                       error!(error = %e, "failed to accept IPC connection");
-                      // Recreate the instance to avoid a tight error loop.
-                      server = ServerOptions::new().create(&name)?;
+                      server = loop {
+                          match create_owner_only_named_pipe(&name, false) {
+                              Ok(next) => break next,
+                              Err(re_err) => {
+                                  error!(error = %re_err, "failed to recreate IPC pipe instance; retrying");
+                                  tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                                  if *shutdown.borrow() {
+                                      return Ok(());
+                                  }
+                              }
+                          }
+                      };
                   }
               }
           }
@@ -353,8 +796,6 @@ pub async fn run(
     }
   }
 
-  // Clean up the secret file (a real file on every platform).
-  let _ = std::fs::remove_file(ipc_secret_path(&socket_path));
   Ok(())
 }
 
@@ -362,23 +803,83 @@ pub async fn run(
 // Connection handler
 // ---------------------------------------------------------------------------
 
-async fn handle_connection<S>(stream: S)
+/// Read a single `\n`-delimited line bounded strictly to `max_bytes` (#193).
+/// Returns `Ok(None)` on EOF, `Ok(Some(line))` on a valid UTF-8 line within the
+/// cap, or `Err(reason)` if the line exceeded `max_bytes` or failed I/O/UTF-8.
+async fn read_line_bounded<R>(
+  reader: &mut BufReader<R>,
+  max_bytes: usize,
+) -> Result<Option<String>, String>
+where
+  R: tokio::io::AsyncRead + Unpin,
+{
+  use tokio::io::AsyncReadExt;
+
+  let mut raw = Vec::new();
+  let limit = (max_bytes as u64).saturating_add(1);
+  let n = reader
+    .take(limit)
+    .read_until(b'\n', &mut raw)
+    .await
+    .map_err(|e| format!("IPC read error: {e}"))?;
+  if n == 0 {
+    return Ok(None);
+  }
+  if raw.len() > max_bytes || (raw.len() == max_bytes && !raw.ends_with(b"\n")) {
+    return Err(format!(
+      "request exceeds maximum line size ({max_bytes} bytes)"
+    ));
+  }
+  let line = String::from_utf8(raw).map_err(|e| format!("non-UTF-8 IPC request: {e}"))?;
+  Ok(Some(line))
+}
+
+async fn handle_connection<S>(stream: S, _permit: tokio::sync::OwnedSemaphorePermit)
 where
   S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
 {
   let (reader, mut writer) = tokio::io::split(stream);
   let mut reader = BufReader::new(reader);
-  let mut line = String::new();
+  let mut authenticated = false;
+  let mut consecutive_failures: u32 = 0;
 
   loop {
-    line.clear();
-    match reader.read_line(&mut line).await {
-      Ok(0) => {
+    let timeout = if authenticated {
+      IPC_IDLE_READ_TIMEOUT
+    } else {
+      IPC_INITIAL_READ_TIMEOUT
+    };
+    let read_res =
+      match tokio::time::timeout(timeout, read_line_bounded(&mut reader, MAX_IPC_LINE_BYTES)).await
+      {
+        Ok(r) => r,
+        Err(_) => {
+          debug!(
+            authenticated,
+            "IPC connection timed out waiting for request"
+          );
+          break;
+        }
+      };
+
+    match read_res {
+      Ok(None) => {
         debug!("IPC client disconnected");
         break;
       }
-      Ok(_) => {
+      Ok(Some(line)) => {
         let response = process_message(line.trim()).await;
+        let auth_or_parse_failed = matches!(
+          response.error_code(),
+          Some(UNAUTHORIZED | PARSE_ERROR | INVALID_REQUEST)
+        );
+        if auth_or_parse_failed {
+          consecutive_failures = consecutive_failures.saturating_add(1);
+        } else {
+          authenticated = true;
+          consecutive_failures = 0;
+        }
+
         let mut out = match serde_json::to_string(&response) {
           Ok(s) => s,
           Err(e) => {
@@ -391,9 +892,18 @@ where
           warn!(error = %e, "failed to write IPC response");
           break;
         }
+        if consecutive_failures >= MAX_CONSECUTIVE_AUTH_FAILURES {
+          warn!("closing IPC connection after repeated unauthenticated/malformed requests");
+          break;
+        }
       }
-      Err(e) => {
-        warn!(error = %e, "IPC read error");
+      Err(reason) => {
+        warn!(reason = %reason, "IPC line rejected");
+        let err_resp = JsonRpcResponse::error(serde_json::Value::Null, INVALID_REQUEST, reason);
+        if let Ok(mut out) = serde_json::to_string(&err_resp) {
+          out.push('\n');
+          let _ = writer.write_all(out.as_bytes()).await;
+        }
         break;
       }
     }
@@ -672,14 +1182,10 @@ async fn handle_diagnose(id: serde_json::Value) -> JsonRpcResponse {
     }
   }
 
-  // Store consent tokens in the global map so execute_fix can validate them
-  if let Ok(mut map) = AI_CONSENT_TOKENS.lock() {
-    for (pid, token_val) in &consent_tokens {
-      if let Some(token_str) = token_val.as_str() {
-        map.insert(pid.clone(), token_str.to_string());
-      }
-    }
-  }
+  // Read-only `diagnose` must NOT mint executable consent tokens in `AI_CONSENT_TOKENS` (#193).
+  // Mutating fix flows mint kind-isolated, plan-bound tokens via `propose_fix` / `request_*_consent`.
+  let _ = consent_tokens;
+  let empty_consent_tokens = serde_json::Map::new();
 
   debug!(
       diagnostic_id = %diagnostic_id,
@@ -693,7 +1199,7 @@ async fn handle_diagnose(id: serde_json::Value) -> JsonRpcResponse {
     serde_json::json!({
         "diagnostic_id": diagnostic_id,
         "problems": problems,
-        "consent_tokens": consent_tokens
+        "consent_tokens": empty_consent_tokens
     }),
   )
 }
@@ -711,22 +1217,8 @@ async fn handle_scan(params: Option<&serde_json::Value>, id: serde_json::Value) 
 
   match scan_result {
     Ok(result) => {
-      let mut consent_tokens = serde_json::Map::new();
-      for issue in &result.issues {
-        consent_tokens.insert(
-          issue.id.clone(),
-          serde_json::Value::String(generate_consent_token()),
-        );
-      }
-
-      // Store consent tokens in the global map so execute_fix can validate them
-      if let Ok(mut map) = AI_CONSENT_TOKENS.lock() {
-        for (pid, token_val) in &consent_tokens {
-          if let Some(token_str) = token_val.as_str() {
-            map.insert(pid.clone(), token_str.to_string());
-          }
-        }
-      }
+      // Read-only `scan` must NOT mint executable consent tokens in `AI_CONSENT_TOKENS` (#193).
+      let empty_consent_tokens = serde_json::Map::new();
 
       JsonRpcResponse::success(
         id,
@@ -737,7 +1229,7 @@ async fn handle_scan(params: Option<&serde_json::Value>, id: serde_json::Value) 
             "scan_duration_ms": result.scan_duration_ms,
             "checks_run": result.checks_run,
             "problems": result.issues,
-            "consent_tokens": consent_tokens,
+            "consent_tokens": empty_consent_tokens,
         }),
       )
     }
@@ -829,6 +1321,9 @@ pub enum FixPlan {
   /// A certified package from the local cache; executed via the package path.
   Package {
     fix_package_id: String,
+    /// SHA-256 hex digest of the exact cached `.jfx` bytes previewed at propose
+    /// time, re-verified before execution to prevent propose->approve TOCTOU (#193).
+    package_sha256: String,
     proposal: ai_fix::ProposedFix,
   },
   /// Steps proposed after a language model answered.
@@ -862,9 +1357,106 @@ pub struct FixContext<'a> {
   pub minecraft_instance: Option<&'a (dyn Fn() -> Option<String> + Sync)>,
 }
 
+/// A proposed fix plan cached between `propose_fix` and `approve_and_execute_fix`,
+/// tagged with its canonical SHA-256 digest and issuance time (#193).
+#[derive(Debug, Clone)]
+struct PendingFixPlan {
+  plan: FixPlan,
+  digest: String,
+  issued_at: Instant,
+}
+
+impl FixPlan {
+  /// Human-readable summary and risk level derived strictly from the approved
+  /// server-side plan (never from caller-supplied approval parameters) (#193).
+  fn audit_summary_and_risk(&self) -> (String, String) {
+    let proposal = match self {
+      FixPlan::Package { proposal, .. }
+      | FixPlan::Ai(proposal)
+      | FixPlan::Minecraft { proposal, .. } => Some(proposal),
+      FixPlan::NotActionable { reason } => {
+        return (reason.chars().take(200).collect(), "none".into());
+      }
+    };
+    let Some(p) = proposal else {
+      return (String::new(), "unknown".into());
+    };
+    (
+      p.summary.chars().take(200).collect(),
+      format!("{:?}", p.risk_level),
+    )
+  }
+
+  /// Compute a canonical length-prefixed, domain-separated SHA-256 digest
+  /// binding a consent token to the exact fix plan shown to the user (#193).
+  fn digest(&self) -> String {
+    use sha2::{Digest, Sha256};
+
+    fn update_str(h: &mut Sha256, s: &str) {
+      h.update((s.len() as u64).to_le_bytes());
+      h.update(s.as_bytes());
+    }
+
+    fn hash_proposal(h: &mut Sha256, proposal: &ai_fix::ProposedFix) {
+      update_str(h, &proposal.issue_id);
+      update_str(h, &proposal.summary);
+      update_str(h, &format!("{:?}", proposal.risk_level));
+      h.update([u8::from(proposal.requires_admin)]);
+      update_str(h, &proposal.source);
+      h.update((proposal.steps.len() as u64).to_le_bytes());
+      for step in &proposal.steps {
+        update_str(h, &step.description);
+        match step.command_preview {
+          Some(ref preview) => {
+            h.update([1u8]);
+            update_str(h, preview);
+          }
+          None => h.update([0u8]),
+        }
+        h.update([u8::from(step.requires_admin)]);
+        h.update((step.delete_paths.len() as u64).to_le_bytes());
+        for p in &step.delete_paths {
+          update_str(h, p);
+        }
+      }
+    }
+
+    let mut h = Sha256::new();
+    match self {
+      FixPlan::Package {
+        fix_package_id,
+        package_sha256,
+        proposal,
+      } => {
+        update_str(&mut h, "package");
+        update_str(&mut h, fix_package_id);
+        update_str(&mut h, package_sha256);
+        hash_proposal(&mut h, proposal);
+      }
+      FixPlan::Ai(proposal) => {
+        update_str(&mut h, "ai");
+        hash_proposal(&mut h, proposal);
+      }
+      FixPlan::Minecraft {
+        instance_path,
+        proposal,
+      } => {
+        update_str(&mut h, "minecraft");
+        update_str(&mut h, instance_path);
+        hash_proposal(&mut h, proposal);
+      }
+      FixPlan::NotActionable { reason } => {
+        update_str(&mut h, "none");
+        update_str(&mut h, reason);
+      }
+    }
+    format!("{:x}", h.finalize())
+  }
+}
+
 /// Fix plans the user was shown, so approval executes exactly that plan.
 static PENDING_FIX_PLANS: std::sync::LazyLock<
-  std::sync::Mutex<std::collections::HashMap<String, FixPlan>>,
+  std::sync::Mutex<std::collections::HashMap<String, PendingFixPlan>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
 /// Decide what Fix It can do. Order: the problem's own certified package (if
@@ -883,9 +1475,15 @@ pub async fn resolve_fix_plan(problem: &ProblemParams, ctx: &FixContext<'_>) -> 
   if let (Some(fix_package_id), Some(cache)) = (&problem.fix_package_id, ctx.cache) {
     match fix_flow::load_cached_package(cache, fix_package_id, ctx.trusted_key_hex.unwrap_or("")) {
       Ok(package) => {
+        use sha2::{Digest, Sha256};
+        let package_sha256 = cache
+          .load_by_id(fix_package_id, None)
+          .map(|bytes| format!("{:x}", Sha256::digest(&bytes)))
+          .unwrap_or_default();
         info!(problem_id = %problem.problem_id, jfx_package = %fix_package_id, "fix plan: certified package from cache");
         return FixPlan::Package {
           fix_package_id: fix_package_id.clone(),
+          package_sha256,
           proposal: ai_fix::proposal_from_package(&problem.problem_id, fix_package_id, &package),
         };
       }
@@ -927,9 +1525,109 @@ pub fn is_minecraft_problem(problem: &ProblemParams) -> bool {
     || problem.problem_id.starts_with("applog-minecraft-")
 }
 
+/// Validate that an explicit or evidence-derived Minecraft `instance_path` is an
+/// absolute, non-traversal, non-symlink Minecraft instance directory strictly
+/// inside the current user's home directory (excluding `$HOME` itself and
+/// sensitive home dot-directories like `.ssh` / `.justfixit`) (#193).
+fn validate_minecraft_instance_path(raw: &str) -> Result<String, String> {
+  const DENIED_HOME_SUBDIRS: &[&str] = &[
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".kube",
+    ".justfixit",
+    ".docker",
+    ".npm",
+    ".cargo",
+    ".rustup",
+    ".git",
+  ];
+  const INSTANCE_MARKERS: &[&str] = &[
+    "mods",
+    "saves",
+    "versions",
+    "options.txt",
+    "launcher_profiles.json",
+    "logs",
+    "crash-reports",
+    "config",
+  ];
+
+  let trimmed = raw.trim();
+  if trimmed.is_empty() {
+    return Err("instance_path must not be empty".to_string());
+  }
+  if trimmed.bytes().any(|b| b == 0 || b < 0x20 || b == 0x7f) {
+    return Err("instance_path contains forbidden control characters".to_string());
+  }
+  let path = std::path::Path::new(trimmed);
+  if !path.is_absolute() {
+    return Err("instance_path must be an absolute path".to_string());
+  }
+  if path
+    .components()
+    .any(|c| matches!(c, std::path::Component::ParentDir))
+  {
+    return Err("instance_path must not contain '..' traversal segments".to_string());
+  }
+  let meta = std::fs::symlink_metadata(path)
+    .map_err(|_| "instance_path does not exist or is unreadable".to_string())?;
+  if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+    return Err("instance_path must be a real directory (not a symlink)".to_string());
+  }
+  let canonical = std::fs::canonicalize(path)
+    .map_err(|_| "instance_path could not be canonicalized".to_string())?;
+
+  let mut allowed_roots: Vec<PathBuf> = Vec::new();
+  let home_canon = dirs::home_dir().and_then(|h| std::fs::canonicalize(h).ok());
+  if let Some(ref c) = home_canon {
+    allowed_roots.push(c.clone());
+  }
+  #[cfg(test)]
+  if let Ok(c) = std::fs::canonicalize(std::env::temp_dir()) {
+    allowed_roots.push(c);
+  }
+  let matched_root = allowed_roots
+    .iter()
+    .find(|root| canonical.starts_with(root) && canonical != **root);
+  let Some(root) = matched_root else {
+    return Err(
+      "instance_path must be a subdirectory strictly inside the user's home directory".to_string(),
+    );
+  };
+
+  if let Some(ref home) = home_canon
+    && root == home
+    && let Ok(rel) = canonical.strip_prefix(home)
+    && let Some(std::path::Component::Normal(first)) = rel.components().next()
+  {
+    let first_str = first.to_string_lossy();
+    if DENIED_HOME_SUBDIRS
+      .iter()
+      .any(|d| first_str.eq_ignore_ascii_case(d))
+    {
+      return Err("instance_path points into a protected home subdirectory".to_string());
+    }
+  }
+
+  let has_marker = INSTANCE_MARKERS.iter().any(|m| canonical.join(m).exists());
+  if !has_marker {
+    return Err("instance_path does not appear to be a Minecraft instance directory".to_string());
+  }
+
+  let display = canonical.display().to_string();
+  #[cfg(windows)]
+  let display = display
+    .strip_prefix(r"\\?\")
+    .unwrap_or(&display)
+    .to_string();
+  Ok(display)
+}
+
 /// The instance a Minecraft problem's evidence points at: the parent of the
 /// `logs` / `crash-reports` directory holding the log, when that parent looks
-/// like an instance (has `mods`, `saves`, `versions` or `options.txt`).
+/// like an instance (has `mods`, `saves`, `versions` or `options.txt`) and
+/// passes [`validate_minecraft_instance_path`].
 pub fn minecraft_instance_from_evidence(evidence: &[String]) -> Option<String> {
   evidence.iter().find_map(|line| {
     let path = std::path::Path::new(line.trim());
@@ -945,7 +1643,10 @@ pub fn minecraft_instance_from_evidence(evidence: &[String]) -> Option<String> {
     let looks_like_instance = ["mods", "saves", "versions", "options.txt"]
       .iter()
       .any(|m| instance.join(m).exists());
-    looks_like_instance.then(|| instance.display().to_string())
+    if !looks_like_instance {
+      return None;
+    }
+    validate_minecraft_instance_path(&instance.display().to_string()).ok()
   })
 }
 
@@ -1031,10 +1732,30 @@ async fn minecraft_fix_plan(problem: &ProblemParams, ctx: &FixContext<'_>) -> Op
   })
 }
 
-fn remember_fix_plan(problem_id: &str, plan: &FixPlan) {
+fn remember_fix_plan(problem_id: &str, plan: &FixPlan) -> String {
+  let digest = plan.digest();
   if let Ok(mut plans) = PENDING_FIX_PLANS.lock() {
-    plans.insert(problem_id.to_string(), plan.clone());
+    let now = Instant::now();
+    plans.retain(|_, v| now.saturating_duration_since(v.issued_at) <= CONSENT_TOKEN_TTL);
+    if !plans.contains_key(problem_id)
+      && plans.len() >= MAX_PENDING_FIX_PLANS
+      && let Some(oldest) = plans
+        .iter()
+        .min_by_key(|(_, v)| v.issued_at)
+        .map(|(k, _)| k.clone())
+    {
+      plans.remove(&oldest);
+    }
+    plans.insert(
+      problem_id.to_string(),
+      PendingFixPlan {
+        plan: plan.clone(),
+        digest: digest.clone(),
+        issued_at: now,
+      },
+    );
   }
+  digest
 }
 
 /// `propose_fix` core. Result fields: `issue_id`, `summary`, `steps`,
@@ -1046,13 +1767,22 @@ pub async fn propose_fix_dispatch(
   ctx: &FixContext<'_>,
   id: serde_json::Value,
 ) -> JsonRpcResponse {
+  if problem.problem_id.starts_with(RESERVED_CONSENT_KEY_PREFIX) {
+    return JsonRpcResponse::error(
+      id,
+      INVALID_PARAMS,
+      "problem_id must not start with the reserved '__' namespace prefix",
+    );
+  }
+
   let plan = resolve_fix_plan(problem, ctx).await;
-  remember_fix_plan(&problem.problem_id, &plan);
+  let plan_digest = remember_fix_plan(&problem.problem_id, &plan);
 
   let (proposal, source, fix_package_id) = match &plan {
     FixPlan::Package {
       fix_package_id,
       proposal,
+      ..
     } => (proposal, "jfx_package", Some(fix_package_id.clone())),
     FixPlan::Ai(proposal) => (proposal, "ai", None),
     FixPlan::Minecraft { proposal, .. } => (proposal, "minecraft_native", None),
@@ -1078,8 +1808,12 @@ pub async fn propose_fix_dispatch(
   };
 
   let consent_token = generate_consent_token();
-  if let Ok(mut map) = AI_CONSENT_TOKENS.lock() {
-    map.insert(problem.problem_id.clone(), consent_token.clone());
+  if let Err(e) = store_consent_token(
+    propose_consent_key(&problem.problem_id),
+    consent_token.clone(),
+    Some(plan_digest),
+  ) {
+    return JsonRpcResponse::error(id, INTERNAL_ERROR, e);
   }
   info!(
       issue_id = %problem.problem_id,
@@ -1227,20 +1961,23 @@ async fn verify_fix(problem: &ProblemParams, ctx: &FixContext<'_>) -> (Verificat
   (verdict, note.to_string())
 }
 
+fn append_audit_record_in(base_dir: &std::path::Path, file_name: &str, record: &serde_json::Value) {
+  let _ = ensure_private_dir(base_dir);
+  let audit_dir = base_dir.join("audit");
+  if ensure_private_dir(&audit_dir).is_err() {
+    return;
+  }
+  if let Ok(mut f) = open_private_append(&audit_dir.join(file_name)) {
+    use std::io::Write;
+    let _ = writeln!(f, "{record}");
+  }
+}
+
 fn append_audit_record(file_name: &str, record: &serde_json::Value) {
   let Some(home) = dirs::home_dir() else {
     return;
   };
-  let audit_dir = home.join(".justfixit").join("audit");
-  let _ = std::fs::create_dir_all(&audit_dir);
-  if let Ok(mut f) = std::fs::OpenOptions::new()
-    .create(true)
-    .append(true)
-    .open(audit_dir.join(file_name))
-  {
-    use std::io::Write;
-    let _ = writeln!(f, "{record}");
-  }
+  append_audit_record_in(&home.join(".justfixit"), file_name, record);
 }
 
 /// What ran, in the shape both fix paths report.
@@ -1336,8 +2073,24 @@ async fn run_fix_plan(
         rolled_back: run.rolled_back,
       })
     }
-    FixPlan::Package { fix_package_id, .. } => {
+    FixPlan::Package {
+      fix_package_id,
+      package_sha256,
+      ..
+    } => {
       let cache = ctx.cache.ok_or("package cache is not available")?;
+      if !package_sha256.is_empty() {
+        use sha2::{Digest, Sha256};
+        let current_bytes = cache
+          .load_by_id(fix_package_id, None)
+          .map_err(|e| format!("cached package unavailable at execution time: {e}"))?;
+        let current_sha256 = format!("{:x}", Sha256::digest(&current_bytes));
+        if current_sha256 != *package_sha256 {
+          return Err(
+            "cached fix package changed since user consented; call propose_fix again".to_string(),
+          );
+        }
+      }
       let trusted_key_hex = ctx
         .trusted_key_hex
         .ok_or("no trust anchor available for certified packages")?;
@@ -1389,15 +2142,26 @@ pub async fn approve_and_execute_fix_dispatch(
   ctx: &FixContext<'_>,
   id: serde_json::Value,
 ) -> JsonRpcResponse {
-  let remembered = PENDING_FIX_PLANS
-    .lock()
-    .ok()
-    .and_then(|mut plans| plans.remove(&problem.problem_id));
+  let remembered = PENDING_FIX_PLANS.lock().ok().and_then(|mut plans| {
+    let now = Instant::now();
+    plans.retain(|_, v| now.saturating_duration_since(v.issued_at) <= CONSENT_TOKEN_TTL);
+    plans.remove(&problem.problem_id).map(|p| p.plan)
+  });
   let plan = match remembered {
     Some(plan) => plan,
     None => resolve_fix_plan(problem, ctx).await,
   };
+  approve_and_execute_fix_with_plan(problem, plan, consent_token, ctx, id).await
+}
 
+async fn approve_and_execute_fix_with_plan(
+  problem: &ProblemParams,
+  plan: FixPlan,
+  consent_token: &str,
+  ctx: &FixContext<'_>,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  let (plan_summary, _) = plan.audit_summary_and_risk();
   let (source, fix_package_id) = match &plan {
     FixPlan::Package { fix_package_id, .. } => ("jfx_package", Some(fix_package_id.clone())),
     FixPlan::Ai(_) => ("ai", None),
@@ -1418,7 +2182,7 @@ pub async fn approve_and_execute_fix_dispatch(
         &serde_json::json!({
             "timestamp": chrono::Utc::now().to_rfc3339(),
             "issue_id": problem.problem_id,
-            "fix_summary": problem.title,
+            "fix_summary": plan_summary,
             "source": source,
             "fix_package_id": fix_package_id,
             "success": false,
@@ -1454,7 +2218,7 @@ pub async fn approve_and_execute_fix_dispatch(
     &serde_json::json!({
         "timestamp": chrono::Utc::now().to_rfc3339(),
         "issue_id": problem.problem_id,
-        "fix_summary": problem.title,
+        "fix_summary": plan_summary,
         "source": source,
         "fix_package_id": fix_package_id,
         "success": run.success,
@@ -1524,30 +2288,63 @@ async fn handle_approve_and_execute_fix(
     );
   }
 
-  // Validate consent token against the stored random token (single-use).
-  // Uses constant-time comparison to prevent timing side-channel attacks.
-  let valid = AI_CONSENT_TOKENS
-    .lock()
-    .ok()
-    .and_then(|mut map| map.remove(&problem_id))
-    .map(|expected| {
+  // Validate consent token against the namespaced `propose_fix` token (single-use,
+  // constant-time, TTL-checked) and enforce binding to the exact proposed plan digest (#193).
+  let expected_plan_digest =
+    match consume_consent_token(&propose_consent_key(&problem_id), &consent_token) {
+      Ok(Some(digest)) => digest,
+      Ok(None) => {
+        return JsonRpcResponse::error(
+          id,
+          INVALID_PARAMS,
+          "consent token is not bound to a proposed fix plan; call propose_fix first",
+        );
+      }
+      Err(msg) => return JsonRpcResponse::error(id, INVALID_PARAMS, msg),
+    };
+
+  let pending_plan = PENDING_FIX_PLANS.lock().ok().and_then(|mut plans| {
+    let now = Instant::now();
+    plans.retain(|_, v| now.saturating_duration_since(v.issued_at) <= CONSENT_TOKEN_TTL);
+    plans.remove(&problem_id)
+  });
+  let plan = match pending_plan {
+    Some(entry) => {
       use subtle::ConstantTimeEq;
-      expected.as_bytes().ct_eq(consent_token.as_bytes()).into()
-    })
-    .unwrap_or(false);
-  if !valid {
-    return JsonRpcResponse::error(id, INVALID_PARAMS, "invalid or expired consent token");
-  }
+      let digest_matches: bool = entry
+        .digest
+        .as_bytes()
+        .ct_eq(expected_plan_digest.as_bytes())
+        .into();
+      if !digest_matches {
+        warn!(
+          problem_id = %problem_id,
+          "approve_and_execute_fix rejected: proposed plan digest mismatch"
+        );
+        return JsonRpcResponse::error(
+          id,
+          INVALID_PARAMS,
+          "proposed fix plan changed since consent was granted; call propose_fix again",
+        );
+      }
+      entry.plan
+    }
+    None => {
+      return JsonRpcResponse::error(
+        id,
+        INVALID_PARAMS,
+        "no pending proposed fix plan for this consent token; call propose_fix first",
+      );
+    }
+  };
 
   // ── Write consent to persistent audit log (~/.justfixit/audit/consent.jsonl) ──
+  // Derive summary and risk_level strictly from the approved server-side `plan`,
+  // never from caller-supplied approval parameters (#193).
   {
     use sha2::{Digest, Sha256};
     let token_hash = format!("{:x}", Sha256::digest(consent_token.as_bytes()));
-    let fix_summary: String = problem.title.chars().take(200).collect();
-    let risk = params
-      .and_then(|p| p.get("risk_level"))
-      .and_then(|v| v.as_str())
-      .unwrap_or("unknown");
+    let (fix_summary, risk) = plan.audit_summary_and_risk();
     append_audit_record(
       "consent.jsonl",
       &serde_json::json!({
@@ -1556,6 +2353,7 @@ async fn handle_approve_and_execute_fix(
           "fix_summary": fix_summary,
           "risk_level": risk,
           "consent_token_hash": token_hash,
+          "plan_digest": expected_plan_digest,
           "user_action": "approved",
       }),
     );
@@ -1563,7 +2361,7 @@ async fn handle_approve_and_execute_fix(
   }
 
   let deps = ProductionFixDeps::resolve();
-  approve_and_execute_fix_dispatch(&problem, &consent_token, &deps.context(), id).await
+  approve_and_execute_fix_with_plan(&problem, plan, &consent_token, &deps.context(), id).await
 }
 
 // ---------------------------------------------------------------------------
@@ -1707,19 +2505,10 @@ async fn handle_discover_and_fix(
     );
   }
 
-  // Validate consent against the stored single-use token (constant-time),
-  // mirroring `handle_approve_and_execute_fix` exactly.
-  let valid = AI_CONSENT_TOKENS
-    .lock()
-    .ok()
-    .and_then(|mut map| map.remove(&problem_id))
-    .map(|expected| {
-      use subtle::ConstantTimeEq;
-      expected.as_bytes().ct_eq(consent_token.as_bytes()).into()
-    })
-    .unwrap_or(false);
-  if !valid {
-    return JsonRpcResponse::error(id, INVALID_PARAMS, "invalid or expired consent token");
+  // Validate consent against the namespaced `discover_and_fix` single-use token
+  // (constant-time, TTL-checked) (#193).
+  if let Err(msg) = consume_consent_token(&discover_consent_key(&problem_id), &consent_token) {
+    return JsonRpcResponse::error(id, INVALID_PARAMS, msg);
   }
 
   // ── Consent audit log (~/.justfixit/audit/consent.jsonl) ──
@@ -1744,19 +2533,7 @@ async fn handle_discover_and_fix(
         "user_action": "approved",
         "command": "discover_and_fix",
     });
-    if let Some(home) = dirs::home_dir() {
-      let audit_dir = home.join(".justfixit").join("audit");
-      let _ = std::fs::create_dir_all(&audit_dir);
-      let audit_file = audit_dir.join("consent.jsonl");
-      if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&audit_file)
-      {
-        use std::io::Write;
-        let _ = writeln!(f, "{}", record);
-      }
-    }
+    append_audit_record("consent.jsonl", &record);
   }
 
   // Resolve the trust root (env override > compiled-in default; fail-closed
@@ -2068,36 +2845,13 @@ async fn handle_rollback_fix_gated(
   };
 
   // Look up and CONSUME the server-minted token bound to this exact target
-  // (snapshot + path set). The expected value comes from server state, never
-  // from the caller; removal-on-use makes replay impossible; a token minted
-  // for a different snapshot or path set is a key miss and is refused.
-  let expected_token = match AI_CONSENT_TOKENS.lock() {
-    Ok(mut map) => match map.remove(&rollback_consent_key(&snapshot_name, &changed_paths)) {
-      Some(t) => t,
-      None => {
-        warn!(
-            snapshot_name = %snapshot_name,
-            "rollback_fix: no pending consent token for this target — call request_rollback_consent first"
-        );
-        return JsonRpcResponse::error(id, INVALID_PARAMS, "invalid or expired consent token");
-      }
-    },
-    Err(e) => {
-      error!(error = %e, "consent token store lock poisoned");
-      return JsonRpcResponse::error(id, INTERNAL_ERROR, "consent token store unavailable");
-    }
-  };
-
-  {
-    use subtle::ConstantTimeEq;
-    let ok: bool = expected_token
-      .as_bytes()
-      .ct_eq(consent_token.as_bytes())
-      .into();
-    if !ok {
-      warn!("rollback_fix: consent token mismatch");
-      return JsonRpcResponse::error(id, INVALID_PARAMS, "invalid or expired consent token");
-    }
+  // (snapshot + path set). Constant-time compare + TTL enforced (#193).
+  if let Err(msg) = consume_consent_token(
+    &rollback_consent_key(&snapshot_name, &changed_paths),
+    &consent_token,
+  ) {
+    warn!(snapshot_name = %snapshot_name, "rollback_fix: consent check failed: {msg}");
+    return JsonRpcResponse::error(id, INVALID_PARAMS, msg);
   }
 
   // ── Kill switch, with an explicit human emergency override ────────────
@@ -2149,18 +2903,8 @@ async fn handle_rollback_fix_gated(
         "command": "rollback_fix",
         "emergency_override": emergency_override_used,
     });
-    let audit_dir = base_dir.join("audit");
-    let _ = std::fs::create_dir_all(&audit_dir);
-    let audit_file = audit_dir.join("consent.jsonl");
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-      .create(true)
-      .append(true)
-      .open(&audit_file)
-    {
-      use std::io::Write;
-      let _ = writeln!(f, "{}", record);
-      info!(audit_file = %audit_file.display(), "rollback consent audit record written");
-    }
+    append_audit_record_in(base_dir, "consent.jsonl", &record);
+    info!(base_dir = %base_dir.display(), "rollback consent audit record written");
   }
 
   info!(
@@ -2299,11 +3043,23 @@ fn build_jfx_index_outcome() -> Option<JfxIndexOutcome> {
   let packages_dir = locate_jfx_packages_dir()?;
   let home = dirs::home_dir()?;
   let index_dir = home.join(".justfixit");
-  if let Err(e) = std::fs::create_dir_all(&index_dir) {
+  if let Err(e) = ensure_private_dir(&index_dir) {
     warn!(error = %e, "could not create JFX index dir; routing without JFX index");
     return None;
   }
   let index_path = index_dir.join("jfx-index.db");
+  for db_file in [
+    index_path.clone(),
+    index_dir.join("jfx-index.db-wal"),
+    index_dir.join("jfx-index.db-shm"),
+  ] {
+    if let Ok(meta) = std::fs::symlink_metadata(&db_file)
+      && meta.file_type().is_symlink()
+    {
+      warn!(path = %db_file.display(), "refusing to open symlinked JFX index database file");
+      return None;
+    }
+  }
 
   // SRCH-03: probe Ollama once; fall back to FTS5-only on any error.
   let sync_emb = SyncOllamaEmbedder(OllamaEmbedder::default_nomic());
@@ -2351,6 +3107,9 @@ fn build_jfx_index_outcome() -> Option<JfxIndexOutcome> {
       return None;
     }
   };
+  tighten_private_file_perms(&index_path);
+  tighten_private_file_perms(&index_dir.join("jfx-index.db-wal"));
+  tighten_private_file_perms(&index_dir.join("jfx-index.db-shm"));
 
   Some(JfxIndexOutcome {
     corpus,
@@ -3023,7 +3782,10 @@ async fn handle_minecraft_scan_issues(
     .map(String::from);
 
   let instance_path: String = if let Some(p) = explicit_path {
-    p
+    match validate_minecraft_instance_path(&p) {
+      Ok(validated) => validated,
+      Err(reason) => return JsonRpcResponse::error(id, INVALID_PARAMS, reason),
+    }
   } else {
     match first_java_instance_path().await {
       Some(path) => path,
@@ -3202,15 +3964,14 @@ fn handle_request_discover_consent(
   }
 
   let token = generate_consent_token();
-  match AI_CONSENT_TOKENS.lock() {
-    Ok(mut map) => {
-      map.insert(problem_id.clone(), token.clone());
+  match store_consent_token(discover_consent_key(&problem_id), token.clone(), None) {
+    Ok(()) => {
       info!(problem_id = %problem_id, "discover consent token minted and stored server-side");
       JsonRpcResponse::success(id, serde_json::json!({ "consent_token": token }))
     }
     Err(e) => {
-      error!(error = %e, "consent token store lock poisoned");
-      JsonRpcResponse::error(id, INTERNAL_ERROR, "consent token store unavailable")
+      error!(error = %e, "consent token store error");
+      JsonRpcResponse::error(id, INTERNAL_ERROR, e)
     }
   }
 }
@@ -3218,15 +3979,14 @@ fn handle_request_discover_consent(
 fn handle_request_minecraft_consent(id: serde_json::Value) -> JsonRpcResponse {
   // generate_consent_token() is CSPRNG-only (no clock fallback) — see fn def.
   let token = generate_consent_token();
-  match AI_CONSENT_TOKENS.lock() {
-    Ok(mut map) => {
-      map.insert(MINECRAFT_CONSENT_KEY.to_string(), token.clone());
+  match store_consent_token(MINECRAFT_CONSENT_KEY.to_string(), token.clone(), None) {
+    Ok(()) => {
       info!("minecraft consent token minted and stored server-side");
       JsonRpcResponse::success(id, serde_json::json!({ "consent_token": token }))
     }
     Err(e) => {
-      error!(error = %e, "consent token store lock poisoned");
-      JsonRpcResponse::error(id, INTERNAL_ERROR, "consent token store unavailable")
+      error!(error = %e, "consent token store error");
+      JsonRpcResponse::error(id, INTERNAL_ERROR, e)
     }
   }
 }
@@ -3264,18 +4024,18 @@ fn handle_request_rollback_consent(
     .unwrap_or_default();
 
   let token = generate_consent_token();
-  match AI_CONSENT_TOKENS.lock() {
-    Ok(mut map) => {
-      map.insert(
-        rollback_consent_key(&snapshot_name, &changed_paths),
-        token.clone(),
-      );
+  match store_consent_token(
+    rollback_consent_key(&snapshot_name, &changed_paths),
+    token.clone(),
+    None,
+  ) {
+    Ok(()) => {
       info!(snapshot_name = %snapshot_name, "rollback consent token minted and stored server-side");
       JsonRpcResponse::success(id, serde_json::json!({ "consent_token": token }))
     }
     Err(e) => {
-      error!(error = %e, "consent token store lock poisoned");
-      JsonRpcResponse::error(id, INTERNAL_ERROR, "consent token store unavailable")
+      error!(error = %e, "consent token store error");
+      JsonRpcResponse::error(id, INTERNAL_ERROR, e)
     }
   }
 }
@@ -3339,46 +4099,10 @@ async fn handle_minecraft_apply_fix(
     }
   };
 
-  // SEC-CRIT-1: look up and CONSUME the server-minted token. The expected
-  // value comes from server state (AI_CONSENT_TOKENS), never from the caller.
-  // Constant-time comparison prevents timing side-channels; removal-on-use
-  // makes replay impossible. Absent/expired slot → reject.
-  let expected_token = match AI_CONSENT_TOKENS.lock() {
-    Ok(mut map) => {
-      debug!(
-        map_size = map.len(),
-        "checking minecraft consent token store"
-      );
-      match map.remove(MINECRAFT_CONSENT_KEY) {
-        Some(t) => t,
-        None => {
-          warn!(
-            "minecraft_apply_fix: no pending consent token — call request_minecraft_consent first"
-          );
-          return JsonRpcResponse::error(
-            id,
-            INVALID_PARAMS,
-            "no pending minecraft consent token; call request_minecraft_consent first",
-          );
-        }
-      }
-    }
-    Err(e) => {
-      error!(error = %e, "consent token store lock poisoned");
-      return JsonRpcResponse::error(id, INTERNAL_ERROR, "consent token store unavailable");
-    }
-  };
-
-  {
-    use subtle::ConstantTimeEq;
-    let ok: bool = expected_token
-      .as_bytes()
-      .ct_eq(consent_token.as_bytes())
-      .into();
-    if !ok {
-      warn!("minecraft_apply_fix: consent token mismatch");
-      return JsonRpcResponse::error(id, INVALID_PARAMS, "invalid or expired consent token");
-    }
+  // SEC-CRIT-1: look up and CONSUME the server-minted token (constant-time + TTL) (#193).
+  if let Err(msg) = consume_consent_token(MINECRAFT_CONSENT_KEY, &consent_token) {
+    warn!("minecraft_apply_fix: consent check failed: {msg}");
+    return JsonRpcResponse::error(id, INVALID_PARAMS, msg);
   }
 
   let Some(home) = dirs::home_dir() else {
@@ -3406,7 +4130,10 @@ async fn handle_minecraft_apply_fix(
     .map(String::from);
 
   let instance_path: String = if let Some(p) = explicit_path {
-    p
+    match validate_minecraft_instance_path(&p) {
+      Ok(validated) => validated,
+      Err(reason) => return JsonRpcResponse::error(id, INVALID_PARAMS, reason),
+    }
   } else {
     match first_java_instance_path().await {
       Some(path) => path,
@@ -3739,34 +4466,22 @@ async fn run_minecraft_repair(
   }
 
   // ── Outcome record (~/.justfixit/audit/outcomes.jsonl) ──────────────
-  if let Some(home) = dirs::home_dir() {
-    let audit_dir = home.join(".justfixit").join("audit");
-    let _ = std::fs::create_dir_all(&audit_dir);
-    let outcomes_file = audit_dir.join("outcomes.jsonl");
-    let record = serde_json::json!({
-        "timestamp": chrono::Utc::now().to_rfc3339(),
-        "issue_id": format!("minecraft:{instance_path}"),
-        "fix_summary": format!("minecraft repair: {} issues, {} packages, {} succeeded, {} failed",
-            issues_found, outcome.packages_attempted, outcome.packages_succeeded, outcome.packages_failed),
-        "success": all_succeeded,
-        "steps_completed": outcome.packages_succeeded,
-        "snapshot_name": undo_handle.clone(),
-        "system_snapshot": snapshot_id_str.clone(),
-        "error": (!all_succeeded).then(|| if outcome.fixed_nothing() {
-            "nothing was fixed: no missing dependency could be resolved".to_string()
-        } else {
-            format!("{} package(s) failed", outcome.packages_failed)
-        }),
-    });
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-      .create(true)
-      .append(true)
-      .open(&outcomes_file)
-    {
-      use std::io::Write;
-      let _ = writeln!(f, "{}", record);
-    }
-  }
+  let record = serde_json::json!({
+      "timestamp": chrono::Utc::now().to_rfc3339(),
+      "issue_id": format!("minecraft:{instance_path}"),
+      "fix_summary": format!("minecraft repair: {} issues, {} packages, {} succeeded, {} failed",
+          issues_found, outcome.packages_attempted, outcome.packages_succeeded, outcome.packages_failed),
+      "success": all_succeeded,
+      "steps_completed": outcome.packages_succeeded,
+      "snapshot_name": undo_handle.clone(),
+      "system_snapshot": snapshot_id_str.clone(),
+      "error": (!all_succeeded).then(|| if outcome.fixed_nothing() {
+          "nothing was fixed: no missing dependency could be resolved".to_string()
+      } else {
+          format!("{} package(s) failed", outcome.packages_failed)
+      }),
+  });
+  append_audit_record("outcomes.jsonl", &record);
 
   Ok(MinecraftRepairRun {
     outcome,
@@ -4919,7 +5634,14 @@ mod tests {
     // consent request had legitimately minted it.
     {
       let mut map = AI_CONSENT_TOKENS.lock().unwrap();
-      map.insert(reserved_key.clone(), "pending-rollback-token".to_string());
+      map.insert(
+        reserved_key.clone(),
+        StoredConsentToken {
+          token: "pending-rollback-token".to_string(),
+          issued_at: Instant::now(),
+          plan_digest: None,
+        },
+      );
     }
 
     let params = serde_json::json!({
@@ -4939,7 +5661,7 @@ mod tests {
     // happen BEFORE map.remove, not after a failed compare.
     let map = AI_CONSENT_TOKENS.lock().unwrap();
     assert_eq!(
-      map.get(&reserved_key).map(String::as_str),
+      map.get(&reserved_key).map(|t| t.token.as_str()),
       Some("pending-rollback-token"),
       "reserved-key token must not be consumed by a rejected discover_and_fix call"
     );
@@ -4954,7 +5676,14 @@ mod tests {
     let reserved_key = rollback_consent_key("approve-x", &["approve-y".to_string()]);
     {
       let mut map = AI_CONSENT_TOKENS.lock().unwrap();
-      map.insert(reserved_key.clone(), "pending-rollback-token-2".to_string());
+      map.insert(
+        reserved_key.clone(),
+        StoredConsentToken {
+          token: "pending-rollback-token-2".to_string(),
+          issued_at: Instant::now(),
+          plan_digest: None,
+        },
+      );
     }
 
     let params = serde_json::json!({
@@ -4971,10 +5700,131 @@ mod tests {
 
     let map = AI_CONSENT_TOKENS.lock().unwrap();
     assert_eq!(
-      map.get(&reserved_key).map(String::as_str),
+      map.get(&reserved_key).map(|t| t.token.as_str()),
       Some("pending-rollback-token-2"),
       "reserved-key token must not be consumed by a rejected approve_and_execute_fix call"
     );
+  }
+
+  #[tokio::test]
+  async fn discover_consent_token_cannot_authorize_approve_and_execute_fix() {
+    let problem_id = "cross-method-iso-1";
+    let mint_resp = dispatch_for_test(
+      "request_discover_consent",
+      Some(&serde_json::json!({ "problem_id": problem_id })),
+      serde_json::json!(101),
+    )
+    .await;
+    let token = mint_resp
+      .result_value()
+      .and_then(|v| v.get("consent_token"))
+      .and_then(|v| v.as_str())
+      .expect("minted discover token")
+      .to_string();
+
+    let approve_resp = handle_approve_and_execute_fix(
+      Some(&serde_json::json!({
+        "problem_id": problem_id,
+        "consent_token": token,
+        "title": "cross-method test",
+      })),
+      serde_json::json!(102),
+    )
+    .await;
+    assert!(
+      approve_resp.is_error(),
+      "discover token must not authorize approve_and_execute_fix"
+    );
+    assert_eq!(approve_resp.error_code(), Some(INVALID_PARAMS));
+  }
+
+  #[tokio::test]
+  async fn approve_and_execute_fix_rejects_mismatched_plan_digest() {
+    let problem_id = "digest-mismatch-1";
+    let token = generate_consent_token();
+    store_consent_token(
+      propose_consent_key(problem_id),
+      token.clone(),
+      Some("expected-digest-aaa".to_string()),
+    )
+    .unwrap();
+    remember_fix_plan(
+      problem_id,
+      &FixPlan::NotActionable {
+        reason: "different plan".to_string(),
+      },
+    );
+
+    let resp = handle_approve_and_execute_fix(
+      Some(&serde_json::json!({
+        "problem_id": problem_id,
+        "consent_token": token,
+        "title": "digest mismatch test",
+      })),
+      serde_json::json!(103),
+    )
+    .await;
+    assert!(resp.is_error(), "mismatched plan digest must be rejected");
+    assert_eq!(resp.error_code(), Some(INVALID_PARAMS));
+  }
+
+  #[tokio::test]
+  async fn read_line_bounded_rejects_oversized_line() {
+    let oversized = format!("{}\n", "a".repeat(128));
+    let mut reader = BufReader::new(oversized.as_bytes());
+    let err = read_line_bounded(&mut reader, 64).await.unwrap_err();
+    assert!(err.contains("exceeds maximum line size"), "{err}");
+
+    let ok_line = "{\"jsonrpc\":\"2.0\"}\n";
+    let mut reader2 = BufReader::new(ok_line.as_bytes());
+    let got = read_line_bounded(&mut reader2, 64).await.unwrap();
+    assert_eq!(got.as_deref(), Some(ok_line));
+  }
+
+  #[test]
+  fn validate_minecraft_instance_path_rejects_unsafe_paths() {
+    assert!(validate_minecraft_instance_path("").is_err());
+    assert!(validate_minecraft_instance_path("relative/path").is_err());
+    assert!(validate_minecraft_instance_path("/tmp/../etc").is_err());
+    assert!(validate_minecraft_instance_path("/etc").is_err());
+    if let Some(home) = dirs::home_dir() {
+      // Must reject $HOME itself and sensitive dot-directories under $HOME
+      assert!(validate_minecraft_instance_path(&home.display().to_string()).is_err());
+      let ssh = home.join(".ssh");
+      if ssh.is_dir() {
+        assert!(validate_minecraft_instance_path(&ssh.display().to_string()).is_err());
+      }
+    }
+    let dir = tempfile::TempDir::new().unwrap();
+    // Directory without Minecraft markers is rejected
+    assert!(validate_minecraft_instance_path(&dir.path().display().to_string()).is_err());
+    // Directory with a Minecraft marker (`mods`) is accepted
+    std::fs::create_dir(dir.path().join("mods")).unwrap();
+    assert!(validate_minecraft_instance_path(&dir.path().display().to_string()).is_ok());
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn write_secret_file_sets_0600_and_refuses_symlink() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().unwrap();
+    let sock = dir.path().join("agent.sock");
+    write_secret_file(&sock, "0123456789abcdef").unwrap();
+    let secret_path = ipc_secret_path(&sock);
+    let mode = std::fs::symlink_metadata(&secret_path)
+      .unwrap()
+      .permissions()
+      .mode()
+      & 0o777;
+    assert_eq!(mode, 0o600);
+
+    let dir2 = tempfile::TempDir::new().unwrap();
+    let sock2 = dir2.path().join("agent.sock");
+    let target = dir2.path().join("victim");
+    std::fs::write(&target, "keep").unwrap();
+    std::os::unix::fs::symlink(&target, ipc_secret_path(&sock2)).unwrap();
+    assert!(write_secret_file(&sock2, "overwrite").is_err());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
   }
 
   /// Proves the mint→consume round-trip: after `request_discover_consent` stores

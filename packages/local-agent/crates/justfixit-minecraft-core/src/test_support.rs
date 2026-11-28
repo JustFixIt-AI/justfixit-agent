@@ -1,9 +1,23 @@
 //! Native filesystem and archive implementations for testing.
 
 use crate::{ArchiveHandle, ArchiveReader, DirEntry, FileSystem};
-use std::path::Path;
 
 pub struct NativeFs;
+
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+  if meta.file_type().is_symlink() {
+    return true;
+  }
+  #[cfg(windows)]
+  {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+      return true;
+    }
+  }
+  false
+}
 
 impl FileSystem for NativeFs {
   fn create_dir_new(&self, path: &str) -> Result<bool, String> {
@@ -29,11 +43,13 @@ impl FileSystem for NativeFs {
         .flatten()
         .map(|e| {
           let p = e.path();
+          let meta = std::fs::symlink_metadata(&p).ok();
+          let is_link = meta.as_ref().is_some_and(is_symlink_or_reparse);
           DirEntry {
             name: e.file_name().to_string_lossy().to_string(),
             path: p.display().to_string(),
-            is_file: p.is_file(),
-            is_dir: p.is_dir(),
+            is_file: !is_link && meta.as_ref().is_some_and(|m| m.file_type().is_file()),
+            is_dir: !is_link && meta.as_ref().is_some_and(|m| m.file_type().is_dir()),
           }
         })
         .collect(),
@@ -41,22 +57,42 @@ impl FileSystem for NativeFs {
   }
 
   fn path_exists(&self, path: &str) -> bool {
-    Path::new(path).exists()
+    std::fs::symlink_metadata(path).is_ok()
   }
 
   fn is_directory(&self, path: &str) -> bool {
-    Path::new(path).is_dir()
+    std::fs::symlink_metadata(path)
+      .is_ok_and(|m| !is_symlink_or_reparse(&m) && m.file_type().is_dir())
   }
 
   fn file_size(&self, path: &str) -> Option<u64> {
-    std::fs::metadata(path).ok().map(|m| m.len())
+    std::fs::symlink_metadata(path)
+      .ok()
+      .filter(|m| !is_symlink_or_reparse(m) && m.file_type().is_file())
+      .map(|m| m.len())
   }
 
   fn write_file(&self, path: &str, content: &[u8]) -> Result<(), String> {
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+      && is_symlink_or_reparse(&meta)
+    {
+      return Err(format!("refusing to write through symlink: {path}"));
+    }
     std::fs::write(path, content).map_err(|e| e.to_string())
   }
 
   fn copy_file(&self, from: &str, to: &str) -> Result<(), String> {
+    let src_meta = std::fs::symlink_metadata(from).map_err(|e| e.to_string())?;
+    if is_symlink_or_reparse(&src_meta) || !src_meta.file_type().is_file() {
+      return Err(format!(
+        "refusing to copy symlink or non-regular file: {from}"
+      ));
+    }
+    if let Ok(dst_meta) = std::fs::symlink_metadata(to)
+      && is_symlink_or_reparse(&dst_meta)
+    {
+      return Err(format!("refusing to overwrite symlink destination: {to}"));
+    }
     std::fs::copy(from, to)
       .map(|_| ())
       .map_err(|e| e.to_string())
@@ -68,6 +104,10 @@ impl FileSystem for NativeFs {
 
   fn rename(&self, from: &str, to: &str) -> Result<(), String> {
     std::fs::rename(from, to).map_err(|e| e.to_string())
+  }
+
+  fn is_symlink(&self, path: &str) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| is_symlink_or_reparse(&m))
   }
 }
 

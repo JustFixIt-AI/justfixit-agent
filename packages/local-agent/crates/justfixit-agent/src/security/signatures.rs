@@ -9,7 +9,7 @@
 //!   2. Platform-signed (justfixit.AI signs community-reviewed packages)
 //!   3. Community-signed (individual contributors)
 
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
 use tracing::debug;
 
@@ -60,7 +60,7 @@ pub fn verify_signature(
   let signature = Signature::from_bytes(&sig_array);
 
   verifying_key
-    .verify(content, &signature)
+    .verify_strict(content, &signature)
     .map_err(|_| SignatureError::VerificationFailed)?;
 
   debug!("signature verified successfully");

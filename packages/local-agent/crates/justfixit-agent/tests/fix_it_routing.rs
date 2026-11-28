@@ -532,8 +532,14 @@ fn live_cached_packages_loadable_by_the_package_path() {
 // proposed from it before any model is asked.
 
 /// A minimal instance the native engine diagnoses as out of memory.
+/// Placed inside `dirs::home_dir()` because `validate_minecraft_instance_path`
+/// confines Minecraft repair targets strictly inside the user's home directory (#193).
 fn broken_minecraft_instance() -> tempfile::TempDir {
-  let dir = tempfile::tempdir().unwrap();
+  let home = dirs::home_dir().expect("home_dir must resolve for integration test");
+  let dir = tempfile::Builder::new()
+    .prefix(".jfx-test-mc-")
+    .tempdir_in(home)
+    .unwrap();
   std::fs::create_dir_all(dir.path().join("mods")).unwrap();
   std::fs::create_dir_all(dir.path().join("logs")).unwrap();
   std::fs::write(
@@ -592,6 +598,15 @@ fn minecraft_problems_are_recognised() {
 #[test]
 fn instance_is_taken_from_the_log_evidence_only_when_it_looks_like_one() {
   let inst = broken_minecraft_instance();
+  let expected_inst = std::fs::canonicalize(inst.path())
+    .unwrap()
+    .display()
+    .to_string();
+  #[cfg(windows)]
+  let expected_inst = expected_inst
+    .strip_prefix(r"\\?\")
+    .unwrap_or(&expected_inst)
+    .to_string();
   let log = inst
     .path()
     .join("logs")
@@ -600,8 +615,27 @@ fn instance_is_taken_from_the_log_evidence_only_when_it_looks_like_one() {
     .to_string();
   assert_eq!(
     ipc_server::minecraft_instance_from_evidence(&["ERROR".to_string(), log]),
-    Some(inst.path().display().to_string())
+    Some(expected_inst)
   );
+  // Out-of-home temp directory with logs/mods must be rejected (#193)
+  let out_of_home = tempfile::tempdir().unwrap();
+  std::fs::create_dir_all(out_of_home.path().join("mods")).unwrap();
+  std::fs::create_dir_all(out_of_home.path().join("logs")).unwrap();
+  let stray_out = out_of_home
+    .path()
+    .join("logs")
+    .join("x.log")
+    .display()
+    .to_string();
+  if !std::fs::canonicalize(out_of_home.path())
+    .unwrap()
+    .starts_with(std::fs::canonicalize(dirs::home_dir().unwrap()).unwrap())
+  {
+    assert_eq!(
+      ipc_server::minecraft_instance_from_evidence(&[stray_out]),
+      None
+    );
+  }
   let bare = tempfile::tempdir().unwrap();
   std::fs::create_dir_all(bare.path().join("logs")).unwrap();
   let stray = bare.path().join("logs").join("x.log").display().to_string();

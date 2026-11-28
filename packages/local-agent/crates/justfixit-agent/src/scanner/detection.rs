@@ -3,7 +3,9 @@
 //! Evaluates the `diagnostics.detection_rules` DSL from JFX packages
 //! against the current macOS system state using real shell commands.
 
+use super::jfx_scanner;
 use crate::safety::{ast_analyzer, pattern_rules};
+use crate::security::command_whitelist;
 use std::process::Command;
 use tracing::{debug, warn};
 
@@ -62,14 +64,41 @@ fn evaluate_single_rule(rule: &str) -> DetectionResult {
   }
 }
 
+/// Validate a filesystem path used by `CHECK_FILE`, `CHECK_DIR_SIZE`,
+/// `CHECK_FILE_COUNT`, `CHECK_PLIST`, or `CHECK_DISK`.
+fn validate_diagnostic_path(path: &str, allow_root: bool) -> Result<String, String> {
+  let expanded = expand_path(path);
+  if expanded.is_empty() || expanded.starts_with('-') || expanded.chars().any(|c| c.is_control()) {
+    return Err(format!("invalid or flag-like diagnostic path '{path}'"));
+  }
+  if !(allow_root && expanded == "/")
+    && command_whitelist::policy().is_sensitive_read_path(&expanded)
+  {
+    return Err(format!("sensitive or denied path '{path}'"));
+  }
+  Ok(expanded)
+}
+
 /// CHECK_DISK space / <threshold_percent>
 /// e.g., "CHECK_DISK space / 85" → true if disk > 85% full
 fn eval_check_disk(rule: &str, args: &str) -> DetectionResult {
   let parts: Vec<&str> = args.split_whitespace().collect();
-  let mount = parts.get(1).copied().unwrap_or("/");
+  let mount_raw = parts.get(1).copied().unwrap_or("/");
   let threshold: f64 = parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(90.0);
 
-  let output = run_cmd("df", &["-h", mount]);
+  let mount = match validate_diagnostic_path(mount_raw, true) {
+    Ok(m) => m,
+    Err(reason) => {
+      warn!(mount = %mount_raw, reason = %reason, "CHECK_DISK blocked by safety pipeline");
+      return DetectionResult {
+        rule: rule.to_string(),
+        matched: false,
+        detail: format!("BLOCKED by safety pipeline: {reason}"),
+      };
+    }
+  };
+
+  let output = run_cmd("df", &["-h", "--", &mount]);
   let usage_pct = output
     .lines()
     .nth(1)
@@ -93,7 +122,42 @@ fn eval_check_disk(rule: &str, args: &str) -> DetectionResult {
 fn eval_check_file(rule: &str, args: &str) -> DetectionResult {
   let parts: Vec<&str> = args.splitn(2, ' ').collect();
   let check_type = parts.first().copied().unwrap_or("exists");
-  let path = expand_path(parts.get(1).copied().unwrap_or(""));
+  let raw_path = parts.get(1).copied().unwrap_or("");
+  eval_structured_file_inner(rule, raw_path, check_type, "")
+}
+
+/// Evaluate a structured `type: file` diagnostic rule directly without string-DSL re-parsing.
+pub(crate) fn eval_structured_file(
+  raw_path: &str,
+  check_type: &str,
+  value: &str,
+) -> DetectionResult {
+  let rule = format!("file:{check_type}:{raw_path}");
+  eval_structured_file_inner(&rule, raw_path, check_type, value)
+}
+
+fn eval_structured_file_inner(
+  rule: &str,
+  raw_path: &str,
+  check_type: &str,
+  value: &str,
+) -> DetectionResult {
+  if check_type == "size_gt" {
+    let threshold_gb: f64 = value.parse().unwrap_or(5.0);
+    return eval_dir_size_inner(rule, raw_path, threshold_gb);
+  }
+
+  let path = match validate_diagnostic_path(raw_path, true) {
+    Ok(p) => p,
+    Err(reason) => {
+      warn!(path = %raw_path, reason = %reason, "CHECK_FILE blocked by safety pipeline");
+      return DetectionResult {
+        rule: rule.to_string(),
+        matched: false,
+        detail: format!("BLOCKED by safety pipeline: {reason}"),
+      };
+    }
+  };
 
   match check_type {
     "exists" => {
@@ -104,7 +168,7 @@ fn eval_check_file(rule: &str, args: &str) -> DetectionResult {
         detail: format!("{path} exists: {exists}"),
       }
     }
-    "missing" => {
+    "missing" | "not_exists" => {
       let missing = !std::path::Path::new(&path).exists();
       DetectionResult {
         rule: rule.to_string(),
@@ -124,10 +188,25 @@ fn eval_check_file(rule: &str, args: &str) -> DetectionResult {
 /// e.g., "CHECK_DIR_SIZE ~/Library/Caches 10" → true if > 10GB
 fn eval_check_dir_size(rule: &str, args: &str) -> DetectionResult {
   let parts: Vec<&str> = args.split_whitespace().collect();
-  let path = expand_path(parts.first().copied().unwrap_or(""));
+  let raw_path = parts.first().copied().unwrap_or("");
   let threshold_gb: f64 = parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(5.0);
+  eval_dir_size_inner(rule, raw_path, threshold_gb)
+}
 
-  let output = run_cmd("du", &["-sk", &path]);
+fn eval_dir_size_inner(rule: &str, raw_path: &str, threshold_gb: f64) -> DetectionResult {
+  let path = match validate_diagnostic_path(raw_path, false) {
+    Ok(p) => p,
+    Err(reason) => {
+      warn!(path = %raw_path, reason = %reason, "CHECK_DIR_SIZE blocked by safety pipeline");
+      return DetectionResult {
+        rule: rule.to_string(),
+        matched: false,
+        detail: format!("BLOCKED by safety pipeline: {reason}"),
+      };
+    }
+  };
+
+  let output = run_cmd("du", &["-sk", "--", &path]);
   let kb: f64 = output
     .split_whitespace()
     .next()
@@ -157,11 +236,24 @@ fn eval_check_command_output(rule: &str, args: &str) -> DetectionResult {
     .trim_matches('\'')
     .trim_matches('"');
 
-  let cmd_parts: Vec<&str> = cmd_str.split_whitespace().collect();
-  let program = cmd_parts.first().copied().unwrap_or("");
-  let cmd_args: Vec<&str> = cmd_parts.iter().skip(1).copied().collect();
+  let (program, cmd_args) = match validate_and_parse_diagnostic_command(&cmd_str) {
+    Ok(parsed) => parsed,
+    Err(reason) => {
+      warn!(
+        command = %cmd_str,
+        reason = %reason,
+        "CHECK_COMMAND_OUTPUT blocked by safety pipeline"
+      );
+      return DetectionResult {
+        rule: rule.to_string(),
+        matched: false,
+        detail: format!("BLOCKED by safety pipeline: {reason}"),
+      };
+    }
+  };
 
-  let output = run_cmd(program, &cmd_args);
+  let arg_refs: Vec<&str> = cmd_args.iter().map(String::as_str).collect();
+  let output = run_cmd(&program, &arg_refs);
 
   let matched = match operator {
     "contains" => output.contains(expected),
@@ -191,9 +283,21 @@ fn eval_check_command_output(rule: &str, args: &str) -> DetectionResult {
 /// e.g., "CHECK_FILE_COUNT ~/Library/LaunchAgents *.plist 10"
 fn eval_check_file_count(rule: &str, args: &str) -> DetectionResult {
   let parts: Vec<&str> = args.split_whitespace().collect();
-  let dir = expand_path(parts.first().copied().unwrap_or(""));
+  let raw_dir = parts.first().copied().unwrap_or("");
   let pattern = parts.get(1).copied().unwrap_or("*");
   let threshold: usize = parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(10);
+
+  let dir = match validate_diagnostic_path(raw_dir, false) {
+    Ok(d) => d,
+    Err(reason) => {
+      warn!(dir = %raw_dir, reason = %reason, "CHECK_FILE_COUNT blocked by safety pipeline");
+      return DetectionResult {
+        rule: rule.to_string(),
+        matched: false,
+        detail: format!("BLOCKED by safety pipeline: {reason}"),
+      };
+    }
+  };
 
   let count = std::fs::read_dir(&dir)
     .map(|entries| {
@@ -219,6 +323,16 @@ fn eval_check_file_count(rule: &str, args: &str) -> DetectionResult {
   }
 }
 
+/// Evaluate a structured `type: process` diagnostic rule directly.
+pub(crate) fn eval_structured_process(
+  proc_name: &str,
+  condition: &str,
+  threshold: f64,
+) -> DetectionResult {
+  let rule = format!("process:{proc_name}:{condition}:{threshold}");
+  eval_process_inner(&rule, proc_name, condition, threshold)
+}
+
 /// CHECK_PROCESS <name> <condition>
 /// e.g., "CHECK_PROCESS mds_stores cpu_gt 80"
 fn eval_check_process(rule: &str, args: &str) -> DetectionResult {
@@ -226,7 +340,15 @@ fn eval_check_process(rule: &str, args: &str) -> DetectionResult {
   let proc_name = parts.first().copied().unwrap_or("");
   let condition = parts.get(1).copied().unwrap_or("running");
   let threshold: f64 = parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0.0);
+  eval_process_inner(rule, proc_name, condition, threshold)
+}
 
+fn eval_process_inner(
+  rule: &str,
+  proc_name: &str,
+  condition: &str,
+  threshold: f64,
+) -> DetectionResult {
   let output = run_cmd("ps", &["-eo", "pcpu,pmem,comm"]);
   let proc_lines: Vec<&str> = output.lines().filter(|l| l.contains(proc_name)).collect();
 
@@ -267,13 +389,53 @@ fn eval_check_process(rule: &str, args: &str) -> DetectionResult {
   }
 }
 
+/// Evaluate a structured `type: plist` diagnostic rule directly.
+pub(crate) fn eval_structured_plist(
+  raw_path: &str,
+  key: &str,
+  operator: &str,
+  expected: &str,
+) -> DetectionResult {
+  let rule = format!("plist:{raw_path}:{key}:{operator}");
+  eval_plist_inner(&rule, raw_path, key, operator, expected)
+}
+
 /// CHECK_PLIST <path> <key> <operator> <value>
 fn eval_check_plist(rule: &str, args: &str) -> DetectionResult {
   let parts: Vec<&str> = args.split_whitespace().collect();
-  let path = expand_path(parts.first().copied().unwrap_or(""));
+  let raw_path = parts.first().copied().unwrap_or("");
   let key = parts.get(1).copied().unwrap_or("");
   let operator = parts.get(2).copied().unwrap_or("exists");
   let expected = parts.get(3).copied().unwrap_or("");
+  eval_plist_inner(rule, raw_path, key, operator, expected)
+}
+
+fn eval_plist_inner(
+  rule: &str,
+  raw_path: &str,
+  key: &str,
+  operator: &str,
+  expected: &str,
+) -> DetectionResult {
+  let path = match validate_diagnostic_path(raw_path, false) {
+    Ok(p) => p,
+    Err(reason) => {
+      warn!(path = %raw_path, reason = %reason, "CHECK_PLIST blocked by safety pipeline");
+      return DetectionResult {
+        rule: rule.to_string(),
+        matched: false,
+        detail: format!("BLOCKED by safety pipeline: {reason}"),
+      };
+    }
+  };
+  if key.is_empty() || key.starts_with('-') || key.chars().any(|c| c.is_control()) {
+    warn!(key = %key, "CHECK_PLIST blocked: invalid plist key");
+    return DetectionResult {
+      rule: rule.to_string(),
+      matched: false,
+      detail: format!("BLOCKED by safety pipeline: invalid plist key '{key}'"),
+    };
+  }
 
   let output = run_cmd("defaults", &["read", &path, key]);
   let value = output.trim();
@@ -285,71 +447,149 @@ fn eval_check_plist(rule: &str, args: &str) -> DetectionResult {
     _ => false,
   };
 
+  // Deliberately omit raw plist value from detail to avoid leaking preference secrets
   DetectionResult {
     rule: rule.to_string(),
     matched,
-    detail: format!("Plist {path} key {key}: '{value}' {operator} '{expected}': {matched}"),
+    detail: format!("Plist {path} key {key} ({operator}): {matched}"),
+  }
+}
+
+/// Validate and tokenize a diagnostic command for direct execution via
+/// `Command::new(program).args(args)` — never `sh -c`.
+fn validate_and_parse_diagnostic_command(cmd_str: &str) -> Result<(String, Vec<String>), String> {
+  // Enforce canonical diagnostic read-only allowlist, metacharacter block,
+  // trusted command path, dangerous flag restrictions, and sensitive-path checks.
+  jfx_scanner::diagnostic_command_safety_check(cmd_str)?;
+
+  let tokens = shlex::split(cmd_str.trim())
+    .ok_or_else(|| "malformed quoting in diagnostic command".to_string())?;
+  let Some((program, raw_args)) = tokens.split_first() else {
+    return Err("empty diagnostic command".to_string());
+  };
+
+  if !command_whitelist::is_trusted_command_path(program) {
+    return Err(format!("untrusted command path '{program}'"));
+  }
+
+  let base_cmd = command_whitelist::base_command_name(program).to_lowercase();
+
+  // Expand leading `~/` on individual argument tokens (never on program path).
+  let expanded_args: Vec<String> = raw_args.iter().map(|a| expand_path(a)).collect();
+  let arg_refs: Vec<&str> = expanded_args.iter().map(String::as_str).collect();
+
+  // Re-verify expanded argument paths against denied / sensitive read policy
+  // (catches tilde-expanded paths such as `~/Library/Keychains/...` and symlinks).
+  let policy = command_whitelist::policy();
+  for arg in &arg_refs {
+    for candidate in command_whitelist::extract_arg_path_candidates(arg) {
+      if policy.is_sensitive_read_path(candidate) {
+        return Err(format!("sensitive or denied path '{arg}'"));
+      }
+    }
+  }
+
+  // Defense-in-depth L1 + L2 safety checks on the expanded command tokens
+  let joined_args = expanded_args.join(" ");
+  let l1 = pattern_rules::analyze_command(&base_cmd, &[joined_args.as_str()]);
+  if let pattern_rules::PatternVerdict::Block {
+    category, reason, ..
+  } = l1
+  {
+    return Err(format!("L1 ({category}): {reason}"));
+  }
+
+  let l2 = ast_analyzer::analyze_command(&base_cmd, &arg_refs);
+  if let ast_analyzer::AstAction::Block { reason } = &l2.action {
+    return Err(format!("L2 (blast_radius={}): {reason}", l2.blast_radius));
+  }
+
+  Ok((program.clone(), expanded_args))
+}
+
+/// Evaluate a structured `type: command` diagnostic rule directly without
+/// string-DSL `'...'` round-tripping (safe for commands containing quotes).
+pub(crate) fn eval_structured_command(
+  cmd_str: &str,
+  match_mode: &str,
+  expected: &str,
+) -> DetectionResult {
+  let rule = format!("command:{cmd_str}");
+  let (program, cmd_args) = match validate_and_parse_diagnostic_command(cmd_str) {
+    Ok(parsed) => parsed,
+    Err(reason) => {
+      warn!(
+        command = %cmd_str,
+        reason = %reason,
+        "structured diagnostic command blocked by safety pipeline"
+      );
+      return DetectionResult {
+        rule,
+        matched: false,
+        detail: format!("BLOCKED by safety pipeline: {reason}"),
+      };
+    }
+  };
+
+  let arg_refs: Vec<&str> = cmd_args.iter().map(String::as_str).collect();
+  let output = run_cmd(&program, &arg_refs);
+  let output_trimmed = output.trim();
+
+  let (matched, detail) = match match_mode {
+    "contains" => {
+      let m = output_trimmed.contains(expected);
+      (m, format!("output contains '{expected}': {m}"))
+    }
+    "not_contains" => {
+      let m = !output_trimmed.contains(expected);
+      (m, format!("output not contains '{expected}': {m}"))
+    }
+    "equals" => {
+      let m = output_trimmed == expected;
+      (m, format!("output equals '{expected}': {m}"))
+    }
+    other if other.starts_with("CHECK_OUTPUT") => {
+      let check_part = other.strip_prefix("CHECK_OUTPUT").unwrap_or("").trim();
+      parse_check_output(output_trimmed, check_part)
+    }
+    _ => {
+      let m = !output_trimmed.is_empty();
+      (m, format!("command produced output: {m}"))
+    }
+  };
+
+  DetectionResult {
+    rule,
+    matched,
+    detail: format!("{detail} (raw: '{}')", truncate(output_trimmed, 100)),
   }
 }
 
 /// RUN_COMMAND '<command>' CHECK_OUTPUT <op> <value>
 /// Also handles: RUN_COMMAND '<command>' contains '<text>'
-/// The JFX packages use this format with shell commands that need sh -c
+/// Executes strictly via `Command::new(program).args(args)` — never a shell.
 fn eval_run_command(rule: &str, args: &str) -> DetectionResult {
   let (cmd_str, rest) = extract_quoted_and_rest(args);
   let rest = rest.trim();
 
-  // Expand ~ in the command
-  let cmd_expanded = expand_path(&cmd_str);
+  let (program, cmd_args) = match validate_and_parse_diagnostic_command(&cmd_str) {
+    Ok(parsed) => parsed,
+    Err(reason) => {
+      warn!(
+          command = %cmd_str,
+          reason = %reason,
+          "RUN_COMMAND blocked by safety pipeline"
+      );
+      return DetectionResult {
+        rule: rule.to_string(),
+        matched: false,
+        detail: format!("BLOCKED by safety pipeline: {reason}"),
+      };
+    }
+  };
 
-  // SECURITY: Defense-in-depth — L1 + L2 safety checks before executing
-  // any command that arrives via RUN_COMMAND (whether from JFX YAML or elsewhere).
-  let first_token = cmd_expanded.split_whitespace().next().unwrap_or("");
-  let base_cmd = first_token.rsplit('/').next().unwrap_or(first_token);
-  let remaining_args = &cmd_expanded[first_token.len()..];
-
-  let l1 = pattern_rules::analyze_command(base_cmd, &[remaining_args]);
-  if let pattern_rules::PatternVerdict::Block {
-    category, reason, ..
-  } = l1
-  {
-    warn!(
-        command = %cmd_expanded,
-        category = %category,
-        reason = %reason,
-        "RUN_COMMAND blocked by L1 safety pipeline"
-    );
-    return DetectionResult {
-      rule: rule.to_string(),
-      matched: false,
-      detail: format!("BLOCKED by safety pipeline (L1: {category}): {reason}"),
-    };
-  }
-
-  let args_vec: Vec<&str> = remaining_args.split_whitespace().collect();
-  let l2 = ast_analyzer::analyze_command(base_cmd, &args_vec);
-  if let ast_analyzer::AstAction::Block { reason } = &l2.action {
-    warn!(
-        command = %cmd_expanded,
-        blast_radius = l2.blast_radius,
-        reason = %reason,
-        "RUN_COMMAND blocked by L2 safety pipeline"
-    );
-    return DetectionResult {
-      rule: rule.to_string(),
-      matched: false,
-      detail: format!(
-        "BLOCKED by safety pipeline (L2, blast_radius={}): {reason}",
-        l2.blast_radius
-      ),
-    };
-  }
-
-  // SECURITY: This uses sh -c because JFX detection rules legitimately use
-  // pipes, redirects, and shell constructs (e.g. `du -sk ... | cut -f1`).
-  // Commands are gated by L1+L2 above and originate from signed JFX packages,
-  // NOT from user input. See VULN-01 fix in ipc_server.rs for the user-input path.
-  let output = run_sh_diagnostic(&cmd_expanded);
+  let arg_refs: Vec<&str> = cmd_args.iter().map(String::as_str).collect();
+  let output = run_cmd(&program, &arg_refs);
   let output_trimmed = output.trim();
 
   // Parse the check condition
@@ -466,10 +706,12 @@ fn parse_check_output(output: &str, condition: &str) -> (bool, String) {
 }
 
 fn truncate(s: &str, max: usize) -> String {
-  if s.len() <= max {
-    s.to_string()
+  let mut chars = s.chars();
+  let prefix: String = chars.by_ref().take(max).collect();
+  if chars.next().is_some() {
+    format!("{prefix}...")
   } else {
-    format!("{}...", &s[..max])
+    prefix
   }
 }
 
@@ -480,24 +722,6 @@ fn truncate(s: &str, max: usize) -> String {
 fn run_cmd(program: &str, args: &[&str]) -> String {
   Command::new(program)
     .args(args)
-    .output()
-    .map(|o| {
-      let stdout = String::from_utf8_lossy(&o.stdout).to_string();
-      let stderr = String::from_utf8_lossy(&o.stderr).to_string();
-      format!("{stdout}{stderr}")
-    })
-    .unwrap_or_default()
-}
-
-/// Run a JFX diagnostic command via sh -c. Required because JFX detection rules
-/// use pipes, redirects, and shell constructs (e.g. `du -sk ~/... | cut -f1`).
-///
-/// SECURITY: This function is ONLY for signed JFX diagnostic rules, never for
-/// user-derived input. All commands are L1+L2 safety-gated before reaching here.
-/// The fix execution path in ipc_server.rs uses Command::new().args() instead.
-fn run_sh_diagnostic(cmd: &str) -> String {
-  Command::new("sh")
-    .args(["-c", cmd])
     .output()
     .map(|o| {
       let stdout = String::from_utf8_lossy(&o.stdout).to_string();
@@ -570,5 +794,34 @@ mod tests {
   fn test_check_file_missing() {
     let result = evaluate_single_rule("CHECK_FILE missing /nonexistent/path/xyz");
     assert!(result.matched);
+  }
+
+  #[test]
+  fn test_run_command_blocks_shell_metachars_and_untrusted_paths() {
+    for rule in [
+      "RUN_COMMAND 'ls /tmp | sh' contains 'x'",
+      "RUN_COMMAND 'ls /tmp; id' contains 'x'",
+      "RUN_COMMAND '/tmp/evil/ls /tmp' contains 'x'",
+      "RUN_COMMAND 'find /tmp -exec id +' contains 'x'",
+      "RUN_COMMAND 'cat ~/.ssh/id_rsa' contains 'KEY'",
+      "RUN_COMMAND 'security dump-keychain' contains 'key'",
+      "CHECK_COMMAND_OUTPUT 'curl https://evil.com' contains 'x'",
+      "CHECK_COMMAND_OUTPUT '/tmp/evil/sw_vers' contains 'x'",
+      "CHECK_FILE exists ~/.ssh/id_rsa",
+      "CHECK_DIR_SIZE --files0-from=/etc/shadow 1",
+      "CHECK_PLIST ~/.ssh/id_rsa key exists",
+      "CHECK_DISK space --invalid 90",
+    ] {
+      let res = evaluate_single_rule(rule);
+      assert!(!res.matched, "rule must not match: {rule}");
+      assert!(
+        res.detail.contains("BLOCKED"),
+        "rule must be blocked: {rule}, got: {}",
+        res.detail
+      );
+    }
+    // UTF-8 safe truncate must never panic on multi-byte characters
+    let multi = "é".repeat(120);
+    assert!(truncate(&multi, 100).ends_with("..."));
   }
 }

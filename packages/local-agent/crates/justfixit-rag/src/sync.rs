@@ -38,10 +38,15 @@ pub struct EmergingIssue {
 }
 
 /// Configuration for the sync client.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SyncConfig {
   /// Base URL for the justfixit corpus sync API.
   pub api_base_url: String,
+  /// Dedicated bearer token for the justfixit corpus sync API.
+  /// Kept strictly separate from `CloudRagConfig.api_key` so Vertex AI
+  /// credentials are never transmitted to `api.justfixit.ai` (#197).
+  #[serde(default)]
+  pub api_key: Option<String>,
   /// Interval between sync polls in seconds. Default: 300 (5 minutes per D-18).
   pub sync_interval_secs: u64,
   /// Maximum delta size to download (bytes). Default: 50MB.
@@ -50,15 +55,84 @@ pub struct SyncConfig {
   pub check_emerging_issues: bool,
 }
 
+impl std::fmt::Debug for SyncConfig {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("SyncConfig")
+      .field("api_base_url", &self.api_base_url)
+      .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+      .field("sync_interval_secs", &self.sync_interval_secs)
+      .field("max_delta_bytes", &self.max_delta_bytes)
+      .field("check_emerging_issues", &self.check_emerging_issues)
+      .finish()
+  }
+}
+
 impl Default for SyncConfig {
   fn default() -> Self {
     Self {
       api_base_url: "https://api.justfixit.ai/v1/corpus".into(),
+      api_key: None,
       sync_interval_secs: 300,
       max_delta_bytes: 50 * 1024 * 1024,
       check_emerging_issues: true,
     }
   }
+}
+
+fn validate_sync_base_url(raw: &str) -> Result<String> {
+  let trimmed = raw.trim().trim_end_matches('/');
+  let parsed = reqwest::Url::parse(trimmed)
+    .map_err(|_| RagError::Sync("invalid corpus sync API base URL".into()))?;
+  if !parsed.username().is_empty() || parsed.password().is_some() {
+    return Err(RagError::Sync(
+      "corpus sync API URL must not contain embedded credentials".into(),
+    ));
+  }
+  if parsed.query().is_some() || parsed.fragment().is_some() {
+    return Err(RagError::Sync(
+      "corpus sync API base URL must not contain query or fragment".into(),
+    ));
+  }
+  let host = parsed
+    .host_str()
+    .ok_or_else(|| RagError::Sync("corpus sync API URL missing host".into()))?
+    .to_ascii_lowercase();
+  match parsed.scheme() {
+    "https" => Ok(trimmed.to_string()),
+    "http"
+      if cfg!(any(debug_assertions, test))
+        && (host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]") =>
+    {
+      Ok(trimmed.to_string())
+    }
+    _ => Err(RagError::Sync(
+      "corpus sync API URL must use https://".into(),
+    )),
+  }
+}
+
+async fn read_sync_body_bounded(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
+  if let Some(len) = resp.content_length()
+    && len > max_bytes as u64
+  {
+    return Err(RagError::Sync(format!(
+      "Sync response too large ({len} bytes > {max_bytes})"
+    )));
+  }
+  let mut buf = Vec::new();
+  while let Some(chunk) = resp
+    .chunk()
+    .await
+    .map_err(|e| RagError::CloudApi(e.without_url().to_string()))?
+  {
+    if buf.len().saturating_add(chunk.len()) > max_bytes {
+      return Err(RagError::Sync(format!(
+        "Sync response exceeded {max_bytes} byte limit"
+      )));
+    }
+    buf.extend_from_slice(&chunk);
+  }
+  Ok(buf)
 }
 
 /// Client for syncing cloud corpus updates to the local SQLite database.
@@ -80,10 +154,15 @@ pub struct CorpusSyncClient {
 
 impl CorpusSyncClient {
   pub fn new(cloud: CloudRagClient, sync_config: SyncConfig) -> Self {
-    let http = reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
+      .connect_timeout(std::time::Duration::from_secs(10))
       .timeout(std::time::Duration::from_secs(60))
+      .redirect(reqwest::redirect::Policy::none());
+    #[cfg(not(any(debug_assertions, test)))]
+    let builder = builder.https_only(true);
+    let http = builder
       .build()
-      .unwrap_or_default();
+      .expect("CorpusSyncClient HTTP client build should not fail");
 
     Self {
       cloud,
@@ -112,11 +191,13 @@ impl CorpusSyncClient {
       return Err(RagError::CloudDisabled);
     }
 
-    let url = format!("{}/manifest", self.sync_config.api_base_url);
+    let base = validate_sync_base_url(&self.sync_config.api_base_url)?;
+    let url = format!("{base}/manifest");
 
     let mut request = self.http.get(&url);
 
-    if let Some(ref key) = self.cloud.config().api_key {
+    // Use dedicated corpus sync API key only (never leak Vertex AI key, #197).
+    if let Some(ref key) = self.sync_config.api_key {
       request = request.bearer_auth(key);
     }
 
@@ -124,20 +205,28 @@ impl CorpusSyncClient {
       request = request.query(&[("since_version", version.as_str())]);
     }
 
-    debug!(url = %url, "Checking for corpus updates");
+    debug!("Checking for corpus updates");
 
-    let response = request.send().await?;
+    let response = request
+      .send()
+      .await
+      .map_err(|e| RagError::CloudApi(e.without_url().to_string()))?;
 
     if !response.status().is_success() {
       let status = response.status();
-      let body = response.text().await.unwrap_or_else(|_| "no body".into());
+      let raw = read_sync_body_bounded(response, 4096)
+        .await
+        .unwrap_or_default();
+      let body: String = String::from_utf8_lossy(&raw).chars().take(200).collect();
       warn!(status = %status, "Failed to check for corpus updates");
       return Err(RagError::CloudApi(format!(
         "Manifest check failed {status}: {body}"
       )));
     }
 
-    let manifest: SyncManifest = response.json().await?;
+    let raw = read_sync_body_bounded(response, 1024 * 1024).await?;
+    let manifest: SyncManifest =
+      serde_json::from_slice(&raw).map_err(|e| RagError::Sync(e.to_string()))?;
 
     if manifest.delta_available {
       Ok(Some(manifest))
@@ -171,11 +260,12 @@ impl CorpusSyncClient {
       )));
     }
 
-    let url = format!("{}/delta", self.sync_config.api_base_url);
+    let base = validate_sync_base_url(&self.sync_config.api_base_url)?;
+    let url = format!("{base}/delta");
 
     let mut request = self.http.get(&url);
 
-    if let Some(ref key) = self.cloud.config().api_key {
+    if let Some(ref key) = self.sync_config.api_key {
       request = request.bearer_auth(key);
     }
 
@@ -183,17 +273,28 @@ impl CorpusSyncClient {
       request = request.query(&[("since_version", version.as_str())]);
     }
 
-    let response = request.send().await?;
+    let response = request
+      .send()
+      .await
+      .map_err(|e| RagError::CloudApi(e.without_url().to_string()))?;
 
     if !response.status().is_success() {
       let status = response.status();
-      let body = response.text().await.unwrap_or_else(|_| "no body".into());
+      let raw = read_sync_body_bounded(response, 4096)
+        .await
+        .unwrap_or_default();
+      let body: String = String::from_utf8_lossy(&raw).chars().take(200).collect();
       return Err(RagError::CloudApi(format!(
         "Delta download failed {status}: {body}"
       )));
     }
 
-    let delta: DeltaResponse = response.json().await?;
+    let max_delta = usize::try_from(self.sync_config.max_delta_bytes)
+      .unwrap_or(64 * 1024 * 1024)
+      .min(64 * 1024 * 1024);
+    let raw = read_sync_body_bounded(response, max_delta).await?;
+    let delta: DeltaResponse =
+      serde_json::from_slice(&raw).map_err(|e| RagError::Sync(e.to_string()))?;
 
     let stats = SyncStats {
       docs_added: delta.added.len().try_into().unwrap_or(u32::MAX),
@@ -231,17 +332,21 @@ impl CorpusSyncClient {
       return Ok(Vec::new());
     }
 
-    let url = format!("{}/emerging-issues", self.sync_config.api_base_url);
+    let base = validate_sync_base_url(&self.sync_config.api_base_url)?;
+    let url = format!("{base}/emerging-issues");
 
     let mut request = self.http.get(&url);
 
-    if let Some(ref key) = self.cloud.config().api_key {
+    if let Some(ref key) = self.sync_config.api_key {
       request = request.bearer_auth(key);
     }
 
-    debug!(url = %url, "Checking for emerging issues");
+    debug!("Checking for emerging issues");
 
-    let response = request.send().await?;
+    let response = request
+      .send()
+      .await
+      .map_err(|e| RagError::CloudApi(e.without_url().to_string()))?;
 
     if !response.status().is_success() {
       let status = response.status();
@@ -249,7 +354,9 @@ impl CorpusSyncClient {
       return Ok(Vec::new());
     }
 
-    let issues: EmergingIssuesResponse = response.json().await?;
+    let raw = read_sync_body_bounded(response, 4 * 1024 * 1024).await?;
+    let issues: EmergingIssuesResponse =
+      serde_json::from_slice(&raw).map_err(|e| RagError::Sync(e.to_string()))?;
     Ok(issues.issues)
   }
 
@@ -409,6 +516,7 @@ mod tests {
   fn test_sync_config() -> SyncConfig {
     SyncConfig {
       api_base_url: "http://localhost:0/v1/corpus".into(),
+      api_key: None,
       sync_interval_secs: 60,
       max_delta_bytes: 1024 * 1024,
       check_emerging_issues: true,

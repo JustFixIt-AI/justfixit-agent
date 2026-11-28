@@ -57,7 +57,12 @@ pub async fn create_snapshot(description: &str) -> Result<SnapshotHandle, Snapsh
 
   let platform_id = crate::platform::create_snapshot(description)
     .await
-    .map_err(|e| SnapshotError::CreationFailed(e.to_string()))?;
+    .map_err(|e| match e {
+      crate::platform::PlatformError::Unsupported => {
+        SnapshotError::Unsupported("system snapshots are not supported on this platform".into())
+      }
+      other => SnapshotError::CreationFailed(other.to_string()),
+    })?;
 
   let info = SnapshotInfo {
     id,

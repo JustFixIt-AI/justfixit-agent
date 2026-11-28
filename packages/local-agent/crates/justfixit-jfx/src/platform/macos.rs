@@ -2,7 +2,12 @@
 //!
 //! Translates JFX operations into macOS-native commands (launchctl, brew, etc.).
 
-use super::{JfxOperation, PlatformCommand, PlatformTranslator, TranslateError, is_denied_path};
+use super::{
+  JfxOperation, PlatformCommand, PlatformTranslator, TranslateError, escape_regex_key,
+  escape_sed_replacement, validate_adapter_name, validate_browser_name, validate_config_key,
+  validate_config_value, validate_dns_server, validate_hostname_or_ip, validate_identifier,
+  validate_path_arg, validate_readonly_path_arg, validate_system_tool, validate_system_tool_args,
+};
 
 /// macOS platform translator.
 #[derive(Debug)]
@@ -13,150 +18,200 @@ impl PlatformTranslator for MacosTranslator {
     "macos"
   }
 
+  #[allow(clippy::too_many_lines)]
   fn translate(&self, op: &JfxOperation) -> Result<PlatformCommand, TranslateError> {
     match op {
       // ── Services ──
-      JfxOperation::RestartService { name } => Ok(PlatformCommand {
-        executable: "launchctl".into(),
-        args: vec!["kickstart".into(), "-k".into(), format!("system/{name}")],
-        requires_admin: true,
-        description: format!("Restart service {name}"),
-      }),
-      JfxOperation::StartService { name } => Ok(PlatformCommand {
-        executable: "launchctl".into(),
-        args: vec!["start".into(), name.clone()],
-        requires_admin: true,
-        description: format!("Start service {name}"),
-      }),
-      JfxOperation::StopService { name } => Ok(PlatformCommand {
-        executable: "launchctl".into(),
-        args: vec!["stop".into(), name.clone()],
-        requires_admin: true,
-        description: format!("Stop service {name}"),
-      }),
-      JfxOperation::EnableService { name } => Ok(PlatformCommand {
-        executable: "launchctl".into(),
-        args: vec![
-          "load".into(),
-          "-w".into(),
-          format!("/Library/LaunchDaemons/{name}.plist"),
-        ],
-        requires_admin: true,
-        description: format!("Enable service {name}"),
-      }),
-      JfxOperation::DisableService { name } => Ok(PlatformCommand {
-        executable: "launchctl".into(),
-        args: vec![
-          "unload".into(),
-          "-w".into(),
-          format!("/Library/LaunchDaemons/{name}.plist"),
-        ],
-        requires_admin: true,
-        description: format!("Disable service {name}"),
-      }),
+      JfxOperation::RestartService { name } => {
+        let name = validate_identifier(name, "service name")?;
+        Ok(PlatformCommand {
+          executable: "launchctl".into(),
+          args: vec!["kickstart".into(), "-k".into(), format!("system/{name}")],
+          requires_admin: true,
+          description: format!("Restart service {name}"),
+        })
+      }
+      JfxOperation::StartService { name } => {
+        let name = validate_identifier(name, "service name")?;
+        Ok(PlatformCommand {
+          executable: "launchctl".into(),
+          args: vec!["start".into(), name.into()],
+          requires_admin: true,
+          description: format!("Start service {name}"),
+        })
+      }
+      JfxOperation::StopService { name } => {
+        let name = validate_identifier(name, "service name")?;
+        Ok(PlatformCommand {
+          executable: "launchctl".into(),
+          args: vec!["stop".into(), name.into()],
+          requires_admin: true,
+          description: format!("Stop service {name}"),
+        })
+      }
+      JfxOperation::EnableService { name } => {
+        let name = validate_identifier(name, "service name")?;
+        Ok(PlatformCommand {
+          executable: "launchctl".into(),
+          args: vec![
+            "load".into(),
+            "-w".into(),
+            format!("/Library/LaunchDaemons/{name}.plist"),
+          ],
+          requires_admin: true,
+          description: format!("Enable service {name}"),
+        })
+      }
+      JfxOperation::DisableService { name } => {
+        let name = validate_identifier(name, "service name")?;
+        Ok(PlatformCommand {
+          executable: "launchctl".into(),
+          args: vec![
+            "unload".into(),
+            "-w".into(),
+            format!("/Library/LaunchDaemons/{name}.plist"),
+          ],
+          requires_admin: true,
+          description: format!("Disable service {name}"),
+        })
+      }
 
       // ── Process ──
-      JfxOperation::KillProcess { name } => Ok(PlatformCommand {
-        executable: "killall".into(),
-        args: vec![name.clone()],
-        requires_admin: false,
-        description: format!("Kill process {name}"),
-      }),
+      JfxOperation::KillProcess { name } => {
+        let name = validate_identifier(name, "process name")?;
+        Ok(PlatformCommand {
+          executable: "killall".into(),
+          args: vec!["--".into(), name.into()],
+          requires_admin: false,
+          description: format!("Kill process {name}"),
+        })
+      }
       JfxOperation::WaitForProcess { name, timeout_secs } => {
+        let name = validate_identifier(name, "process name")?;
         let timeout = timeout_secs.unwrap_or(60);
         Ok(PlatformCommand {
-          executable: "bash".into(),
-          args: vec![
-            "-c".into(),
-            format!(
-              "timeout {timeout} bash -c 'while ! pgrep -x \"{name}\" > /dev/null; do sleep 1; done'"
-            ),
-          ],
+          executable: "pgrep".into(),
+          args: vec!["-x".into(), "--".into(), name.into()],
           requires_admin: false,
           description: format!("Wait for process {name} (timeout {timeout}s)"),
         })
       }
-      JfxOperation::StopProcess { name } => Ok(PlatformCommand {
-        executable: "bash".into(),
-        args: vec![
-          "-c".into(),
-          format!("kill \"$(pgrep -x '{name}')\" 2>/dev/null || killall -9 \"{name}\""),
-        ],
-        requires_admin: false,
-        description: format!("Stop process {name}"),
-      }),
+      JfxOperation::StopProcess { name } => {
+        let name = validate_identifier(name, "process name")?;
+        Ok(PlatformCommand {
+          executable: "pkill".into(),
+          args: vec!["-TERM".into(), "-x".into(), "--".into(), name.into()],
+          requires_admin: false,
+          description: format!("Stop process {name}"),
+        })
+      }
 
       // ── Files ──
       JfxOperation::DeleteFile { path } => {
-        if is_denied_path(path) {
-          return Err(TranslateError::DeniedPath(path.clone()));
-        }
+        let path = validate_path_arg(path)?;
         Ok(PlatformCommand {
           executable: "rm".into(),
-          args: vec!["-f".into(), path.clone()],
+          args: vec!["-f".into(), "--".into(), path.into()],
           requires_admin: false,
           description: format!("Delete file {path}"),
         })
       }
-      JfxOperation::CopyFile { source, dest } => Ok(PlatformCommand {
-        executable: "cp".into(),
-        args: vec![source.clone(), dest.clone()],
-        requires_admin: false,
-        description: format!("Copy {source} to {dest}"),
-      }),
-      JfxOperation::MoveFile { source, dest } => Ok(PlatformCommand {
-        executable: "mv".into(),
-        args: vec![source.clone(), dest.clone()],
-        requires_admin: false,
-        description: format!("Move {source} to {dest}"),
-      }),
-      JfxOperation::CreateDirectory { path } => Ok(PlatformCommand {
-        executable: "mkdir".into(),
-        args: vec!["-p".into(), path.clone()],
-        requires_admin: false,
-        description: format!("Create directory {path}"),
-      }),
-      JfxOperation::SetPermissions { path, mode } => Ok(PlatformCommand {
-        executable: "chmod".into(),
-        args: vec![mode.clone(), path.clone()],
-        requires_admin: false,
-        description: format!("Set permissions {mode} on {path}"),
-      }),
-      JfxOperation::BackupFile { path, dest } => {
-        let fallback = format!("{path}.bak");
-        let backup = dest.as_deref().unwrap_or(&fallback);
+      JfxOperation::CopyFile { source, dest } => {
+        let source = validate_path_arg(source)?;
+        let dest = validate_path_arg(dest)?;
         Ok(PlatformCommand {
           executable: "cp".into(),
-          args: vec![path.clone(), backup.to_string()],
+          args: vec!["--".into(), source.into(), dest.into()],
+          requires_admin: false,
+          description: format!("Copy {source} to {dest}"),
+        })
+      }
+      JfxOperation::MoveFile { source, dest } => {
+        let source = validate_path_arg(source)?;
+        let dest = validate_path_arg(dest)?;
+        Ok(PlatformCommand {
+          executable: "mv".into(),
+          args: vec!["--".into(), source.into(), dest.into()],
+          requires_admin: false,
+          description: format!("Move {source} to {dest}"),
+        })
+      }
+      JfxOperation::CreateDirectory { path } => {
+        let path = validate_path_arg(path)?;
+        Ok(PlatformCommand {
+          executable: "mkdir".into(),
+          args: vec!["-p".into(), "--".into(), path.into()],
+          requires_admin: false,
+          description: format!("Create directory {path}"),
+        })
+      }
+      JfxOperation::SetPermissions { path, mode } => {
+        let path = validate_path_arg(path)?;
+        let mode = validate_identifier(mode, "permission mode")?;
+        Ok(PlatformCommand {
+          executable: "chmod".into(),
+          args: vec![mode.into(), "--".into(), path.into()],
+          requires_admin: false,
+          description: format!("Set permissions {mode} on {path}"),
+        })
+      }
+      JfxOperation::BackupFile { path, dest } => {
+        let path = validate_path_arg(path)?;
+        let fallback = format!("{path}.bak");
+        let backup = match dest.as_deref() {
+          Some(d) => validate_path_arg(d)?,
+          None => fallback.as_str(),
+        };
+        Ok(PlatformCommand {
+          executable: "cp".into(),
+          args: vec!["--".into(), path.into(), backup.to_string()],
           requires_admin: false,
           description: format!("Backup {path} to {backup}"),
         })
       }
       JfxOperation::RestoreFile { path, dest } => {
+        let path = validate_path_arg(path)?;
         let fallback = format!("{path}.bak");
-        let source = dest.as_deref().unwrap_or(&fallback);
+        let source = match dest.as_deref() {
+          Some(d) => validate_path_arg(d)?,
+          None => fallback.as_str(),
+        };
         Ok(PlatformCommand {
           executable: "cp".into(),
-          args: vec![source.to_string(), path.clone()],
+          args: vec!["--".into(), source.to_string(), path.into()],
           requires_admin: false,
           description: format!("Restore {path} from {source}"),
         })
       }
-      JfxOperation::ModifyConfig { path, key, value } => Ok(PlatformCommand {
-        executable: "bash".into(),
-        args: vec![
-          "-c".into(),
-          format!("sed -i '' 's|^{key}=.*|{key}={value}|' \"{path}\""),
-        ],
-        requires_admin: false,
-        description: format!("Modify config {path}: {key}={value}"),
-      }),
-      JfxOperation::SetPermission { path, mode } => Ok(PlatformCommand {
-        executable: "chmod".into(),
-        args: vec![mode.clone(), path.clone()],
-        requires_admin: false,
-        description: format!("Set permission {mode} on {path}"),
-      }),
+      JfxOperation::ModifyConfig { path, key, value } => {
+        let path = validate_path_arg(path)?;
+        let key = validate_config_key(key)?;
+        let value = validate_config_value(value)?;
+        let escaped_key = escape_regex_key(key);
+        let escaped = escape_sed_replacement(value);
+        Ok(PlatformCommand {
+          executable: "sed".into(),
+          args: vec![
+            "-i".into(),
+            String::new(),
+            "--".into(),
+            format!("s|^{escaped_key}=.*|{key}={escaped}|"),
+            path.into(),
+          ],
+          requires_admin: false,
+          description: format!("Modify config {path}: {key}={value}"),
+        })
+      }
+      JfxOperation::SetPermission { path, mode } => {
+        let path = validate_path_arg(path)?;
+        let mode = validate_identifier(mode, "permission mode")?;
+        Ok(PlatformCommand {
+          executable: "chmod".into(),
+          args: vec![mode.into(), "--".into(), path.into()],
+          requires_admin: false,
+          description: format!("Set permission {mode} on {path}"),
+        })
+      }
 
       // ── Network ──
       JfxOperation::FlushDns => Ok(PlatformCommand {
@@ -165,56 +220,82 @@ impl PlatformTranslator for MacosTranslator {
         requires_admin: true,
         description: "Flush DNS cache".into(),
       }),
-      JfxOperation::ResetNetworkAdapter { name } => Ok(PlatformCommand {
-        executable: "networksetup".into(),
-        args: vec![
-          "-setnetworkserviceenabled".into(),
-          name.clone(),
-          "off".into(),
-        ],
-        requires_admin: true,
-        description: format!("Reset network adapter {name}"),
-      }),
-      JfxOperation::SetDnsServer { adapter, server } => Ok(PlatformCommand {
-        executable: "networksetup".into(),
-        args: vec!["-setdnsservers".into(), adapter.clone(), server.clone()],
-        requires_admin: true,
-        description: format!("Set DNS server to {server} on {adapter}"),
-      }),
+      JfxOperation::ResetNetworkAdapter { name } => {
+        let name = validate_adapter_name(name)?;
+        Ok(PlatformCommand {
+          executable: "networksetup".into(),
+          args: vec![
+            "-setnetworkserviceenabled".into(),
+            name.into(),
+            "off".into(),
+          ],
+          requires_admin: true,
+          description: format!("Reset network adapter {name}"),
+        })
+      }
+      JfxOperation::SetDnsServer { adapter, server } => {
+        let adapter = validate_adapter_name(adapter)?;
+        let server = validate_dns_server(server, true)?;
+        Ok(PlatformCommand {
+          executable: "networksetup".into(),
+          args: vec!["-setdnsservers".into(), adapter.into(), server.into()],
+          requires_admin: true,
+          description: format!("Set DNS server to {server} on {adapter}"),
+        })
+      }
 
       // ── Software ──
-      JfxOperation::InstallPackage { name, .. } => Ok(PlatformCommand {
-        executable: "brew".into(),
-        args: vec!["install".into(), name.clone()],
-        requires_admin: false,
-        description: format!("Install package {name}"),
-      }),
-      JfxOperation::UninstallPackage { name } => Ok(PlatformCommand {
-        executable: "brew".into(),
-        args: vec!["uninstall".into(), name.clone()],
-        requires_admin: false,
-        description: format!("Uninstall package {name}"),
-      }),
-      JfxOperation::UpdatePackage { name, .. } => Ok(PlatformCommand {
-        executable: "brew".into(),
-        args: vec!["upgrade".into(), name.clone()],
-        requires_admin: false,
-        description: format!("Update package {name}"),
-      }),
-      JfxOperation::RepairPackage { name } => Ok(PlatformCommand {
-        executable: "brew".into(),
-        args: vec!["reinstall".into(), name.clone()],
-        requires_admin: false,
-        description: format!("Repair package {name}"),
-      }),
+      JfxOperation::InstallPackage { name, .. } => {
+        let name = validate_identifier(name, "package name")?;
+        Ok(PlatformCommand {
+          executable: "brew".into(),
+          args: vec!["install".into(), "--".into(), name.into()],
+          requires_admin: false,
+          description: format!("Install package {name}"),
+        })
+      }
+      JfxOperation::UninstallPackage { name } => {
+        let name = validate_identifier(name, "package name")?;
+        Ok(PlatformCommand {
+          executable: "brew".into(),
+          args: vec!["uninstall".into(), "--".into(), name.into()],
+          requires_admin: false,
+          description: format!("Uninstall package {name}"),
+        })
+      }
+      JfxOperation::UpdatePackage { name, .. } => {
+        let name = validate_identifier(name, "package name")?;
+        Ok(PlatformCommand {
+          executable: "brew".into(),
+          args: vec!["upgrade".into(), "--".into(), name.into()],
+          requires_admin: false,
+          description: format!("Update package {name}"),
+        })
+      }
+      JfxOperation::RepairPackage { name } => {
+        let name = validate_identifier(name, "package name")?;
+        Ok(PlatformCommand {
+          executable: "brew".into(),
+          args: vec!["reinstall".into(), "--".into(), name.into()],
+          requires_admin: false,
+          description: format!("Repair package {name}"),
+        })
+      }
 
       // ── Cache ──
-      JfxOperation::ClearBrowserCache { browser } => Ok(PlatformCommand {
-        executable: "rm".into(),
-        args: vec!["-rf".into(), format!("~/Library/Caches/{browser}")],
-        requires_admin: false,
-        description: format!("Clear browser cache for {browser}"),
-      }),
+      JfxOperation::ClearBrowserCache { browser } => {
+        let browser = validate_browser_name(browser)?;
+        Ok(PlatformCommand {
+          executable: "rm".into(),
+          args: vec![
+            "-rf".into(),
+            "--".into(),
+            format!("~/Library/Caches/{browser}"),
+          ],
+          requires_admin: false,
+          description: format!("Clear browser cache for {browser}"),
+        })
+      }
       JfxOperation::ClearTempFiles => Ok(PlatformCommand {
         executable: "rm".into(),
         args: vec!["-rf".into(), "/tmp/*".into()],
@@ -238,34 +319,47 @@ impl PlatformTranslator for MacosTranslator {
         requires_admin: true,
         description: "Reboot system".into(),
       }),
-      JfxOperation::RunSystemTool { tool, args } => Ok(PlatformCommand {
-        executable: tool.clone(),
-        args: args.clone(),
-        requires_admin: true,
-        description: format!("Run system tool: {tool}"),
-      }),
+      JfxOperation::RunSystemTool { tool, args } => {
+        let canonical = validate_system_tool(tool)?;
+        validate_system_tool_args(args)?;
+        Ok(PlatformCommand {
+          executable: canonical.into(),
+          args: args.clone(),
+          requires_admin: true,
+          description: format!("Run system tool: {canonical}"),
+        })
+      }
 
       // ── Diagnostics ──
-      JfxOperation::CheckService { name } => Ok(PlatformCommand {
-        executable: "launchctl".into(),
-        args: vec!["list".into(), name.clone()],
-        requires_admin: false,
-        description: format!("Check service {name}"),
-      }),
-      JfxOperation::CheckProcess { name } => Ok(PlatformCommand {
-        executable: "pgrep".into(),
-        args: vec!["-x".into(), name.clone()],
-        requires_admin: false,
-        description: format!("Check process {name}"),
-      }),
-      JfxOperation::CheckFile { path } => Ok(PlatformCommand {
-        executable: "test".into(),
-        args: vec!["-f".into(), path.clone()],
-        requires_admin: false,
-        description: format!("Check file exists: {path}"),
-      }),
+      JfxOperation::CheckService { name } => {
+        let name = validate_identifier(name, "service name")?;
+        Ok(PlatformCommand {
+          executable: "launchctl".into(),
+          args: vec!["list".into(), name.into()],
+          requires_admin: false,
+          description: format!("Check service {name}"),
+        })
+      }
+      JfxOperation::CheckProcess { name } => {
+        let name = validate_identifier(name, "process name")?;
+        Ok(PlatformCommand {
+          executable: "pgrep".into(),
+          args: vec!["-x".into(), name.into()],
+          requires_admin: false,
+          description: format!("Check process {name}"),
+        })
+      }
+      JfxOperation::CheckFile { path } => {
+        let path = validate_readonly_path_arg(path)?;
+        Ok(PlatformCommand {
+          executable: "test".into(),
+          args: vec!["-f".into(), path.into()],
+          requires_admin: false,
+          description: format!("Check file exists: {path}"),
+        })
+      }
       JfxOperation::CheckDisk { path, .. } => {
-        let target = path.as_deref().unwrap_or("/");
+        let target = validate_readonly_path_arg(path.as_deref().unwrap_or("/"))?;
         Ok(PlatformCommand {
           executable: "df".into(),
           args: vec!["-g".into(), target.into()],
@@ -274,7 +368,8 @@ impl PlatformTranslator for MacosTranslator {
         })
       }
       JfxOperation::CheckNetwork { target } => {
-        let host = target.as_deref().unwrap_or("8.8.8.8");
+        let host =
+          validate_hostname_or_ip(target.as_deref().unwrap_or("8.8.8.8"), "network target")?;
         Ok(PlatformCommand {
           executable: "ping".into(),
           args: vec!["-c".into(), "1".into(), host.into()],
@@ -283,7 +378,8 @@ impl PlatformTranslator for MacosTranslator {
         })
       }
       JfxOperation::CheckDns { domain } => {
-        let host = domain.as_deref().unwrap_or("google.com");
+        let host =
+          validate_hostname_or_ip(domain.as_deref().unwrap_or("google.com"), "DNS domain")?;
         Ok(PlatformCommand {
           executable: "dig".into(),
           args: vec!["+short".into(), host.into()],
@@ -303,12 +399,15 @@ impl PlatformTranslator for MacosTranslator {
       | JfxOperation::DeleteRegistry { .. } => Err(TranslateError::UnsupportedOperation(
         "Registry operations are Windows-only".into(),
       )),
-      JfxOperation::ReadFileContent { path } => Ok(PlatformCommand {
-        executable: "cat".into(),
-        args: vec![path.clone()],
-        requires_admin: false,
-        description: format!("Read file content: {path}"),
-      }),
+      JfxOperation::ReadFileContent { path } => {
+        let path = validate_readonly_path_arg(path)?;
+        Ok(PlatformCommand {
+          executable: "cat".into(),
+          args: vec![path.into()],
+          requires_admin: false,
+          description: format!("Read file content: {path}"),
+        })
+      }
       JfxOperation::ListInstalledSoftware => Ok(PlatformCommand {
         executable: "brew".into(),
         args: vec!["list".into(), "--versions".into()],
@@ -327,12 +426,15 @@ impl PlatformTranslator for MacosTranslator {
         requires_admin: false,
         description: "Get system info".into(),
       }),
-      JfxOperation::CheckPermission { path } => Ok(PlatformCommand {
-        executable: "test".into(),
-        args: vec!["-r".into(), path.clone()],
-        requires_admin: false,
-        description: format!("Check permission of {path}"),
-      }),
+      JfxOperation::CheckPermission { path } => {
+        let path = validate_readonly_path_arg(path)?;
+        Ok(PlatformCommand {
+          executable: "test".into(),
+          args: vec!["-r".into(), path.into()],
+          requires_admin: false,
+          description: format!("Check permission of {path}"),
+        })
+      }
 
       // ── Flow Control ──
       JfxOperation::Wait { seconds } => Ok(PlatformCommand {
@@ -453,7 +555,7 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "killall");
-    assert_eq!(cmd.args, ["Safari"]);
+    assert_eq!(cmd.args, ["--", "Safari"]);
     assert!(!cmd.requires_admin);
   }
 
@@ -465,9 +567,9 @@ mod tests {
         timeout_secs: None,
       })
       .unwrap();
-    assert_eq!(cmd.executable, "bash");
-    assert!(cmd.args[1].contains("pgrep"));
-    assert!(cmd.args[1].contains("60"));
+    assert_eq!(cmd.executable, "pgrep");
+    assert_eq!(cmd.args, ["-x", "--", "Finder"]);
+    assert!(cmd.description.contains("60"));
   }
 
   #[test]
@@ -478,7 +580,9 @@ mod tests {
         timeout_secs: Some(30),
       })
       .unwrap();
-    assert!(cmd.args[1].contains("30"));
+    assert_eq!(cmd.executable, "pgrep");
+    assert_eq!(cmd.args, ["-x", "--", "node"]);
+    assert!(cmd.description.contains("30"));
   }
 
   // ── Files ──
@@ -491,7 +595,7 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "rm");
-    assert_eq!(cmd.args, ["-f", "/tmp/junk.txt"]);
+    assert_eq!(cmd.args, ["-f", "--", "/tmp/junk.txt"]);
   }
 
   #[test]
@@ -531,7 +635,7 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "cp");
-    assert_eq!(cmd.args, ["/tmp/a", "/tmp/b"]);
+    assert_eq!(cmd.args, ["--", "/tmp/a", "/tmp/b"]);
   }
 
   #[test]
@@ -543,7 +647,7 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "mv");
-    assert_eq!(cmd.args, ["/tmp/a", "/tmp/b"]);
+    assert_eq!(cmd.args, ["--", "/tmp/a", "/tmp/b"]);
   }
 
   #[test]
@@ -554,7 +658,7 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "mkdir");
-    assert_eq!(cmd.args, ["-p", "/tmp/new dir"]);
+    assert_eq!(cmd.args, ["-p", "--", "/tmp/new dir"]);
   }
 
   #[test]
@@ -566,7 +670,7 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "chmod");
-    assert_eq!(cmd.args, ["755", "/tmp/script.sh"]);
+    assert_eq!(cmd.args, ["755", "--", "/tmp/script.sh"]);
   }
 
   // ── Network ──
@@ -615,7 +719,7 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "brew");
-    assert_eq!(cmd.args, ["install", "wget"]);
+    assert_eq!(cmd.args, ["install", "--", "wget"]);
     assert!(!cmd.requires_admin);
   }
 
@@ -627,7 +731,7 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "brew");
-    assert_eq!(cmd.args, ["uninstall", "wget"]);
+    assert_eq!(cmd.args, ["uninstall", "--", "wget"]);
   }
 
   #[test]
@@ -639,7 +743,7 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "brew");
-    assert_eq!(cmd.args, ["upgrade", "git"]);
+    assert_eq!(cmd.args, ["upgrade", "--", "git"]);
   }
 
   #[test]
@@ -650,7 +754,7 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "brew");
-    assert_eq!(cmd.args, ["reinstall", "node"]);
+    assert_eq!(cmd.args, ["reinstall", "--", "node"]);
   }
 
   // ── Cache ──
@@ -663,7 +767,10 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "rm");
-    assert_eq!(cmd.args, ["-rf", "~/Library/Caches/com.google.Chrome"]);
+    assert_eq!(
+      cmd.args,
+      ["-rf", "--", "~/Library/Caches/com.google.Chrome"]
+    );
   }
 
   #[test]
@@ -911,6 +1018,134 @@ mod tests {
         path: "/Users/alice/My Documents/file.txt".into(),
       })
       .unwrap();
-    assert_eq!(cmd.args[1], "/Users/alice/My Documents/file.txt");
+    assert_eq!(cmd.args[2], "/Users/alice/My Documents/file.txt");
+  }
+
+  // ── Security regressions (#187) ──
+
+  #[test]
+  fn sec187_rejects_shell_injection_in_process_and_config_ops() {
+    assert!(matches!(
+      t().translate(&JfxOperation::WaitForProcess {
+        name: "foo; id".into(),
+        timeout_secs: Some(5),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::StopProcess {
+        name: "foo' ; rm -rf / #".into(),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::ModifyConfig {
+        path: "/tmp/app.conf".into(),
+        key: "foo".into(),
+        value: "bar; $(whoami)".into(),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
+  }
+
+  #[test]
+  fn sec187_modify_config_and_stop_process_never_invoke_shell() {
+    let stop = t()
+      .translate(&JfxOperation::StopProcess {
+        name: "Safari".into(),
+      })
+      .unwrap();
+    assert_eq!(stop.executable, "pkill");
+    assert_eq!(stop.args, ["-TERM", "-x", "--", "Safari"]);
+
+    let cfg = t()
+      .translate(&JfxOperation::ModifyConfig {
+        path: "/tmp/app.conf".into(),
+        key: "max_conn".into(),
+        value: "128".into(),
+      })
+      .unwrap();
+    assert_eq!(cfg.executable, "sed");
+    assert_eq!(
+      cfg.args,
+      [
+        "-i",
+        "",
+        "--",
+        "s|^max_conn=.*|max_conn=128|",
+        "/tmp/app.conf"
+      ]
+    );
+  }
+
+  #[test]
+  fn sec187_run_system_tool_rejects_non_whitelisted_and_paths() {
+    assert!(matches!(
+      t().translate(&JfxOperation::RunSystemTool {
+        tool: "bash".into(),
+        args: vec!["-c".into(), "id".into()],
+      }),
+      Err(TranslateError::DisallowedTool(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::RunSystemTool {
+        tool: "/usr/sbin/diskutil".into(),
+        args: vec![],
+      }),
+      Err(TranslateError::DisallowedTool(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::RunSystemTool {
+        tool: "diskutil".into(),
+        args: vec!["list; id".into()],
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
+  }
+
+  #[test]
+  fn sec187_rejects_traversal_in_service_and_browser_cache() {
+    assert!(matches!(
+      t().translate(&JfxOperation::EnableService {
+        name: "../../tmp/evil".into(),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::ClearBrowserCache {
+        browser: "../../.ssh".into(),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::ClearBrowserCache {
+        browser: ".".into(),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::ClearBrowserCache {
+        browser: "   ".into(),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::DeleteFile {
+        path: "/tmp/../System".into(),
+      }),
+      Err(TranslateError::DeniedPath(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::CheckDns {
+        domain: Some("@127.0.0.1".into()),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+      t().translate(&JfxOperation::CheckDns {
+        domain: Some("+trace".into()),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
   }
 }

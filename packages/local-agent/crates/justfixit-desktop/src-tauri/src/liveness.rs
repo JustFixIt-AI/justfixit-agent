@@ -15,9 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const GRACE_PERIOD_DAYS: u64 = 30;
 
-fn last_seen_path() -> PathBuf {
-  let home = dirs::home_dir().unwrap_or_else(|| "/tmp".into());
-  home.join(".justfixit").join("agent_last_seen")
+fn last_seen_path() -> Option<PathBuf> {
+  dirs::home_dir().map(|h| h.join(".justfixit").join("agent_last_seen"))
 }
 
 fn now_secs() -> u64 {
@@ -29,16 +28,21 @@ fn now_secs() -> u64 {
 
 /// Record that the agent daemon just responded to a health check.
 pub fn record_agent_liveness() {
-  let path = last_seen_path();
+  let Some(path) = last_seen_path() else {
+    return;
+  };
   if let Some(dir) = path.parent() {
-    let _ = std::fs::create_dir_all(dir);
+    let _ = crate::logging::ensure_private_dir(dir);
   }
-  let _ = std::fs::write(path, now_secs().to_string());
+  let _ = crate::logging::write_private_atomic(&path, now_secs().to_string().as_bytes());
 }
 
 /// True if the agent has been confirmed alive within the grace period.
 pub fn agent_liveness_within_grace_period() -> bool {
-  let Ok(content) = std::fs::read_to_string(last_seen_path()) else {
+  let Some(path) = last_seen_path() else {
+    return false;
+  };
+  let Ok(content) = crate::logging::read_private_string(&path, 64) else {
     return false;
   };
   let Ok(last_seen) = content.trim().parse::<u64>() else {

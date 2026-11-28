@@ -3,6 +3,6 @@ source: crates/justfixit-jfx/tests/snapshot_platform.rs
 expression: "snapshot_cmd(&t, &op)"
 ---
 executable: brew
-args: ["install", "wget"]
+args: ["install", "--", "wget"]
 requires_admin: false
 description: Install package wget

@@ -69,7 +69,7 @@ pub struct AuditEntry {
 impl AuditEntry {
   fn to_text_line(&self) -> String {
     let ts = &self.timestamp;
-    let display_ts = if ts.len() >= 19 { &ts[..19] } else { ts }.replace('T', " ");
+    let display_ts: String = ts.chars().take(19).collect::<String>().replace('T', " ");
 
     let mut line = format!("[{} UTC] {}", display_ts, self.event_type);
 
@@ -129,10 +129,133 @@ pub struct AuditLog {
   log_dir: PathBuf,
 }
 
+const MAX_AUDIT_EXPORT_DAYS: i64 = 3660;
+const MAX_AUDIT_FILE_BYTES: u64 = 32 * 1024 * 1024;
+
+fn ensure_private_audit_dir(dir: &Path) -> std::io::Result<()> {
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    builder.create(dir)?;
+    let meta = std::fs::symlink_metadata(dir)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+      return Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "audit log directory is not a regular directory",
+      ));
+    }
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+  }
+  #[cfg(not(unix))]
+  {
+    std::fs::create_dir_all(dir)?;
+  }
+  Ok(())
+}
+
+fn open_private_audit_append(path: &Path) -> std::io::Result<std::fs::File> {
+  if let Ok(meta) = std::fs::symlink_metadata(path) {
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+      return Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "refusing to append to symlink or non-regular audit log file",
+      ));
+    }
+  }
+  let mut opts = std::fs::OpenOptions::new();
+  opts.create(true).append(true);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+  }
+  let file = opts.open(path)?;
+  let fd_meta = file.metadata()?;
+  if !fd_meta.file_type().is_file() {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::InvalidInput,
+      "audit log target is not a regular file",
+    ));
+  }
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+  }
+  Ok(file)
+}
+
+fn read_private_audit_file(path: &Path) -> std::io::Result<Option<String>> {
+  use std::io::Read;
+  let meta = match std::fs::symlink_metadata(path) {
+    Ok(m) => m,
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    Err(e) => return Err(e),
+  };
+  if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::InvalidInput,
+      "refusing to read symlink or non-regular audit log file",
+    ));
+  }
+  let mut opts = std::fs::OpenOptions::new();
+  opts.read(true);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    opts.custom_flags(libc::O_NOFOLLOW);
+  }
+  let file = opts.open(path)?;
+  let fd_meta = file.metadata()?;
+  if !fd_meta.file_type().is_file() {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::InvalidInput,
+      "audit log target is not a regular file",
+    ));
+  }
+  if fd_meta.len() > MAX_AUDIT_FILE_BYTES {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::InvalidData,
+      "audit log file exceeds maximum allowed size",
+    ));
+  }
+  let mut buf = Vec::new();
+  file.take(MAX_AUDIT_FILE_BYTES + 1).read_to_end(&mut buf)?;
+  if buf.len() as u64 > MAX_AUDIT_FILE_BYTES {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::InvalidData,
+      "audit log file exceeds maximum allowed size",
+    ));
+  }
+  let text =
+    String::from_utf8(buf).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+  Ok(Some(text))
+}
+
+fn validate_date_str(date: &str) -> Result<chrono::NaiveDate, AuditLogError> {
+  if date.len() != 10 || !date.is_ascii() {
+    return Err(AuditLogError::InvalidDate(date.to_string()));
+  }
+  let bytes = date.as_bytes();
+  if bytes[4] != b'-' || bytes[7] != b'-' {
+    return Err(AuditLogError::InvalidDate(date.to_string()));
+  }
+  if !bytes[..4].iter().all(u8::is_ascii_digit)
+    || !bytes[5..7].iter().all(u8::is_ascii_digit)
+    || !bytes[8..10].iter().all(u8::is_ascii_digit)
+  {
+    return Err(AuditLogError::InvalidDate(date.to_string()));
+  }
+  chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+    .map_err(|_| AuditLogError::InvalidDate(date.to_string()))
+}
+
 impl AuditLog {
   pub fn new(base_dir: &Path) -> Result<Self, AuditLogError> {
     let log_dir = base_dir.join("audit");
-    std::fs::create_dir_all(&log_dir)?;
+    ensure_private_audit_dir(&log_dir)?;
     debug!(dir = %log_dir.display(), "audit log directory ready");
     Ok(Self { log_dir })
   }
@@ -146,10 +269,7 @@ impl AuditLog {
     json_line.push('\n');
 
     use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-      .create(true)
-      .append(true)
-      .open(&file_path)?;
+    let mut file = open_private_audit_append(&file_path)?;
     file.write_all(json_line.as_bytes())?;
 
     info!(
@@ -161,12 +281,12 @@ impl AuditLog {
   }
 
   pub fn entries_for_date(&self, date: &str) -> Result<Vec<AuditEntry>, AuditLogError> {
+    validate_date_str(date)?;
     let file_path = self.log_dir.join(format!("{}.jsonl", date));
-    if !file_path.exists() {
+    let Some(content) = read_private_audit_file(&file_path)? else {
       return Ok(vec![]);
-    }
+    };
 
-    let content = std::fs::read_to_string(&file_path)?;
     let mut entries = Vec::new();
     for line in content.lines() {
       if line.trim().is_empty() {
@@ -179,6 +299,7 @@ impl AuditLog {
   }
 
   pub fn export_text(&self, date: &str) -> Result<String, AuditLogError> {
+    validate_date_str(date)?;
     let entries = self.entries_for_date(date)?;
     if entries.is_empty() {
       return Ok(format!("No audit entries for {}.", date));
@@ -194,21 +315,33 @@ impl AuditLog {
   }
 
   pub fn export_all_text(&self, from: &str, to: &str) -> Result<String, AuditLogError> {
+    let from_date = validate_date_str(from)?;
+    let to_date = validate_date_str(to)?;
+    if from_date > to_date {
+      return Err(AuditLogError::InvalidDate(format!("{from}..{to}")));
+    }
+    let span_days = (to_date - from_date).num_days();
+    if span_days > MAX_AUDIT_EXPORT_DAYS {
+      return Err(AuditLogError::InvalidDate(format!(
+        "date range exceeds {MAX_AUDIT_EXPORT_DAYS} days"
+      )));
+    }
+
     let mut sections = Vec::new();
-    let mut current = from.to_string();
+    let mut current = from_date;
 
-    loop {
-      if current.as_str() > to {
-        break;
-      }
-
-      let entries = self.entries_for_date(&current)?;
+    while current <= to_date {
+      let current_str = current.format("%Y-%m-%d").to_string();
+      let entries = self.entries_for_date(&current_str)?;
       if !entries.is_empty() {
-        let text = self.export_text(&current)?;
+        let text = self.export_text(&current_str)?;
         sections.push(text);
       }
 
-      current = next_date(&current).ok_or_else(|| AuditLogError::InvalidDate(current.clone()))?;
+      let Some(next) = current.succ_opt() else {
+        break;
+      };
+      current = next;
     }
 
     if sections.is_empty() {
@@ -220,19 +353,12 @@ impl AuditLog {
 }
 
 fn extract_date(timestamp: &str) -> Option<String> {
-  if timestamp.len() >= 10 {
-    let date = &timestamp[..10];
-    if date.chars().filter(|c| *c == '-').count() == 2 {
-      return Some(date.to_string());
-    }
+  let prefix: String = timestamp.chars().take(10).collect();
+  if validate_date_str(&prefix).is_ok() {
+    Some(prefix)
+  } else {
+    None
   }
-  None
-}
-
-fn next_date(date: &str) -> Option<String> {
-  let parsed = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
-  let next = parsed + chrono::Duration::days(1);
-  Some(next.format("%Y-%m-%d").to_string())
 }
 
 #[cfg(test)]
@@ -385,5 +511,33 @@ mod tests {
       Some("2026-03-19".into())
     );
     assert_eq!(extract_date("bad"), None);
+    assert_eq!(extract_date("../..-../x"), None);
+  }
+
+  #[test]
+  fn rejects_path_traversal_and_non_ascii_dates() {
+    let dir = TempDir::new().unwrap();
+    let log = AuditLog::new(dir.path()).unwrap();
+    assert!(matches!(
+      log.entries_for_date("../../etc/passwd"),
+      Err(AuditLogError::InvalidDate(_))
+    ));
+    assert!(matches!(
+      log.export_text("2026-03-19/../../evil"),
+      Err(AuditLogError::InvalidDate(_))
+    ));
+    assert!(matches!(
+      log.export_all_text("2026-03-20", "2026-03-18"),
+      Err(AuditLogError::InvalidDate(_))
+    ));
+    let mut entry = make_entry(AuditEventType::FixRequested, "emoji");
+    entry.timestamp = "🔥🔥🔥2026-03-19T14:32:01Z".into();
+    // Must not panic on non-ASCII char boundary when formatting
+    let _ = entry.to_text_line();
+    // Must reject invalid timestamp on append
+    assert!(matches!(
+      log.append(&entry),
+      Err(AuditLogError::InvalidDate(_))
+    ));
   }
 }

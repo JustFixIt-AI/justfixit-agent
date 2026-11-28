@@ -16,6 +16,10 @@ struct ModUpdate {
   current_version: String,
   latest_version: String,
   download_url: Option<String>,
+  #[serde(skip_serializing)]
+  filename: Option<String>,
+  #[serde(skip_serializing)]
+  sha512: Option<String>,
   applied: bool,
 }
 
@@ -135,8 +139,16 @@ pub async fn run(cli: &Cli, path_arg: Option<&str>, apply: bool) -> i32 {
       continue;
     }
 
-    let primary_file = latest.files.iter().find(|f| f.primary);
-    let download_url = primary_file.or(latest.files.first()).map(|f| f.url.clone());
+    let primary_file = latest
+      .files
+      .iter()
+      .find(|f| f.primary)
+      .or(latest.files.first());
+    let download_url = primary_file.map(|f| f.url.clone());
+    let filename = primary_file.map(|f| f.filename.clone());
+    let sha512 = primary_file
+      .map(|f| f.hashes.sha512.clone())
+      .filter(|h| !h.is_empty());
 
     updates.push(ModUpdate {
       mod_id: mod_info.id.clone(),
@@ -144,6 +156,8 @@ pub async fn run(cli: &Cli, path_arg: Option<&str>, apply: bool) -> i32 {
       current_version: mod_info.version.clone(),
       latest_version: latest.version_number.clone(),
       download_url,
+      filename,
+      sha512,
       applied: false,
     });
   }
@@ -155,7 +169,7 @@ pub async fn run(cli: &Cli, path_arg: Option<&str>, apply: bool) -> i32 {
       return 2;
     }
 
-    for update in &mut updates {
+    for (idx, update) in updates.iter_mut().enumerate() {
       let url = match update.download_url {
         Some(ref u) => u.clone(),
         None => {
@@ -167,6 +181,28 @@ pub async fn run(cli: &Cli, path_arg: Option<&str>, apply: bool) -> i32 {
         }
       };
 
+      let Some(ref expected_sha512) = update.sha512 else {
+        warn!(
+          mod_id = %update.mod_id,
+          "skipping apply: Modrinth response missing SHA-512 hash"
+        );
+        continue;
+      };
+
+      let filename = update
+        .filename
+        .as_deref()
+        .filter(|n| !n.is_empty())
+        .unwrap_or("mod.jar");
+      if !justfixit_minecraft_native::modrinth_api::is_safe_mod_filename(filename) {
+        warn!(
+          mod_id = %update.mod_id,
+          filename = %filename,
+          "skipping apply: unsafe filename from Modrinth"
+        );
+        continue;
+      }
+
       let old_jar = mods_dir.join(format!("{}-{}.jar", update.mod_id, update.current_version));
       let old_jar_actual = find_mod_jar(&mods_dir, &update.mod_id);
 
@@ -176,6 +212,17 @@ pub async fn run(cli: &Cli, path_arg: Option<&str>, apply: bool) -> i32 {
             .file_name()
             .unwrap_or_else(|| std::ffi::OsStr::new("unknown.jar")),
         );
+        let src_is_symlink =
+          std::fs::symlink_metadata(actual).is_ok_and(|m| m.file_type().is_symlink());
+        let dst_is_symlink =
+          std::fs::symlink_metadata(&backup_dest).is_ok_and(|m| m.file_type().is_symlink());
+        if src_is_symlink || dst_is_symlink {
+          warn!(
+            mod_id = %update.mod_id,
+            "refusing to copy symlink during backup, skipping update"
+          );
+          continue;
+        }
         if let Err(e) = std::fs::copy(actual, &backup_dest) {
           warn!(
               mod_id = %update.mod_id,
@@ -188,11 +235,38 @@ pub async fn run(cli: &Cli, path_arg: Option<&str>, apply: bool) -> i32 {
         let _ = old_jar;
       }
 
-      let filename = url.rsplit('/').next().unwrap_or("mod.jar");
       let dest = mods_dir.join(filename);
+      let staging = mods_dir.join(format!(".jfx-update-{}-{idx}.jar.tmp", std::process::id()));
 
-      match client.download_file(&url, &dest).await {
+      match client
+        .download_file_verified(&url, &staging, Some(expected_sha512))
+        .await
+      {
         Ok(size) => {
+          if let Err(e) = justfixit_minecraft_core::download_verify::full_verify(
+            &staging.display().to_string(),
+            expected_sha512,
+            50 * 1024 * 1024,
+            &NativeFileSystem,
+            &NativeArchiveReader,
+          ) {
+            let _ = std::fs::remove_file(&staging);
+            warn!(
+              mod_id = %update.mod_id,
+              error = %e,
+              "downloaded update failed JAR/SHA-512 verification; discarding"
+            );
+            continue;
+          }
+          if let Err(e) = std::fs::rename(&staging, &dest) {
+            let _ = std::fs::remove_file(&staging);
+            warn!(
+              mod_id = %update.mod_id,
+              error = %e,
+              "failed to install verified update jar"
+            );
+            continue;
+          }
           if let Some(ref actual) = old_jar_actual
             && *actual != dest
           {
@@ -211,10 +285,11 @@ pub async fn run(cli: &Cli, path_arg: Option<&str>, apply: bool) -> i32 {
           }
         }
         Err(e) => {
+          let _ = std::fs::remove_file(&staging);
           warn!(
               mod_id = %update.mod_id,
               error = %e,
-              "failed to download update"
+              "failed to download verified update"
           );
         }
       }

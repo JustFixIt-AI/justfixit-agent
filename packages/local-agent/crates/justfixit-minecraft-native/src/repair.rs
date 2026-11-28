@@ -672,7 +672,7 @@ pub fn verify_signatures_with_body(
 /// Testable inner verifier — accepts the trusted public key as input rather
 /// than reading it from the environment.
 pub fn verify_signatures_with_key(package: &JfxPackageSpec, trusted_key_hex: Option<&str>) -> bool {
-  use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+  use ed25519_dalek::{Signature, VerifyingKey};
   use justfixit_types::WireJfxSignatures;
 
   // JfxPackageSpec.signatures is a raw serde_json::Value; parse it into the
@@ -737,7 +737,7 @@ pub fn verify_signatures_with_key(package: &JfxPackageSpec, trusted_key_hex: Opt
   };
 
   let signature = Signature::from_bytes(&sig_bytes);
-  match verifying_key.verify(sigs.content_hash.as_bytes(), &signature) {
+  match verifying_key.verify_strict(sigs.content_hash.as_bytes(), &signature) {
     Ok(()) => {
       tracing::info!(
         package_id = %package.package_id,
@@ -760,7 +760,7 @@ pub fn verify_signatures_with_key(package: &JfxPackageSpec, trusted_key_hex: Opt
 /// Decode a hex string to exactly N bytes. Returns None on length mismatch or
 /// invalid hex characters. Avoids pulling in the `hex` crate just for this.
 pub(crate) fn decode_hex_fixed<const N: usize>(s: &str) -> Option<[u8; N]> {
-  if s.len() != N * 2 {
+  if s.len() != N * 2 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
     return None;
   }
   let mut out = [0u8; N];
@@ -1223,8 +1223,16 @@ impl MinecraftRepairOps {
                 return Ok(None);
               }
 
-              // Use the first matching project
-              let project = &results[0];
+              // Match exact slug or project_id only (never blindly install `&results[0]`, #196).
+              let project = results.iter().find(|p| {
+                (p.project_type.is_empty() || p.project_type.eq_ignore_ascii_case("mod"))
+                  && (p.slug.eq_ignore_ascii_case(&m.id)
+                    || (!p.project_id.is_empty() && p.project_id.eq_ignore_ascii_case(&m.id)))
+              });
+              let Some(project) = project else {
+                tracing::warn!(mod_id = %m.id, "no exact Modrinth project match; refusing fuzzy replacement");
+                return Ok(None);
+              };
               let versions = client
                 .get_versions(&project.slug, mc_version, loader)
                 .await
@@ -1251,8 +1259,14 @@ impl MinecraftRepairOps {
           });
 
         match search_result {
-          Ok(Some((url, new_filename, _sha512))) => {
-            if self.dry_run {
+          Ok(Some((url, new_filename, sha512))) => {
+            if !crate::modrinth_api::is_safe_mod_filename(&new_filename) || sha512.is_empty() {
+              tracing::warn!(
+                mod_id = %m.id,
+                filename = %new_filename,
+                "rejecting replacement with unsafe filename or missing SHA-512 hash"
+              );
+            } else if self.dry_run {
               tracing::info!(
                 mod_id = %m.id,
                 "dry run: would replace {} with {} version from Modrinth",
@@ -1262,17 +1276,18 @@ impl MinecraftRepairOps {
               found_replacement = true;
               replaced_count += 1;
             } else {
-              // Back up old JAR to .replaced/
-              let backup_dest = Path::new(&replaced_dir).join(&file_name);
-              std::fs::rename(src, &backup_dest).map_err(|e| JfxError::Io(e.to_string()))?;
-
-              // Download the replacement
+              // Download and verify SHA-512 + JAR structure BEFORE touching the original mod (#196).
               let dest_path = Path::new(mods_dir).join(&new_filename);
+              let staging_path = Path::new(mods_dir).join(format!(
+                ".jfx-replace-{}-{}.jar.tmp",
+                std::process::id(),
+                replaced_count
+              ));
               let download_result = tokio::task::block_in_place(|| {
                 handle.block_on(async {
                   let client = self.replace_client()?;
                   client
-                    .download_file(&url, &dest_path)
+                    .download_file_verified(&url, &staging_path, Some(&sha512))
                     .await
                     .map_err(|e| JfxError::OpFailed {
                       op: "REPLACE_MISMATCHED_MODS".to_string(),
@@ -1281,27 +1296,54 @@ impl MinecraftRepairOps {
                 })
               });
 
-              match download_result {
+              let verify_result = download_result.and_then(|_| {
+                let verify_fs = NativeFileSystem;
+                let verify_ar = NativeArchiveReader;
+                justfixit_minecraft_core::download_verify::full_verify(
+                  &staging_path.display().to_string(),
+                  &sha512,
+                  50 * 1024 * 1024,
+                  &verify_fs,
+                  &verify_ar,
+                )
+                .map_err(|e| JfxError::OpFailed {
+                  op: "REPLACE_MISMATCHED_MODS".to_string(),
+                  reason: format!("replacement verification failed: {e}"),
+                })
+              });
+
+              match verify_result {
                 Ok(_) => {
-                  tracing::info!(
-                    mod_id = %m.id,
-                    old_file = %file_name,
-                    new_file = %new_filename,
-                    "replaced mismatched mod with correct loader version"
-                  );
-                  // Defect B1: the swap removed `src`, parked it in
-                  // `.replaced/`, and added the replacement jar.
-                  justfixit_minecraft_core::jfx_executor::record_changed_paths(
-                    ctx,
-                    [path_str(src), path_str(&backup_dest), path_str(&dest_path)],
-                  );
-                  found_replacement = true;
-                  replaced_count += 1;
+                  // Back up old JAR to .replaced/ and atomically promote verified staging jar.
+                  let backup_dest = Path::new(&replaced_dir).join(&file_name);
+                  if let Err(e) = std::fs::rename(src, &backup_dest) {
+                    let _ = std::fs::remove_file(&staging_path);
+                    return Err(JfxError::Io(e.to_string()));
+                  }
+                  if let Err(e) = std::fs::rename(&staging_path, &dest_path) {
+                    let _ = std::fs::remove_file(&staging_path);
+                    let _ = std::fs::rename(&backup_dest, src);
+                    tracing::warn!(mod_id = %m.id, error = %e, "failed to move verified replacement into place, restored original");
+                  } else {
+                    tracing::info!(
+                      mod_id = %m.id,
+                      old_file = %file_name,
+                      new_file = %new_filename,
+                      "replaced mismatched mod with verified correct loader version"
+                    );
+                    // Defect B1: the swap removed `src`, parked it in
+                    // `.replaced/`, and added the replacement jar.
+                    justfixit_minecraft_core::jfx_executor::record_changed_paths(
+                      ctx,
+                      [path_str(src), path_str(&backup_dest), path_str(&dest_path)],
+                    );
+                    found_replacement = true;
+                    replaced_count += 1;
+                  }
                 }
                 Err(e) => {
-                  // Download failed -- restore the original and fall through to disable
-                  tracing::warn!(mod_id = %m.id, error = %e, "download failed, restoring original");
-                  let _ = std::fs::rename(&backup_dest, src);
+                  let _ = std::fs::remove_file(&staging_path);
+                  tracing::warn!(mod_id = %m.id, error = %e, "download/verification failed, falling back to disable");
                 }
               }
             }

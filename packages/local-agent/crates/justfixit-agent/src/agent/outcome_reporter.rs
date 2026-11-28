@@ -9,6 +9,7 @@
 //! - Reporting is OFF by default — must be explicitly opted in via env var
 
 use crate::{ExecutionOutcome, ExecutionStatus};
+use secrecy::{ExposeSecret, SecretString};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use tracing::{debug, info, warn};
@@ -81,10 +82,24 @@ pub struct OutcomeRecord {
 /// The reporter that sends anonymized outcomes to the cloud API.
 pub struct OutcomeReporter {
   api_url: String,
-  api_key: Option<String>,
+  api_key: Option<SecretString>,
   installation_id: String,
   enabled: bool,
   client: reqwest::Client,
+}
+
+fn build_outcome_http_client() -> reqwest::Client {
+  let builder = reqwest::Client::builder()
+    .pool_max_idle_per_host(10)
+    .pool_idle_timeout(std::time::Duration::from_secs(90))
+    .connect_timeout(std::time::Duration::from_secs(10))
+    .timeout(std::time::Duration::from_secs(30))
+    .redirect(reqwest::redirect::Policy::none());
+  #[cfg(not(any(debug_assertions, test)))]
+  let builder = builder.https_only(true);
+  builder
+    .build()
+    .expect("reqwest client build should not fail")
 }
 
 // ---------------------------------------------------------------------------
@@ -102,10 +117,13 @@ impl OutcomeReporter {
   pub fn from_env() -> Self {
     let api_url =
       std::env::var("JUSTFIXIT_API_URL").unwrap_or_else(|_| "https://api.justfixit.ai".into());
-    let api_key = std::env::var("JUSTFIXIT_API_KEY").ok();
-    let enabled = std::env::var("JUSTFIXIT_FEEDBACK_ENABLED")
-      .map(|v| v == "true" || v == "1")
-      .unwrap_or(false);
+    let api_key = std::env::var("JUSTFIXIT_API_KEY")
+      .ok()
+      .map(SecretString::from);
+    let enabled = crate::logging::otel::is_telemetry_enabled()
+      && std::env::var("JUSTFIXIT_FEEDBACK_ENABLED")
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(false);
 
     let base_dir = dirs::home_dir()
       .unwrap_or_else(|| PathBuf::from("."))
@@ -124,12 +142,7 @@ impl OutcomeReporter {
       api_key,
       installation_id,
       enabled,
-      client: reqwest::Client::builder()
-        .pool_max_idle_per_host(10)
-        .pool_idle_timeout(std::time::Duration::from_secs(90))
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .expect("reqwest client build should not fail"),
+      client: build_outcome_http_client(),
     }
   }
 
@@ -142,15 +155,10 @@ impl OutcomeReporter {
   ) -> Self {
     Self {
       api_url,
-      api_key,
+      api_key: api_key.map(SecretString::from),
       installation_id,
       enabled,
-      client: reqwest::Client::builder()
-        .pool_max_idle_per_host(10)
-        .pool_idle_timeout(std::time::Duration::from_secs(90))
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .expect("reqwest client build should not fail"),
+      client: build_outcome_http_client(),
     }
   }
 
@@ -200,7 +208,7 @@ impl OutcomeReporter {
       .timeout(std::time::Duration::from_secs(10));
 
     if let Some(key) = &self.api_key {
-      req = req.header("Authorization", format!("Bearer {}", key));
+      req = req.bearer_auth(key.expose_secret());
     }
 
     match req.send().await {
@@ -223,8 +231,9 @@ impl OutcomeReporter {
         }
       }
       Err(e) => {
-        warn!(error = %e, "failed to send outcome report (non-fatal)");
-        Err(ReportError::Network(e.to_string()))
+        let safe_err = e.without_url().to_string();
+        warn!(error = %safe_err, "failed to send outcome report (non-fatal)");
+        Err(ReportError::Network(safe_err))
       }
     }
   }

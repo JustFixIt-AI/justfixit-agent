@@ -12,6 +12,8 @@ use tokio::sync::RwLock;
 
 const REMOTE_CONFIG_URL: &str = "https://api.justfixit.ai/config/desktop.json";
 const CACHE_TTL_SECS: u64 = 3600; // 1 hour
+/// Cap remote config payload size (256 KiB) to prevent OOM DoS (#194).
+const MAX_REMOTE_CONFIG_BYTES: usize = 256 * 1024;
 
 /// Remote configuration for the desktop app.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,17 +102,33 @@ struct CachedConfig {
 /// Manages remote config fetching, caching, and fallback.
 pub struct RemoteConfigManager {
   cache: Arc<RwLock<Option<CachedConfig>>>,
-  cache_path: PathBuf,
+  cache_path: Option<PathBuf>,
 }
 
 impl RemoteConfigManager {
   pub fn new() -> Self {
-    let home = dirs::home_dir().unwrap_or_else(|| "/tmp".into());
-    let cache_path = home.join(".justfixit").join("remote-config-cache.json");
+    let cache_path =
+      dirs::home_dir().map(|h| h.join(".justfixit").join("remote-config-cache.json"));
     Self {
       cache: Arc::new(RwLock::new(None)),
       cache_path,
     }
+  }
+
+  /// Sanitize untrusted remote config fields before exposing them to the UI (#194).
+  fn sanitize_config(mut config: RemoteConfig) -> RemoteConfig {
+    if let Some(ref mut ann) = config.announcement {
+      if let Some(ref link) = ann.link {
+        match crate::manifest::validate_trusted_https_url(link) {
+          Ok(parsed) => ann.link = Some(parsed.to_string()),
+          Err(_) => {
+            log::warn!("[remote-config] stripped untrusted announcement link");
+            ann.link = None;
+          }
+        }
+      }
+    }
+    config
   }
 
   /// Get the current config. Returns cached if fresh, otherwise fetches.
@@ -170,10 +188,10 @@ impl RemoteConfigManager {
   }
 
   async fn fetch_remote(&self) -> Result<RemoteConfig, String> {
-    let client = reqwest::Client::builder()
-      .timeout(std::time::Duration::from_secs(10))
-      .build()
-      .map_err(|e| e.to_string())?;
+    use futures_util::StreamExt;
+
+    let client =
+      crate::manifest::build_hardened_client(10).map_err(|e| e.without_url().to_string())?;
 
     let resp = client
       .get(REMOTE_CONFIG_URL)
@@ -183,28 +201,61 @@ impl RemoteConfigManager {
       )
       .send()
       .await
-      .map_err(|e| e.to_string())?;
+      .map_err(|e| e.without_url().to_string())?;
 
     if !resp.status().is_success() {
       return Err(format!("HTTP {}", resp.status()));
     }
 
-    let config: RemoteConfig = resp.json().await.map_err(|e| e.to_string())?;
-    Ok(config)
+    if let Some(len) = resp.content_length() {
+      if len > MAX_REMOTE_CONFIG_BYTES as u64 {
+        return Err(format!(
+          "remote config exceeds {MAX_REMOTE_CONFIG_BYTES} bytes"
+        ));
+      }
+    }
+
+    let mut body = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+      let chunk = chunk.map_err(|e| e.without_url().to_string())?;
+      if body.len().saturating_add(chunk.len()) > MAX_REMOTE_CONFIG_BYTES {
+        return Err(format!(
+          "remote config exceeds {MAX_REMOTE_CONFIG_BYTES} bytes"
+        ));
+      }
+      body.extend_from_slice(&chunk);
+    }
+
+    let config: RemoteConfig = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    Ok(Self::sanitize_config(config))
   }
 
   fn save_disk_cache(&self, config: &RemoteConfig) {
+    let Some(ref cache_path) = self.cache_path else {
+      return;
+    };
     if let Ok(json) = serde_json::to_string_pretty(config) {
-      if let Some(parent) = self.cache_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+      if let Some(parent) = cache_path.parent() {
+        let _ = crate::logging::ensure_private_dir(parent);
       }
-      let _ = std::fs::write(&self.cache_path, json);
+      // Refuse to overwrite a symlink at cache_path.
+      if let Ok(meta) = std::fs::symlink_metadata(cache_path) {
+        if meta.file_type().is_symlink() {
+          log::warn!("[remote-config] refusing to overwrite symlink cache file");
+          return;
+        }
+      }
+      let _ = crate::logging::write_private_atomic(cache_path, json.as_bytes());
     }
   }
 
   fn load_disk_cache(&self) -> Option<RemoteConfig> {
-    let data = std::fs::read_to_string(&self.cache_path).ok()?;
-    serde_json::from_str(&data).ok()
+    let cache_path = self.cache_path.as_ref()?;
+    let data =
+      crate::logging::read_private_string(cache_path, MAX_REMOTE_CONFIG_BYTES as u64).ok()?;
+    let config: RemoteConfig = serde_json::from_str(&data).ok()?;
+    Some(Self::sanitize_config(config))
   }
 }
 

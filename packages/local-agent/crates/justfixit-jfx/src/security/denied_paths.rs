@@ -169,9 +169,18 @@ impl DeniedPathsConfig {
   /// Resolves `..` segments lexically and follows symlinks when the path exists on disk.
   pub fn is_denied_path(&self, path: &str) -> bool {
     let normalized = normalize_path(path);
+    let rooted_traversal = (path.contains("..")
+      && !normalized.starts_with('/')
+      && !(normalized.len() >= 2 && normalized.as_bytes()[1] == b':'))
+      .then(|| format!("/{normalized}"));
+
     for denied in &self.denied_paths {
       let denied_norm = normalize_path(denied);
-      if path_matches(&normalized, &denied_norm) {
+      if path_matches(&normalized, &denied_norm)
+        || rooted_traversal
+          .as_deref()
+          .is_some_and(|r| path_matches(r, &denied_norm))
+      {
         return true;
       }
     }
@@ -299,14 +308,66 @@ pub const fn validate_path_length(path: &str) -> Result<(), PathValidationError>
   Ok(())
 }
 
+fn expand_tilde(path: &str) -> String {
+  if path == "~" || path.starts_with("~/") || path.starts_with("~\\") {
+    let home = std::env::var("HOME")
+      .ok()
+      .filter(|s| !s.is_empty())
+      .or_else(|| std::env::var("USERPROFILE").ok().filter(|s| !s.is_empty()));
+    if let Some(home) = home {
+      let home_trimmed = home.trim_end_matches(['/', '\\']);
+      if !home_trimmed.is_empty() {
+        return format!("{home_trimmed}{}", &path[1..]);
+      }
+    }
+  }
+  path.to_string()
+}
+
+fn strip_device_and_private_prefix(path: &str) -> String {
+  let stripped = if path
+    .get(..8)
+    .is_some_and(|p| p.eq_ignore_ascii_case("//?/unc/"))
+  {
+    format!("//{}", &path[8..])
+  } else {
+    path
+      .strip_prefix("//?/")
+      .or_else(|| path.strip_prefix("//./"))
+      .unwrap_or(path)
+      .to_string()
+  };
+  let lower = stripped.to_ascii_lowercase();
+  // Fold macOS APFS Data firmlink prefix (`/System/Volumes/Data/...` -> `/...`)
+  let stripped = if lower == "/system/volumes/data" {
+    "/".to_string()
+  } else if lower.starts_with("/system/volumes/data/") {
+    stripped["/system/volumes/data".len()..].to_string()
+  } else {
+    stripped
+  };
+  let lower = stripped.to_ascii_lowercase();
+  if lower == "/private/etc" || lower.starts_with("/private/etc/") {
+    return stripped["/private".len()..].to_string();
+  }
+  if lower == "/private/var" || lower.starts_with("/private/var/") {
+    return stripped["/private".len()..].to_string();
+  }
+  stripped
+}
+
 fn normalize_path(path: &str) -> String {
-  let trimmed = path.trim().trim_end_matches('/').trim_end_matches('\\');
-  if trimmed.is_empty() && (path.trim() == "/" || path.trim() == "\\") {
+  let expanded = expand_tilde(path.trim());
+  let raw_trimmed = expanded.trim();
+  let with_forward_slashes = raw_trimmed.replace('\\', "/");
+  // Any all-slash root (`///`, `\\`, `/`) normalizes to `/`
+  if !with_forward_slashes.is_empty() && with_forward_slashes.bytes().all(|b| b == b'/') {
     return "/".to_string();
   }
-  let with_forward_slashes = trimmed.replace('\\', "/");
-  let resolved = resolve_dot_segments(&with_forward_slashes);
-  let result = resolved.trim_end_matches('/').to_lowercase();
+  let stripped = strip_device_and_private_prefix(&with_forward_slashes);
+  let resolved = resolve_dot_segments(&stripped);
+  let resolved_stripped = strip_device_and_private_prefix(&resolved);
+  let result = resolved_stripped.trim_end_matches('/').to_lowercase();
   if result.is_empty() && !with_forward_slashes.is_empty() {
     return "/".to_string();
   }
@@ -314,17 +375,19 @@ fn normalize_path(path: &str) -> String {
 }
 
 /// Iteratively resolve `.` and `..` segments in a path without touching the filesystem.
-/// Works like RFC 3986 remove_dot_segments — purely lexical resolution.
+/// Strips NTFS Alternate Data Streams (`:stream`) and Win32 trailing dots/spaces per
+/// non-dot segment so `SAM::$DATA` and `secret.pem.` match canonical deny rules.
 fn resolve_dot_segments(path: &str) -> String {
-  let mut segments: Vec<&str> = Vec::new();
+  let mut segments: Vec<String> = Vec::new();
   let is_absolute = path.starts_with('/');
 
-  // Detect Windows drive prefix like "c:"
-  let (prefix, path_part) = if path.len() >= 2 && path.as_bytes()[1] == b':' {
-    (&path[..2], &path[2..])
-  } else {
-    ("", path)
-  };
+  // Detect Windows drive prefix like "c:" (both `C:/foo` and drive-relative `C:foo`)
+  let (prefix, path_part) =
+    if path.len() >= 2 && path.as_bytes()[0].is_ascii_alphabetic() && path.as_bytes()[1] == b':' {
+      (&path[..2], &path[2..])
+    } else {
+      ("", path)
+    };
 
   for segment in path_part.split('/') {
     match segment {
@@ -332,7 +395,18 @@ fn resolve_dot_segments(path: &str) -> String {
       ".." => {
         segments.pop();
       }
-      s => segments.push(s),
+      s => {
+        // Strip NTFS ADS suffix (`file.pem::$DATA` -> `file.pem`) and Win32 trailing dots/spaces
+        let without_ads = s.split_once(':').map_or(s, |(name, _)| name);
+        let cleaned = without_ads.trim_end_matches(['.', ' ']);
+        if !cleaned.is_empty() && cleaned != "." {
+          if cleaned == ".." {
+            segments.pop();
+          } else {
+            segments.push(cleaned.to_string());
+          }
+        }
+      }
     }
   }
 
@@ -350,22 +424,56 @@ fn resolve_dot_segments(path: &str) -> String {
   }
 }
 
-/// Attempt to resolve symlinks for a path if it exists on the filesystem.
-/// Returns `Some(resolved_path)` if the path is a symlink or can be canonicalized,
-/// `None` if the path doesn't exist (e.g., target of FILE_WRITE for new files).
+/// Attempt to resolve symlinks for a path or its nearest existing ancestor (#191).
+///
+/// Catches chained/dangling direct symlinks (`/tmp/link1 -> link2 -> /etc/shadow`)
+/// and symlinked parent directories (`/tmp/dirlink/newfile` where `/tmp/dirlink -> /etc`).
 fn resolve_symlinks_if_exists(path: &str) -> Option<String> {
-  let p = Path::new(path.trim());
+  let expanded = expand_tilde(path.trim());
+  let mut current = std::path::PathBuf::from(&expanded);
 
-  // First try canonicalize (resolves all components including symlinks).
-  // This works when the target exists.
-  if let Ok(resolved) = std::fs::canonicalize(p) {
-    return Some(resolved.to_string_lossy().to_string());
+  // Follow direct symlinks iteratively (handles dangling chains & relative targets)
+  for _ in 0..8 {
+    if let Ok(resolved) = std::fs::canonicalize(&current) {
+      return Some(resolved.to_string_lossy().to_string());
+    }
+    match std::fs::read_link(&current) {
+      Ok(target) => {
+        current = if target.is_absolute() {
+          target
+        } else if let Some(parent) = current.parent() {
+          let base = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+          base.join(target)
+        } else {
+          target
+        };
+      }
+      Err(_) => break,
+    }
   }
 
-  // If canonicalize fails (target doesn't exist), try read_link directly.
-  // This catches symlinks to non-existent targets like /etc/shadow on macOS.
-  if let Ok(target) = std::fs::read_link(p) {
-    return Some(target.to_string_lossy().to_string());
+  // If read_link moved us to a dangling target, resolve any existing ancestor of it too
+  let mut tail_components = Vec::new();
+  let mut cur = current.as_path();
+  while let Some(name) = cur.file_name() {
+    tail_components.push(name.to_os_string());
+    let Some(parent) = cur.parent() else {
+      break;
+    };
+    if parent.as_os_str().is_empty() {
+      break;
+    }
+    if let Ok(mut resolved_parent) = std::fs::canonicalize(parent) {
+      for comp in tail_components.into_iter().rev() {
+        resolved_parent.push(comp);
+      }
+      return Some(resolved_parent.to_string_lossy().to_string());
+    }
+    cur = parent;
+  }
+
+  if current.to_string_lossy() != expanded {
+    return Some(current.to_string_lossy().to_string());
   }
 
   None
@@ -379,7 +487,7 @@ fn extract_filename(normalized_path: &str) -> String {
 /// Supports:
 /// - Exact match (after normalization)
 /// - Prefix match (path starts with denied + /)
-/// - Wildcard (*) matching in patterns
+/// - Wildcard (*) matching in patterns (both exact and nested subpaths)
 /// - Component matching (e.g. ".ssh" matches any path containing "/.ssh")
 fn path_matches(path: &str, pattern: &str) -> bool {
   if path == pattern {
@@ -391,7 +499,7 @@ fn path_matches(path: &str, pattern: &str) -> bool {
   }
 
   if pattern.contains('*') {
-    return wildcard_match(path, pattern);
+    return wildcard_match(path, pattern) || wildcard_match(path, &format!("{pattern}/**"));
   }
 
   if path.starts_with(pattern) && path[pattern.len()..].starts_with('/') {
@@ -423,12 +531,16 @@ fn wildcard_match(text: &str, pattern: &str) -> bool {
   }
 }
 
-/// Extract path-like tokens from an operation string.
-/// Looks for quoted strings and tokens starting with / or drive letters.
+/// Extract path-like tokens from an operation string (#191).
+///
+/// Captures quoted strings, POSIX `/`, tilde `~`/`~user`, Windows `X:\`/`X:/`/`X:rel`,
+/// UNC/device `\\`, relative paths (`../../etc/shadow`, `.ssh/id_rsa`, `.env`, `server.pem`),
+/// `flag=value` RHS, and short-flag attached paths (`-f/etc/shadow`).
 pub fn extract_path_tokens(operation: &str) -> Vec<String> {
   let mut tokens = Vec::new();
   let chars: Vec<char> = operation.chars().collect();
   let mut i = 0;
+  let mut token_index = 0usize;
 
   while i < chars.len() {
     if chars[i] == '\'' || chars[i] == '"' {
@@ -440,20 +552,64 @@ pub fn extract_path_tokens(operation: &str) -> Vec<String> {
       }
       if i > start {
         let token: String = chars[start..i].iter().collect();
+        if let Some((_, rhs)) = token.split_once('=') {
+          if !rhs.is_empty() {
+            tokens.push(rhs.to_string());
+          }
+        }
         tokens.push(token);
+        token_index += 1;
       }
       if i < chars.len() {
         i += 1;
       }
-    } else if chars[i] == '/'
-      || (i + 2 < chars.len() && chars[i + 1] == ':' && chars[i + 2] == '\\')
-    {
+    } else if !chars[i].is_whitespace() {
       let start = i;
       while i < chars.len() && !chars[i].is_whitespace() && chars[i] != '\'' && chars[i] != '"' {
         i += 1;
       }
-      let token: String = chars[start..i].iter().collect();
-      tokens.push(token);
+      let raw: String = chars[start..i].iter().collect();
+      let idx = token_index;
+      token_index += 1;
+      // Skip the leading JFX operation keyword (e.g., READ_FILE_CONTENT, DELETE_FILE)
+      if idx == 0 && raw.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') {
+        continue;
+      }
+      let candidate = raw.split_once('=').map_or(raw.as_str(), |(_, rhs)| rhs);
+      // Extract path suffix attached to short flags (e.g., `-f/etc/shadow`, `-Ff~/.ssh/id_rsa`)
+      if candidate.starts_with('-') && !candidate.starts_with("--") {
+        let after_dash = &candidate[1..];
+        for (pos, ch) in after_dash.char_indices() {
+          if ch.is_ascii_alphanumeric() {
+            let rest = &after_dash[pos + ch.len_utf8()..];
+            if rest.starts_with('/')
+              || rest.starts_with('\\')
+              || rest.starts_with('~')
+              || (rest.len() >= 2
+                && rest.as_bytes()[0].is_ascii_alphabetic()
+                && rest.as_bytes()[1] == b':')
+            {
+              tokens.push(rest.to_string());
+              break;
+            }
+          } else {
+            break;
+          }
+        }
+      }
+      let is_path_like = candidate.starts_with('/')
+        || candidate.starts_with('~')
+        || candidate.starts_with(r"\\")
+        || candidate.starts_with('.')
+        || candidate.contains('/')
+        || candidate.contains('\\')
+        || candidate.contains('.')
+        || (candidate.len() >= 2
+          && candidate.as_bytes()[0].is_ascii_alphabetic()
+          && candidate.as_bytes()[1] == b':');
+      if is_path_like {
+        tokens.push(candidate.to_string());
+      }
     } else {
       i += 1;
     }
@@ -929,5 +1085,23 @@ filenames = ["master.key"]
   #[test]
   fn resolve_dots_root_only() {
     assert_eq!(resolve_dot_segments("/"), "/");
+  }
+
+  #[test]
+  fn normalization_and_token_extraction_block_bypasses() {
+    let cfg = config();
+    assert!(cfg.is_denied_path("///"));
+    assert!(cfg.is_denied_path(r"C:\Windows\System32\config\SAM::$DATA"));
+    assert!(cfg.is_denied_path(r"C:\Windows\System32\config\SAM."));
+    assert!(cfg.is_denied_path(r"C:Windows\System32\config\SAM"));
+    assert!(cfg.is_denied_read(r"C:\tmp\secret.pem::$DATA"));
+    assert!(cfg.is_denied_read(r"C:\tmp\id_rsa. "));
+    assert!(cfg.is_denied_read("/System/Volumes/Data/Users/alice/.ssh/id_rsa"));
+    // Unquoted relative paths, ~user, and bundled short flags in operations
+    assert!(cfg.operation_references_denied_read("READ_FILE_CONTENT .env"));
+    assert!(cfg.operation_references_denied_read("READ_FILE_CONTENT server.pem"));
+    assert!(cfg.operation_references_denied_read("READ_FILE_CONTENT .ssh/id_rsa"));
+    assert!(cfg.operation_references_denied_read("READ_FILE_CONTENT ../../etc/shadow"));
+    assert!(cfg.operation_references_denied_read("READ_FILE_CONTENT -f/etc/shadow"));
   }
 }

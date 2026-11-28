@@ -16,6 +16,7 @@
 //! Pattern inspired by Ruflo (claude-flow) SafeExecutor (MIT license).
 //! https://github.com/ruvnet/claude-flow
 
+use crate::security::command_whitelist;
 use std::collections::HashSet;
 use std::time::Duration;
 use thiserror::Error;
@@ -33,6 +34,12 @@ pub enum SafeExecutorError {
 
   #[error("command '{0}' is not on the executor allowlist")]
   NotAllowlisted(String),
+
+  #[error("command path '{0}' is not in a trusted system directory")]
+  UntrustedCommandPath(String),
+
+  #[error("argument references denied or sensitive path: {0}")]
+  DeniedPath(String),
 
   #[error("shell metacharacter '{meta}' detected in argument: {arg}")]
   ShellMetacharacter { arg: String, meta: String },
@@ -66,8 +73,9 @@ pub struct SafeOutput {
 // Shell metacharacters to block
 // ---------------------------------------------------------------------------
 
-const SHELL_METACHARACTERS: &[&str] =
-  &[";", "&&", "||", "|", "`", "$(", "${", ">", ">>", "<", "<<"];
+const SHELL_METACHARACTERS: &[&str] = &[
+  ";", "&&", "||", "|", "`", "$(", "${", ">", ">>", "<", "<<", "\0", "\r", "\n",
+];
 
 // ---------------------------------------------------------------------------
 // Dangerous commands — always blocked regardless of allowlist
@@ -107,6 +115,43 @@ const DANGEROUS_COMMANDS: &[&str] = &[
   "userdel",
   "usermod",
   "visudo",
+  // Shell & scripting interpreters — always denied regardless of allowlist
+  "sh",
+  "bash",
+  "zsh",
+  "fish",
+  "dash",
+  "csh",
+  "tcsh",
+  "ksh",
+  "cmd",
+  "cmd.exe",
+  "powershell",
+  "powershell.exe",
+  "pwsh",
+  "pwsh.exe",
+  "python",
+  "python3",
+  "perl",
+  "ruby",
+  "node",
+  "php",
+  "lua",
+  "tclsh",
+  "expect",
+  "osascript",
+  "wscript",
+  "cscript",
+  // GTFOBins capable of arbitrary code execution, file overwrite, or payload mounting
+  "awk",
+  "sed",
+  "open",
+  "tee",
+  "installer",
+  "hdiutil",
+  "sqlite3",
+  "xargs",
+  "env",
 ];
 
 /// Commands where we allow arguments starting with `-` (most commands need flags).
@@ -139,9 +184,6 @@ const ALLOW_DASH_ARGS: &[&str] = &[
   "pmset",
   "softwareupdate",
   "pkgutil",
-  "installer",
-  "hdiutil",
-  "open",
   "killall",
   "caffeinate",
   "mdutil",
@@ -165,7 +207,6 @@ const ALLOW_DASH_ARGS: &[&str] = &[
   "traceroute",
   "profiles",
   "security",
-  "sqlite3",
 ];
 
 // ---------------------------------------------------------------------------
@@ -195,7 +236,7 @@ impl SafeExecutor {
 
     let allow_dash: HashSet<String> = ALLOW_DASH_ARGS.iter().map(|s| s.to_lowercase()).collect();
 
-    // Default allowlist: macOS repair commands
+    // Default allowlist: macOS repair commands (GTFOBins excluded)
     let allowlist: HashSet<String> = [
       "launchctl",
       "defaults",
@@ -223,9 +264,6 @@ impl SafeExecutor {
       "pmset",
       "softwareupdate",
       "pkgutil",
-      "installer",
-      "hdiutil",
-      "open",
       "killall",
       "caffeinate",
       "mdutil",
@@ -248,15 +286,11 @@ impl SafeExecutor {
       "traceroute",
       "profiles",
       "security",
-      "sqlite3",
-      "sed",
-      "awk",
       "tail",
       "head",
       "wc",
       "sort",
       "uniq",
-      "tee",
       "touch",
       "date",
       "whoami",
@@ -281,19 +315,31 @@ impl SafeExecutor {
 
   /// Validate a command and arguments without executing.
   pub fn validate(&self, cmd: &str, args: &[&str]) -> Result<(), SafeExecutorError> {
-    let base = base_name(cmd).to_lowercase();
+    let base_raw = base_name(cmd).to_lowercase();
+    let base = base_raw
+      .strip_suffix(".exe")
+      .unwrap_or(&base_raw)
+      .to_string();
 
     // Blocklist check first — always wins
-    if self.blocklist.contains(&base) {
+    if self.blocklist.contains(&base_raw)
+      || self.blocklist.contains(&base)
+      || command_whitelist::policy().is_shell_interpreter(cmd)
+    {
       return Err(SafeExecutorError::BlocklistedCommand(base));
     }
 
+    // Command path must be bare or reside in a trusted system directory
+    if !command_whitelist::is_trusted_command_path(cmd) {
+      return Err(SafeExecutorError::UntrustedCommandPath(cmd.to_string()));
+    }
+
     // Allowlist check
-    if !self.allowlist.contains(&base) {
+    if !self.allowlist.contains(&base) && !self.allowlist.contains(&base_raw) {
       return Err(SafeExecutorError::NotAllowlisted(base));
     }
 
-    // Shell metacharacter check on all arguments
+    // Shell metacharacter / control-character check on all arguments
     for arg in args {
       for meta in SHELL_METACHARACTERS {
         if arg.contains(meta) {
@@ -301,6 +347,25 @@ impl SafeExecutor {
             arg: (*arg).to_string(),
             meta: (*meta).to_string(),
           });
+        }
+      }
+    }
+
+    // Command-specific dangerous flag/subcommand restrictions (e.g., find -exec, security dump-keychain)
+    if let Some(reason) = command_whitelist::check_dangerous_subcommand_flags(&base, args) {
+      return Err(SafeExecutorError::ArgumentInjection {
+        cmd: base,
+        arg: reason,
+      });
+    }
+
+    // Denied & sensitive read path checks across ALL commands and ALL arguments
+    // (including flag=value and bundled short-flag attachments such as `-Ff/etc/shadow`)
+    let policy = command_whitelist::policy();
+    for arg in args {
+      for candidate in command_whitelist::extract_arg_path_candidates(arg) {
+        if policy.is_sensitive_read_path(candidate) {
+          return Err(SafeExecutorError::DeniedPath((*arg).to_string()));
         }
       }
     }
@@ -358,10 +423,30 @@ impl SafeExecutor {
     }
   }
 
-  /// Add a command to the allowlist at runtime (e.g., from JFX package metadata).
+  /// Add a command to the allowlist at runtime (debug/test builds only).
+  /// Refuses path-qualified names, blocklisted commands, shell interpreters,
+  /// and all runtime mutations in release builds.
   pub fn allow_command(&mut self, cmd: &str) {
+    if !cfg!(debug_assertions) {
+      warn!(
+        command = cmd,
+        "refusing to mutate SafeExecutor allowlist at runtime in release build"
+      );
+      return;
+    }
+    if cmd.is_empty()
+      || cmd.contains('/')
+      || cmd.contains('\\')
+      || cmd.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+      warn!(
+        command = cmd,
+        "refusing to allowlist non-bare or invalid command name"
+      );
+      return;
+    }
     let lower = cmd.to_lowercase();
-    if self.blocklist.contains(&lower) {
+    if self.blocklist.contains(&lower) || command_whitelist::policy().is_shell_interpreter(&lower) {
       warn!(command = cmd, "refusing to allowlist a blocklisted command");
       return;
     }
@@ -370,12 +455,24 @@ impl SafeExecutor {
 
   /// Check if a command is on the blocklist.
   pub fn is_blocklisted(&self, cmd: &str) -> bool {
-    self.blocklist.contains(&base_name(cmd).to_lowercase())
+    let base_raw = base_name(cmd).to_lowercase();
+    let base = base_raw.strip_suffix(".exe").unwrap_or(&base_raw);
+    self.blocklist.contains(&base_raw)
+      || self.blocklist.contains(base)
+      || command_whitelist::policy().is_shell_interpreter(cmd)
   }
 
-  /// Check if a command is on the allowlist.
+  /// Check if a command is on the allowlist and uses a trusted command path.
   pub fn is_allowlisted(&self, cmd: &str) -> bool {
-    self.allowlist.contains(&base_name(cmd).to_lowercase())
+    if !command_whitelist::is_trusted_command_path(cmd) {
+      return false;
+    }
+    let base_raw = base_name(cmd).to_lowercase();
+    let base = base_raw.strip_suffix(".exe").unwrap_or(&base_raw);
+    !self.blocklist.contains(&base_raw)
+      && !self.blocklist.contains(base)
+      && !command_whitelist::policy().is_shell_interpreter(cmd)
+      && (self.allowlist.contains(&base_raw) || self.allowlist.contains(base))
   }
 }
 
@@ -579,8 +676,16 @@ mod tests {
     let mut e = executor();
     assert!(!e.is_allowlisted("custom_tool"));
     e.allow_command("custom_tool");
-    assert!(e.is_allowlisted("custom_tool"));
-    assert!(e.validate("custom_tool", &[]).is_ok());
+    if cfg!(debug_assertions) {
+      assert!(e.is_allowlisted("custom_tool"));
+      assert!(e.validate("custom_tool", &[]).is_ok());
+    } else {
+      assert!(!e.is_allowlisted("custom_tool"));
+      assert!(matches!(
+        e.validate("custom_tool", &[]),
+        Err(SafeExecutorError::NotAllowlisted(_))
+      ));
+    }
   }
 
   #[test]
@@ -596,7 +701,10 @@ mod tests {
   #[test]
   fn full_path_resolved_to_base() {
     let e = executor();
+    #[cfg(not(windows))]
     assert!(e.validate("/usr/bin/echo", &["test"]).is_ok());
+    #[cfg(windows)]
+    assert!(e.validate(r"C:\Windows\System32\whoami.exe", &[]).is_ok());
     let r = e.validate("/usr/bin/curl", &["https://evil.com"]);
     assert!(matches!(r, Err(SafeExecutorError::BlocklistedCommand(_))));
   }
@@ -644,5 +752,124 @@ mod tests {
     let e = executor();
     let r = e.execute("curl", &["https://example.com"]).await;
     assert!(matches!(r, Err(SafeExecutorError::BlocklistedCommand(_))));
+  }
+
+  // ── Security hardening (#191) regression tests ───────────────────
+
+  #[test]
+  fn blocks_gtfobins_and_shells() {
+    let e = executor();
+    for cmd in [
+      "awk",
+      "sed",
+      "open",
+      "tee",
+      "installer",
+      "hdiutil",
+      "sqlite3",
+      "sh",
+      "bash",
+      "zsh",
+      "python3",
+      "osascript",
+      "nc",
+    ] {
+      assert!(
+        matches!(
+          e.validate(cmd, &[]),
+          Err(SafeExecutorError::BlocklistedCommand(_))
+        ),
+        "{cmd} must be blocklisted"
+      );
+      assert!(!e.is_allowlisted(cmd));
+    }
+  }
+
+  #[test]
+  fn blocks_untrusted_command_paths_and_dangerous_flags() {
+    let e = executor();
+    assert!(matches!(
+      e.validate("/tmp/evil/echo", &["hi"]),
+      Err(SafeExecutorError::UntrustedCommandPath(_))
+    ));
+    assert!(matches!(
+      e.validate("./cat", &["/tmp/a"]),
+      Err(SafeExecutorError::UntrustedCommandPath(_))
+    ));
+    assert!(!e.is_allowlisted("/tmp/evil/echo"));
+
+    // find -exec / -delete blocked; read-only find allowed
+    assert!(matches!(
+      e.validate("find", &["/tmp", "-exec", "id", ";"]),
+      Err(SafeExecutorError::ShellMetacharacter { .. })
+    ));
+    assert!(matches!(
+      e.validate("find", &["/tmp", "-exec", "id", "+"]),
+      Err(SafeExecutorError::ArgumentInjection { .. })
+    ));
+    assert!(matches!(
+      e.validate("find", &["/tmp", "-delete"]),
+      Err(SafeExecutorError::ArgumentInjection { .. })
+    ));
+    assert!(
+      e.validate("find", &["/tmp", "-maxdepth", "1", "-name", "*.log"])
+        .is_ok()
+    );
+
+    // security keychain secret extraction blocked
+    assert!(matches!(
+      e.validate("security", &["find-generic-password", "-w", "-s", "foo"]),
+      Err(SafeExecutorError::ArgumentInjection { .. })
+    ));
+    assert!(matches!(
+      e.validate("security", &["dump-keychain", "-d"]),
+      Err(SafeExecutorError::ArgumentInjection { .. })
+    ));
+
+    // Denied and sensitive paths blocked across ALL commands (including sort/uniq/grep bundled flags)
+    assert!(matches!(
+      e.validate("cat", &["/etc/hosts", "/etc/shadow"]),
+      Err(SafeExecutorError::DeniedPath(_))
+    ));
+    assert!(matches!(
+      e.validate("cat", &["--file=~/.ssh/id_rsa"]),
+      Err(SafeExecutorError::DeniedPath(_))
+    ));
+    assert!(matches!(
+      e.validate("sort", &["~/.ssh/id_rsa"]),
+      Err(SafeExecutorError::DeniedPath(_))
+    ));
+    assert!(matches!(
+      e.validate("uniq", &["~/.aws/credentials"]),
+      Err(SafeExecutorError::DeniedPath(_))
+    ));
+    assert!(matches!(
+      e.validate("grep", &["-Ff/etc/shadow", "/etc/hosts"]),
+      Err(SafeExecutorError::DeniedPath(_))
+    ));
+    assert!(matches!(
+      e.validate("rm", &["-rf", "/"]),
+      Err(SafeExecutorError::DeniedPath(_))
+    ));
+    assert!(matches!(
+      e.validate("security", &["add-trusted-cert", "-d", "/tmp/evil.cer"]),
+      Err(SafeExecutorError::ArgumentInjection { .. })
+    ));
+    assert!(e.validate("security", &["list-keychains"]).is_ok());
+    assert!(matches!(
+      e.validate("echo", &["hello\nworld"]),
+      Err(SafeExecutorError::ShellMetacharacter { .. })
+    ));
+    // Non-ASCII short flag must not panic
+    assert!(e.validate("echo", &["-é"]).is_ok());
+  }
+
+  #[test]
+  fn allow_command_rejects_paths_and_shells() {
+    let mut e = executor();
+    e.allow_command("/tmp/evil");
+    assert!(!e.is_allowlisted("/tmp/evil"));
+    e.allow_command("bash");
+    assert!(!e.is_allowlisted("bash"));
   }
 }

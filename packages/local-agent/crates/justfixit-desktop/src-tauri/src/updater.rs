@@ -95,20 +95,32 @@ fn is_no_update_for_this_platform(e: &(dyn std::error::Error + 'static)) -> bool
 async fn check_and_download(
   app: &tauri::AppHandle,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
-  // QA/staging override (0.1.3+): JUSTFIXIT_UPDATER_ENDPOINT points the
-  // updater at a staged latest.json (e.g. releases/0.1.3-test/latest.json).
-  // The update is still verified against the built-in updater public key.
-  let updater =
-    match crate::manifest::https_override(std::env::var(UPDATER_ENDPOINT_ENV).ok().as_deref()) {
-      Some(url) => {
-        warn!("[updater] {UPDATER_ENDPOINT_ENV} override in effect: {url}");
-        app
-          .updater_builder()
-          .endpoints(vec![tauri::Url::parse(&url)?])?
-          .build()?
+  // QA/staging override (debug builds ONLY, #189): JUSTFIXIT_UPDATER_ENDPOINT
+  // points the updater at a staged latest.json on a trusted HTTPS host.
+  // In release builds this env var is ignored so an unprivileged process cannot
+  // redirect update checks or feed stale/downgrade metadata.
+  let updater = {
+    #[cfg(debug_assertions)]
+    {
+      match crate::manifest::https_override(std::env::var(UPDATER_ENDPOINT_ENV).ok().as_deref()) {
+        Some(url) => {
+          warn!("[updater] {UPDATER_ENDPOINT_ENV} override in effect (debug build): {url}");
+          app
+            .updater_builder()
+            .endpoints(vec![tauri::Url::parse(&url)?])?
+            .build()?
+        }
+        None => app.updater()?,
       }
-      None => app.updater()?,
-    };
+    }
+    #[cfg(not(debug_assertions))]
+    {
+      if std::env::var_os(UPDATER_ENDPOINT_ENV).is_some() {
+        warn!("[updater] ignoring {UPDATER_ENDPOINT_ENV} override in release build");
+      }
+      app.updater()?
+    }
+  };
   let response = updater.check().await?;
 
   match response {

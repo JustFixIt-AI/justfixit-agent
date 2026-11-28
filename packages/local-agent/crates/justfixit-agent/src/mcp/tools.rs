@@ -43,6 +43,32 @@ impl From<ToolError> for ErrorData {
 
 // ─── Helper: call Repair API ─────────────────────────────────────────────────
 
+const MAX_API_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
+async fn read_json_bounded(mut resp: reqwest::Response) -> Result<serde_json::Value, ToolError> {
+  if let Some(len) = resp.content_length() {
+    if len > MAX_API_RESPONSE_BYTES as u64 {
+      return Err(ToolError::Api(format!(
+        "Repair API response too large ({len} bytes)"
+      )));
+    }
+  }
+  let mut buf = Vec::new();
+  while let Some(chunk) = resp
+    .chunk()
+    .await
+    .map_err(|e| ToolError::Network(e.without_url().to_string()))?
+  {
+    if buf.len().saturating_add(chunk.len()) > MAX_API_RESPONSE_BYTES {
+      return Err(ToolError::Api(
+        "Repair API response exceeded maximum size".into(),
+      ));
+    }
+    buf.extend_from_slice(&chunk);
+  }
+  serde_json::from_slice(&buf).map_err(|e| ToolError::Api(e.to_string()))
+}
+
 async fn api_get(state: &McpState, path: &str) -> Result<serde_json::Value, ToolError> {
   // Validate API key on first use (cached after first check)
   state
@@ -54,11 +80,11 @@ async fn api_get(state: &McpState, path: &str) -> Result<serde_json::Value, Tool
   let resp = state
     .http
     .get(&url)
-    .header("Authorization", format!("Bearer {}", state.api_key))
+    .header("Authorization", format!("Bearer {}", state.api_key()))
     .header("Content-Type", "application/json")
     .send()
     .await
-    .map_err(|e| ToolError::Network(e.to_string()))?;
+    .map_err(|e| ToolError::Network(e.without_url().to_string()))?;
 
   if resp.status() == 401 {
     return Err(ToolError::Api(
@@ -71,7 +97,7 @@ async fn api_get(state: &McpState, path: &str) -> Result<serde_json::Value, Tool
       resp.status()
     )));
   }
-  resp.json().await.map_err(|e| ToolError::Api(e.to_string()))
+  read_json_bounded(resp).await
 }
 
 async fn api_post(
@@ -89,12 +115,12 @@ async fn api_post(
   let resp = state
     .http
     .post(&url)
-    .header("Authorization", format!("Bearer {}", state.api_key))
+    .header("Authorization", format!("Bearer {}", state.api_key()))
     .header("Content-Type", "application/json")
     .json(body)
     .send()
     .await
-    .map_err(|e| ToolError::Network(e.to_string()))?;
+    .map_err(|e| ToolError::Network(e.without_url().to_string()))?;
 
   if resp.status() == 401 {
     return Err(ToolError::Api(
@@ -107,7 +133,7 @@ async fn api_post(
       resp.status()
     )));
   }
-  resp.json().await.map_err(|e| ToolError::Api(e.to_string()))
+  read_json_bounded(resp).await
 }
 
 // ─── Shared output wrapper ──────────────────────────────────────────────────
@@ -322,6 +348,84 @@ impl ToolBase for DiagnoseTool {
   }
 }
 
+const MAX_OUTBOUND_FIELD_CHARS: usize = 1024;
+
+fn scrub_outbound_text(text: &str) -> String {
+  let redacted = crate::privacy::sensitive_detector::redact_secrets(text);
+  redacted.chars().take(MAX_OUTBOUND_FIELD_CHARS).collect()
+}
+
+/// Strip PII (IP addresses, DNS servers, directory paths in processes/disks)
+/// and redact secrets from every string field in an MCP `SystemState` payload
+/// before cloud egress (#195).
+pub(crate) fn sanitize_mcp_system_state(mut state: SystemState) -> SystemState {
+  state.os.platform = scrub_outbound_text(&state.os.platform);
+  state.os.version = scrub_outbound_text(&state.os.version);
+  state.os.arch = scrub_outbound_text(&state.os.arch);
+  if let Some(ref mut build) = state.os.build {
+    *build = scrub_outbound_text(build);
+  }
+
+  state.hardware.cpu = scrub_outbound_text(&state.hardware.cpu);
+  if let Some(ref mut gpu) = state.hardware.gpu {
+    *gpu = scrub_outbound_text(gpu);
+  }
+  if let Some(ref mut manufacturer) = state.hardware.manufacturer {
+    *manufacturer = scrub_outbound_text(manufacturer);
+  }
+  if let Some(ref mut model) = state.hardware.model {
+    *model = scrub_outbound_text(model);
+  }
+
+  for adapter in &mut state.network.adapters {
+    adapter.ip_address = None;
+    adapter.name = scrub_outbound_text(&adapter.name);
+    adapter.adapter_type = scrub_outbound_text(&adapter.adapter_type);
+    adapter.status = scrub_outbound_text(&adapter.status);
+  }
+  state.network.dns_servers = None;
+
+  for proc in &mut state.processes {
+    proc.name = scrub_outbound_text(&crate::privacy::egress_filter::redact_process_name(
+      &proc.name,
+    ));
+  }
+  for disk in &mut state.disk {
+    disk.drive = crate::privacy::egress_filter::redact_mount_point(&disk.drive);
+    disk.filesystem = scrub_outbound_text(&disk.filesystem);
+    if let Some(ref mut health) = disk.health {
+      *health = scrub_outbound_text(health);
+    }
+  }
+  for sw in &mut state.software {
+    sw.name = scrub_outbound_text(&sw.name);
+    sw.version = scrub_outbound_text(&sw.version);
+    if let Some(ref mut pub_name) = sw.publisher {
+      *pub_name = scrub_outbound_text(pub_name);
+    }
+  }
+  for svc in &mut state.services {
+    svc.name = scrub_outbound_text(&svc.name);
+    svc.status = scrub_outbound_text(&svc.status);
+    if let Some(ref mut start_type) = svc.start_type {
+      *start_type = scrub_outbound_text(start_type);
+    }
+  }
+  for err in &mut state.errors {
+    err.source = scrub_outbound_text(&err.source);
+    if let Some(ref mut code) = err.code {
+      *code = scrub_outbound_text(code);
+    }
+    err.message = scrub_outbound_text(&err.message);
+    err.timestamp = scrub_outbound_text(&err.timestamp);
+    err.severity = scrub_outbound_text(&err.severity);
+  }
+  for symptom in &mut state.symptoms {
+    *symptom = scrub_outbound_text(symptom);
+  }
+  state
+}
+
 impl AsyncTool<McpState> for DiagnoseTool {
   async fn invoke(state: &McpState, params: DiagnoseParams) -> Result<JsonResult, ToolError> {
     if params.system_state.symptoms.is_empty() && params.system_state.errors.is_empty() {
@@ -332,6 +436,30 @@ impl AsyncTool<McpState> for DiagnoseTool {
     if params.system_state.symptoms.len() > 50 {
       return Err(ToolError::Validation("too many symptoms (max 50)".into()));
     }
+    if params.system_state.errors.len() > 100 {
+      return Err(ToolError::Validation("too many errors (max 100)".into()));
+    }
+    if params.system_state.processes.len() > 500 {
+      return Err(ToolError::Validation("too many processes (max 500)".into()));
+    }
+    if params.system_state.software.len() > 1000 {
+      return Err(ToolError::Validation(
+        "too many software entries (max 1000)".into(),
+      ));
+    }
+    if params.system_state.services.len() > 500 {
+      return Err(ToolError::Validation("too many services (max 500)".into()));
+    }
+    if params.system_state.disk.len() > 64 {
+      return Err(ToolError::Validation(
+        "too many disk entries (max 64)".into(),
+      ));
+    }
+    if params.system_state.network.adapters.len() > 64 {
+      return Err(ToolError::Validation(
+        "too many network adapters (max 64)".into(),
+      ));
+    }
     for symptom in &params.system_state.symptoms {
       if symptom.len() > 1000 {
         return Err(ToolError::Validation(
@@ -340,7 +468,8 @@ impl AsyncTool<McpState> for DiagnoseTool {
       }
     }
 
-    let body = serde_json::json!({ "system_state": params.system_state });
+    let sanitized_state = sanitize_mcp_system_state(params.system_state);
+    let body = serde_json::json!({ "system_state": sanitized_state });
     let data = api_post(state, "/api/v1/diagnose", &body).await?;
     Ok(JsonResult { data })
   }
@@ -448,6 +577,9 @@ pub struct ExecuteFixParams {
   pub package_version: String,
   /// User must explicitly confirm execution. Required.
   pub user_confirmed: Option<bool>,
+  /// Single-use, server-minted consent token bound to `(package_id, package_version)`.
+  /// Self-asserted `user_confirmed: true` without a valid token is rejected (#195).
+  pub consent_token: Option<String>,
 }
 
 impl ToolBase for ExecuteFixTool {
@@ -461,8 +593,9 @@ impl ToolBase for ExecuteFixTool {
 
   fn description() -> Option<Cow<'static, str>> {
     Some(
-      "Execute a fix package on the user's system. Requires explicit user consent. \
-       Validates package signature and creates a snapshot before execution."
+      "Execute a fix package on the user's system. Requires explicit user consent \
+       backed by a single-use server-minted consent token. Validates package \
+       signature and creates a snapshot before execution."
         .into(),
     )
   }
@@ -482,13 +615,19 @@ impl AsyncTool<McpState> for ExecuteFixTool {
     if params.user_confirmed != Some(true) {
       return Err(ToolError::ConsentRequired);
     }
+    let Some(token) = params.consent_token.as_deref() else {
+      return Err(ToolError::ConsentRequired);
+    };
+    if !state.consume_consent_token(token, &params.package_id, &params.package_version) {
+      return Err(ToolError::ConsentRequired);
+    }
 
     let body = serde_json::json!({
       "package_id": params.package_id,
       "version": params.package_version,
       "user_confirmed": true,
       "agent_id": "local-agent",
-      "consent_method": "explicit",
+      "consent_method": "explicit_token",
       "consent_timestamp": chrono::Utc::now().to_rfc3339(),
     });
 
@@ -660,11 +799,21 @@ fn validate_safe_string(s: &str, field: &str) -> Result<(), ToolError> {
   Ok(())
 }
 
-/// Validates ID strings (allows slashes in addition to safe chars).
+/// Validates ID strings (allows slashes in addition to safe chars, rejects `..`).
 fn validate_id_string(s: &str, field: &str) -> Result<(), ToolError> {
+  if s.len() > 128 {
+    return Err(ToolError::Validation(format!(
+      "{field} must be 128 characters or fewer"
+    )));
+  }
+  if s.contains("..") || s.starts_with('/') || s.ends_with('/') {
+    return Err(ToolError::Validation(format!(
+      "{field} must not contain path traversal segments"
+    )));
+  }
   if !s
     .chars()
-    .all(|c| c.is_alphanumeric() || c == '.' || c == '-' || c == '_' || c == '/')
+    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' || c == '/')
   {
     return Err(ToolError::Validation(format!(
       "{field} must contain only alphanumeric characters, dots, hyphens, slashes, and underscores"
@@ -673,11 +822,21 @@ fn validate_id_string(s: &str, field: &str) -> Result<(), ToolError> {
   Ok(())
 }
 
-/// Validates version strings (allows + for semver build metadata).
+/// Validates version strings (allows + for semver build metadata, rejects `..`).
 fn validate_version_string(s: &str, field: &str) -> Result<(), ToolError> {
+  if s.len() > 64 {
+    return Err(ToolError::Validation(format!(
+      "{field} must be 64 characters or fewer"
+    )));
+  }
+  if s.contains("..") {
+    return Err(ToolError::Validation(format!(
+      "{field} must not contain path traversal segments"
+    )));
+  }
   if !s
     .chars()
-    .all(|c| c.is_alphanumeric() || c == '.' || c == '-' || c == '_' || c == '+')
+    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' || c == '+')
   {
     return Err(ToolError::Validation(format!(
       "{field} must be a valid semver-like string"
@@ -842,10 +1001,75 @@ mod tests {
       package_id: "wifi-fix".into(),
       package_version: "1.0.0".into(),
       user_confirmed: None,
+      consent_token: None,
     };
     let result = ExecuteFixTool::invoke(&state, params).await;
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("consent"));
+  }
+
+  #[tokio::test]
+  async fn test_execute_fix_rejects_self_asserted_consent_without_token() {
+    let state = make_test_state();
+    let params = ExecuteFixParams {
+      package_id: "wifi-fix".into(),
+      package_version: "1.0.0".into(),
+      user_confirmed: Some(true),
+      consent_token: None,
+    };
+    let result = ExecuteFixTool::invoke(&state, params).await;
+    assert!(matches!(result, Err(ToolError::ConsentRequired)));
+  }
+
+  #[tokio::test]
+  async fn test_execute_fix_rejects_mismatched_consent_token() {
+    let state = make_test_state();
+    let token = state.issue_consent_token("other-fix", "1.0.0");
+    let params = ExecuteFixParams {
+      package_id: "wifi-fix".into(),
+      package_version: "1.0.0".into(),
+      user_confirmed: Some(true),
+      consent_token: Some(token),
+    };
+    let result = ExecuteFixTool::invoke(&state, params).await;
+    assert!(matches!(result, Err(ToolError::ConsentRequired)));
+  }
+
+  #[test]
+  fn test_diagnose_sanitizes_pii_and_secrets() {
+    let state = SystemState {
+      processes: vec![ProcessInfo {
+        name: "/Users/alice/bin/my-app".into(),
+        pid: 42,
+        cpu_percent: None,
+        memory_mb: None,
+      }],
+      network: NetworkInfo {
+        connected: true,
+        adapters: vec![NetworkAdapter {
+          name: "en0".into(),
+          adapter_type: "wifi".into(),
+          status: "up".into(),
+          ip_address: Some("192.168.1.42".into()),
+        }],
+        dns_servers: Some(vec!["192.168.1.1".into()]),
+      },
+      disk: vec![DiskInfo {
+        drive: "/Users/alice/Documents".into(),
+        total_gb: 500.0,
+        free_gb: 100.0,
+        filesystem: "apfs".into(),
+        health: None,
+      }],
+      symptoms: vec!["token sk-ant-abcdefghijklmnopqrstuvwxyz123456 failed".into()],
+      ..Default::default()
+    };
+    let clean = sanitize_mcp_system_state(state);
+    assert_eq!(clean.processes[0].name, "my-app");
+    assert_eq!(clean.network.adapters[0].ip_address, None);
+    assert_eq!(clean.network.dns_servers, None);
+    assert_eq!(clean.disk[0].drive, "/[redacted]");
+    assert!(!clean.symptoms[0].contains("sk-ant-"));
   }
 
   #[tokio::test]
@@ -855,6 +1079,7 @@ mod tests {
       package_id: String::new(),
       package_version: "1.0.0".into(),
       user_confirmed: Some(true),
+      consent_token: None,
     };
     let result = ExecuteFixTool::invoke(&state, params).await;
     assert!(result.is_err());
@@ -873,6 +1098,7 @@ mod tests {
       package_id: "wifi-fix".into(),
       package_version: "1.0; echo pwned".into(),
       user_confirmed: Some(true),
+      consent_token: None,
     };
     let result = ExecuteFixTool::invoke(&state, params).await;
     assert!(result.is_err());

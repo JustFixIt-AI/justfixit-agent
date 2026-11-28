@@ -48,6 +48,10 @@ pub struct BackedUpFile {
   pub original: String,
   pub backup: String,
   pub relative: String,
+  /// SHA-256 hex digest of the backup blob captured at backup time, verified
+  /// before restoring so tampered backup blobs are never written back over user files.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub sha256: Option<String>,
 }
 
 /// Summary returned after a backup session completes.
@@ -88,8 +92,10 @@ impl FileBackup {
   }
 
   /// Persist this session so it can be restored later with
-  /// [`Self::load_session`]. Returns the descriptor path.
-  pub fn save_session(&self, fs: &dyn FileSystem) -> Result<String, String> {
+  /// [`Self::load_session`]. Returns `(session_path, written_bytes)` so
+  /// callers like `file_undo::register` can hash the exact serialized bytes
+  /// without re-reading from disk (#192).
+  pub fn save_session_bytes(&self, fs: &dyn FileSystem) -> Result<(String, Vec<u8>), String> {
     let mut known_dirs: Vec<String> = self.known_dirs.iter().cloned().collect();
     known_dirs.sort();
     let session = FileBackupSession {
@@ -106,7 +112,13 @@ impl FileBackup {
       serde_json::to_vec_pretty(&session).map_err(|e| format!("serialize backup session: {e}"))?;
     let path = self.session_path();
     fs.write_file(&path, &json)?;
-    Ok(path)
+    Ok((path, json))
+  }
+
+  /// Persist this session so it can be restored later with
+  /// [`Self::load_session`]. Returns the descriptor path.
+  pub fn save_session(&self, fs: &dyn FileSystem) -> Result<String, String> {
+    self.save_session_bytes(fs).map(|(path, _)| path)
   }
 
   /// Load a session written by [`Self::save_session`].
@@ -117,10 +129,22 @@ impl FileBackup {
   /// root and known dirs) must be under the instance root, every backup copy
   /// must be under the session directory, and no key may contain `..`.
   pub fn load_session(session_path: &str, fs: &dyn FileSystem) -> Result<Self, String> {
+    if fs.is_symlink(session_path) {
+      return Err(format!(
+        "refusing to load symlinked backup session: {session_path}"
+      ));
+    }
     let bytes = fs
       .read_file(session_path)
       .ok_or_else(|| format!("backup session not found: {session_path}"))?;
-    let s: FileBackupSession = serde_json::from_slice(&bytes)
+    Self::load_session_from_bytes(session_path, &bytes)
+  }
+
+  /// Parse and validate a session descriptor from already-read (and optionally
+  /// hash-verified) bytes, eliminating TOCTOU between digest verification and
+  /// deserialization.
+  pub fn load_session_from_bytes(session_path: &str, bytes: &[u8]) -> Result<Self, String> {
+    let s: FileBackupSession = serde_json::from_slice(bytes)
       .map_err(|e| format!("invalid backup session {session_path}: {e}"))?;
     if s.version != 1 {
       return Err(format!("unsupported backup session version {}", s.version));
@@ -130,6 +154,7 @@ impl FileBackup {
     let session_name = s.backup_dir.strip_prefix(&expected_prefix).unwrap_or("");
     if session_name.is_empty()
       || session_name.contains(['/', '\\'])
+      || session_name == "."
       || session_name == ".."
       || format!("{}{}", s.backup_dir, Self::SESSION_SUFFIX) != session_path
     {
@@ -168,7 +193,10 @@ impl FileBackup {
         || !under(&f.original, &s.instance_root)
         || !under(&f.backup, &s.backup_dir)
         || f.backup == s.backup_dir
-        || f.relative.split('/').any(|c| c == ".." || c.is_empty())
+        || f
+          .relative
+          .split(['/', '\\'])
+          .any(|c| c == ".." || c == "." || c.is_empty())
       {
         return Err(format!(
           "backup session has an unsafe entry: {}",
@@ -244,6 +272,9 @@ impl FileBackup {
 
   /// Back up a single file before modifying it.
   pub fn backup_file(&mut self, path: &str, fs: &dyn FileSystem) -> Result<String, String> {
+    if fs.is_symlink(path) {
+      return Err(format!("refusing to back up symlink: {path}"));
+    }
     if !fs.path_exists(path) {
       warn!(path = %path, "file does not exist, skipping backup");
       return Err(format!("file not found: {}", path));
@@ -292,6 +323,7 @@ impl FileBackup {
     }
 
     fs.copy_file(path, &dest)?;
+    let sha256 = fs.sha256_file(&dest)?;
 
     info!(
         original = %path,
@@ -303,6 +335,7 @@ impl FileBackup {
       original: path.to_string(),
       backup: dest.clone(),
       relative,
+      sha256: Some(sha256),
     });
 
     Ok(dest)
@@ -334,6 +367,14 @@ impl FileBackup {
     fs: &dyn FileSystem,
     max_bytes: u64,
   ) -> Result<usize, String> {
+    let dir = dir.trim_end_matches(['/', '\\']);
+    if dir.is_empty() {
+      return Err("refusing to back up empty directory path".to_string());
+    }
+    if fs.is_symlink(dir) {
+      return Err(format!("refusing to back up symlinked directory: {dir}"));
+    }
+    Self::verify_no_symlink_ancestors(&self.instance_root, dir, true, fs)?;
     if !fs.is_directory(dir) {
       return Err(format!("directory not found: {dir}"));
     }
@@ -358,6 +399,14 @@ impl FileBackup {
     while let Some(current) = pending.pop() {
       let entries = fs.list_directory(&current)?;
       for entry in entries {
+        if fs.is_symlink(&entry.path) {
+          // Never follow symlinks or Windows reparse points during backup,
+          // but remember their path so rollback cleanup won't delete a
+          // pre-existing user symlink.
+          warn!(path = %entry.path, "skipping symlink during backup_tree");
+          self.known_dirs.insert(entry.path);
+          continue;
+        }
         if entry.is_dir {
           if entry.name == Self::BACKUP_DIR_NAME {
             continue;
@@ -486,7 +535,58 @@ impl FileBackup {
     }
   }
 
+  /// Walk every component between `root` and `target` (using case-insensitive
+  /// prefix stripping on Windows via [`Self::strip_instance_root`]) and refuse
+  /// if `root` itself or any walked component is a symlink/reparse point (#192).
+  /// When `include_leaf` is `false`, only parent directories are checked (used
+  /// for `absent` cleanup where a leaf symlink created by a fix should still be
+  /// reported so cleanup can unlink the link itself safely).
+  fn verify_no_symlink_ancestors(
+    root: &str,
+    target: &str,
+    include_leaf: bool,
+    fs: &dyn FileSystem,
+  ) -> Result<(), String> {
+    let clean_root = root.trim_end_matches(['/', '\\']);
+    let clean_target = target.trim_end_matches(['/', '\\']);
+    if fs.is_symlink(clean_root) {
+      return Err(format!(
+        "refusing operation under symlinked root: {clean_root}"
+      ));
+    }
+    if clean_target == clean_root {
+      return Ok(());
+    }
+    let rel = Self::strip_instance_root(clean_target, clean_root)
+      .ok_or_else(|| format!("refusing operation on path outside root ({clean_root}): {target}"))?;
+    #[cfg(windows)]
+    let is_sep = |c: char| c == '/' || c == '\\';
+    #[cfg(not(windows))]
+    let is_sep = |c: char| c == '/';
+    let parts: Vec<&str> = rel.split(is_sep).filter(|p| !p.is_empty()).collect();
+    let check_len = if include_leaf {
+      parts.len()
+    } else {
+      parts.len().saturating_sub(1)
+    };
+    let mut prefix = clean_root.to_string();
+    for part in parts.iter().take(check_len) {
+      prefix = format!("{prefix}/{part}");
+      if fs.is_symlink(&prefix) {
+        return Err(format!(
+          "refusing operation through symlinked path component: {prefix}"
+        ));
+      }
+    }
+    Ok(())
+  }
+
   fn restore_one(&self, file: &BackedUpFile, fs: &dyn FileSystem) -> Result<(), String> {
+    // Verify neither root nor any ancestor of backup blob or restore target is
+    // a symlink/reparse point (case-insensitive prefix matching on Windows) (#192).
+    Self::verify_no_symlink_ancestors(&self.backup_dir, &file.backup, true, fs)?;
+    Self::verify_no_symlink_ancestors(&self.instance_root, &file.original, true, fs)?;
+
     // Either separator counts on Windows; on Unix `\` is a filename
     // character, NOT a separator — treating it as one would create_dir_all a
     // junk directory.
@@ -494,15 +594,26 @@ impl FileBackup {
     let is_sep = |c: char| c == '/' || c == '\\';
     #[cfg(not(windows))]
     let is_sep = |c: char| c == '/';
-    // Every parent between the instance root and the file must be a folder.
-    if let Some(rel) = file.original.strip_prefix(&self.instance_root) {
-      let mut prefix = self.instance_root.clone();
-      let parts: Vec<&str> = rel.split(is_sep).filter(|p| !p.is_empty()).collect();
-      for part in parts.iter().take(parts.len().saturating_sub(1)) {
-        prefix = format!("{prefix}/{part}");
-        if fs.path_exists(&prefix) && !fs.is_directory(&prefix) {
-          self.displace(&prefix, fs)?;
-        }
+    // Displace any regular file blocking a parent directory between the
+    // instance root and the file (using case-insensitive `strip_instance_root`).
+    let clean_root = self.instance_root.trim_end_matches(['/', '\\']);
+    let rel = Self::strip_instance_root(&file.original, clean_root).ok_or_else(|| {
+      format!(
+        "refusing to restore file outside instance root ({clean_root}): {}",
+        file.original
+      )
+    })?;
+    let mut prefix = clean_root.to_string();
+    let parts: Vec<&str> = rel.split(is_sep).filter(|p| !p.is_empty()).collect();
+    for part in parts.iter().take(parts.len().saturating_sub(1)) {
+      prefix = format!("{prefix}/{part}");
+      if fs.is_symlink(&prefix) {
+        return Err(format!(
+          "refusing to restore through symlinked parent directory: {prefix}"
+        ));
+      }
+      if fs.path_exists(&prefix) && !fs.is_directory(&prefix) {
+        self.displace(&prefix, fs)?;
       }
     }
     if let Some(last) = file.original.rfind(is_sep) {
@@ -511,12 +622,19 @@ impl FileBackup {
     if fs.is_directory(&file.original) {
       self.displace(&file.original, fs)?;
     }
-    fs.copy_file(&file.backup, &file.original)
+    // Single-FD verified copy + atomic rename eliminates hash-then-copy TOCTOU
+    // and hardlink in-place clobber (#192).
+    fs.copy_file_verified(&file.backup, &file.original, file.sha256.as_deref())
   }
 
   /// Move an entry that blocks a restore into `<session>.displaced/`.
   fn displace(&self, path: &str, fs: &dyn FileSystem) -> Result<(), String> {
     let store = format!("{}.displaced", self.backup_dir);
+    if fs.is_symlink(&store) {
+      return Err(format!(
+        "refusing to displace into symlinked store: {store}"
+      ));
+    }
     fs.create_dir_all(&store)?;
     let rel = path
       .strip_prefix(&self.instance_root)
@@ -560,20 +678,26 @@ impl FileBackup {
 
     let mut created = Vec::new();
     for path in &self.absent {
+      // Refuse if any ancestor between instance_root and `path` became a
+      // symlink/reparse point after backup time (prevents cleanup deleting
+      // files outside the instance) (#192).
+      Self::verify_no_symlink_ancestors(&self.instance_root, path, false, fs)?;
       if fs.path_exists(path) || fs.is_directory(path) {
         created.push(CreatedPath {
           path: path.clone(),
-          is_dir: fs.is_directory(path),
+          is_dir: !fs.is_symlink(path) && fs.is_directory(path),
         });
       }
     }
     for root in self.tree_root.iter().chain(&self.extra_tree_roots) {
+      let clean_root = root.trim_end_matches(['/', '\\']);
+      Self::verify_no_symlink_ancestors(&self.instance_root, clean_root, true, fs)?;
       // A root a fix deleted outright, and that held no files for the
       // restore to bring back, has nothing left to clean.
-      if !fs.is_directory(root) {
+      if !fs.is_directory(clean_root) {
         continue;
       }
-      self.collect_created(root, &originals, fs, &mut created)?;
+      self.collect_created(clean_root, &originals, fs, &mut created)?;
     }
     created.sort_by(|a, b| a.path.cmp(&b.path));
     created.dedup_by(|a, b| a.path == b.path);
@@ -607,6 +731,16 @@ impl FileBackup {
     let mut pending = vec![root.to_string()];
     while let Some(current) = pending.pop() {
       for entry in fs.list_directory(&current)? {
+        if fs.is_symlink(&entry.path) {
+          // A symlink created by a fix must be unlinked as a link (never descended into).
+          if !originals.contains(entry.path.as_str()) && !self.known_dirs.contains(&entry.path) {
+            created.push(CreatedPath {
+              path: entry.path,
+              is_dir: false,
+            });
+          }
+          continue;
+        }
         if entry.is_dir {
           if entry.name == Self::BACKUP_DIR_NAME && current == root {
             continue;
@@ -1317,5 +1451,77 @@ mod tests {
     let moved = format!("{root}/elsewhere.session.json");
     std::fs::copy(&session, &moved).unwrap();
     assert!(FileBackup::load_session(&moved, &fs).is_err());
+  }
+
+  // ── Security hardening (#192) regression tests ───────────────────
+
+  #[test]
+  fn restore_rejects_tampered_backup_blob_via_sha256_pin() {
+    let fs = NativeFs;
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().display().to_string();
+    let file_path = format!("{root}/options.txt");
+    std::fs::write(&file_path, b"original-good").unwrap();
+
+    let mut backup = FileBackup::new(&root, &fs).unwrap();
+    let backup_blob = backup.backup_file(&file_path, &fs).unwrap();
+    assert!(backup.backed_up_files()[0].sha256.is_some());
+
+    // Tamper with the backup blob on disk
+    std::fs::write(&backup_blob, b"attacker-payload").unwrap();
+    std::fs::write(&file_path, b"modified-by-fix").unwrap();
+
+    let err = backup.restore_all(&fs).unwrap_err();
+    assert!(
+      err.contains("SHA-256"),
+      "tampered blob must fail SHA-256 verification: {err}"
+    );
+    // Original file was NOT overwritten with attacker payload
+    assert_eq!(std::fs::read(&file_path).unwrap(), b"modified-by-fix");
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn backup_and_restore_refuse_symlinks_and_symlinked_parents() {
+    use std::os::unix::fs::symlink;
+    let fs = NativeFs;
+    let tmp = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    let secret = outside.path().join("secret.txt");
+    std::fs::write(&secret, b"top-secret").unwrap();
+
+    let root = tmp.path().display().to_string();
+    let mods = tmp.path().join("mods");
+    std::fs::create_dir_all(&mods).unwrap();
+    std::fs::write(mods.join("good.jar"), b"good").unwrap();
+    // Symlink pointing outside the instance
+    symlink(&secret, mods.join("evil-link.jar")).unwrap();
+
+    let mut backup = FileBackup::new(&root, &fs).unwrap();
+    // Direct symlink backup refused
+    assert!(
+      backup
+        .backup_file(&mods.join("evil-link.jar").display().to_string(), &fs)
+        .is_err()
+    );
+    // backup_tree skips symlinks without copying external secrets
+    let count = backup.backup_tree(&root, &fs, u64::MAX).unwrap();
+    assert_eq!(count, 1);
+    assert!(
+      backup
+        .backed_up_files()
+        .iter()
+        .all(|f| !f.original.contains("evil-link"))
+    );
+
+    // Replace parent dir `mods` with a symlink to `outside` before restore
+    std::fs::remove_dir_all(&mods).unwrap();
+    symlink(outside.path(), &mods).unwrap();
+    let err = backup.restore_all(&fs).unwrap_err();
+    assert!(
+      err.contains("symlink"),
+      "restore through symlinked parent must fail: {err}"
+    );
+    assert!(!outside.path().join("good.jar").exists());
   }
 }

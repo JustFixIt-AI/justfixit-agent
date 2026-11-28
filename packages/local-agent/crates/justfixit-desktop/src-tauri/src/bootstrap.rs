@@ -1,12 +1,17 @@
 use std::cmp::Ordering;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use crate::manifest::{self, Manifest, ManifestError};
 use crate::platform;
+
+/// Maximum downloaded size for the agent binary (256 MiB) and fix catalog (32 MiB) (#189).
+pub const MAX_AGENT_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_CATALOG_BYTES: u64 = 32 * 1024 * 1024;
 
 // Trusted Ed25519 key for agent-binary distribution.
 //
@@ -214,19 +219,28 @@ impl BootstrapManager {
     // Authenticode signature the binary now carries is far less likely to be
     // consulted. Only the extension differs; the downloaded bytes are identical.
     let agent_path = bin_dir.join(agent_file_name());
-    // A `placeholder` hash means "this is a local dev manifest, use whatever
-    // agent is already on disk". It must NEVER be used to mean "we do not ship
-    // this platform" — it did, for macos-x64 and linux-x64, and the effect was
-    // that an unsupported machine skipped the download and carried on with no
-    // agent and no error at all. Unsupported platforms are simply absent from
-    // the manifest now, which lands on the branch above.
-    let is_dev_mode = platform_download.sha256.starts_with("placeholder");
+    // A `placeholder` hash is ONLY honored in debug builds (#189). Release builds
+    // always fail closed and require a valid SHA-256 + Ed25519-verified binary.
+    let is_dev_mode = cfg!(debug_assertions) && platform_download.sha256.starts_with("placeholder");
 
     let needs_download = if is_dev_mode {
-      // Dev mode: skip download, use locally-built agent binary if available
+      // Dev mode (debug builds only): skip download, use locally-built agent binary
       false
     } else if agent_path.exists() {
-      !verify_sha256(&agent_path, &platform_download.sha256)
+      let existing_ok = read_verified_file_bytes(
+        &agent_path,
+        &platform_download.sha256,
+        &platform_download.ed25519_sig,
+        MAX_AGENT_BYTES,
+      )
+      .is_some();
+      if existing_ok {
+        // Ensure sidecar signature file exists so process.rs::start() can verify before spawn.
+        write_sidecar_sig(&agent_path, &platform_download.ed25519_sig)?;
+        false
+      } else {
+        true
+      }
     } else {
       true
     };
@@ -238,6 +252,7 @@ impl BootstrapManager {
           &agent_path,
           &platform_download.sha256,
           &platform_download.ed25519_sig,
+          MAX_AGENT_BYTES,
           "downloading_agent",
           "Downloading engine...",
           0.2,
@@ -256,11 +271,17 @@ impl BootstrapManager {
 
     let catalog_path = cache_dir.join("catalog.json");
     let catalog = &manifest.components.catalog;
-    let catalog_is_dev = catalog.sha256.starts_with("placeholder");
+    let catalog_is_dev = cfg!(debug_assertions) && catalog.sha256.starts_with("placeholder");
     let catalog_needs_update = if catalog_is_dev {
       false
     } else if catalog_path.exists() {
-      !verify_sha256(&catalog_path, &catalog.sha256)
+      read_verified_file_bytes(
+        &catalog_path,
+        &catalog.sha256,
+        &catalog.ed25519_sig,
+        MAX_CATALOG_BYTES,
+      )
+      .is_none()
     } else {
       true
     };
@@ -272,6 +293,7 @@ impl BootstrapManager {
           &catalog_path,
           &catalog.sha256,
           &catalog.ed25519_sig,
+          MAX_CATALOG_BYTES,
           "downloading_catalog",
           "Updating fix catalog...",
           0.8,
@@ -281,10 +303,12 @@ impl BootstrapManager {
     }
 
     // Tell the agent where this catalog's packages live (its directory).
-    // Written even for a dev-placeholder catalog: the URL is still the right
-    // place to look, and the agent verifies every package it downloads.
+    // Written atomically via NamedTempFile so a symlink at CATALOG_BASE_FILE
+    // cannot be followed (#189).
     if let Some(base) = catalog_base_from_url(&catalog.url) {
-      if let Err(e) = std::fs::write(platform::justfixit_dir().join(CATALOG_BASE_FILE), &base) {
+      let base_dir = platform::justfixit_dir();
+      let base_path = base_dir.join(CATALOG_BASE_FILE);
+      if let Err(e) = write_atomic_text(&base_dir, &base_path, &base) {
         log::warn!("[bootstrap] could not record catalog base: {e}");
       }
     }
@@ -303,12 +327,14 @@ impl BootstrapManager {
     dest: &Path,
     expected_sha256: &str,
     expected_sig: &str,
+    max_bytes: u64,
     stage: &str,
     message: &str,
     progress_floor: f64,
     progress_ceiling: f64,
   ) -> Result<(), BootstrapError> {
-    let client = reqwest::Client::new();
+    manifest::validate_trusted_https_url(url).map_err(BootstrapError::Download)?;
+    let client = manifest::build_hardened_client(300)?;
     let mut last_err = None;
 
     for attempt in 0..3u32 {
@@ -324,6 +350,7 @@ impl BootstrapManager {
           dest,
           expected_sha256,
           expected_sig,
+          max_bytes,
           stage,
           message,
           progress_floor,
@@ -351,73 +378,41 @@ impl BootstrapManager {
     dest: &Path,
     expected_sha256: &str,
     expected_sig: &str,
+    max_bytes: u64,
     stage: &str,
     message: &str,
     progress_floor: f64,
     progress_ceiling: f64,
   ) -> Result<(), BootstrapError> {
-    // Download into `<dest>.part` and only rename into place once the bytes
-    // have passed both checks. Streaming writes chunks as they arrive, so
-    // writing straight to `dest` would leave a truncated artifact there on any
-    // mid-flight failure — and `main.rs` builds the AgentProcess from that path
-    // unconditionally, so on Windows (where the `chmod` gate below does not
-    // exist to stop it) a half-downloaded `.exe` would be launched.
-    let part = {
-      let mut os = dest.as_os_str().to_os_string();
-      os.push(".part");
-      PathBuf::from(os)
-    };
+    // Download into a unique atomic NamedTempFile in `dest`'s parent directory
+    // (eliminates predictable `.part` symlink/clobber TOCTOU, #189), hashing in a
+    // single streaming pass and verifying Ed25519 via the open file descriptor
+    // before persisting into place.
+    let parent = dest
+      .parent()
+      .ok_or_else(|| BootstrapError::Download("invalid destination path".into()))?;
+    std::fs::create_dir_all(parent)?;
 
-    let mut request = client.get(url);
-
-    // Resume from the partial file only. Deriving this from `dest` meant a
-    // version bump — where the previous COMPLETE binary is still on disk and
-    // `needs_download` is true because its hash moved — sent
-    // `Range: bytes=<full old length>-`, which any CDN answers with 416. That
-    // failed all three attempts identically and nothing deleted the file, so
-    // every retry and every relaunch reproduced it forever.
-    let existing_len = if part.exists() {
-      part.metadata().map(|m| m.len()).unwrap_or(0)
-    } else {
-      0
-    };
-    if existing_len > 0 {
-      request = request.header("Range", format!("bytes={}-", existing_len));
-    }
-
-    let resp = request
+    let resp = client
+      .get(url)
       .send()
       .await?
       .error_for_status()
       .map_err(|e| BootstrapError::Download(format!("HTTP error downloading {}: {}", url, e)))?;
 
-    // A server may ignore `Range` and answer 200 with the whole body. Appending
-    // that to the partial file corrupts it and makes `total_size` the nonsense
-    // `full + existing`, which the byte counters now put on screen. Trust the
-    // status, not the request we sent.
-    let resumed = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
-    let base = if resumed { existing_len } else { 0 };
+    let total_size = resp.content_length().unwrap_or(0);
+    if total_size > max_bytes {
+      return Err(BootstrapError::Download(format!(
+        "download {} exceeds maximum allowed size ({} > {} bytes)",
+        url, total_size, max_bytes
+      )));
+    }
 
-    let total_size = resp.content_length().map(|cl| cl + base).unwrap_or(0);
-
-    // Stream it. `resp.bytes().await` buffers the entire body before returning,
-    // which is why this download could report no progress at all: there were no
-    // intermediate chunks to count, so a 15 MB engine fetch sat on one static
-    // message. Streaming also keeps peak memory at one chunk rather than the
-    // whole artifact.
     use futures_util::StreamExt;
-    use std::io::Write;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut hasher = Sha256::new();
+    let mut downloaded: u64 = 0;
 
-    let mut file = if resumed {
-      std::fs::OpenOptions::new().append(true).open(&part)?
-    } else {
-      std::fs::File::create(&part)?
-    };
-
-    let mut downloaded = base;
-    // Throttle UI updates: chunks arrive far faster than anyone can read, and
-    // every send wakes the frontend poll. Emit on ~1% movement or 256 KB,
-    // whichever comes first.
     let mut last_emit = downloaded;
     let emit_every = if total_size > 0 {
       (total_size / 100).max(256 * 1024)
@@ -425,9 +420,6 @@ impl BootstrapManager {
       256 * 1024
     };
 
-    // Emit where the bytes actually are, not at the floor: `download_component`
-    // calls this up to three times, and a retry that resumed at 60% snapping
-    // the bar back to the floor reads as "it started over".
     let overall_for = |bytes: u64| {
       let fraction = if total_size > 0 {
         (bytes as f64 / total_size as f64).clamp(0.0, 1.0)
@@ -448,13 +440,18 @@ impl BootstrapManager {
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
       let chunk = chunk.map_err(|e| BootstrapError::Download(format!("{url}: {e}")))?;
-      file.write_all(&chunk)?;
-      downloaded += chunk.len() as u64;
+      downloaded = downloaded.saturating_add(chunk.len() as u64);
+      if downloaded > max_bytes {
+        return Err(BootstrapError::Download(format!(
+          "download stream {} exceeded maximum allowed size ({} bytes)",
+          url, max_bytes
+        )));
+      }
+      hasher.update(&chunk);
+      tmp.as_file_mut().write_all(&chunk)?;
 
       if downloaded - last_emit >= emit_every || downloaded == total_size {
         last_emit = downloaded;
-        // Map bytes onto the slice of the overall bar this download owns, so
-        // the bar advances smoothly instead of jumping between fixed stages.
         self.update_download_status(
           stage,
           overall_for(downloaded),
@@ -464,8 +461,7 @@ impl BootstrapManager {
         );
       }
     }
-    file.flush()?;
-    drop(file);
+    tmp.as_file_mut().flush()?;
 
     self.update_download_status(
       stage,
@@ -475,13 +471,25 @@ impl BootstrapManager {
       total_size,
     );
 
-    if !verify_sha256(&part, expected_sha256) {
-      let _ = std::fs::remove_file(&part);
+    // 1. Verify streaming SHA-256 digest
+    let actual_sha256 = format!("{:x}", hasher.finalize());
+    if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
       return Err(BootstrapError::ChecksumMismatch(url.into()));
     }
 
-    let file_data = std::fs::read(&part)?;
-    if !verify_ed25519_any(&file_data, expected_sig, TRUSTED_SIGNING_KEYS) {
+    // 2. Verify Ed25519 signature over the exact open file descriptor (no path TOCTOU)
+    let mut file_data = Vec::with_capacity(downloaded as usize);
+    tmp.as_file_mut().seek(SeekFrom::Start(0))?;
+    tmp
+      .as_file_mut()
+      .take(max_bytes.saturating_add(1))
+      .read_to_end(&mut file_data)?;
+    if file_data.len() as u64 != downloaded {
+      return Err(BootstrapError::Download(format!(
+        "downloaded file size changed during verification for {url}"
+      )));
+    }
+    if !verify_ed25519_any(&file_data, expected_sig.trim(), TRUSTED_SIGNING_KEYS) {
       // Dev-mode bypass: only in debug builds, never in release.
       #[cfg(debug_assertions)]
       {
@@ -489,32 +497,29 @@ impl BootstrapManager {
         if is_dev {
           tracing_or_eprintln("Ed25519 signature verification skipped (dev/placeholder signature)");
         } else {
-          let _ = std::fs::remove_file(&part);
           return Err(BootstrapError::SignatureMismatch(url.into()));
         }
       }
       #[cfg(not(debug_assertions))]
       {
-        let _ = std::fs::remove_file(&part);
         return Err(BootstrapError::SignatureMismatch(url.into()));
       }
     }
 
-    // The agent binary must be executable — plain `std::fs::write` creates
-    // it `0o644` (no +x), which left every fresh install (and any local
-    // rebuild that triggers a re-download because its hash no longer
-    // matches the published manifest) with a `justfixit-agent` that
-    // `Command::spawn()` can never launch ("Permission denied"), stuck
-    // forever on "Starting JustFixIt agent...". Only the agent binary needs
-    // this — the catalog download through this same function is JSON.
+    // Set executable bit on Unix for the verified agent binary before persisting.
     #[cfg(unix)]
     if stage == "downloading_agent" {
       use std::os::unix::fs::PermissionsExt;
-      std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))?;
+      tmp
+        .as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o755))?;
     }
 
-    // Only now does the artifact appear at the path the rest of the app reads.
-    std::fs::rename(&part, dest)?;
+    tmp.persist(dest).map_err(|e| BootstrapError::Io(e.error))?;
+
+    if stage == "downloading_agent" {
+      write_sidecar_sig(dest, expected_sig)?;
+    }
 
     Ok(())
   }
@@ -530,29 +535,157 @@ pub const CATALOG_BASE_FILE: &str = "catalog-base-url";
 pub const DEFAULT_CATALOG_BASE: &str = "https://updates.justfixit.ai/releases/catalog-v2026.10.03";
 
 /// `https://cdn/releases/catalog-vX/catalog.json` → `https://cdn/releases/catalog-vX`.
+/// Enforces HTTPS in release builds (#189).
 pub fn catalog_base_from_url(url: &str) -> Option<String> {
   let url = url.trim();
-  if !url.starts_with("https://") && !url.starts_with("http://") {
+  let allowed_scheme = if cfg!(debug_assertions) {
+    url.starts_with("https://") || url.starts_with("http://")
+  } else {
+    manifest::validate_trusted_https_url(url).is_ok()
+  };
+  if !allowed_scheme {
     return None;
   }
   let base = url.strip_suffix("/catalog.json")?;
   (!base.is_empty()).then(|| base.to_string())
 }
 
-/// The catalog base handed to the agent: `JUSTFIXIT_CATALOG_URL` if set, else
-/// the base recorded from the last verified manifest, else the built-in one.
+/// Maximum allowed size of `catalog-base-url` file (2 KiB) (#189).
+const MAX_CATALOG_BASE_BYTES: u64 = 2048;
+
+/// Atomically write UTF-8 text via a temporary file in `dir` so symlinks at
+/// `dest` are replaced rather than followed (#189).
+fn write_atomic_text(dir: &Path, dest: &Path, content: &str) -> std::io::Result<()> {
+  std::fs::create_dir_all(dir)?;
+  let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+  tmp.write_all(content.as_bytes())?;
+  tmp.flush()?;
+  tmp.persist(dest).map_err(|e| e.error)?;
+  Ok(())
+}
+
+/// Read a regular, non-symlink file up to `max_bytes`, failing closed on
+/// symlinks, special files (FIFOs/devices), or oversized files (#189).
+fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
+  let meta = std::fs::symlink_metadata(path).ok()?;
+  if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > max_bytes {
+    return None;
+  }
+  let file = std::fs::File::open(path).ok()?;
+  let mut buf = Vec::with_capacity(meta.len().min(max_bytes) as usize);
+  file
+    .take(max_bytes.saturating_add(1))
+    .read_to_end(&mut buf)
+    .ok()?;
+  if buf.len() as u64 > max_bytes {
+    return None;
+  }
+  Some(buf)
+}
+
+/// The catalog base handed to the agent: `JUSTFIXIT_CATALOG_URL` in debug builds
+/// only (#189), else the base recorded from the last verified manifest, else the
+/// built-in one.
 pub fn catalog_base_url() -> String {
-  if let Ok(v) = std::env::var("JUSTFIXIT_CATALOG_URL") {
-    let v = v.trim().trim_end_matches('/');
-    if !v.is_empty() {
-      return v.strip_suffix("/catalog.json").unwrap_or(v).to_string();
+  let is_valid_base = |s: &str| {
+    if cfg!(debug_assertions) {
+      s.starts_with("https://") || s.starts_with("http://")
+    } else {
+      manifest::validate_trusted_https_url(s).is_ok()
+    }
+  };
+  #[cfg(debug_assertions)]
+  {
+    if let Ok(v) = std::env::var("JUSTFIXIT_CATALOG_URL") {
+      let v = v.trim().trim_end_matches('/');
+      if !v.is_empty() && is_valid_base(v) {
+        return v.strip_suffix("/catalog.json").unwrap_or(v).to_string();
+      }
     }
   }
-  std::fs::read_to_string(platform::justfixit_dir().join(CATALOG_BASE_FILE))
-    .ok()
-    .map(|s| s.trim().trim_end_matches('/').to_string())
-    .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
-    .unwrap_or_else(|| DEFAULT_CATALOG_BASE.to_string())
+  #[cfg(not(debug_assertions))]
+  {
+    if std::env::var_os("JUSTFIXIT_CATALOG_URL").is_some() {
+      log::warn!("[bootstrap] ignoring JUSTFIXIT_CATALOG_URL override in release build");
+    }
+  }
+  read_regular_file_bounded(
+    &platform::justfixit_dir().join(CATALOG_BASE_FILE),
+    MAX_CATALOG_BASE_BYTES,
+  )
+  .and_then(|bytes| String::from_utf8(bytes).ok())
+  .map(|s| s.trim().trim_end_matches('/').to_string())
+  .filter(|s| is_valid_base(s))
+  .unwrap_or_else(|| DEFAULT_CATALOG_BASE.to_string())
+}
+
+/// Sidecar signature path for a verified on-disk agent binary (`<binary>.sig`).
+pub fn agent_signature_path(binary_path: &Path) -> PathBuf {
+  let mut os = binary_path.as_os_str().to_os_string();
+  os.push(".sig");
+  PathBuf::from(os)
+}
+
+/// Atomically persist the hex Ed25519 signature alongside a verified artifact.
+fn write_sidecar_sig(artifact_path: &Path, sig_hex: &str) -> std::io::Result<()> {
+  let sig_path = agent_signature_path(artifact_path);
+  let parent = sig_path
+    .parent()
+    .ok_or_else(|| std::io::Error::other("invalid sidecar signature path"))?;
+  write_atomic_text(parent, &sig_path, sig_hex.trim())
+}
+
+/// Single-read bounded verification of an on-disk file against BOTH expected
+/// SHA-256 and [`TRUSTED_SIGNING_KEYS`] Ed25519 signature (#189).
+///
+/// Rejects symlinks, special files (FIFOs), and files exceeding `max_bytes`.
+/// Returns the verified bytes so callers (e.g. `catalog::refresh`) do not need
+/// to re-read from disk.
+pub fn read_verified_file_bytes(
+  path: &Path,
+  expected_sha256: &str,
+  expected_sig: &str,
+  max_bytes: u64,
+) -> Option<Vec<u8>> {
+  let bytes = read_regular_file_bounded(path, max_bytes)?;
+  let actual_sha256 = format!("{:x}", Sha256::digest(&bytes));
+  if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
+    return None;
+  }
+  if !verify_ed25519_any(&bytes, expected_sig.trim(), TRUSTED_SIGNING_KEYS) {
+    return None;
+  }
+  Some(bytes)
+}
+
+/// Verify an on-disk file against `expected_sig` under [`TRUSTED_SIGNING_KEYS`],
+/// rejecting symlinks, special files, and oversized files (#189).
+pub fn verify_file_ed25519(path: &Path, expected_sig: &str, max_bytes: u64) -> bool {
+  let Some(bytes) = read_regular_file_bounded(path, max_bytes) else {
+    return false;
+  };
+  verify_ed25519_any(&bytes, expected_sig.trim(), TRUSTED_SIGNING_KEYS)
+}
+
+/// Verify an installed `justfixit-agent` binary on disk using its `<binary>.sig`
+/// sidecar against the compiled-in [`TRUSTED_SIGNING_KEYS`] before spawning it (#189).
+pub fn verify_installed_agent_binary(binary_path: &Path) -> Result<(), String> {
+  let sig_path = agent_signature_path(binary_path);
+  let sig_bytes = read_regular_file_bounded(&sig_path, 512).ok_or_else(|| {
+    format!(
+      "missing or invalid agent signature file {}",
+      sig_path.display()
+    )
+  })?;
+  let sig_hex = String::from_utf8(sig_bytes)
+    .map_err(|e| format!("non-UTF-8 agent signature {}: {e}", sig_path.display()))?;
+  if !verify_file_ed25519(binary_path, sig_hex.trim(), MAX_AGENT_BYTES) {
+    return Err(format!(
+      "agent binary {} failed Ed25519 signature verification against trusted signing keys",
+      binary_path.display()
+    ));
+  }
+  Ok(())
 }
 
 /// The keys a downloaded artifact must be signed by. Exposed so the catalog
@@ -563,12 +696,12 @@ pub fn trusted_signing_keys() -> &'static [[u8; 32]] {
 }
 
 pub fn verify_sha256(path: &Path, expected: &str) -> bool {
-  let Ok(data) = std::fs::read(path) else {
+  let Some(data) = read_regular_file_bounded(path, MAX_AGENT_BYTES) else {
     return false;
   };
   let hash = Sha256::digest(&data);
   let hex = format!("{:x}", hash);
-  hex == expected
+  hex.eq_ignore_ascii_case(expected)
 }
 
 /// File name the agent is installed as. Windows will not treat an
@@ -601,7 +734,7 @@ pub fn verify_ed25519(data: &[u8], sig_hex: &str, pubkey_bytes: &[u8]) -> bool {
   let Ok(verifying_key) = VerifyingKey::from_bytes(&key_bytes) else {
     return false;
   };
-  verifying_key.verify(data, &sig).is_ok()
+  verifying_key.verify_strict(data, &sig).is_ok()
 }
 
 /// What the user reads when their shell is too old to continue.
@@ -959,5 +1092,46 @@ mod tests {
     );
     // An unknown key still has to produce something, not panic or go blank.
     assert!(unsupported_platform_message("bsd-riscv").contains("bsd-riscv"));
+  }
+
+  #[test]
+  fn sec189_verify_installed_agent_binary_rejects_missing_or_tampered_sig() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("justfixit-agent");
+    std::fs::write(&bin, b"fake-agent-binary").unwrap();
+    // Missing .sig sidecar must fail closed
+    assert!(verify_installed_agent_binary(&bin).is_err());
+
+    // Invalid signature in sidecar must fail closed
+    let sig_path = agent_signature_path(&bin);
+    std::fs::write(&sig_path, "00".repeat(64)).unwrap();
+    assert!(verify_installed_agent_binary(&bin).is_err());
+
+    // Symlink binary must fail closed
+    #[cfg(unix)]
+    {
+      let link = dir.path().join("agent-link");
+      std::os::unix::fs::symlink(&bin, &link).unwrap();
+      assert!(!verify_sha256(
+        &link,
+        &format!("{:x}", Sha256::digest(b"fake-agent-binary"))
+      ));
+      assert!(!verify_file_ed25519(
+        &link,
+        &"00".repeat(64),
+        MAX_AGENT_BYTES
+      ));
+      assert!(read_verified_file_bytes(
+        &link,
+        &format!("{:x}", Sha256::digest(b"fake-agent-binary")),
+        &"00".repeat(64),
+        MAX_AGENT_BYTES
+      )
+      .is_none());
+    }
+
+    // Oversized file must fail closed without reading past max_bytes
+    assert!(read_regular_file_bounded(&bin, 4).is_none());
+    assert!(read_regular_file_bounded(&bin, 1024).is_some());
   }
 }

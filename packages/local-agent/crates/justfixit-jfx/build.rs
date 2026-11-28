@@ -20,6 +20,9 @@ use std::path::PathBuf;
 
 const DEMO_KEY_REL: &str =
   "../../../../fixtures/structured/experimental/com.minecraft/DEMO_PUBLIC_KEY.hex";
+const DEV_KEY_REL: &str = "../../../../fixtures/dev-trusted-pubkey.hex";
+const DEV_FIXTURE_KEY_HEX: &str =
+  "2e2995f974ae60c1ab0250e8ef8598aabd2c1293c7ed88ed8515c5a5fd092383";
 const COMMITTED_PROD_KEY_REL: &str = "../../../../config/trust/jfx-production-public-key.hex";
 
 fn is_hex64(s: &str) -> bool {
@@ -39,13 +42,19 @@ fn main() {
   let manifest_dir =
     PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
   let demo_path = manifest_dir.join(DEMO_KEY_REL);
+  let dev_path = manifest_dir.join(DEV_KEY_REL);
   let committed_path = manifest_dir.join(COMMITTED_PROD_KEY_REL);
   println!("cargo::rerun-if-changed={}", demo_path.display());
+  println!("cargo::rerun-if-changed={}", dev_path.display());
   println!("cargo::rerun-if-changed={}", committed_path.display());
 
   let demo = std::fs::read_to_string(&demo_path)
     .map(|s| s.trim().to_ascii_lowercase())
     .unwrap_or_default();
+  let dev_fixture = std::fs::read_to_string(&dev_path).map_or_else(
+    |_| DEV_FIXTURE_KEY_HEX.to_string(),
+    |s| s.trim().to_ascii_lowercase(),
+  );
 
   let from_env = std::env::var("JUSTFIXIT_BUILD_TRUSTED_KEY")
     .ok()
@@ -91,6 +100,8 @@ fn main() {
     Some((key, _)) => {
       let k = key.to_ascii_lowercase();
       k == demo
+        || k == dev_fixture
+        || k == DEV_FIXTURE_KEY_HEX
         || k
           .chars()
           .next()

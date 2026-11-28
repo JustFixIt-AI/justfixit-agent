@@ -373,14 +373,20 @@ fn version_matches(mc_version: &str, range: &str) -> bool {
 
 fn maven_range_matches(version: &str, range: &str) -> bool {
   let range = range.trim();
-  if range.len() < 3 {
-    return false;
-  }
-
   let inclusive_lower = range.starts_with('[');
   let inclusive_upper = range.ends_with(']');
 
-  let inner = &range[1..range.len() - 1];
+  // Strip ASCII delimiter brackets safely (avoid byte-index panics on non-ASCII
+  // trailing characters, #198).
+  let Some(inner) = range
+    .strip_prefix(['[', '('])
+    .and_then(|s| s.strip_suffix([']', ')']))
+  else {
+    return false;
+  };
+  if inner.is_empty() {
+    return false;
+  }
   let parts: Vec<&str> = inner.splitn(2, ',').collect();
   if parts.is_empty() {
     return false;
@@ -568,6 +574,13 @@ mod tests {
     assert!(version_matches("1.20", "[1.20,)"));
     assert!(version_matches("1.99.0", "[1.20,)"));
     assert!(!version_matches("1.19.4", "[1.20,)"));
+  }
+
+  #[test]
+  fn test_version_matches_malformed_unicode_maven_range_does_not_panic() {
+    // Trailing multi-byte char previously panicked at `range.len() - 1` (#198).
+    assert!(!version_matches("1.21.5", "[1.20,\u{2026}"));
+    assert!(!version_matches("1.21.5", "[\u{1F600}"));
   }
 
   #[test]

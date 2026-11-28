@@ -94,6 +94,38 @@ pub trait FileSystem {
   fn rename(&self, from: &str, to: &str) -> Result<(), String> {
     Err(format!("rename not supported here: {from} -> {to}"))
   }
+  /// Returns `true` if `path` is a symbolic link or Windows reparse point
+  /// (inspected without following the link). Default: `false` (for virtual/WASM FS).
+  fn is_symlink(&self, _path: &str) -> bool {
+    false
+  }
+  /// Compute the lowercase hex SHA-256 digest of a regular file.
+  fn sha256_file(&self, path: &str) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let bytes = self
+      .read_file(path)
+      .ok_or_else(|| format!("failed to read {path} for SHA-256"))?;
+    Ok(format!("{:x}", Sha256::digest(&bytes)))
+  }
+  /// Copy `from` to `to`, optionally verifying `expected_sha256` against the
+  /// exact bytes written (eliminating hash-then-copy TOCTOU and hardlink
+  /// in-place clobber on native implementations) (#192).
+  fn copy_file_verified(
+    &self,
+    from: &str,
+    to: &str,
+    expected_sha256: Option<&str>,
+  ) -> Result<(), String> {
+    if let Some(expected) = expected_sha256 {
+      let actual = self.sha256_file(from)?;
+      if actual != expected {
+        return Err(format!(
+          "backup blob {from} failed SHA-256 verification (expected {expected}, got {actual})"
+        ));
+      }
+    }
+    self.copy_file(from, to)
+  }
 }
 
 #[derive(Debug, Clone)]
@@ -110,6 +142,8 @@ pub trait ArchiveReader {
   fn entries(&self, handle: &ArchiveHandle) -> Vec<String>;
   fn read_entry(&self, handle: &ArchiveHandle, name: &str) -> Option<Vec<u8>>;
   fn read_entry_text(&self, handle: &ArchiveHandle, name: &str) -> Option<String>;
+  /// Release an open archive handle. Default is a no-op for stateless readers.
+  fn close(&self, _handle: &ArchiveHandle) {}
 }
 
 #[derive(Debug, Clone)]

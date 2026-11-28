@@ -156,8 +156,8 @@ fn delete_file_windows() {
       path: "C:\\Temp\\cache.db".into(),
     })
     .unwrap();
-  assert_eq!(cmd.executable, "cmd.exe");
-  assert!(cmd.args.contains(&"del".to_string()));
+  assert_eq!(cmd.executable, "powershell.exe");
+  assert!(cmd.args[3].contains("Remove-Item -LiteralPath 'C:\\Temp\\cache.db'"));
 }
 
 #[test]
@@ -267,8 +267,8 @@ fn copy_file_windows() {
       dest: "C:\\b".into(),
     })
     .unwrap();
-  assert_eq!(cmd.executable, "cmd.exe");
-  assert!(cmd.args.contains(&"copy".to_string()));
+  assert_eq!(cmd.executable, "powershell.exe");
+  assert!(cmd.args[3].contains("Copy-Item -LiteralPath 'C:\\a' -Destination 'C:\\b'"));
 }
 
 #[test]

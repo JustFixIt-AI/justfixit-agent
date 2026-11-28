@@ -3,6 +3,6 @@ source: crates/justfixit-jfx/tests/snapshot_platform.rs
 expression: "snapshot_cmd(&t, &op)"
 ---
 executable: powershell.exe
-args: ["-Command", "Get-PSDrive C: | Select-Object Free"]
+args: ["-NoProfile", "-NonInteractive", "-Command", "Get-PSDrive -Name 'C' | Select-Object Free"]
 requires_admin: false
 description: Check disk space for C:

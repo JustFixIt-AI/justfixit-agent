@@ -324,12 +324,56 @@ impl LocalBackend {
     Self { base_dir }
   }
 
-  fn file_path(&self, key: &str) -> PathBuf {
-    self.base_dir.join(key)
+  /// Validate a relative object key and resolve it safely under `self.base_dir`,
+  /// rejecting absolute paths, `..`/`.` traversal, NUL/control chars, Windows drive
+  /// prefixes, and symlink ancestors/targets (#196).
+  fn resolve_safe_key(&self, key: &str, suffix: &str) -> Result<PathBuf, UploadError> {
+    if key.is_empty()
+      || key.starts_with('/')
+      || key.starts_with('\\')
+      || key.contains('\\')
+      || key.contains(':')
+      || key.chars().any(|c| c.is_control())
+    {
+      return Err(UploadError::UploadFailed(format!(
+        "invalid backup object key: {key}"
+      )));
+    }
+    let mut path = self.base_dir.clone();
+    let segments: Vec<&str> = key.split('/').collect();
+    if segments
+      .iter()
+      .any(|seg| seg.is_empty() || *seg == "." || *seg == "..")
+    {
+      return Err(UploadError::UploadFailed(format!(
+        "backup object key contains disallowed path segment: {key}"
+      )));
+    }
+    let last_idx = segments.len() - 1;
+    for (idx, seg) in segments.iter().enumerate() {
+      if idx == last_idx && !suffix.is_empty() {
+        path.push(format!("{seg}{suffix}"));
+      } else {
+        path.push(seg);
+      }
+      if let Ok(meta) = std::fs::symlink_metadata(&path) {
+        if meta.file_type().is_symlink() {
+          return Err(UploadError::UploadFailed(format!(
+            "refusing to traverse or overwrite symlink in backup store: {}",
+            path.display()
+          )));
+        }
+      }
+    }
+    Ok(path)
   }
 
-  fn meta_path(&self, key: &str) -> PathBuf {
-    self.base_dir.join(format!("{}.meta.json", key))
+  fn file_path(&self, key: &str) -> Result<PathBuf, UploadError> {
+    self.resolve_safe_key(key, "")
+  }
+
+  fn meta_path(&self, key: &str) -> Result<PathBuf, UploadError> {
+    self.resolve_safe_key(key, ".meta.json")
   }
 
   fn compute_hash(data: &[u8]) -> String {
@@ -346,7 +390,8 @@ impl BackupDestination for LocalBackend {
     data: &[u8],
     content_hash: &str,
   ) -> Result<RemoteFileInfo, UploadError> {
-    let path = self.file_path(key);
+    let path = self.file_path(key)?;
+    let meta_path = self.meta_path(key)?;
     if let Some(parent) = path.parent() {
       std::fs::create_dir_all(parent)?;
     }
@@ -363,7 +408,7 @@ impl BackupDestination for LocalBackend {
 
     let meta_json =
       serde_json::to_string(&info).map_err(|e| UploadError::UploadFailed(e.to_string()))?;
-    std::fs::write(self.meta_path(key), meta_json)?;
+    std::fs::write(meta_path, meta_json)?;
 
     debug!(key = %key, size = data.len(), "stored locally");
     Ok(info)
@@ -382,14 +427,18 @@ impl BackupDestination for LocalBackend {
   }
 
   async fn delete_file(&self, key: &str) -> Result<(), UploadError> {
-    let path = self.file_path(key);
-    if path.exists() {
-      std::fs::remove_file(&path)?;
+    let path = self.file_path(key)?;
+    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+      if !meta.file_type().is_symlink() {
+        std::fs::remove_file(&path)?;
+      }
     }
 
-    let meta = self.meta_path(key);
-    if meta.exists() {
-      std::fs::remove_file(&meta)?;
+    let meta = self.meta_path(key)?;
+    if let Ok(m) = std::fs::symlink_metadata(&meta) {
+      if !m.file_type().is_symlink() {
+        std::fs::remove_file(&meta)?;
+      }
     }
 
     debug!(key = %key, "deleted locally");
@@ -814,5 +863,29 @@ mod tests {
 
     let err = UploadError::Network("timeout".into());
     assert_eq!(err.to_string(), "network error: timeout");
+  }
+
+  #[tokio::test]
+  async fn local_backend_rejects_path_traversal_keys() {
+    let dir = TempDir::new().unwrap();
+    let backend = local_backend(&dir);
+    for bad in [
+      "../escape.enc",
+      "sub/../../escape.enc",
+      "/etc/passwd",
+      "\\windows\\system32\\evil",
+      "C:evil.enc",
+      "",
+      "foo/\0bar",
+    ] {
+      assert!(
+        backend.upload_file(bad, b"data", "hash").await.is_err(),
+        "upload_file should reject {bad:?}"
+      );
+      assert!(
+        backend.delete_file(bad).await.is_err(),
+        "delete_file should reject {bad:?}"
+      );
+    }
   }
 }

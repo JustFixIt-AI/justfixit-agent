@@ -15,7 +15,146 @@ const DEFAULT_BASE_URL: &str = "https://api.modrinth.com";
 const MAX_MOD_SIZE: u64 = 50 * 1024 * 1024; // 50 MB
 const MAX_RESPONSE_SIZE: usize = 10 * 1024 * 1024; // 10 MB
 const REQUEST_TIMEOUT_SECS: u64 = 10;
+const DOWNLOAD_TIMEOUT_SECS: u64 = 60;
 const VALID_LOADERS: &[&str] = &["fabric", "forge", "quilt", "neoforge"];
+const ALLOWED_MODRINTH_HOSTS: &[&str] = &[
+  "api.modrinth.com",
+  "cdn.modrinth.com",
+  "cdn-raw.modrinth.com",
+];
+
+fn is_allowed_modrinth_url(raw: &str) -> bool {
+  let Ok(parsed) = reqwest::Url::parse(raw) else {
+    return false;
+  };
+  if !parsed.username().is_empty() || parsed.password().is_some() {
+    return false;
+  }
+  let Some(host) = parsed.host_str() else {
+    return false;
+  };
+  let host_lower = host.to_ascii_lowercase();
+  match parsed.scheme() {
+    "https" => {
+      ALLOWED_MODRINTH_HOSTS.contains(&host_lower.as_str()) || host_lower.ends_with(".modrinth.com")
+    }
+    "http" if cfg!(test) => {
+      host_lower == "127.0.0.1"
+        || host_lower == "localhost"
+        || host_lower == "::1"
+        || host_lower == "[::1]"
+    }
+    _ => false,
+  }
+}
+
+/// Strictly validate an untrusted Modrinth mod filename before joining onto a
+/// local `mods/` directory (#196).
+///
+/// Rejects path separators, `:` (Windows drive-relative `C:evil.jar` and NTFS
+/// Alternate Data Streams), control characters, dotfiles, trailing dots/spaces,
+/// Windows reserved device names, non-`.jar` extensions, and multi-component paths.
+pub fn is_safe_mod_filename(name: &str) -> bool {
+  if name.is_empty()
+    || name.len() > 255
+    || name.starts_with('.')
+    || name.ends_with('.')
+    || name.ends_with(' ')
+    || name.contains('/')
+    || name.contains('\\')
+    || name.contains(':')
+    || name.contains("..")
+    || name.chars().any(|c| c.is_control())
+  {
+    return false;
+  }
+  if !name.to_ascii_lowercase().ends_with(".jar") {
+    return false;
+  }
+  let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+  if matches!(
+    stem.as_str(),
+    "CON"
+      | "PRN"
+      | "AUX"
+      | "NUL"
+      | "COM1"
+      | "COM2"
+      | "COM3"
+      | "COM4"
+      | "COM5"
+      | "COM6"
+      | "COM7"
+      | "COM8"
+      | "COM9"
+      | "LPT1"
+      | "LPT2"
+      | "LPT3"
+      | "LPT4"
+      | "LPT5"
+      | "LPT6"
+      | "LPT7"
+      | "LPT8"
+      | "LPT9"
+  ) {
+    return false;
+  }
+  let mut comps = Path::new(name).components();
+  matches!(
+    (comps.next(), comps.next()),
+    (Some(std::path::Component::Normal(_)), None)
+  )
+}
+
+fn build_modrinth_http_client(timeout_secs: u64) -> Result<Client, ModrinthError> {
+  let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+    if attempt.previous().len() >= 5 {
+      return attempt.error("too many redirects");
+    }
+    let url = attempt.url().as_str();
+    if !is_allowed_modrinth_url(url) {
+      return attempt.error("redirect to untrusted or non-HTTPS host rejected");
+    }
+    attempt.follow()
+  });
+
+  let builder = Client::builder()
+    .user_agent(USER_AGENT)
+    .connect_timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
+    .timeout(std::time::Duration::from_secs(timeout_secs))
+    .pool_max_idle_per_host(10)
+    .pool_idle_timeout(std::time::Duration::from_secs(90))
+    .redirect(redirect_policy);
+  #[cfg(not(test))]
+  let builder = builder.https_only(true);
+  builder
+    .build()
+    .map_err(|e| ModrinthError::HttpError(format!("client build failed: {e}")))
+}
+
+async fn read_text_bounded(mut resp: reqwest::Response) -> Result<String, ModrinthError> {
+  if let Some(len) = resp.content_length() {
+    if len > MAX_RESPONSE_SIZE as u64 {
+      return Err(ModrinthError::HttpError(format!(
+        "response too large: {len} bytes"
+      )));
+    }
+  }
+  let mut buf = Vec::new();
+  while let Some(chunk) = resp
+    .chunk()
+    .await
+    .map_err(|e| ModrinthError::HttpError(e.without_url().to_string()))?
+  {
+    if buf.len().saturating_add(chunk.len()) > MAX_RESPONSE_SIZE {
+      return Err(ModrinthError::HttpError(
+        "response exceeded size limit".into(),
+      ));
+    }
+    buf.extend_from_slice(&chunk);
+  }
+  String::from_utf8(buf).map_err(|e| ModrinthError::ParseError(format!("invalid utf-8: {e}")))
+}
 
 // ---------------------------------------------------------------------------
 // Error types
@@ -121,13 +260,7 @@ pub struct ModrinthClient {
 
 impl ModrinthClient {
   pub fn new() -> Result<Self, ModrinthError> {
-    let client = Client::builder()
-      .user_agent(USER_AGENT)
-      .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
-      .pool_max_idle_per_host(10)
-      .pool_idle_timeout(std::time::Duration::from_secs(90))
-      .build()
-      .map_err(|e| ModrinthError::HttpError(format!("client build failed: {e}")))?;
+    let client = build_modrinth_http_client(REQUEST_TIMEOUT_SECS)?;
 
     Ok(Self {
       client,
@@ -136,15 +269,15 @@ impl ModrinthClient {
   }
 
   pub fn with_base_url(base_url: String) -> Result<Self, ModrinthError> {
-    let client = Client::builder()
-      .user_agent(USER_AGENT)
-      .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
-      .pool_max_idle_per_host(10)
-      .pool_idle_timeout(std::time::Duration::from_secs(90))
-      .build()
-      .map_err(|e| ModrinthError::HttpError(format!("client build failed: {e}")))?;
+    if !is_allowed_modrinth_url(&base_url) {
+      return Err(ModrinthError::InsecureUrl);
+    }
+    let client = build_modrinth_http_client(REQUEST_TIMEOUT_SECS)?;
 
-    Ok(Self { client, base_url })
+    Ok(Self {
+      client,
+      base_url: base_url.trim_end_matches('/').to_string(),
+    })
   }
 
   /// Search for mods matching `query` filtered by loader type.
@@ -178,29 +311,10 @@ impl ModrinthClient {
       .get(&url)
       .send()
       .await
-      .map_err(|e| ModrinthError::HttpError(e.to_string()))?;
+      .map_err(|e| ModrinthError::HttpError(e.without_url().to_string()))?;
 
     let resp = Self::check_status(resp).await?;
-
-    if let Some(len) = resp.content_length() {
-      if len as usize > MAX_RESPONSE_SIZE {
-        return Err(ModrinthError::HttpError(format!(
-          "response too large: {} bytes",
-          len
-        )));
-      }
-    }
-
-    let body = resp
-      .text()
-      .await
-      .map_err(|e| ModrinthError::HttpError(e.to_string()))?;
-
-    if body.len() > MAX_RESPONSE_SIZE {
-      return Err(ModrinthError::HttpError(
-        "response exceeded size limit".into(),
-      ));
-    }
+    let body = read_text_bounded(resp).await?;
 
     let search: SearchResponse =
       serde_json::from_str(&body).map_err(|e| ModrinthError::ParseError(e.to_string()))?;
@@ -223,29 +337,10 @@ impl ModrinthClient {
       .get(&url)
       .send()
       .await
-      .map_err(|e| ModrinthError::HttpError(e.to_string()))?;
+      .map_err(|e| ModrinthError::HttpError(e.without_url().to_string()))?;
 
     let resp = Self::check_status(resp).await?;
-
-    if let Some(len) = resp.content_length() {
-      if len as usize > MAX_RESPONSE_SIZE {
-        return Err(ModrinthError::HttpError(format!(
-          "response too large: {} bytes",
-          len
-        )));
-      }
-    }
-
-    let body = resp
-      .text()
-      .await
-      .map_err(|e| ModrinthError::HttpError(e.to_string()))?;
-
-    if body.len() > MAX_RESPONSE_SIZE {
-      return Err(ModrinthError::HttpError(
-        "response exceeded size limit".into(),
-      ));
-    }
+    let body = read_text_bounded(resp).await?;
 
     serde_json::from_str(&body).map_err(|e| ModrinthError::ParseError(e.to_string()))
   }
@@ -283,29 +378,10 @@ impl ModrinthClient {
       .get(&url)
       .send()
       .await
-      .map_err(|e| ModrinthError::HttpError(e.to_string()))?;
+      .map_err(|e| ModrinthError::HttpError(e.without_url().to_string()))?;
 
     let resp = Self::check_status(resp).await?;
-
-    if let Some(len) = resp.content_length() {
-      if len as usize > MAX_RESPONSE_SIZE {
-        return Err(ModrinthError::HttpError(format!(
-          "response too large: {} bytes",
-          len
-        )));
-      }
-    }
-
-    let body = resp
-      .text()
-      .await
-      .map_err(|e| ModrinthError::HttpError(e.to_string()))?;
-
-    if body.len() > MAX_RESPONSE_SIZE {
-      return Err(ModrinthError::HttpError(
-        "response exceeded size limit".into(),
-      ));
-    }
+    let body = read_text_bounded(resp).await?;
 
     serde_json::from_str(&body).map_err(|e| ModrinthError::ParseError(e.to_string()))
   }
@@ -327,56 +403,58 @@ impl ModrinthClient {
       .get(&url)
       .send()
       .await
-      .map_err(|e| ModrinthError::HttpError(e.to_string()))?;
+      .map_err(|e| ModrinthError::HttpError(e.without_url().to_string()))?;
 
     let resp = Self::check_status(resp).await?;
-
-    if let Some(len) = resp.content_length() {
-      if len as usize > MAX_RESPONSE_SIZE {
-        return Err(ModrinthError::HttpError(format!(
-          "response too large: {} bytes",
-          len
-        )));
-      }
-    }
-
-    let body = resp
-      .text()
-      .await
-      .map_err(|e| ModrinthError::HttpError(e.to_string()))?;
-
-    if body.len() > MAX_RESPONSE_SIZE {
-      return Err(ModrinthError::HttpError(
-        "response exceeded size limit".into(),
-      ));
-    }
+    let body = read_text_bounded(resp).await?;
 
     serde_json::from_str(&body).map_err(|e| ModrinthError::ParseError(e.to_string()))
   }
 
   /// Download a mod file to `dest`, returning bytes written.
   ///
-  /// Rejects non-HTTPS URLs. Checks Content-Length before starting if the
-  /// server provides it, and aborts mid-stream if accumulated bytes exceed
-  /// `MAX_MOD_SIZE` (50 MB).
+  /// Enforces Modrinth host allowlist + HTTPS (including across redirects),
+  /// streams chunks up to `MAX_MOD_SIZE` (50 MB) into a private staging temp
+  /// file, refuses symlink destinations, and atomically renames into `dest`.
   pub async fn download_file(&self, url: &str, dest: &Path) -> Result<u64, ModrinthError> {
-    // Unit tests serve mods from a loopback stub over plain HTTP; every other
-    // build requires HTTPS.
-    let loopback_test_url = cfg!(test) && url.starts_with("http://127.0.0.1:");
-    if !url.starts_with("https://") && !loopback_test_url {
+    self.download_file_verified(url, dest, None).await
+  }
+
+  /// Download a mod file, streaming directly to a staging temp file while
+  /// checking size limits and (when provided) verifying SHA-512 BEFORE
+  /// atomically persisting to `dest` (#196).
+  pub async fn download_file_verified(
+    &self,
+    url: &str,
+    dest: &Path,
+    expected_sha512: Option<&str>,
+  ) -> Result<u64, ModrinthError> {
+    use sha2::{Digest, Sha512};
+    use tokio::io::AsyncWriteExt;
+    static DL_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    if !is_allowed_modrinth_url(url) {
       return Err(ModrinthError::InsecureUrl);
+    }
+
+    if let Ok(meta) = std::fs::symlink_metadata(dest) {
+      if meta.file_type().is_symlink() {
+        return Err(ModrinthError::HttpError(
+          "refusing to overwrite symlink destination".into(),
+        ));
+      }
     }
 
     debug!(url = %url, dest = %dest.display(), "downloading mod file");
 
-    let resp = self
-      .client
+    let dl_client = build_modrinth_http_client(DOWNLOAD_TIMEOUT_SECS)?;
+    let resp = dl_client
       .get(url)
       .send()
       .await
-      .map_err(|e| ModrinthError::HttpError(e.to_string()))?;
+      .map_err(|e| ModrinthError::HttpError(e.without_url().to_string()))?;
 
-    let resp = Self::check_status(resp).await?;
+    let mut resp = Self::check_status(resp).await?;
 
     if let Some(content_length) = resp.content_length() {
       if content_length > MAX_MOD_SIZE {
@@ -384,21 +462,82 @@ impl ModrinthClient {
       }
     }
 
-    let bytes = resp
-      .bytes()
-      .await
-      .map_err(|e| ModrinthError::HttpError(e.to_string()))?;
+    let parent = dest
+      .parent()
+      .filter(|p| !p.as_os_str().is_empty())
+      .unwrap_or_else(|| Path::new("."));
+    let seq = DL_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".jfx-modrinth-{}-{seq}.tmp", std::process::id()));
 
-    let size = bytes.len() as u64;
-    if size > MAX_MOD_SIZE {
-      return Err(ModrinthError::TooLarge(size));
+    let mut file = tokio::fs::OpenOptions::new()
+      .write(true)
+      .create_new(true)
+      .open(&tmp_path)
+      .await
+      .map_err(|e| ModrinthError::HttpError(format!("create staging file failed: {e}")))?;
+
+    let mut hasher = Sha512::new();
+    let mut total: u64 = 0;
+
+    let stream_res: Result<(), ModrinthError> = loop {
+      match resp.chunk().await {
+        Ok(Some(chunk)) => {
+          total = total.saturating_add(chunk.len() as u64);
+          if total > MAX_MOD_SIZE {
+            break Err(ModrinthError::TooLarge(total));
+          }
+          hasher.update(&chunk);
+          if let Err(e) = file.write_all(&chunk).await {
+            break Err(ModrinthError::HttpError(format!("write failed: {e}")));
+          }
+        }
+        Ok(None) => break Ok(()),
+        Err(e) => break Err(ModrinthError::HttpError(e.without_url().to_string())),
+      }
+    };
+
+    if let Err(e) = stream_res {
+      drop(file);
+      let _ = tokio::fs::remove_file(&tmp_path).await;
+      return Err(e);
     }
 
-    tokio::fs::write(dest, &bytes)
-      .await
-      .map_err(|e| ModrinthError::HttpError(format!("write failed: {e}")))?;
+    if let Err(e) = file.flush().await {
+      drop(file);
+      let _ = tokio::fs::remove_file(&tmp_path).await;
+      return Err(ModrinthError::HttpError(format!("flush failed: {e}")));
+    }
+    drop(file);
 
-    Ok(size)
+    if let Some(expected) = expected_sha512 {
+      let actual: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+      if expected.is_empty() || !actual.eq_ignore_ascii_case(expected) {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(ModrinthError::HttpError(format!(
+          "SHA-512 verification failed (expected {expected}, got {actual})"
+        )));
+      }
+    }
+
+    if let Ok(meta) = std::fs::symlink_metadata(dest) {
+      if meta.file_type().is_symlink() {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(ModrinthError::HttpError(
+          "refusing to overwrite symlink destination".into(),
+        ));
+      }
+    }
+
+    if let Err(e) = tokio::fs::rename(&tmp_path, dest).await {
+      let _ = tokio::fs::remove_file(&tmp_path).await;
+      return Err(ModrinthError::HttpError(format!("rename failed: {e}")));
+    }
+
+    Ok(total)
   }
 
   async fn check_status(resp: reqwest::Response) -> Result<reqwest::Response, ModrinthError> {
@@ -411,7 +550,21 @@ impl ModrinthClient {
       404 => Err(ModrinthError::NotFound),
       429 => Err(ModrinthError::RateLimited),
       code => {
-        let body = resp.text().await.unwrap_or_default();
+        const MAX_ERR_BODY: usize = 8 * 1024;
+        let mut buf = Vec::new();
+        let mut resp = resp;
+        while let Ok(Some(chunk)) = resp.chunk().await {
+          let remaining = MAX_ERR_BODY.saturating_sub(buf.len());
+          if remaining == 0 {
+            break;
+          }
+          let take = chunk.len().min(remaining);
+          buf.extend_from_slice(&chunk[..take]);
+          if buf.len() >= MAX_ERR_BODY {
+            break;
+          }
+        }
+        let body = String::from_utf8_lossy(&buf).into_owned();
         warn!(status = code, "Modrinth API error");
         Err(ModrinthError::HttpError(format!("status {code}: {body}")))
       }

@@ -19,11 +19,160 @@ use std::process::Stdio;
 const RETENTION_DAYS: i64 = 7;
 const AGENT_OUTPUT_PREFIX: &str = "agent-stderr-";
 
+#[cfg(unix)]
+#[allow(unsafe_code)]
+pub(crate) fn current_euid() -> u32 {
+  // SAFETY: `geteuid` is a thread-safe POSIX syscall with no preconditions.
+  unsafe { libc::geteuid() }
+}
+
 pub(crate) fn log_dir() -> PathBuf {
   dirs::home_dir()
-    .unwrap_or_else(|| PathBuf::from("."))
-    .join(".justfixit")
-    .join("logs")
+    .map(|h| h.join(".justfixit").join("logs"))
+    .unwrap_or_else(|| PathBuf::from("/nonexistent-justfixit-no-home"))
+}
+
+/// Create `dir` with `0o700` permissions on Unix and verify it is a real
+/// directory owned by the current effective UID (never a symlink or another
+/// local user's directory) (#193, #194).
+pub(crate) fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    if fs::symlink_metadata(dir).is_err() {
+      fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    }
+    let meta = fs::symlink_metadata(dir)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+      return Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "refusing to use symlink or non-directory for private state",
+      ));
+    }
+    if meta.uid() != current_euid() {
+      return Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "refusing to use private directory owned by another user",
+      ));
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+  }
+  #[cfg(not(unix))]
+  {
+    fs::create_dir_all(dir)
+  }
+}
+
+/// Read a private UTF-8 file using `O_NOFOLLOW` on Unix, rejecting symlinks,
+/// foreign-owned files, and files exceeding `max_bytes` (#193, #194).
+pub(crate) fn read_private_string(path: &Path, max_bytes: u64) -> io::Result<String> {
+  use std::io::Read;
+  let meta = fs::symlink_metadata(path)?;
+  if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+    return Err(io::Error::new(
+      io::ErrorKind::InvalidInput,
+      "refusing to read symlink or non-regular private file",
+    ));
+  }
+  let mut opts = OpenOptions::new();
+  opts.read(true);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    opts.custom_flags(libc::O_NOFOLLOW);
+  }
+  let file = opts.open(path)?;
+  let fd_meta = file.metadata()?;
+  if !fd_meta.file_type().is_file() {
+    return Err(io::Error::new(
+      io::ErrorKind::InvalidInput,
+      "private file target is not a regular file",
+    ));
+  }
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::MetadataExt;
+    if fd_meta.uid() != current_euid() {
+      return Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "refusing to read private file owned by another user",
+      ));
+    }
+  }
+  if fd_meta.len() > max_bytes {
+    return Err(io::Error::new(
+      io::ErrorKind::InvalidData,
+      "private file exceeds maximum allowed size",
+    ));
+  }
+  let mut buf = Vec::new();
+  file.take(max_bytes + 1).read_to_end(&mut buf)?;
+  if buf.len() as u64 > max_bytes {
+    return Err(io::Error::new(
+      io::ErrorKind::InvalidData,
+      "private file exceeds maximum allowed size",
+    ));
+  }
+  String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// Open an append-only private file (`0o600` + `O_NOFOLLOW` on Unix) so logs
+/// cannot be read by other local users or redirected via symlink (#193).
+pub(crate) fn open_private_append(path: &Path) -> io::Result<File> {
+  if let Ok(meta) = fs::symlink_metadata(path) {
+    if meta.file_type().is_symlink() {
+      return Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "refusing to open symlink for private file",
+      ));
+    }
+  }
+  let mut opts = OpenOptions::new();
+  opts.create(true).append(true);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+  }
+  opts.open(path)
+}
+
+/// Atomically write a private file (`0o600` on Unix) in `path`'s parent directory
+/// via `tempfile::NamedTempFile`, refusing to replace an existing symlink (#194).
+pub(crate) fn write_private_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+  let parent = path.parent().ok_or_else(|| {
+    io::Error::new(
+      io::ErrorKind::InvalidInput,
+      "private file path has no parent directory",
+    )
+  })?;
+  ensure_private_dir(parent)?;
+  if let Ok(meta) = fs::symlink_metadata(path) {
+    if meta.file_type().is_symlink() {
+      return Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "refusing to overwrite symlink",
+      ));
+    }
+  }
+  let mut tmp = tempfile::Builder::new()
+    .prefix(".jfi-tmp-")
+    .tempfile_in(parent)?;
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    tmp
+      .as_file()
+      .set_permissions(fs::Permissions::from_mode(0o600))?;
+  }
+  tmp.write_all(bytes)?;
+  tmp.as_file().sync_all()?;
+  tmp.persist(path).map_err(|e| e.error)?;
+  Ok(())
 }
 
 fn debug_from_env() -> bool {
@@ -59,8 +208,8 @@ impl Write for Tee {
 pub(crate) fn agent_output_stdio(dir: &Path) -> (Stdio, Stdio) {
   let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
   let path = dir.join(format!("{AGENT_OUTPUT_PREFIX}{date}.log"));
-  let opened = fs::create_dir_all(dir)
-    .and_then(|()| OpenOptions::new().create(true).append(true).open(&path))
+  let opened = ensure_private_dir(dir)
+    .and_then(|()| open_private_append(&path))
     .and_then(|out| Ok((out.try_clone()?, out)));
   match opened {
     Ok((out, err)) => (Stdio::from(out), Stdio::from(err)),
@@ -106,7 +255,7 @@ pub fn build_base_logger() -> env_logger::Logger {
   let env = env_logger::Env::default().default_filter_or(default_level);
   let dir = log_dir();
 
-  if let Err(e) = fs::create_dir_all(&dir) {
+  if let Err(e) = ensure_private_dir(&dir) {
     eprintln!(
       "warning: could not create log directory {}: {e} (stderr-only logging)",
       dir.display()
@@ -117,7 +266,7 @@ pub fn build_base_logger() -> env_logger::Logger {
 
   let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
   let path = dir.join(format!("desktop-{date}.log"));
-  match OpenOptions::new().create(true).append(true).open(&path) {
+  match open_private_append(&path) {
     Ok(file) => env_logger::Builder::from_env(env)
       .target(env_logger::Target::Pipe(Box::new(Tee { file })))
       .build(),

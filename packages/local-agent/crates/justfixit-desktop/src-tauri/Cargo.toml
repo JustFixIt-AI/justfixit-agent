@@ -35,14 +35,15 @@ sha2 = "0.10"
 hex = "0.4"
 base64 = "0.22"
 urlencoding = "2"
-open = "5"
+open = { version = "5", features = ["shellexecute-on-windows"] }
 thiserror = "2"
 dirs = "6"
 chrono = "0.4"
 secrecy = { version = "0.10", features = ["serde"] }
+subtle = { workspace = true }
 rand = "0.8"
 
-tempfile = { version = "3", optional = true }
+tempfile = "3"
 # keyring 3.x made every platform backend opt-in — without these features it
 # silently falls back to an in-memory "mock" store per `Entry` (see
 # lib.rs's `pub use mock as default` for macOS/Windows without apple-native/
@@ -62,6 +63,12 @@ workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
 
 [features]
 default = ["keychain"]

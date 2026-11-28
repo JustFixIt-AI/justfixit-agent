@@ -314,10 +314,13 @@ fn build_crash_summary(report: Option<&CrashReport>, file_path: &str) -> String 
 }
 
 fn truncate_line(line: &str, max_len: usize) -> String {
-  if line.len() <= max_len {
+  if line.chars().count() <= max_len {
     line.to_string()
+  } else if max_len <= 3 {
+    line.chars().take(max_len).collect()
   } else {
-    format!("{}...", &line[..max_len - 3])
+    let prefix: String = line.chars().take(max_len - 3).collect();
+    format!("{prefix}...")
   }
 }
 
@@ -700,6 +703,12 @@ Details:
     let result = truncate_line(&long, 200);
     assert_eq!(result.len(), 200);
     assert!(result.ends_with("..."));
+    // Multi-byte UTF-8 truncation must never panic on char boundaries (#198).
+    let unicode = "\u{1F525}".repeat(80);
+    let ures = truncate_line(&unicode, 10);
+    assert_eq!(ures.chars().count(), 10);
+    assert!(ures.ends_with("..."));
+    assert_eq!(truncate_line("abcdef", 2), "ab");
   }
 
   #[test]

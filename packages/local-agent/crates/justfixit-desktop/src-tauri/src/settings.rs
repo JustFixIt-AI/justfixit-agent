@@ -85,9 +85,9 @@ impl Settings {
   }
 }
 
-fn settings_path() -> PathBuf {
-  let home = dirs::home_dir().unwrap_or_else(|| "/tmp".into());
-  home.join(".justfixit").join("settings.json")
+fn settings_path() -> Result<PathBuf, String> {
+  let home = dirs::home_dir().ok_or_else(|| "Unable to resolve home directory".to_string())?;
+  Ok(home.join(".justfixit").join("settings.json"))
 }
 
 // ---------------------------------------------------------------------------
@@ -248,11 +248,11 @@ fn maybe_reconcile_launch_agent(_auto_start_change: Option<bool>) -> Result<(), 
 
 /// Read settings from `path`, returning defaults when the file is absent.
 fn read_settings_at(path: &Path) -> Result<Settings, String> {
-  if !path.exists() {
-    return Ok(Settings::default());
-  }
-  let contents =
-    std::fs::read_to_string(path).map_err(|e| format!("Failed to read settings.json: {e}"))?;
+  let contents = match crate::logging::read_private_string(path, 64 * 1024) {
+    Ok(c) => c,
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
+    Err(e) => return Err(format!("Failed to read settings.json: {e}")),
+  };
   serde_json::from_str(&contents).map_err(|e| format!("Failed to parse settings.json: {e}"))
 }
 
@@ -266,12 +266,10 @@ fn update_settings_at(path: &Path, changes: SettingsPatch) -> Result<Settings, S
   let auto_start_change = changes.auto_start;
   settings.apply(changes);
 
-  if let Some(parent) = path.parent() {
-    std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create ~/.justfixit/: {e}"))?;
-  }
   let json = serde_json::to_string_pretty(&settings)
     .map_err(|e| format!("Failed to serialize settings: {e}"))?;
-  std::fs::write(path, json).map_err(|e| format!("Failed to write settings.json: {e}"))?;
+  crate::logging::write_private_atomic(path, json.as_bytes())
+    .map_err(|e| format!("Failed to write settings.json: {e}"))?;
 
   maybe_reconcile_launch_agent(auto_start_change)?;
 
@@ -280,7 +278,7 @@ fn update_settings_at(path: &Path, changes: SettingsPatch) -> Result<Settings, S
 
 #[tauri::command]
 pub async fn get_settings() -> Result<Settings, String> {
-  read_settings_at(&settings_path())
+  read_settings_at(&settings_path()?)
 }
 
 /// Reconcile the tauri-plugin-autostart login-item registration to match
@@ -335,7 +333,8 @@ pub(crate) fn is_autostart_already_off(message: &str) -> bool {
 /// failure here (e.g. the autostart plugin's underlying login-item API
 /// erroring) must never block app startup, just gets logged.
 pub fn sync_autostart_on_startup<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-  let enabled = read_settings_at(&settings_path())
+  let enabled = settings_path()
+    .and_then(|p| read_settings_at(&p))
     .map(|s| s.auto_start)
     .unwrap_or(true);
   if let Err(e) = reconcile_autostart_app(app, enabled) {
@@ -349,7 +348,7 @@ pub async fn update_settings(
   settings: SettingsPatch,
 ) -> Result<Settings, String> {
   let auto_start_change = settings.auto_start;
-  let result = update_settings_at(&settings_path(), settings)?;
+  let result = update_settings_at(&settings_path()?, settings)?;
   if let Some(enabled) = auto_start_change {
     reconcile_autostart_app(&app, enabled)?;
   }

@@ -482,217 +482,6 @@ pub mod justfixit {
                     result5
                 }
             }
-            #[allow(unused_unsafe, clippy::all)]
-            /// Write bytes to a file.
-            pub fn write_file(path: &str, content: &[u8]) -> Result<(), _rt::String> {
-                unsafe {
-                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                    struct RetArea(
-                        [::core::mem::MaybeUninit<
-                            u8,
-                        >; 3 * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let mut ret_area = RetArea(
-                        [::core::mem::MaybeUninit::uninit(); 3
-                            * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let vec0 = path;
-                    let ptr0 = vec0.as_ptr().cast::<u8>();
-                    let len0 = vec0.len();
-                    let vec1 = content;
-                    let ptr1 = vec1.as_ptr().cast::<u8>();
-                    let len1 = vec1.len();
-                    let ptr2 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "justfixit:diagnostic/host-fs")]
-                    unsafe extern "C" {
-                        #[link_name = "write-file"]
-                        fn wit_import3(
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                        );
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import3(
-                        _: *mut u8,
-                        _: usize,
-                        _: *mut u8,
-                        _: usize,
-                        _: *mut u8,
-                    ) {
-                        unreachable!()
-                    }
-                    unsafe {
-                        wit_import3(ptr0.cast_mut(), len0, ptr1.cast_mut(), len1, ptr2)
-                    };
-                    let l4 = i32::from(*ptr2.add(0).cast::<u8>());
-                    let result8 = match l4 {
-                        0 => {
-                            let e = ();
-                            Ok(e)
-                        }
-                        1 => {
-                            let e = {
-                                let l5 = *ptr2
-                                    .add(::core::mem::size_of::<*const u8>())
-                                    .cast::<*mut u8>();
-                                let l6 = *ptr2
-                                    .add(2 * ::core::mem::size_of::<*const u8>())
-                                    .cast::<usize>();
-                                let len7 = l6;
-                                let bytes7 = _rt::Vec::from_raw_parts(
-                                    l5.cast(),
-                                    len7,
-                                    len7,
-                                );
-                                _rt::string_lift(bytes7)
-                            };
-                            Err(e)
-                        }
-                        _ => _rt::invalid_enum_discriminant(),
-                    };
-                    result8
-                }
-            }
-            #[allow(unused_unsafe, clippy::all)]
-            /// Copy a file from one path to another.
-            pub fn copy_file(source: &str, dest: &str) -> Result<(), _rt::String> {
-                unsafe {
-                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                    struct RetArea(
-                        [::core::mem::MaybeUninit<
-                            u8,
-                        >; 3 * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let mut ret_area = RetArea(
-                        [::core::mem::MaybeUninit::uninit(); 3
-                            * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let vec0 = source;
-                    let ptr0 = vec0.as_ptr().cast::<u8>();
-                    let len0 = vec0.len();
-                    let vec1 = dest;
-                    let ptr1 = vec1.as_ptr().cast::<u8>();
-                    let len1 = vec1.len();
-                    let ptr2 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "justfixit:diagnostic/host-fs")]
-                    unsafe extern "C" {
-                        #[link_name = "copy-file"]
-                        fn wit_import3(
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                            _: usize,
-                            _: *mut u8,
-                        );
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import3(
-                        _: *mut u8,
-                        _: usize,
-                        _: *mut u8,
-                        _: usize,
-                        _: *mut u8,
-                    ) {
-                        unreachable!()
-                    }
-                    unsafe {
-                        wit_import3(ptr0.cast_mut(), len0, ptr1.cast_mut(), len1, ptr2)
-                    };
-                    let l4 = i32::from(*ptr2.add(0).cast::<u8>());
-                    let result8 = match l4 {
-                        0 => {
-                            let e = ();
-                            Ok(e)
-                        }
-                        1 => {
-                            let e = {
-                                let l5 = *ptr2
-                                    .add(::core::mem::size_of::<*const u8>())
-                                    .cast::<*mut u8>();
-                                let l6 = *ptr2
-                                    .add(2 * ::core::mem::size_of::<*const u8>())
-                                    .cast::<usize>();
-                                let len7 = l6;
-                                let bytes7 = _rt::Vec::from_raw_parts(
-                                    l5.cast(),
-                                    len7,
-                                    len7,
-                                );
-                                _rt::string_lift(bytes7)
-                            };
-                            Err(e)
-                        }
-                        _ => _rt::invalid_enum_discriminant(),
-                    };
-                    result8
-                }
-            }
-            #[allow(unused_unsafe, clippy::all)]
-            /// Create a directory and all parent directories.
-            pub fn create_dir_all(path: &str) -> Result<(), _rt::String> {
-                unsafe {
-                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                    struct RetArea(
-                        [::core::mem::MaybeUninit<
-                            u8,
-                        >; 3 * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let mut ret_area = RetArea(
-                        [::core::mem::MaybeUninit::uninit(); 3
-                            * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let vec0 = path;
-                    let ptr0 = vec0.as_ptr().cast::<u8>();
-                    let len0 = vec0.len();
-                    let ptr1 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "justfixit:diagnostic/host-fs")]
-                    unsafe extern "C" {
-                        #[link_name = "create-dir-all"]
-                        fn wit_import2(_: *mut u8, _: usize, _: *mut u8);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import2(_: *mut u8, _: usize, _: *mut u8) {
-                        unreachable!()
-                    }
-                    unsafe { wit_import2(ptr0.cast_mut(), len0, ptr1) };
-                    let l3 = i32::from(*ptr1.add(0).cast::<u8>());
-                    let result7 = match l3 {
-                        0 => {
-                            let e = ();
-                            Ok(e)
-                        }
-                        1 => {
-                            let e = {
-                                let l4 = *ptr1
-                                    .add(::core::mem::size_of::<*const u8>())
-                                    .cast::<*mut u8>();
-                                let l5 = *ptr1
-                                    .add(2 * ::core::mem::size_of::<*const u8>())
-                                    .cast::<usize>();
-                                let len6 = l5;
-                                let bytes6 = _rt::Vec::from_raw_parts(
-                                    l4.cast(),
-                                    len6,
-                                    len6,
-                                );
-                                _rt::string_lift(bytes6)
-                            };
-                            Err(e)
-                        }
-                        _ => _rt::invalid_enum_discriminant(),
-                    };
-                    result7
-                }
-            }
         }
         /// Archive (ZIP/JAR) access provided by the host.
         /// Maps 1:1 to justfixit-minecraft-core's `ArchiveReader` trait.
@@ -940,6 +729,23 @@ pub mod justfixit {
                     result7
                 }
             }
+            #[allow(unused_unsafe, clippy::all)]
+            /// Release an open archive handle.
+            pub fn close(handle: u64) {
+                unsafe {
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "justfixit:diagnostic/host-archive")]
+                    unsafe extern "C" {
+                        #[link_name = "close"]
+                        fn wit_import0(_: i64);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import0(_: i64) {
+                        unreachable!()
+                    }
+                    unsafe { wit_import0(_rt::as_i64(&handle)) };
+                }
+            }
         }
         /// Clock access provided by the host.
         /// Defined for future use — WASI provides basic time, but this allows
@@ -1090,27 +896,26 @@ pub(crate) use __export_diagnostic_module_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 902] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xfe\x05\x01A\x02\x01\
-A\x0b\x01B\x1a\x01r\x04\x04names\x04paths\x07is-file\x7f\x06is-dir\x7f\x04\0\x09\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 822] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xae\x05\x01A\x02\x01\
+A\x0b\x01B\x13\x01r\x04\x04names\x04paths\x07is-file\x7f\x06is-dir\x7f\x04\0\x09\
 dir-entry\x03\0\0\x01p}\x01j\x01\x02\x01s\x01@\x01\x04paths\0\x03\x04\0\x09read-\
-file\x01\x04\x01j\x01s\x01s\x01@\x01\x04paths\0\x05\x04\0\x0eread-file-text\x01\x06\
-\x01p\x01\x01j\x01\x07\x01s\x01@\x01\x04paths\0\x08\x04\0\x0elist-directory\x01\x09\
-\x01@\x01\x04paths\0\x7f\x04\0\x0bpath-exists\x01\x0a\x04\0\x0cis-directory\x01\x0a\
-\x01kw\x01@\x01\x04paths\0\x0b\x04\0\x09file-size\x01\x0c\x01j\0\x01s\x01@\x02\x04\
-paths\x07content\x02\0\x0d\x04\0\x0awrite-file\x01\x0e\x01@\x02\x06sources\x04de\
-sts\0\x0d\x04\0\x09copy-file\x01\x0f\x01@\x01\x04paths\0\x0d\x04\0\x0ecreate-dir\
--all\x01\x10\x03\0\x1cjustfixit:diagnostic/host-fs\x05\0\x01B\x0d\x01j\x01w\x01s\
-\x01@\x01\x04paths\0\0\x04\0\x04open\x01\x01\x01ps\x01@\x01\x06handlew\0\x02\x04\
-\0\x07entries\x01\x03\x01p}\x01k\x04\x01@\x02\x06handlew\x04names\0\x05\x04\0\x0a\
-read-entry\x01\x06\x01ks\x01@\x02\x06handlew\x04names\0\x07\x04\0\x0fread-entry-\
-text\x01\x08\x03\0!justfixit:diagnostic/host-archive\x05\x01\x01B\x03\x01@\0\0w\x04\
-\0\x0dnow-unix-secs\x01\0\x04\0\x0fnow-unix-millis\x01\0\x03\0\x1fjustfixit:diag\
-nostic/host-clock\x05\x02\x01@\0\0s\x04\0\x0bmodule-name\x01\x03\x04\0\x0emodule\
--version\x01\x03\x01@\x02\x0dinstance-paths\x10system-ram-bytesw\0s\x04\0\x08dia\
-gnose\x01\x04\x04\0&justfixit:diagnostic/diagnostic-module\x04\0\x0b\x17\x01\0\x11\
-diagnostic-module\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-compone\
-nt\x070.227.1\x10wit-bindgen-rust\x060.41.0";
+file\x01\x04\x01j\x01s\x01s\x01@\x01\x04paths\0\x05\x04\0\x0eread-file-text\x01\
+\x06\x01p\x01\x01j\x01\x07\x01s\x01@\x01\x04paths\0\x08\x04\0\x0elist-directory\
+\x01\x09\x01@\x01\x04paths\0\x7f\x04\0\x0bpath-exists\x01\x0a\x04\0\x0cis-direct\
+ory\x01\x0a\x01kw\x01@\x01\x04paths\0\x0b\x04\0\x09file-size\x01\x0c\x03\0\x1cju\
+stfixit:diagnostic/host-fs\x05\0\x01B\x0f\x01j\x01w\x01s\x01@\x01\x04paths\0\0\
+\x04\0\x04open\x01\x01\x01ps\x01@\x01\x06handlew\0\x02\x04\0\x07entries\x01\x03\
+\x01p}\x01k\x04\x01@\x02\x06handlew\x04names\0\x05\x04\0\x0aread-entry\x01\x06\
+\x01ks\x01@\x02\x06handlew\x04names\0\x07\x04\0\x0fread-entry-text\x01\x08\x01@\
+\x01\x06handlew\x01\0\x04\0\x05close\x01\x09\x03\0!justfixit:diagnostic/host-arc\
+hive\x05\x01\x01B\x03\x01@\0\0w\x04\0\x0dnow-unix-secs\x01\0\x04\0\x0fnow-unix-m\
+illis\x01\0\x03\0\x1fjustfixit:diagnostic/host-clock\x05\x02\x01@\0\0s\x04\0\x0bm\
+odule-name\x01\x03\x04\0\x0emodule-version\x01\x03\x01@\x02\x0dinstance-paths\
+\x10system-ram-bytesw\0s\x04\0\x08diagnose\x01\x04\x04\0&justfixit:diagnostic/di\
+agnostic-module\x04\0\x0b\x17\x01\0\x11diagnostic-module\x03\0\0\0G\x09producers\
+\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41\
+.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

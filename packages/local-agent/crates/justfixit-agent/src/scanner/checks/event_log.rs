@@ -232,31 +232,35 @@ mod acquire {
         {
           break;
         }
+        const MAX_EVENT_XML_BYTES: usize = 1024 * 1024; // 1 MiB cap against OOM (#198)
         for &raw in &raw_handles[..returned as usize] {
           let h = EVT_HANDLE(raw);
           let mut used = 0u32;
           let mut props = 0u32;
           // First call gets required size; expected to fail with ERROR_INSUFFICIENT_BUFFER.
           let _ = EvtRender(None, h, EvtRenderEventXml.0, 0, None, &mut used, &mut props);
-          // `used` is a byte count; the buffer is u16 (UTF-16), so convert accordingly.
-          let mut buf = vec![0u16; (used as usize).div_ceil(2) + 1];
-          let render_ok = EvtRender(
-            None,
-            h,
-            EvtRenderEventXml.0,
-            (buf.len() * 2) as u32,
-            Some(buf.as_mut_ptr().cast()),
-            &mut used,
-            &mut props,
-          )
-          .is_ok();
-          if render_ok {
-            let xml = String::from_utf16_lossy(&buf[..(used as usize / 2).min(buf.len())]);
-            if let Some(ev) = super::parse_event_xml(xml.trim_end_matches('\0')) {
-              events.push(ev);
+          let used_usize = used as usize;
+          if used_usize > 0 && used_usize <= MAX_EVENT_XML_BYTES {
+            // `used` is a byte count; the buffer is u16 (UTF-16), so convert accordingly.
+            let mut buf = vec![0u16; used_usize.div_ceil(2) + 1];
+            let render_ok = EvtRender(
+              None,
+              h,
+              EvtRenderEventXml.0,
+              (buf.len() * 2) as u32,
+              Some(buf.as_mut_ptr().cast()),
+              &mut used,
+              &mut props,
+            )
+            .is_ok();
+            if render_ok {
+              let xml = String::from_utf16_lossy(&buf[..(used as usize / 2).min(buf.len())]);
+              if let Some(ev) = super::parse_event_xml(xml.trim_end_matches('\0')) {
+                events.push(ev);
+              }
             }
           }
-          // Always close the event handle, even if EvtRender failed above.
+          // Always close the event handle, even if EvtRender failed or exceeded cap.
           let _ = EvtClose(h);
         }
       }

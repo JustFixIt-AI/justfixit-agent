@@ -3,6 +3,12 @@
 //! Configures the rmcp `Router` with all 6 tools and provides
 //! functions to start the server over stdio or HTTP transport.
 
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use rand::RngCore;
 use rmcp::{
   ServerHandler,
   handler::server::router::Router,
@@ -11,30 +17,195 @@ use rmcp::{
   serve_server,
   transport::io::stdio,
 };
+use secrecy::{ExposeSecret, SecretString};
+use subtle::ConstantTimeEq;
+use tokio::io::AsyncReadExt;
+use tokio::sync::Semaphore;
 use tracing::info;
 
 use super::tools::*;
 
-// ─── Server state shared across all tool invocations ─────────────────────────
+const MCP_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const MCP_HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const MCP_CONSENT_TTL: Duration = Duration::from_secs(10 * 60);
+const MAX_MCP_CONSENT_TOKENS: usize = 256;
+const MAX_MCP_TCP_CONNECTIONS: usize = 16;
+const MCP_TCP_AUTH_TIMEOUT: Duration = Duration::from_secs(5);
+const MCP_TCP_AUTH_MAX_LINE: usize = 1024;
+const MIN_MCP_AUTH_TOKEN_LEN: usize = 32;
 
 #[derive(Debug, Clone)]
+struct ConsentGrant {
+  package_id: String,
+  package_version: String,
+  issued_at: Instant,
+}
+
+fn build_mcp_http_client() -> reqwest::Client {
+  let builder = reqwest::Client::builder()
+    .connect_timeout(MCP_HTTP_CONNECT_TIMEOUT)
+    .timeout(MCP_HTTP_REQUEST_TIMEOUT)
+    .redirect(reqwest::redirect::Policy::none());
+  #[cfg(not(any(debug_assertions, test)))]
+  let builder = builder.https_only(true);
+  builder
+    .build()
+    .expect("MCP HTTP client build should not fail")
+}
+
+/// Validate an MCP Repair API base URL.
+///
+/// Release builds strictly require `https://` and reject embedded credentials
+/// or control characters. Debug/test builds additionally allow loopback
+/// `http://` endpoints (`127.0.0.1`, `localhost`, `[::1]`).
+pub fn validate_api_url(raw: &str) -> Result<String, String> {
+  let trimmed = raw.trim().trim_end_matches('/');
+  if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    return Err("API URL is empty or contains invalid characters".into());
+  }
+  let parsed =
+    reqwest::Url::parse(trimmed).map_err(|_| "API URL is not a valid URL".to_string())?;
+  if !parsed.username().is_empty() || parsed.password().is_some() {
+    return Err("API URL must not contain embedded credentials".into());
+  }
+  let host = parsed
+    .host_str()
+    .ok_or_else(|| "API URL missing host".to_string())?;
+  match parsed.scheme() {
+    "https" => Ok(trimmed.to_string()),
+    "http" if cfg!(any(debug_assertions, test)) && is_loopback_host(host) => {
+      Ok(trimmed.to_string())
+    }
+    _ => Err("API URL must use https://".into()),
+  }
+}
+
+/// True only for explicit loopback hostnames/IPs (`127.0.0.1`, `::1`, `localhost`).
+pub fn is_loopback_host(host: &str) -> bool {
+  let normalized = host.trim().trim_start_matches('[').trim_end_matches(']');
+  if normalized.eq_ignore_ascii_case("localhost") {
+    return true;
+  }
+  normalized
+    .parse::<IpAddr>()
+    .is_ok_and(|ip| ip.is_loopback())
+}
+
+// ─── Server state shared across all tool invocations ─────────────────────────
+
+#[derive(Clone)]
 pub struct McpState {
   pub api_url: String,
-  pub api_key: String,
+  api_key: SecretString,
   pub http: reqwest::Client,
   /// Cache: whether the API key has been validated against the repair-api.
   /// None = not yet checked, Some(true) = valid, Some(false) = invalid.
-  api_key_validated: std::sync::Arc<std::sync::Mutex<Option<bool>>>,
+  api_key_validated: Arc<Mutex<Option<bool>>>,
+  /// Server-minted, single-use consent tokens bound to `(package_id, package_version)`.
+  consent_tokens: Arc<Mutex<HashMap<String, ConsentGrant>>>,
+}
+
+impl std::fmt::Debug for McpState {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("McpState")
+      .field("api_url", &self.api_url)
+      .field("api_key", &"[REDACTED]")
+      .finish_non_exhaustive()
+  }
 }
 
 impl McpState {
   pub fn new(api_url: String, api_key: String) -> Self {
+    let api_url = validate_api_url(&api_url).unwrap_or_else(|e| {
+      tracing::warn!(error = %e, "invalid MCP API URL rejected; falling back to default HTTPS endpoint");
+      "https://api.justfixit.ai".to_string()
+    });
     Self {
       api_url,
-      api_key,
-      http: reqwest::Client::new(),
-      api_key_validated: std::sync::Arc::new(std::sync::Mutex::new(None)),
+      api_key: SecretString::from(api_key),
+      http: build_mcp_http_client(),
+      api_key_validated: Arc::new(Mutex::new(None)),
+      consent_tokens: Arc::new(Mutex::new(HashMap::new())),
     }
+  }
+
+  /// Access the configured API key for outbound Authorization headers.
+  pub(crate) fn api_key(&self) -> &str {
+    self.api_key.expose_secret()
+  }
+
+  /// Mint a single-use consent token bound to a specific `(package_id, package_version)`.
+  ///
+  /// Must only be called after an out-of-band user confirmation prompt has been
+  /// explicitly approved by the human user.
+  pub fn issue_consent_token(&self, package_id: &str, package_version: &str) -> String {
+    let mut raw = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut raw);
+    let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+
+    let mut store = self
+      .consent_tokens
+      .lock()
+      .unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    store.retain(|_, grant| now.saturating_duration_since(grant.issued_at) <= MCP_CONSENT_TTL);
+    if store.len() >= MAX_MCP_CONSENT_TOKENS {
+      if let Some(oldest_key) = store
+        .iter()
+        .min_by_key(|(_, g)| g.issued_at)
+        .map(|(k, _)| k.clone())
+      {
+        store.remove(&oldest_key);
+      }
+    }
+    store.insert(
+      token.clone(),
+      ConsentGrant {
+        package_id: package_id.to_string(),
+        package_version: package_version.to_string(),
+        issued_at: now,
+      },
+    );
+    token
+  }
+
+  /// Verify and atomically consume a single-use consent token bound to
+  /// `(package_id, package_version)`.
+  pub fn consume_consent_token(
+    &self,
+    token: &str,
+    package_id: &str,
+    package_version: &str,
+  ) -> bool {
+    if token.is_empty() {
+      return false;
+    }
+    let mut store = self
+      .consent_tokens
+      .lock()
+      .unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    store.retain(|_, grant| now.saturating_duration_since(grant.issued_at) <= MCP_CONSENT_TTL);
+
+    let mut matched_key: Option<String> = None;
+    for stored_key in store.keys() {
+      if stored_key.len() == token.len()
+        && bool::from(stored_key.as_bytes().ct_eq(token.as_bytes()))
+      {
+        matched_key = Some(stored_key.clone());
+      }
+    }
+    let Some(key) = matched_key else {
+      return false;
+    };
+    let Some(grant) = store.get(&key) else {
+      return false;
+    };
+    if grant.package_id != package_id || grant.package_version != package_version {
+      return false;
+    }
+    store.remove(&key);
+    true
   }
 
   pub fn from_env() -> Self {
@@ -68,25 +239,42 @@ impl McpState {
       .http
       .post(format!("{}/api/v1/auth/verify", self.api_url))
       .header("Content-Type", "application/json")
-      .json(&serde_json::json!({ "token": self.api_key }))
+      .json(&serde_json::json!({ "token": self.api_key() }))
       .send()
       .await
-      .map_err(|e| format!("API key validation request failed: {e}"))?;
+      .map_err(|e| format!("API key validation request failed: {}", e.without_url()))?;
 
     let valid = resp.status().is_success();
     if valid {
-      if let Ok(body) = resp.json::<serde_json::Value>().await {
-        let is_valid = body.get("valid").and_then(|v| v.as_bool()).unwrap_or(false);
-        let mut cached = self
-          .api_key_validated
-          .lock()
-          .unwrap_or_else(|e| e.into_inner());
-        *cached = Some(is_valid);
-        return if is_valid {
-          Ok(())
-        } else {
-          Err("API key rejected by repair-api".into())
-        };
+      const MAX_VERIFY_BODY: usize = 64 * 1024;
+      let mut resp = resp;
+      let mut buf = Vec::new();
+      let mut within_limit = resp
+        .content_length()
+        .is_none_or(|len| len <= MAX_VERIFY_BODY as u64);
+      if within_limit {
+        while let Ok(Some(chunk)) = resp.chunk().await {
+          if buf.len().saturating_add(chunk.len()) > MAX_VERIFY_BODY {
+            within_limit = false;
+            break;
+          }
+          buf.extend_from_slice(&chunk);
+        }
+      }
+      if within_limit {
+        if let Ok(body) = serde_json::from_slice::<serde_json::Value>(&buf) {
+          let is_valid = body.get("valid").and_then(|v| v.as_bool()).unwrap_or(false);
+          let mut cached = self
+            .api_key_validated
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+          *cached = Some(is_valid);
+          return if is_valid {
+            Ok(())
+          } else {
+            Err("API key rejected by repair-api".into())
+          };
+        }
       }
     }
 
@@ -142,32 +330,130 @@ pub async fn start_stdio(state: McpState) -> Result<(), Box<dyn std::error::Erro
   Ok(())
 }
 
-// ─── HTTP transport (placeholder for future SSE/Streamable HTTP) ─────────────
+// ─── Loopback authenticated TCP transport ────────────────────────────────────
 
+/// Authenticate a raw TCP MCP connection by reading a single `AUTH <token>\n`
+/// line directly from the stream (without over-reading subsequent JSON-RPC
+/// frames) and verifying it in constant time.
+async fn authenticate_tcp_stream(
+  stream: &mut tokio::net::TcpStream,
+  expected_token: &SecretString,
+) -> Result<(), &'static str> {
+  let mut line = Vec::with_capacity(128);
+  let mut byte = [0u8; 1];
+  let read_res = tokio::time::timeout(MCP_TCP_AUTH_TIMEOUT, async {
+    loop {
+      let n = stream.read(&mut byte).await.map_err(|_| "io error")?;
+      if n == 0 {
+        return Err("connection closed before auth");
+      }
+      if byte[0] == b'\n' {
+        break;
+      }
+      if line.len() >= MCP_TCP_AUTH_MAX_LINE {
+        return Err("auth line exceeded maximum length");
+      }
+      line.push(byte[0]);
+    }
+    Ok::<(), &'static str>(())
+  })
+  .await;
+
+  match read_res {
+    Ok(Ok(())) => {}
+    Ok(Err(reason)) => return Err(reason),
+    Err(_) => return Err("auth handshake timed out"),
+  }
+
+  if line.last() == Some(&b'\r') {
+    line.pop();
+  }
+  let text = std::str::from_utf8(&line).map_err(|_| "invalid utf-8 in auth line")?;
+  let provided = text
+    .strip_prefix("AUTH ")
+    .ok_or("missing AUTH handshake prefix")?;
+  let expected = expected_token.expose_secret();
+  if provided.len() != expected.len() || !bool::from(provided.as_bytes().ct_eq(expected.as_bytes()))
+  {
+    return Err("invalid MCP auth token");
+  }
+  Ok(())
+}
+
+/// Start the local TCP MCP transport.
+///
+/// Security invariants (#195):
+/// - Strictly refuses non-loopback bind hosts (`127.0.0.1`, `::1`, `localhost` only).
+/// - Requires `JUSTFIXIT_MCP_AUTH_TOKEN` (>= 32 chars) and enforces a bounded,
+///   constant-time `AUTH <token>\n` handshake on every accepted loopback connection.
+/// - Bounds concurrent sessions to `MAX_MCP_TCP_CONNECTIONS`.
 pub async fn start_http(
   state: McpState,
   host: &str,
   port: u16,
 ) -> Result<(), Box<dyn std::error::Error>> {
+  if !is_loopback_host(host) {
+    return Err(
+      format!(
+        "refusing to bind plaintext MCP TCP transport on non-loopback host '{host}' (use 127.0.0.1 or ::1)"
+      )
+      .into(),
+    );
+  }
+
+  let auth_token = std::env::var("JUSTFIXIT_MCP_AUTH_TOKEN")
+    .ok()
+    .map(|t| t.trim().to_string())
+    .filter(|t| t.len() >= MIN_MCP_AUTH_TOKEN_LEN)
+    .ok_or_else(|| {
+      format!(
+        "JUSTFIXIT_MCP_AUTH_TOKEN must be set to at least {MIN_MCP_AUTH_TOKEN_LEN} characters before starting MCP TCP transport"
+      )
+    })?;
+  let auth_token = Arc::new(SecretString::from(auth_token));
+
   info!(
     api_url = %state.api_url,
     host = %host,
     port = %port,
-    "Starting justfixit MCP server (transport=http)"
+    "Starting justfixit MCP server (transport=loopback-tcp)"
   );
 
-  let listener = tokio::net::TcpListener::bind(format!("{host}:{port}")).await?;
-  info!("Listening on {host}:{port}");
+  let bind_host = host.trim().trim_start_matches('[').trim_end_matches(']');
+  let listener = tokio::net::TcpListener::bind((bind_host, port)).await?;
+  let local_addr = listener.local_addr()?;
+  if !local_addr.ip().is_loopback() {
+    return Err(
+      format!("refusing non-loopback resolved bind address '{local_addr}' for host '{host}'")
+        .into(),
+    );
+  }
+  let conn_limit = Arc::new(Semaphore::new(MAX_MCP_TCP_CONNECTIONS));
+  info!("Listening on {local_addr}");
 
   loop {
-    let (stream, addr) = listener.accept().await?;
-    info!(?addr, "Accepted connection");
+    let (mut stream, addr) = listener.accept().await?;
+    if !addr.ip().is_loopback() {
+      tracing::warn!(?addr, "Rejected non-loopback MCP connection");
+      continue;
+    }
 
-    let router = build_router(state.clone());
+    let Ok(permit) = Arc::clone(&conn_limit).try_acquire_owned() else {
+      tracing::warn!(?addr, "Rejected MCP connection: concurrency limit reached");
+      continue;
+    };
 
-    // TcpStream implements AsyncRead + AsyncWrite, so rmcp's
-    // TransportAdapterAsyncCombinedRW handles the split internally.
+    let state = state.clone();
+    let expected = Arc::clone(&auth_token);
+
     tokio::spawn(async move {
+      let _permit = permit;
+      if let Err(reason) = authenticate_tcp_stream(&mut stream, &expected).await {
+        tracing::warn!(?addr, reason, "Rejected unauthenticated MCP TCP connection");
+        return;
+      }
+
+      let router = build_router(state);
       match serve_server(router, stream).await {
         Ok(service) => {
           if let Err(e) = service.waiting().await {
@@ -192,7 +478,52 @@ mod tests {
   fn test_state_new() {
     let state = McpState::new("http://localhost:8080".into(), "key-123".into());
     assert_eq!(state.api_url, "http://localhost:8080");
-    assert_eq!(state.api_key, "key-123");
+    assert_eq!(state.api_key(), "key-123");
+    let debug = format!("{state:?}");
+    assert!(
+      !debug.contains("key-123"),
+      "Debug output must redact api_key"
+    );
+    assert!(debug.contains("[REDACTED]"));
+  }
+
+  #[test]
+  fn test_validate_api_url_rules() {
+    assert!(validate_api_url("https://api.justfixit.ai").is_ok());
+    assert!(validate_api_url("https://user:pass@api.justfixit.ai").is_err());
+    assert!(validate_api_url("http://evil.example.com").is_err());
+    assert!(validate_api_url("ftp://api.justfixit.ai").is_err());
+    assert!(validate_api_url("https://api.justfixit.ai\r\nX-Injected: 1").is_err());
+  }
+
+  #[test]
+  fn test_is_loopback_host() {
+    assert!(is_loopback_host("127.0.0.1"));
+    assert!(is_loopback_host("::1"));
+    assert!(is_loopback_host("[::1]"));
+    assert!(is_loopback_host("localhost"));
+    assert!(!is_loopback_host("0.0.0.0"));
+    assert!(!is_loopback_host("::"));
+    assert!(!is_loopback_host("192.168.1.10"));
+    assert!(!is_loopback_host("example.com"));
+  }
+
+  #[tokio::test]
+  async fn test_start_http_rejects_non_loopback_host() {
+    let state = McpState::new("http://localhost:8080".into(), "key-123".into());
+    let err = start_http(state, "0.0.0.0", 0).await.unwrap_err();
+    assert!(err.to_string().contains("non-loopback"));
+  }
+
+  #[test]
+  fn test_consent_token_single_use_and_bound() {
+    let state = McpState::new("http://localhost:8080".into(), "key-123".into());
+    let token = state.issue_consent_token("com.test.fix", "1.0.0");
+    assert!(!state.consume_consent_token(&token, "com.test.other", "1.0.0"));
+    assert!(!state.consume_consent_token(&token, "com.test.fix", "2.0.0"));
+    assert!(state.consume_consent_token(&token, "com.test.fix", "1.0.0"));
+    // Replay must fail
+    assert!(!state.consume_consent_token(&token, "com.test.fix", "1.0.0"));
   }
 
   #[test]

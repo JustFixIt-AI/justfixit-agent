@@ -331,11 +331,13 @@ pub fn extract_confidence(text: &str) -> Option<f32> {
     }
   }
 
-  // Try text patterns (without pulling in regex crate)
+  // Try text patterns (slice `lower`, NOT `text`, because `to_lowercase()` can
+  // expand Unicode byte lengths — e.g. Turkish `İ` -> `i\u{0307}` — causing a
+  // byte-boundary panic if an index into `lower` is applied to `text`, #198).
   let lower = text.to_lowercase();
   for pattern in &["confidence:", "confidence "] {
     if let Some(idx) = lower.find(pattern) {
-      let after = &text[idx + pattern.len()..];
+      let after = &lower[idx + pattern.len()..];
       let num_str: String = after
         .trim()
         .chars()
@@ -772,6 +774,14 @@ mod tests {
   fn extract_json_one() {
     let text = r#"{"confidence": 1.0}"#;
     assert!((extract_confidence(text).unwrap() - 1.0).abs() < f32::EPSILON);
+  }
+
+  #[test]
+  fn extract_confidence_handles_multibyte_lowercase_expansion() {
+    // Turkish dotted I (U+0130, 2 bytes) expands to 3 bytes on to_lowercase() (#198).
+    let text = "\u{0130}\u{0130}\u{0130} confidence: 0.88";
+    let parsed = extract_confidence(text).expect("must not panic and must parse confidence");
+    assert!((parsed - 0.88).abs() < 0.001);
   }
 
   // ── Router config accessor ────────────────────────────────────────

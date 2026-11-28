@@ -80,11 +80,14 @@ pub async fn restart_service(name: &str) -> Result<(), PlatformError> {
 // APFS Snapshots
 // ---------------------------------------------------------------------------
 
-/// Create an APFS snapshot using `tmutil localsnapshot`.
+/// Absolute path to macOS `tmutil` binary (never rely on `PATH`).
+const TMUTIL_BIN: &str = "/usr/bin/tmutil";
+
+/// Create an APFS snapshot using `/usr/bin/tmutil localsnapshot`.
 pub async fn create_snapshot(description: &str) -> Result<String, PlatformError> {
   info!(description = %description, "creating APFS snapshot");
 
-  let output = tokio::process::Command::new("tmutil")
+  let output = tokio::process::Command::new(TMUTIL_BIN)
     .arg("localsnapshot")
     .output()
     .await
@@ -107,11 +110,44 @@ pub async fn create_snapshot(description: &str) -> Result<String, PlatformError>
   Ok(snapshot_id)
 }
 
+/// Validate a macOS APFS snapshot identifier before passing it to `tmutil` or
+/// constructing snapshot names. Rejects path traversal, slashes, whitespace,
+/// control characters, leading dashes/dots, and overly long strings.
+fn is_valid_platform_id(id: &str) -> bool {
+  !id.is_empty()
+    && id.len() <= 64
+    && !id.starts_with('-')
+    && !id.starts_with('.')
+    && !id.contains("..")
+    && id
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+}
+
+/// Return `true` if a `tmutil listlocalsnapshots` line matches `platform_id`
+/// exactly (either full `com.apple.TimeMachine.<date>.local` or the `<date>` part).
+fn tm_snapshot_line_matches(line: &str, platform_id: &str) -> bool {
+  let trimmed = line.trim();
+  if !trimmed.starts_with("com.apple.TimeMachine.") {
+    return false;
+  }
+  if trimmed == platform_id {
+    return true;
+  }
+  let expected_full = format!("com.apple.TimeMachine.{platform_id}.local");
+  trimmed == expected_full
+}
+
 /// Verify an APFS snapshot exists on the boot volume.
 pub async fn verify_snapshot(platform_id: &str) -> Result<bool, PlatformError> {
+  if !is_valid_platform_id(platform_id) {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "invalid APFS snapshot identifier: {platform_id}"
+    )));
+  }
   info!(snapshot_id = %platform_id, "verifying APFS snapshot exists");
 
-  let output = tokio::process::Command::new("tmutil")
+  let output = tokio::process::Command::new(TMUTIL_BIN)
     .args(["listlocalsnapshots", "/"])
     .output()
     .await
@@ -126,17 +162,16 @@ pub async fn verify_snapshot(platform_id: &str) -> Result<bool, PlatformError> {
   }
 
   let stdout = String::from_utf8_lossy(&output.stdout);
-  let found = stdout.lines().any(|line| {
-    let trimmed = line.trim();
-    trimmed.starts_with("com.apple.TimeMachine.") && trimmed.contains(platform_id)
-  });
+  let found = stdout
+    .lines()
+    .any(|line| tm_snapshot_line_matches(line, platform_id));
   info!(snapshot_id = %platform_id, found = found, "snapshot verification complete");
   Ok(found)
 }
 
 /// List all local APFS snapshots on the boot volume.
 pub async fn list_snapshots() -> Result<Vec<String>, PlatformError> {
-  let output = tokio::process::Command::new("tmutil")
+  let output = tokio::process::Command::new(TMUTIL_BIN)
     .args(["listlocalsnapshots", "/"])
     .output()
     .await
@@ -169,26 +204,247 @@ pub async fn list_snapshots() -> Result<Vec<String>, PlatformError> {
   Ok(snapshots)
 }
 
+/// Create a root-private (`0o700`) randomized mount point under `/var/run/justfixit-rollback`.
+///
+/// Avoids predictable `/tmp/justfixit-rollback-*` paths in world-writable `/tmp`,
+/// preventing local symlink / pre-creation attacks when running as root (#192).
+fn create_secure_mount_point() -> Result<String, PlatformError> {
+  use rand::RngCore;
+  use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+  use std::path::Path;
+
+  const PARENT_DIR: &str = "/var/run/justfixit-rollback";
+  let parent = Path::new(PARENT_DIR);
+  match std::fs::symlink_metadata(parent) {
+    Ok(meta) => {
+      if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(PlatformError::SnapshotFailed(format!(
+          "rollback parent {PARENT_DIR} is not a real directory"
+        )));
+      }
+      if meta.uid() != 0 {
+        return Err(PlatformError::SnapshotFailed(format!(
+          "rollback parent {PARENT_DIR} is not owned by root"
+        )));
+      }
+      std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).map_err(|err| {
+        PlatformError::SnapshotFailed(format!("failed to chmod {PARENT_DIR} to 0700: {err}"))
+      })?;
+    }
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+      std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(parent)
+        .map_err(|err| {
+          PlatformError::SnapshotFailed(format!("failed to create {PARENT_DIR}: {err}"))
+        })?;
+    }
+    Err(e) => {
+      return Err(PlatformError::SnapshotFailed(format!(
+        "failed to inspect {PARENT_DIR}: {e}"
+      )));
+    }
+  }
+
+  for _ in 0..16 {
+    let mut buf = [0u8; 16];
+    rand::rngs::OsRng.fill_bytes(&mut buf);
+    let suffix: String = buf.iter().map(|b| format!("{b:02x}")).collect();
+    let candidate = parent.join(format!("mnt-{suffix}"));
+    match std::fs::DirBuilder::new().mode(0o700).create(&candidate) {
+      Ok(()) => return Ok(candidate.to_string_lossy().into_owned()),
+      Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+      Err(e) => {
+        return Err(PlatformError::SnapshotFailed(format!(
+          "failed to create mount point {}: {e}",
+          candidate.display()
+        )));
+      }
+    }
+  }
+
+  Err(PlatformError::SnapshotFailed(
+    "could not allocate a unique rollback mount point".into(),
+  ))
+}
+
+/// Validate a live target path before restoring from a mounted APFS snapshot.
+///
+/// Rejects relative paths, control chars, trailing slashes (which make POSIX
+/// `lstat` dereference symlinks), empty segments (`//`), `.`/`..` segments,
+/// and case-folded protected system subtrees (#192).
+fn validate_apfs_restore_target(path: &str) -> Result<(), PlatformError> {
+  if !path.starts_with('/')
+    || path.len() <= 1
+    || path.ends_with('/')
+    || path.contains("//")
+    || path.chars().any(|c| c.is_control())
+  {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "unsafe APFS restore target path: {path}"
+    )));
+  }
+  let segments: Vec<&str> = path[1..].split('/').collect();
+  if segments.is_empty()
+    || segments
+      .iter()
+      .any(|seg| seg.is_empty() || *seg == "." || *seg == "..")
+  {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "APFS restore target contains traversal or empty segment: {path}"
+    )));
+  }
+  let lower_segments: Vec<String> = segments.iter().map(|s| s.to_ascii_lowercase()).collect();
+  let protected_prefixes: &[&[&str]] = &[
+    &["system"],
+    &["etc"],
+    &["private", "etc"],
+    &["var", "run"],
+    &["private", "var", "run"],
+    &["usr"],
+    &["bin"],
+    &["sbin"],
+    &["library", "launchdaemons"],
+    &["library", "launchagents"],
+  ];
+  for prefix in protected_prefixes {
+    if lower_segments.len() >= prefix.len()
+      && prefix
+        .iter()
+        .enumerate()
+        .all(|(i, p)| lower_segments[i] == *p)
+    {
+      return Err(PlatformError::SnapshotFailed(format!(
+        "refusing to restore protected system path: {path}"
+      )));
+    }
+  }
+  Ok(())
+}
+
+/// Walk every component of a live macOS path from `/` down to `path` and reject
+/// any symlink component (preventing ancestor-symlink root LPE on restore or
+/// delete). Allows only the root-owned macOS OS firmlinks `/var` -> `private/var`
+/// and `/tmp` -> `private/tmp` at depth 1 (#192).
+fn verify_no_symlink_ancestors_live(path: &str) -> Result<(), PlatformError> {
+  use std::os::unix::fs::MetadataExt;
+  use std::path::PathBuf;
+
+  let segments: Vec<&str> = path[1..].split('/').collect();
+  let mut cursor = PathBuf::from("/");
+  for (idx, seg) in segments.iter().enumerate() {
+    cursor.push(seg);
+    match std::fs::symlink_metadata(&cursor) {
+      Ok(meta) => {
+        if meta.file_type().is_symlink() {
+          let is_macos_os_root_link = idx == 0
+            && meta.uid() == 0
+            && (seg.eq_ignore_ascii_case("var") || seg.eq_ignore_ascii_case("tmp"));
+          if !is_macos_os_root_link {
+            return Err(PlatformError::SnapshotFailed(format!(
+              "refusing to traverse symlink component in live path: {}",
+              cursor.display()
+            )));
+          }
+        }
+      }
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+      Err(e) => {
+        return Err(PlatformError::SnapshotFailed(format!(
+          "failed to inspect live path component {}: {e}",
+          cursor.display()
+        )));
+      }
+    }
+  }
+  Ok(())
+}
+
+/// Inspect `<mount_point><path>` walking every intermediate component strictly
+/// inside `mount_point`, rejecting any symlink component inside the snapshot
+/// (preventing root arbitrary file read via snapshot-embedded symlinks) (#192).
+///
+/// Returns `Ok(Some(meta))` if the snapshot entry exists as a non-symlink file
+/// or directory, `Ok(None)` if it legitimately did not exist in the snapshot,
+/// or `Err(...)` if any intermediate or leaf component is a symlink or escapes
+/// `mount_point`.
+fn inspect_snapshot_entry_confined(
+  mount_point: &str,
+  live_path: &str,
+) -> Result<Option<std::fs::Metadata>, PlatformError> {
+  use std::path::{Path, PathBuf};
+
+  let mount_root = Path::new(mount_point);
+  let canon_mount = std::fs::canonicalize(mount_root).map_err(|e| {
+    PlatformError::SnapshotFailed(format!(
+      "failed to canonicalize snapshot mount {mount_point}: {e}"
+    ))
+  })?;
+  let segments: Vec<&str> = live_path[1..].split('/').collect();
+  let mut cursor = PathBuf::from(mount_root);
+  let mut leaf_meta = None;
+
+  for (idx, seg) in segments.iter().enumerate() {
+    cursor.push(seg);
+    match std::fs::symlink_metadata(&cursor) {
+      Ok(meta) => {
+        if meta.file_type().is_symlink() {
+          return Err(PlatformError::SnapshotFailed(format!(
+            "refusing to traverse symlink inside snapshot: {}",
+            cursor.display()
+          )));
+        }
+        if idx + 1 == segments.len() {
+          let canon_leaf = std::fs::canonicalize(&cursor).map_err(|e| {
+            PlatformError::SnapshotFailed(format!(
+              "failed to canonicalize snapshot entry {}: {e}",
+              cursor.display()
+            ))
+          })?;
+          if !canon_leaf.starts_with(&canon_mount) {
+            return Err(PlatformError::SnapshotFailed(format!(
+              "snapshot entry escapes mount root: {}",
+              cursor.display()
+            )));
+          }
+          leaf_meta = Some(meta);
+        }
+      }
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+      Err(e) => {
+        return Err(PlatformError::SnapshotFailed(format!(
+          "failed to inspect snapshot component {}: {e}",
+          cursor.display()
+        )));
+      }
+    }
+  }
+  Ok(leaf_meta)
+}
+
 /// Roll back to an APFS snapshot by mounting it read-only and restoring
 /// changed files. This performs a targeted rollback of specific paths
 /// rather than a full system restore (which would require a reboot).
 ///
-/// For a full system restore, users must boot into Recovery Mode.
-/// This function handles the common case: undo changes from a JFX fix.
-///
 /// Strategy:
-/// 1. Mount the snapshot read-only at a temporary mount point
+/// 1. Mount the snapshot read-only at a root-private temporary mount point
 /// 2. For each path in `changed_paths`, copy from snapshot back to live filesystem
 /// 3. Unmount the snapshot
 ///
-/// Requires root (for `mount_apfs`). The agent runs as a LaunchDaemon
+/// Requires root (for `/sbin/mount_apfs`). The agent runs as a LaunchDaemon
 /// in production.
-///
-/// Roll back specific file paths from an APFS snapshot.
 pub async fn rollback_snapshot_paths(
   platform_id: &str,
   changed_paths: &[String],
 ) -> Result<(), PlatformError> {
+  if !is_valid_platform_id(platform_id) {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "invalid APFS snapshot identifier: {platform_id}"
+    )));
+  }
+  for path in changed_paths {
+    validate_apfs_restore_target(path)?;
+  }
   info!(
       snapshot_id = %platform_id,
       path_count = changed_paths.len(),
@@ -219,17 +475,11 @@ pub async fn rollback_snapshot_paths(
     )));
   }
 
-  // Step 3: Create a temporary mount point
-  let mount_point = format!("/tmp/justfixit-rollback-{}", platform_id);
-  tokio::fs::create_dir_all(&mount_point).await.map_err(|e| {
-    PlatformError::SnapshotFailed(format!(
-      "failed to create mount point {}: {}",
-      mount_point, e
-    ))
-  })?;
+  // Step 3: Create a root-private randomized 0o700 mount point (never predictable /tmp)
+  let mount_point = create_secure_mount_point()?;
 
   // Step 4: Mount the snapshot read-only
-  let mount_result = tokio::process::Command::new("mount_apfs")
+  let mount_result = tokio::process::Command::new("/sbin/mount_apfs")
     .args(mount_apfs_args(
       &snapshot_name,
       snapshot_source_volume(),
@@ -237,7 +487,10 @@ pub async fn rollback_snapshot_paths(
     ))
     .output()
     .await
-    .map_err(|e| PlatformError::SnapshotFailed(format!("mount_apfs failed: {}", e)))?;
+    .map_err(|e| {
+      let _ = std::fs::remove_dir(&mount_point);
+      PlatformError::SnapshotFailed(format!("mount_apfs failed: {}", e))
+    })?;
 
   if !mount_result.status.success() {
     let stderr = String::from_utf8_lossy(&mount_result.stderr);
@@ -263,7 +516,7 @@ pub async fn rollback_snapshot_paths(
   };
 
   // Step 6: Unmount the snapshot (always, even if restore failed)
-  let unmount_result = tokio::process::Command::new("umount")
+  let unmount_result = tokio::process::Command::new("/sbin/umount")
     .arg(&mount_point)
     .output()
     .await;
@@ -341,16 +594,20 @@ fn restore_command(
       vec![
         "-a".to_string(),
         "--delete".to_string(),
+        "--no-specials".to_string(),
+        "--no-devices".to_string(),
         "--exclude=.justfixit-backups".to_string(),
+        "--".to_string(),
         format!("{}/", snapshot_path.trim_end_matches('/')),
         format!("{}/", live_path.trim_end_matches('/')),
       ],
     )
   } else {
     (
-      "cp",
+      "/bin/cp",
       vec![
-        "-af".to_string(),
+        "-Ppf".to_string(),
+        "--".to_string(),
         snapshot_path.to_string(),
         live_path.to_string(),
       ],
@@ -358,9 +615,14 @@ fn restore_command(
   }
 }
 
-/// Find the full APFS snapshot name containing the given date ID.
+/// Find the full APFS snapshot name matching the given date/full ID.
 async fn find_apfs_snapshot_name(platform_id: &str) -> Result<String, PlatformError> {
-  let output = tokio::process::Command::new("tmutil")
+  if !is_valid_platform_id(platform_id) {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "invalid APFS snapshot identifier: {platform_id}"
+    )));
+  }
+  let output = tokio::process::Command::new(TMUTIL_BIN)
     .args(["listlocalsnapshots", "/"])
     .output()
     .await
@@ -368,9 +630,8 @@ async fn find_apfs_snapshot_name(platform_id: &str) -> Result<String, PlatformEr
 
   let stdout = String::from_utf8_lossy(&output.stdout);
   for line in stdout.lines() {
-    let trimmed = line.trim();
-    if trimmed.starts_with("com.apple.TimeMachine.") && trimmed.contains(platform_id) {
-      return Ok(trimmed.to_string());
+    if tm_snapshot_line_matches(line, platform_id) {
+      return Ok(line.trim().to_string());
     }
   }
 
@@ -385,13 +646,47 @@ async fn restore_files_from_snapshot(
   mount_point: &str,
   changed_paths: &[String],
 ) -> Result<(), PlatformError> {
+  use std::os::unix::fs::MetadataExt;
   let mut errors: Vec<String> = Vec::new();
 
   for path in changed_paths {
+    if let Err(e) = validate_apfs_restore_target(path) {
+      errors.push(e.to_string());
+      continue;
+    }
+
+    // Walk every ancestor component of the live path to block symlink LPE (#192).
+    if let Err(e) = verify_no_symlink_ancestors_live(path) {
+      warn!(path = %path, error = %e, "refusing APFS rollback for unsafe live path");
+      errors.push(e.to_string());
+      continue;
+    }
+
+    // Walk every component inside the mounted snapshot to block snapshot-embedded
+    // symlinks from escaping the mount point onto the live filesystem (#192).
+    let snapshot_meta = match inspect_snapshot_entry_confined(mount_point, path) {
+      Ok(m) => m,
+      Err(e) => {
+        warn!(path = %path, error = %e, "refusing APFS rollback for unsafe snapshot path");
+        errors.push(e.to_string());
+        continue;
+      }
+    };
+
     let snapshot_path = format!("{}{}", mount_point, path);
-    let snapshot_meta = tokio::fs::metadata(&snapshot_path).await.ok();
 
     if let Some(meta) = snapshot_meta {
+      // Refuse to overwrite a hardlinked regular file in place as root (#192).
+      if !meta.is_dir()
+        && let Ok(live_meta) = tokio::fs::symlink_metadata(path).await
+        && live_meta.file_type().is_file()
+        && live_meta.nlink() > 1
+      {
+        let msg = format!("refusing to overwrite hardlinked target file: {path}");
+        warn!("{}", msg);
+        errors.push(msg);
+        continue;
+      }
       // Existed in snapshot — bring it back (directories in full, see
       // restore_command).
       info!(path = %path, is_dir = meta.is_dir(), "restoring from snapshot");
@@ -412,15 +707,17 @@ async fn restore_files_from_snapshot(
           errors.push(msg);
         }
         Err(e) => {
-          let msg = format!("failed to run cp for {}: {}", path, e);
+          let msg = format!("failed to run {program} for {}: {}", path, e);
           warn!("{}", msg);
           errors.push(msg);
         }
       }
     } else {
       // File did NOT exist in snapshot — it was created by the fix, remove it
+      // (ancestors already verified symlink-free above).
       info!(path = %path, "removing path created after snapshot");
       let rm_result = match tokio::fs::symlink_metadata(path).await {
+        Ok(m) if m.file_type().is_symlink() => tokio::fs::remove_file(path).await,
         Ok(m) if m.is_dir() => tokio::fs::remove_dir_all(path).await,
         _ => tokio::fs::remove_file(path).await,
       };
@@ -447,11 +744,16 @@ async fn restore_files_from_snapshot(
   }
 }
 
-/// Delete an APFS snapshot via `tmutil deletelocalsnapshots`.
+/// Delete an APFS snapshot via `/usr/bin/tmutil deletelocalsnapshots`.
 pub async fn delete_snapshot(platform_id: &str) -> Result<(), PlatformError> {
+  if !is_valid_platform_id(platform_id) {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "invalid APFS snapshot identifier: {platform_id}"
+    )));
+  }
   info!(snapshot_id = %platform_id, "deleting APFS snapshot");
 
-  let output = tokio::process::Command::new("tmutil")
+  let output = tokio::process::Command::new(TMUTIL_BIN)
     .args(["deletelocalsnapshots", platform_id])
     .output()
     .await
@@ -708,5 +1010,112 @@ com.apple.os.update-CF9513BCD92B3766A60BDBD4D2EDBAE4750AF74781836A8C6C16E37CA65C
     let output = "PID\tStatus\tLabel\n";
     let services = parse_launchctl_output(output);
     assert!(services.is_empty());
+  }
+
+  // ── Security hardening (#192) regression tests ───────────────────
+
+  #[test]
+  fn platform_id_and_restore_target_validation() {
+    assert!(is_valid_platform_id("2026-10-03-093133"));
+    assert!(is_valid_platform_id(
+      "com.apple.TimeMachine.2026-10-03-093133.local"
+    ));
+    assert!(!is_valid_platform_id(""));
+    assert!(!is_valid_platform_id("../etc/passwd"));
+    assert!(!is_valid_platform_id("2026-10-03;id"));
+    assert!(!is_valid_platform_id("-option"));
+    assert!(!is_valid_platform_id(".hidden"));
+
+    assert!(tm_snapshot_line_matches(
+      "com.apple.TimeMachine.2026-10-03-093133.local",
+      "2026-10-03-093133"
+    ));
+    // Substring match must NOT pass
+    assert!(!tm_snapshot_line_matches(
+      "com.apple.TimeMachine.2026-10-03-093133.local",
+      "2026"
+    ));
+
+    assert!(validate_apfs_restore_target("/Users/me/file.txt").is_ok());
+    assert!(validate_apfs_restore_target("/Users/me/../etc/passwd").is_err());
+    assert!(validate_apfs_restore_target("/").is_err());
+    assert!(validate_apfs_restore_target("/etc").is_err());
+    assert!(validate_apfs_restore_target("/etc/sudoers").is_err());
+    assert!(validate_apfs_restore_target("/ETC/passwd").is_err());
+    assert!(validate_apfs_restore_target("//etc").is_err());
+    assert!(validate_apfs_restore_target("/private/etc/sudoers.d/pwn").is_err());
+    assert!(validate_apfs_restore_target("/Library/LaunchDaemons/com.evil.plist").is_err());
+    assert!(validate_apfs_restore_target("/Users/me/escape/").is_err());
+    assert!(validate_apfs_restore_target("relative/path").is_err());
+
+    // restore_command includes `--` delimiter before paths
+    let (prog_dir, args_dir) = restore_command("/mnt/-evil", "/live/-evil", true);
+    assert_eq!(prog_dir, "/usr/bin/rsync");
+    assert!(args_dir.contains(&"--".to_string()));
+    let (prog_file, args_file) = restore_command("/mnt/-evil", "/live/-evil", false);
+    assert_eq!(prog_file, "/bin/cp");
+    assert!(args_file.contains(&"--".to_string()));
+  }
+
+  #[tokio::test]
+  async fn snapshot_restore_refuses_symlinks_and_ancestor_symlinks() {
+    use std::os::unix::fs::symlink;
+    let mnt = tempfile::TempDir::new().unwrap();
+    let live_parent = tempfile::TempDir::new().unwrap();
+    let outside = tempfile::TempDir::new().unwrap();
+    let target = outside.path().join("victim.txt");
+    std::fs::write(&target, b"victim").unwrap();
+
+    // Case 1: leaf symlink
+    let live_link = live_parent.path().join("link.txt");
+    symlink(&target, &live_link).unwrap();
+    let live_s = live_link.display().to_string();
+    let snap = std::path::PathBuf::from(format!("{}{}", mnt.path().display(), live_s));
+    std::fs::create_dir_all(snap.parent().unwrap()).unwrap();
+    std::fs::write(&snap, b"overwrite").unwrap();
+
+    let err = restore_files_from_snapshot(
+      &mnt.path().display().to_string(),
+      std::slice::from_ref(&live_s),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("symlink"), "{err}");
+    assert_eq!(std::fs::read(&target).unwrap(), b"victim");
+
+    // Case 2: intermediate ancestor symlink in live path
+    let live_dir_link = live_parent.path().join("dir_link");
+    symlink(outside.path(), &live_dir_link).unwrap();
+    let nested_live = live_dir_link.join("victim.txt").display().to_string();
+    let nested_snap = std::path::PathBuf::from(format!("{}{}", mnt.path().display(), nested_live));
+    std::fs::create_dir_all(nested_snap.parent().unwrap()).unwrap();
+    std::fs::write(&nested_snap, b"pwned").unwrap();
+    let err2 = restore_files_from_snapshot(
+      &mnt.path().display().to_string(),
+      std::slice::from_ref(&nested_live),
+    )
+    .await
+    .unwrap_err();
+    assert!(err2.to_string().contains("symlink"), "{err2}");
+    assert_eq!(std::fs::read(&target).unwrap(), b"victim");
+
+    // Case 3: intermediate ancestor symlink inside mounted snapshot
+    let real_live_dir = live_parent.path().join("real_dir");
+    std::fs::create_dir_all(&real_live_dir).unwrap();
+    let real_live_file = real_live_dir.join("victim.txt").display().to_string();
+    let snap_dir_link = std::path::PathBuf::from(format!(
+      "{}{}",
+      mnt.path().display(),
+      real_live_dir.display()
+    ));
+    std::fs::create_dir_all(snap_dir_link.parent().unwrap()).unwrap();
+    symlink(outside.path(), &snap_dir_link).unwrap();
+    let err3 = restore_files_from_snapshot(
+      &mnt.path().display().to_string(),
+      std::slice::from_ref(&real_live_file),
+    )
+    .await
+    .unwrap_err();
+    assert!(err3.to_string().contains("symlink"), "{err3}");
   }
 }

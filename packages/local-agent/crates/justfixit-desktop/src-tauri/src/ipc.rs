@@ -13,15 +13,176 @@ type RawStream = UnixStream;
 #[cfg(windows)]
 type RawStream = tokio::net::windows::named_pipe::NamedPipeClient;
 
-/// Derive the Windows named-pipe name from the socket path. MUST match the
-/// agent server's derivation in `justfixit-agent`'s ipc_server::pipe_name.
 #[cfg(windows)]
-fn pipe_name(socket_path: &std::path::Path) -> String {
+#[allow(unsafe_code)]
+fn current_user_sid_string() -> std::io::Result<String> {
+  use std::ffi::c_void;
+  use windows::core::PWSTR;
+  use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
+  use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+  use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+  use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+  struct HandleGuard(HANDLE);
+  impl Drop for HandleGuard {
+    fn drop(&mut self) {
+      if !self.0.is_invalid() {
+        // SAFETY: owned token handle from `OpenProcessToken`.
+        let _ = unsafe { CloseHandle(self.0) };
+      }
+    }
+  }
+  struct LocalFreeGuard(*mut c_void);
+  impl Drop for LocalFreeGuard {
+    fn drop(&mut self) {
+      if !self.0.is_null() {
+        // SAFETY: buffer allocated by Win32 `ConvertSidToStringSidW`.
+        let _ = unsafe { LocalFree(Some(HLOCAL(self.0))) };
+      }
+    }
+  }
+
+  let mut token = HANDLE::default();
+  // SAFETY: `GetCurrentProcess()` returns a valid pseudo-handle.
+  unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.map_err(|e| {
+    std::io::Error::new(
+      std::io::ErrorKind::PermissionDenied,
+      format!("OpenProcessToken failed: {e}"),
+    )
+  })?;
+  let _token_guard = HandleGuard(token);
+
+  let mut needed_len: u32 = 0;
+  let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut needed_len) };
+  if (needed_len as usize) < std::mem::size_of::<TOKEN_USER>() || needed_len > 64 * 1024 {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::PermissionDenied,
+      "GetTokenInformation returned invalid buffer length",
+    ));
+  }
+  let mut buf = vec![0usize; (needed_len as usize).div_ceil(std::mem::size_of::<usize>())];
+  let buf_bytes = (buf.len() * std::mem::size_of::<usize>()) as u32;
+  // SAFETY: `buf` is pointer-aligned and `buf_bytes >= needed_len`.
+  unsafe {
+    GetTokenInformation(
+      token,
+      TokenUser,
+      Some(buf.as_mut_ptr().cast::<c_void>()),
+      buf_bytes,
+      &mut needed_len,
+    )
+  }
+  .map_err(|e| {
+    std::io::Error::new(
+      std::io::ErrorKind::PermissionDenied,
+      format!("GetTokenInformation(TokenUser) failed: {e}"),
+    )
+  })?;
+
+  // SAFETY: `GetTokenInformation` initialized `TOKEN_USER` at the start of `buf`.
+  let token_user = unsafe { std::ptr::read_unaligned(buf.as_ptr().cast::<TOKEN_USER>()) };
+  let mut sid_wstr = PWSTR::null();
+  // SAFETY: `token_user.User.Sid` points into `buf`, which stays live.
+  unsafe { ConvertSidToStringSidW(token_user.User.Sid, &mut sid_wstr) }.map_err(|e| {
+    std::io::Error::new(
+      std::io::ErrorKind::PermissionDenied,
+      format!("ConvertSidToStringSidW failed: {e}"),
+    )
+  })?;
+  let _sid_guard = LocalFreeGuard(sid_wstr.0.cast::<c_void>());
+  // SAFETY: NUL-terminated UTF-16 string from `ConvertSidToStringSidW`.
+  unsafe { sid_wstr.to_string() }.map_err(|e| {
+    std::io::Error::new(
+      std::io::ErrorKind::InvalidData,
+      format!("invalid UTF-16 SID string: {e}"),
+    )
+  })
+}
+
+/// Verify that a connected Windows named pipe is owned by the current user SID
+/// or LocalSystem (`S-1-5-18`) before transmitting `agent.secret` (#193).
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn verify_named_pipe_owner(
+  client: &tokio::net::windows::named_pipe::NamedPipeClient,
+) -> Result<(), IpcError> {
+  use std::ffi::c_void;
+  use std::os::windows::io::AsRawHandle;
+  use windows::core::PWSTR;
+  use windows::Win32::Foundation::{LocalFree, ERROR_SUCCESS, HANDLE, HLOCAL};
+  use windows::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, GetSecurityInfo, SE_KERNEL_OBJECT,
+  };
+  use windows::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
+
+  struct LocalFreeGuard(*mut c_void);
+  impl Drop for LocalFreeGuard {
+    fn drop(&mut self) {
+      if !self.0.is_null() {
+        let _ = unsafe { LocalFree(Some(HLOCAL(self.0))) };
+      }
+    }
+  }
+
+  let expected_sid = current_user_sid_string()
+    .map_err(|e| IpcError::ConnectionFailed(format!("failed to resolve current user SID: {e}")))?;
+
+  let mut owner_sid = PSID::default();
+  let mut sd = PSECURITY_DESCRIPTOR::default();
+  // SAFETY: `client.as_raw_handle()` is a valid open kernel handle for the duration of this call.
+  let err = unsafe {
+    GetSecurityInfo(
+      HANDLE(client.as_raw_handle()),
+      SE_KERNEL_OBJECT,
+      OWNER_SECURITY_INFORMATION,
+      Some(&mut owner_sid),
+      None,
+      None,
+      None,
+      Some(&mut sd),
+    )
+  };
+  let _sd_guard = LocalFreeGuard(sd.0);
+  if err != ERROR_SUCCESS {
+    return Err(IpcError::ConnectionFailed(format!(
+      "GetSecurityInfo failed for IPC named pipe (error {})",
+      err.0
+    )));
+  }
+
+  let mut sid_wstr = PWSTR::null();
+  // SAFETY: `owner_sid` points inside `sd`, which stays alive via `_sd_guard`.
+  unsafe { ConvertSidToStringSidW(owner_sid, &mut sid_wstr) }
+    .map_err(|e| IpcError::ConnectionFailed(format!("failed to convert pipe owner SID: {e}")))?;
+  let _sid_guard = LocalFreeGuard(sid_wstr.0.cast::<c_void>());
+  let owner_str = unsafe { sid_wstr.to_string() }
+    .map_err(|e| IpcError::ConnectionFailed(format!("invalid UTF-16 pipe owner SID: {e}")))?;
+
+  if owner_str != expected_sid && owner_str != "S-1-5-18" {
+    return Err(IpcError::ConnectionFailed(
+      "IPC named pipe owner SID mismatch — refusing untrusted listener".into(),
+    ));
+  }
+  Ok(())
+}
+
+/// Derive the Windows named-pipe name from the socket path, scoped per user SID.
+/// MUST match the agent server's derivation in `justfixit-agent`'s `ipc_server::pipe_name`.
+#[cfg(windows)]
+fn pipe_name(socket_path: &std::path::Path) -> Result<String, IpcError> {
+  use sha2::{Digest, Sha256};
   let stem = socket_path
     .file_stem()
     .and_then(|s| s.to_str())
     .unwrap_or("agent");
-  format!(r"\\.\pipe\justfixit-{stem}")
+  let sid = current_user_sid_string()
+    .map_err(|e| IpcError::ConnectionFailed(format!("failed to resolve current user SID: {e}")))?;
+  let hash: String = Sha256::digest(sid.as_bytes())
+    .iter()
+    .take(8)
+    .map(|b| format!("{b:02x}"))
+    .collect();
+  Ok(format!(r"\\.\pipe\justfixit-{stem}-{hash}"))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -126,6 +287,17 @@ pub struct AgentIpc {
   reconnect_delay: tokio::sync::Mutex<std::time::Duration>,
 }
 
+/// Maximum allowed IPC response line length (16 MiB) to prevent OOM from a
+/// misbehaving or rogue peer (#193).
+const MAX_IPC_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn current_euid() -> u32 {
+  // SAFETY: `geteuid` is a thread-safe POSIX syscall with no preconditions.
+  unsafe { libc::geteuid() }
+}
+
 impl AgentIpc {
   const BACKOFF_INITIAL: std::time::Duration = std::time::Duration::from_millis(100);
   const BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(10);
@@ -140,26 +312,59 @@ impl AgentIpc {
     }
   }
 
-  /// Read the IPC shared secret from the agent's secret file.
+  /// Read the IPC shared secret from the agent's secret file via `O_NOFOLLOW`
+  /// (refusing symlinks, foreign-owned files, and oversized files).
   fn read_ipc_secret(socket_path: &std::path::Path) -> Option<String> {
     let secret_path = socket_path.with_extension("secret");
-    std::fs::read_to_string(secret_path)
-      .ok()
-      .map(|s| s.trim().to_string())
+    match crate::logging::read_private_string(&secret_path, 1024) {
+      Ok(s) => Some(s.trim().to_string()),
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+      Err(e) => {
+        warn!("[ipc] refusing to read agent secret: {e}");
+        None
+      }
+    }
   }
 
   async fn open_stream(&self) -> Result<StreamPair, IpcError> {
     #[cfg(unix)]
-    let conn = UnixStream::connect(&self.socket_path)
-      .await
-      .map_err(|e| IpcError::ConnectionFailed(e.to_string()))?;
+    let conn = {
+      use std::os::unix::fs::{FileTypeExt, MetadataExt};
+      let meta = std::fs::symlink_metadata(&self.socket_path)
+        .map_err(|e| IpcError::ConnectionFailed(e.to_string()))?;
+      if meta.file_type().is_symlink() || !meta.file_type().is_socket() {
+        return Err(IpcError::ConnectionFailed(
+          "IPC socket path is not a Unix socket".into(),
+        ));
+      }
+      if meta.uid() != current_euid() {
+        return Err(IpcError::ConnectionFailed(
+          "IPC socket is not owned by the current user".into(),
+        ));
+      }
+      let stream = UnixStream::connect(&self.socket_path)
+        .await
+        .map_err(|e| IpcError::ConnectionFailed(e.to_string()))?;
+      let cred = stream
+        .peer_cred()
+        .map_err(|e| IpcError::ConnectionFailed(format!("failed to verify IPC peer UID: {e}")))?;
+      if cred.uid() != current_euid() {
+        return Err(IpcError::ConnectionFailed(
+          "IPC peer UID mismatch — refusing untrusted listener".into(),
+        ));
+      }
+      stream
+    };
 
     #[cfg(windows)]
     let conn = {
       use tokio::net::windows::named_pipe::ClientOptions;
-      ClientOptions::new()
-        .open(pipe_name(&self.socket_path))
-        .map_err(|e| IpcError::ConnectionFailed(e.to_string()))?
+      let name = pipe_name(&self.socket_path)?;
+      let client = ClientOptions::new()
+        .open(&name)
+        .map_err(|e| IpcError::ConnectionFailed(e.to_string()))?;
+      verify_named_pipe_owner(&client)?;
+      client
     };
 
     let (read_half, write_half) = tokio::io::split(conn);
@@ -313,11 +518,21 @@ async fn round_trip(
       .await
       .map_err(|e| IpcError::SendFailed(e.to_string()))?;
 
-    let mut line = String::new();
-    reader
-      .read_line(&mut line)
+    use tokio::io::AsyncReadExt;
+    let mut raw = Vec::new();
+    let limit = (MAX_IPC_RESPONSE_BYTES + 1) as u64;
+    let n = reader
+      .take(limit)
+      .read_until(b'\n', &mut raw)
       .await
       .map_err(|e| IpcError::ReadFailed(e.to_string()))?;
+    if n > MAX_IPC_RESPONSE_BYTES {
+      return Err(IpcError::ReadFailed(format!(
+        "IPC response exceeded {MAX_IPC_RESPONSE_BYTES} bytes"
+      )));
+    }
+    let line = String::from_utf8(raw)
+      .map_err(|e| IpcError::ParseError(format!("non-UTF-8 IPC response: {e}")))?;
     Ok::<String, IpcError>(line)
   };
 

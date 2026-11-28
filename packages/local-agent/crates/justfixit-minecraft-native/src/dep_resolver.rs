@@ -113,12 +113,7 @@ pub struct DepResolver {
 }
 
 fn is_safe_filename(name: &str) -> bool {
-  !name.is_empty()
-    && !name.contains('/')
-    && !name.contains('\\')
-    && !name.contains("..")
-    && name != "."
-    && name != ".."
+  crate::modrinth_api::is_safe_mod_filename(name)
 }
 
 fn is_retryable(e: &ModrinthError) -> bool {
@@ -408,12 +403,23 @@ impl DepResolver {
         installed.insert(canonical_mod_id.clone());
         installed.insert(mod_id.clone());
       } else {
-        // Download the file
-        match self.client.download_file(&file_url, &dest_path).await {
+        // Download into a staging file and verify SHA-512 + JAR structure BEFORE
+        // atomically promoting into `mods/` so unverified bytes never land at `dest_path` (#196).
+        let staging_path = mods_dir.join(format!(
+          ".jfx-dep-{}-{downloads_count}.jar.tmp",
+          std::process::id()
+        ));
+        let expected_opt = (!expected_sha512.is_empty()).then_some(expected_sha512.as_str());
+        match self
+          .client
+          .download_file_verified(&file_url, &staging_path, expected_opt)
+          .await
+        {
           Ok(bytes) => {
-            debug!(mod_id = %mod_id, bytes = bytes, "downloaded mod file");
+            debug!(mod_id = %mod_id, bytes = bytes, "downloaded mod file to staging");
           }
           Err(e) => {
+            let _ = std::fs::remove_file(&staging_path);
             warn!(mod_id = %mod_id, error = %e, "download failed");
             failed.push(ResolutionFailure {
               mod_id: mod_id.clone(),
@@ -424,17 +430,27 @@ impl DepResolver {
           }
         }
 
-        // Verify the downloaded file
+        // Verify the staged download before moving into place
         let verify_fs = NativeFileSystem;
         let verify_ar = NativeArchiveReader;
         match full_verify(
-          &dest_path.display().to_string(),
+          &staging_path.display().to_string(),
           &expected_sha512,
           self.config.max_mod_size,
           &verify_fs,
           &verify_ar,
         ) {
           Ok(verified) => {
+            if let Err(e) = std::fs::rename(&staging_path, &dest_path) {
+              let _ = std::fs::remove_file(&staging_path);
+              warn!(mod_id = %mod_id, error = %e, "failed to move verified mod into place");
+              failed.push(ResolutionFailure {
+                mod_id: mod_id.clone(),
+                reason: format!("install failed: {e}"),
+              });
+              in_progress.remove(&mod_id);
+              continue;
+            }
             info!(
               mod_id = %mod_id,
               version = %version_number,
@@ -454,9 +470,9 @@ impl DepResolver {
             installed.insert(mod_id.clone());
           }
           Err(e) => {
-            warn!(mod_id = %mod_id, error = %e, "verification failed, deleting file");
-            if let Err(del_err) = std::fs::remove_file(&dest_path) {
-              warn!(error = %del_err, "failed to delete bad download");
+            warn!(mod_id = %mod_id, error = %e, "verification failed, deleting staged file");
+            if let Err(del_err) = std::fs::remove_file(&staging_path) {
+              warn!(error = %del_err, "failed to delete bad staged download");
             }
             failed.push(ResolutionFailure {
               mod_id: mod_id.clone(),
@@ -1107,7 +1123,7 @@ mod tests {
     assert!(is_safe_filename("sodium-0.6.0.jar"));
     assert!(is_safe_filename("mod-file.jar"));
     assert!(is_safe_filename("iris-1.7.5+mc1.21.4.jar"));
-    assert!(is_safe_filename("a"));
+    assert!(is_safe_filename("a.jar"));
   }
 
   #[test]
@@ -1120,6 +1136,12 @@ mod tests {
     assert!(!is_safe_filename("."));
     assert!(!is_safe_filename(""));
     assert!(!is_safe_filename("foo..bar/baz.jar"));
+    assert!(!is_safe_filename("a"));
+    assert!(!is_safe_filename("C:evil.jar"));
+    assert!(!is_safe_filename("mod.jar:ads"));
+    assert!(!is_safe_filename("CON.jar"));
+    assert!(!is_safe_filename(".hidden.jar"));
+    assert!(!is_safe_filename("mod.jar "));
   }
 
   #[test]

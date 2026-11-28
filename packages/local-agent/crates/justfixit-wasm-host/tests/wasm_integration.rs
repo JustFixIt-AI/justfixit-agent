@@ -1,12 +1,87 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::uninlined_format_args)]
 #![allow(clippy::print_stderr, clippy::needless_raw_string_hashes)]
 
-use justfixit_wasm_host::WasmDiagnosticRuntime;
-use std::path::PathBuf;
+use ed25519_dalek::{Signer, SigningKey};
+use justfixit_wasm_host::{WasmDiagnosticRuntime, WasmHostError};
+use std::path::{Path, PathBuf};
 
 fn wasm_module_path() -> PathBuf {
   PathBuf::from(env!("CARGO_MANIFEST_DIR"))
     .join("../justfixit-minecraft-wasm/target/wasm32-wasip1/release/justfixit_minecraft_wasm.wasm")
+}
+
+fn load_signed_test_module<'a>(
+  runtime: &'a WasmDiagnosticRuntime,
+  wasm_path: &Path,
+) -> justfixit_wasm_host::WasmModule<'a> {
+  let bytes = std::fs::read(wasm_path).expect("read wasm module");
+  let signing_key = SigningKey::from_bytes(&[0x55u8; 32]);
+  let sig_hex = hex::encode(signing_key.sign(&bytes).to_bytes());
+  let pubkey = signing_key.verifying_key().to_bytes();
+  runtime
+    .load_verified_module(&bytes, &sig_hex, &pubkey)
+    .expect("load verified test module")
+}
+
+#[test]
+fn sec190_unsigned_or_tampered_wasm_component_is_rejected() {
+  let runtime = WasmDiagnosticRuntime::new().expect("create runtime");
+  let minimal_component = b"\0asm\x0d\x00\x01\x00";
+  let signing_key = SigningKey::from_bytes(&[0x77u8; 32]);
+  let pubkey = signing_key.verifying_key().to_bytes();
+
+  // Empty signature rejected.
+  assert!(matches!(
+    runtime.load_verified_module(minimal_component, "", &pubkey),
+    Err(WasmHostError::InvalidSignature(_))
+  ));
+
+  // Wrong signature rejected.
+  assert!(matches!(
+    runtime.load_verified_module(minimal_component, &"ab".repeat(64), &pubkey),
+    Err(WasmHostError::InvalidSignature(_))
+  ));
+
+  // Valid signature accepted.
+  let sig_hex = hex::encode(signing_key.sign(minimal_component).to_bytes());
+  assert!(
+    runtime
+      .load_verified_module(minimal_component, &sig_hex, &pubkey)
+      .is_ok()
+  );
+}
+
+#[test]
+fn sec190_diagnose_rejects_symlink_or_non_dir_instance_root() {
+  let runtime = WasmDiagnosticRuntime::new().expect("create runtime");
+  let minimal_component = b"\0asm\x0d\x00\x01\x00";
+  let signing_key = SigningKey::from_bytes(&[0x77u8; 32]);
+  let sig_hex = hex::encode(signing_key.sign(minimal_component).to_bytes());
+  let pubkey = signing_key.verifying_key().to_bytes();
+  let module = runtime
+    .load_verified_module(minimal_component, &sig_hex, &pubkey)
+    .expect("load minimal component");
+
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let file_path = tmp.path().join("not-a-dir.txt");
+  std::fs::write(&file_path, b"hi").expect("write");
+
+  assert!(matches!(
+    module.diagnose(&file_path.display().to_string(), 1024),
+    Err(WasmHostError::InvalidInstanceRoot { .. })
+  ));
+
+  #[cfg(unix)]
+  {
+    let target_dir = tmp.path().join("real-dir");
+    std::fs::create_dir(&target_dir).expect("mkdir");
+    let link_dir = tmp.path().join("link-dir");
+    std::os::unix::fs::symlink(&target_dir, &link_dir).expect("symlink");
+    assert!(matches!(
+      module.diagnose(&link_dir.display().to_string(), 1024),
+      Err(WasmHostError::InvalidInstanceRoot { .. })
+    ));
+  }
 }
 
 #[test]
@@ -22,9 +97,7 @@ fn test_load_minecraft_wasm_module() {
   }
 
   let runtime = WasmDiagnosticRuntime::new().expect("create runtime");
-  let module = runtime
-    .load_module_from_file(&wasm_path.display().to_string())
-    .expect("load module");
+  let module = load_signed_test_module(&runtime, &wasm_path);
 
   let name = module.module_name().expect("get module name");
   assert_eq!(name, "minecraft-diagnostics");
@@ -43,9 +116,7 @@ fn test_diagnose_empty_instance() {
 
   let tmp = tempfile::TempDir::new().expect("create temp dir");
   let runtime = WasmDiagnosticRuntime::new().expect("create runtime");
-  let module = runtime
-    .load_module_from_file(&wasm_path.display().to_string())
-    .expect("load module");
+  let module = load_signed_test_module(&runtime, &wasm_path);
 
   let report = module
     .diagnose(&tmp.path().display().to_string(), 16 * 1024 * 1024 * 1024)
@@ -94,9 +165,7 @@ Details:
   .expect("write crash file");
 
   let runtime = WasmDiagnosticRuntime::new().expect("create runtime");
-  let module = runtime
-    .load_module_from_file(&wasm_path.display().to_string())
-    .expect("load module");
+  let module = load_signed_test_module(&runtime, &wasm_path);
 
   let report = module
     .diagnose(&tmp.path().display().to_string(), 16 * 1024 * 1024 * 1024)

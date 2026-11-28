@@ -75,6 +75,338 @@ fn resolve_sentry_dsn() -> Option<String> {
     .filter(|dsn| !dsn.is_empty())
 }
 
+fn is_sensitive_sentry_key(key: &str) -> bool {
+  let lower = key.to_ascii_lowercase();
+  [
+    "api_key",
+    "apikey",
+    "api-key",
+    "secret",
+    "password",
+    "passwd",
+    "token",
+    "auth",
+    "authorization",
+    "credential",
+    "private_key",
+  ]
+  .iter()
+  .any(|pat| lower.contains(pat))
+}
+
+const URL_SCHEMES: &[&str] = &[
+  "https://",
+  "http://",
+  "wss://",
+  "ws://",
+  "ftp://",
+  "postgresql://",
+  "postgres://",
+  "mysql://",
+  "redis://",
+];
+
+fn next_url_scheme_pos(s: &str) -> Option<(usize, usize)> {
+  let lower = s.to_ascii_lowercase();
+  let mut best: Option<(usize, usize)> = None;
+  for scheme in URL_SCHEMES {
+    if let Some(pos) = lower.find(scheme) {
+      if best.is_none_or(|(b_pos, _)| pos < b_pos) {
+        best = Some((pos, scheme.len()));
+      }
+    }
+  }
+  best
+}
+
+fn scrub_single_url(url: &str, scheme_len: usize) -> String {
+  let scheme = &url[..scheme_len];
+  let after_scheme = &url[scheme_len..];
+  let auth_end = after_scheme
+    .find(['/', '?', '#'])
+    .unwrap_or(after_scheme.len());
+  let authority = &after_scheme[..auth_end];
+  let rest = &after_scheme[auth_end..];
+
+  let clean_authority = match authority.rfind('@') {
+    Some(at) => format!("[REDACTED]@{}", &authority[at + 1..]),
+    None => authority.to_string(),
+  };
+
+  let clean_rest = match rest.find(['?', '#']) {
+    Some(sep) => {
+      let marker = &rest[sep..=sep];
+      format!("{}{marker}[REDACTED]", &rest[..sep])
+    }
+    None => rest.to_string(),
+  };
+
+  format!("{scheme}{clean_authority}{clean_rest}")
+}
+
+fn scrub_sentry_text(input: &str) -> String {
+  let mut out = input.to_string();
+
+  // Strip full PEM private key blocks (safe against malformed preceding `-----BEGIN `).
+  const PEM_END: &str = "PRIVATE KEY-----";
+  let mut from = 0;
+  while from < out.len() {
+    let Some(rel) = out[from..].find("-----BEGIN ") else {
+      break;
+    };
+    let begin = from + rel;
+    let after = &out[begin..];
+    let Some(h1) = after.find("-----") else { break };
+    let Some(h2) = after[h1 + 5..].find("-----") else {
+      break;
+    };
+    let header_end = begin + h1 + 5 + h2 + 5;
+    let header = &out[begin..header_end];
+    if !header.contains("PRIVATE KEY") || header.contains('\n') {
+      from = begin + "-----BEGIN ".len();
+      continue;
+    }
+    let rest = &out[header_end..];
+    let block_end = if let Some(end_rel) = rest.find("-----END ") {
+      if let Some(m_rel) = rest[end_rel..].find(PEM_END) {
+        header_end + end_rel + m_rel + PEM_END.len()
+      } else {
+        out.len()
+      }
+    } else {
+      out.len()
+    };
+    out.replace_range(begin..block_end, "[REDACTED]");
+    from = begin + "[REDACTED]".len();
+  }
+
+  // Case-insensitive Bearer + 1+ whitespace + token.
+  {
+    let mut pos = 0;
+    while pos < out.len() {
+      let lower = out[pos..].to_ascii_lowercase();
+      let Some(rel) = lower.find("bearer") else {
+        break;
+      };
+      let start = pos + rel;
+      let after_word = start + "bearer".len();
+      let ws_len = out[after_word..]
+        .bytes()
+        .take_while(|b| *b == b' ' || *b == b'\t')
+        .count();
+      if ws_len == 0 {
+        pos = after_word;
+        continue;
+      }
+      let tok_start = after_word + ws_len;
+      let tok_len = out[tok_start..]
+        .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '}' | ')' | '&'))
+        .unwrap_or(out.len() - tok_start);
+      if tok_len == 0 {
+        pos = tok_start;
+        continue;
+      }
+      out.replace_range(start..tok_start + tok_len, "[REDACTED]");
+      pos = start + "[REDACTED]".len();
+    }
+  }
+
+  // Redact known token/key prefixes.
+  for prefix in [
+    "sk-ant-", "sk_live_", "sk_test_", "sk-", "AKIA", "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
+    "xoxb-", "xoxp-", "xoxs-", "xoxa-", "npm_", "AIza",
+  ] {
+    let mut pos = 0;
+    while pos < out.len() {
+      let Some(rel) = out[pos..].find(prefix) else {
+        break;
+      };
+      let start = pos + rel;
+      let after = start + prefix.len();
+      let end = after
+        + out[after..]
+          .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '}' | ')' | '&'))
+          .unwrap_or(out.len() - after);
+      out.replace_range(start..end, "[REDACTED]");
+      pos = start + "[REDACTED]".len();
+    }
+  }
+
+  // Strip credentials, query strings, and fragments from URLs (case-insensitive schemes).
+  let mut final_out = String::with_capacity(out.len());
+  let mut rest = out.as_str();
+  while let Some((scheme_pos, scheme_len)) = next_url_scheme_pos(rest) {
+    final_out.push_str(&rest[..scheme_pos]);
+    let url_start = &rest[scheme_pos..];
+    let url_end = url_start
+      .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '>' | ','))
+      .unwrap_or(url_start.len());
+    let url = &url_start[..url_end];
+    final_out.push_str(&scrub_single_url(url, scheme_len));
+    rest = &url_start[url_end..];
+  }
+  final_out.push_str(rest);
+  final_out
+}
+
+fn scrub_stacktrace(st: &mut sentry::protocol::Stacktrace) {
+  for frame in &mut st.frames {
+    if let Some(ref mut line) = frame.context_line {
+      *line = scrub_sentry_text(line);
+    }
+    for pre in &mut frame.pre_context {
+      *pre = scrub_sentry_text(pre);
+    }
+    for post in &mut frame.post_context {
+      *post = scrub_sentry_text(post);
+    }
+    for (k, v) in &mut frame.vars {
+      if is_sensitive_sentry_key(k) {
+        *v = sentry::protocol::Value::String("[REDACTED]".to_string());
+      } else {
+        scrub_sentry_value(v);
+      }
+    }
+  }
+}
+
+fn scrub_sentry_value(val: &mut sentry::protocol::Value) {
+  match val {
+    sentry::protocol::Value::String(s) => *s = scrub_sentry_text(s),
+    sentry::protocol::Value::Array(arr) => {
+      for item in arr {
+        scrub_sentry_value(item);
+      }
+    }
+    sentry::protocol::Value::Object(map) => {
+      for (k, v) in map.iter_mut() {
+        if is_sensitive_sentry_key(k) {
+          *v = sentry::protocol::Value::String("[REDACTED]".to_string());
+        } else {
+          scrub_sentry_value(v);
+        }
+      }
+    }
+    _ => {}
+  }
+}
+
+#[allow(clippy::unnecessary_wraps)] // signature required by sentry::ClientOptions::before_send
+fn scrub_sentry_event(
+  mut event: sentry::protocol::Event<'static>,
+) -> Option<sentry::protocol::Event<'static>> {
+  event.user = None;
+  event.server_name = None;
+  if let Some(ref mut tx) = event.transaction {
+    *tx = scrub_sentry_text(tx);
+  }
+  if let Some(ref mut culprit) = event.culprit {
+    *culprit = scrub_sentry_text(culprit);
+  }
+  if !event.fingerprint.is_empty() {
+    let scrubbed: Vec<std::borrow::Cow<'static, str>> = event
+      .fingerprint
+      .iter()
+      .map(|fp| scrub_sentry_text(fp).into())
+      .collect();
+    event.fingerprint = std::borrow::Cow::Owned(scrubbed);
+  }
+  if let Some(ref mut req) = event.request {
+    req.cookies = None;
+    req.query_string = None;
+    req.data = None;
+    req.headers.clear();
+    req.env.clear();
+    if let Some(ref mut url) = req.url {
+      url.set_query(None);
+      url.set_fragment(None);
+      let _ = url.set_username("");
+      let _ = url.set_password(None);
+    }
+  }
+  if let Some(ref mut msg) = event.message {
+    *msg = scrub_sentry_text(msg);
+  }
+  if let Some(ref mut logentry) = event.logentry {
+    logentry.message = scrub_sentry_text(&logentry.message);
+    for param in &mut logentry.params {
+      scrub_sentry_value(param);
+    }
+  }
+  if let Some(ref mut st) = event.stacktrace {
+    scrub_stacktrace(st);
+  }
+  for exc in &mut event.exception.values {
+    if let Some(ref mut val) = exc.value {
+      *val = scrub_sentry_text(val);
+    }
+    if let Some(ref mut st) = exc.stacktrace {
+      scrub_stacktrace(st);
+    }
+    if let Some(ref mut st) = exc.raw_stacktrace {
+      scrub_stacktrace(st);
+    }
+  }
+  for thread in &mut event.threads.values {
+    if let Some(ref mut st) = thread.stacktrace {
+      scrub_stacktrace(st);
+    }
+  }
+  for crumb in &mut event.breadcrumbs.values {
+    if let Some(ref mut msg) = crumb.message {
+      *msg = scrub_sentry_text(msg);
+    }
+    for (k, v) in &mut crumb.data {
+      if is_sensitive_sentry_key(k) {
+        *v = sentry::protocol::Value::String("[REDACTED]".to_string());
+      } else {
+        scrub_sentry_value(v);
+      }
+    }
+  }
+  for (k, v) in &mut event.tags {
+    if is_sensitive_sentry_key(k) {
+      *v = "[REDACTED]".to_string();
+    } else {
+      *v = scrub_sentry_text(v);
+    }
+  }
+  for (k, v) in &mut event.extra {
+    if is_sensitive_sentry_key(k) {
+      *v = sentry::protocol::Value::String("[REDACTED]".to_string());
+    } else {
+      scrub_sentry_value(v);
+    }
+  }
+  for ctx in event.contexts.values_mut() {
+    match ctx {
+      sentry::protocol::Context::Other(map) => {
+        for (k, v) in map.iter_mut() {
+          if is_sensitive_sentry_key(k) {
+            *v = sentry::protocol::Value::String("[REDACTED]".to_string());
+          } else {
+            scrub_sentry_value(v);
+          }
+        }
+      }
+      sentry::protocol::Context::Trace(trace) => {
+        for (k, v) in &mut trace.data {
+          if is_sensitive_sentry_key(k) {
+            *v = sentry::protocol::Value::String("[REDACTED]".to_string());
+          } else {
+            scrub_sentry_value(v);
+          }
+        }
+      }
+      sentry::protocol::Context::Device(dev) => {
+        dev.name = None;
+      }
+      _ => {}
+    }
+  }
+  Some(event)
+}
+
 fn init_sentry() -> Option<sentry::ClientInitGuard> {
   if !telemetry::enabled() {
     return None;
@@ -95,6 +427,7 @@ fn init_sentry() -> Option<sentry::ClientInitGuard> {
       auto_session_tracking: true,
       session_mode: sentry::SessionMode::Application,
       send_default_pii: false,
+      before_send: Some(Arc::new(scrub_sentry_event)),
       ..Default::default()
     },
   )))
@@ -166,7 +499,7 @@ fn main() {
     // Write crash info to disk so agent can report it on next launch
     if let Some(home) = dirs::home_dir() {
       let crash_file = home.join(".justfixit").join("last_crash.txt");
-      let _ = std::fs::write(&crash_file, &msg);
+      let _ = logging::write_private_atomic(&crash_file, msg.as_bytes());
     }
     default_hook(info);
   }));
@@ -179,8 +512,11 @@ fn main() {
     manifest: Arc::new(Mutex::new(None)),
   };
 
-  let home = dirs::home_dir().unwrap_or_else(|| "/tmp".into());
-  let justfixit_dir = home.join(".justfixit");
+  let base_home = dirs::home_dir()
+    .or_else(dirs::data_local_dir)
+    .expect("unable to resolve user home or local data directory");
+  let justfixit_dir = base_home.join(".justfixit");
+  let _ = logging::ensure_private_dir(&justfixit_dir);
   let socket_path = justfixit_dir.join("agent.sock");
 
   // The installed name must match what bootstrap writes — on Windows that

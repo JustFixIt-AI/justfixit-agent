@@ -980,17 +980,21 @@ async fn execute_action(action: &StepAction) -> Result<(), ExecutorError> {
         });
       }
 
-      // Security: if this is a file-reading command, validate the target path
+      // Security: if this is a file-reading/copy/move command, validate ALL arguments
+      // (including flag-attached `=value` targets), never just `args[0]`.
       let base = command_whitelist::base_command_name(cmd).to_lowercase();
-      if (base == "cat" || base == "type")
-        && !args.is_empty()
-        && policy.is_sensitive_read_path(&args[0])
-      {
-        warn!(cmd = %cmd, path = %args[0], "BLOCKED: sensitive read path");
-        return Err(ExecutorError::StepFailed {
-          step: 0,
-          message: format!("reading '{}' is blocked by security policy", args[0]),
-        });
+      if command_whitelist::is_sensitive_read_command(&base) {
+        for arg in args {
+          for candidate in command_whitelist::extract_arg_path_candidates(arg) {
+            if policy.is_sensitive_read_path(candidate) {
+              warn!(cmd = %cmd, path = %arg, "BLOCKED: sensitive read path");
+              return Err(ExecutorError::StepFailed {
+                step: 0,
+                message: format!("reading '{}' is blocked by security policy", arg),
+              });
+            }
+          }
+        }
       }
 
       info!(cmd = %cmd, allowed = true, "executing command");

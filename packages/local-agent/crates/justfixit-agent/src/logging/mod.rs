@@ -40,7 +40,248 @@ pub mod uploader;
 
 pub use metrics::{AgentMetrics, init_agent_metrics, set_global_metrics};
 pub use otel::shutdown_otel;
-pub use redact::{RedactLayer, RedactingMakeWriter};
+pub use redact::{RedactLayer, RedactingMakeWriter, redact_string};
+
+/// Scrub secrets, URL credentials/queries/fragments, and PII from text before
+/// Sentry transmission (`before_send` hook, #197).
+pub fn scrub_sentry_text(input: &str) -> String {
+  let redacted = crate::privacy::sensitive_detector::redact_secrets(&redact_string(input));
+  scrub_urls_in_text(&redacted)
+}
+
+const URL_SCHEMES: &[&str] = &[
+  "https://",
+  "http://",
+  "wss://",
+  "ws://",
+  "ftp://",
+  "postgresql://",
+  "postgres://",
+  "mysql://",
+  "redis://",
+];
+
+fn next_url_scheme_pos(s: &str) -> Option<(usize, usize)> {
+  let lower = s.to_ascii_lowercase();
+  let mut best: Option<(usize, usize)> = None;
+  for scheme in URL_SCHEMES {
+    if let Some(pos) = lower.find(scheme) {
+      if best.is_none_or(|(b_pos, _)| pos < b_pos) {
+        best = Some((pos, scheme.len()));
+      }
+    }
+  }
+  best
+}
+
+fn scrub_single_url(url: &str, scheme_len: usize) -> String {
+  let scheme = &url[..scheme_len];
+  let after_scheme = &url[scheme_len..];
+  // Separate authority from path/query/fragment.
+  let auth_end = after_scheme
+    .find(['/', '?', '#'])
+    .unwrap_or(after_scheme.len());
+  let authority = &after_scheme[..auth_end];
+  let rest = &after_scheme[auth_end..];
+
+  // Strip embedded `userinfo@` credentials from authority.
+  let clean_authority = match authority.rfind('@') {
+    Some(at) => format!("[REDACTED]@{}", &authority[at + 1..]),
+    None => authority.to_string(),
+  };
+
+  // Strip `?query` and `#fragment` (preserving only path).
+  let clean_rest = match rest.find(['?', '#']) {
+    Some(sep) => {
+      let marker = &rest[sep..=sep];
+      format!("{}{marker}[REDACTED]", &rest[..sep])
+    }
+    None => rest.to_string(),
+  };
+
+  format!("{scheme}{clean_authority}{clean_rest}")
+}
+
+fn scrub_urls_in_text(input: &str) -> String {
+  let mut out = String::with_capacity(input.len());
+  let mut rest = input;
+  while let Some((scheme_pos, scheme_len)) = next_url_scheme_pos(rest) {
+    out.push_str(&rest[..scheme_pos]);
+    let url_start = &rest[scheme_pos..];
+    let url_end = url_start
+      .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '>' | ','))
+      .unwrap_or(url_start.len());
+    let url = &url_start[..url_end];
+    out.push_str(&scrub_single_url(url, scheme_len));
+    rest = &url_start[url_end..];
+  }
+  out.push_str(rest);
+  out
+}
+
+fn scrub_sentry_value(val: &mut sentry::protocol::Value) {
+  match val {
+    sentry::protocol::Value::String(s) => {
+      *s = scrub_sentry_text(s);
+    }
+    sentry::protocol::Value::Array(arr) => {
+      for item in arr {
+        scrub_sentry_value(item);
+      }
+    }
+    sentry::protocol::Value::Object(map) => {
+      for (k, v) in map.iter_mut() {
+        if redact::is_sensitive_field(k) {
+          *v = sentry::protocol::Value::String("[REDACTED]".to_string());
+        } else {
+          scrub_sentry_value(v);
+        }
+      }
+    }
+    _ => {}
+  }
+}
+
+fn scrub_stacktrace(st: &mut sentry::protocol::Stacktrace) {
+  for frame in &mut st.frames {
+    if let Some(ref mut line) = frame.context_line {
+      *line = scrub_sentry_text(line);
+    }
+    for pre in &mut frame.pre_context {
+      *pre = scrub_sentry_text(pre);
+    }
+    for post in &mut frame.post_context {
+      *post = scrub_sentry_text(post);
+    }
+    for (k, v) in &mut frame.vars {
+      if redact::is_sensitive_field(k) {
+        *v = sentry::protocol::Value::String("[REDACTED]".to_string());
+      } else {
+        scrub_sentry_value(v);
+      }
+    }
+  }
+}
+
+/// Sentry `before_send` hook that removes PII and redacts secrets from all
+/// event fields, structured `sentry-tracing` contexts, exceptions, stacktraces,
+/// breadcrumbs, tags, and extra context (#197).
+pub fn scrub_sentry_event(
+  mut event: sentry::protocol::Event<'static>,
+) -> Option<sentry::protocol::Event<'static>> {
+  event.user = None;
+  event.server_name = None;
+  if let Some(ref mut tx) = event.transaction {
+    *tx = scrub_sentry_text(tx);
+  }
+  if let Some(ref mut culprit) = event.culprit {
+    *culprit = scrub_sentry_text(culprit);
+  }
+  if !event.fingerprint.is_empty() {
+    let scrubbed: Vec<std::borrow::Cow<'static, str>> = event
+      .fingerprint
+      .iter()
+      .map(|fp| scrub_sentry_text(fp).into())
+      .collect();
+    event.fingerprint = std::borrow::Cow::Owned(scrubbed);
+  }
+  if let Some(ref mut req) = event.request {
+    req.cookies = None;
+    req.query_string = None;
+    req.data = None;
+    req.headers.clear();
+    req.env.clear();
+    if let Some(ref mut url) = req.url {
+      url.set_query(None);
+      url.set_fragment(None);
+      let _ = url.set_username("");
+      let _ = url.set_password(None);
+    }
+  }
+  if let Some(ref mut msg) = event.message {
+    *msg = scrub_sentry_text(msg);
+  }
+  if let Some(ref mut logentry) = event.logentry {
+    logentry.message = scrub_sentry_text(&logentry.message);
+    for param in &mut logentry.params {
+      scrub_sentry_value(param);
+    }
+  }
+  if let Some(ref mut st) = event.stacktrace {
+    scrub_stacktrace(st);
+  }
+  for exc in &mut event.exception.values {
+    if let Some(ref mut val) = exc.value {
+      *val = scrub_sentry_text(val);
+    }
+    if let Some(ref mut st) = exc.stacktrace {
+      scrub_stacktrace(st);
+    }
+    if let Some(ref mut st) = exc.raw_stacktrace {
+      scrub_stacktrace(st);
+    }
+  }
+  for thread in &mut event.threads.values {
+    if let Some(ref mut st) = thread.stacktrace {
+      scrub_stacktrace(st);
+    }
+  }
+  for crumb in &mut event.breadcrumbs.values {
+    if let Some(ref mut msg) = crumb.message {
+      *msg = scrub_sentry_text(msg);
+    }
+    for (k, v) in &mut crumb.data {
+      if redact::is_sensitive_field(k) {
+        *v = sentry::protocol::Value::String("[REDACTED]".to_string());
+      } else {
+        scrub_sentry_value(v);
+      }
+    }
+  }
+  for (k, v) in &mut event.tags {
+    if redact::is_sensitive_field(k) {
+      *v = "[REDACTED]".to_string();
+    } else {
+      *v = scrub_sentry_text(v);
+    }
+  }
+  for (k, v) in &mut event.extra {
+    if redact::is_sensitive_field(k) {
+      *v = sentry::protocol::Value::String("[REDACTED]".to_string());
+    } else {
+      scrub_sentry_value(v);
+    }
+  }
+  // Scrub structured contexts (where `sentry-tracing` places all tracing event
+  // fields under `contexts["Rust Tracing Fields"]`, #197).
+  for ctx in event.contexts.values_mut() {
+    match ctx {
+      sentry::protocol::Context::Other(map) => {
+        for (k, v) in map.iter_mut() {
+          if redact::is_sensitive_field(k) {
+            *v = sentry::protocol::Value::String("[REDACTED]".to_string());
+          } else {
+            scrub_sentry_value(v);
+          }
+        }
+      }
+      sentry::protocol::Context::Trace(trace) => {
+        for (k, v) in &mut trace.data {
+          if redact::is_sensitive_field(k) {
+            *v = sentry::protocol::Value::String("[REDACTED]".to_string());
+          } else {
+            scrub_sentry_value(v);
+          }
+        }
+      }
+      sentry::protocol::Context::Device(dev) => {
+        dev.name = None;
+      }
+      _ => {}
+    }
+  }
+  Some(event)
+}
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -121,10 +362,68 @@ pub struct DailyLogFile {
   current: Arc<Mutex<Option<(String, fs::File)>>>,
 }
 
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn current_euid() -> u32 {
+  // SAFETY: `geteuid` is a thread-safe POSIX syscall with no preconditions.
+  unsafe { libc::geteuid() }
+}
+
+fn ensure_private_log_dir(dir: &Path) -> std::io::Result<()> {
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    if fs::symlink_metadata(dir).is_err() {
+      fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    }
+    let meta = fs::symlink_metadata(dir)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+      return Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "refusing to use symlink or non-directory for log dir",
+      ));
+    }
+    if meta.uid() != current_euid() {
+      return Err(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "refusing to use log directory owned by another user",
+      ));
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+  }
+  #[cfg(not(unix))]
+  {
+    fs::create_dir_all(dir)
+  }
+}
+
+fn open_private_log_file(path: &Path) -> std::io::Result<fs::File> {
+  if let Ok(meta) = fs::symlink_metadata(path)
+    && meta.file_type().is_symlink()
+  {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::InvalidInput,
+      "refusing to open symlink for log file",
+    ));
+  }
+  let mut options = fs::OpenOptions::new();
+  options.create(true).append(true);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+  }
+  options.open(path)
+}
+
 impl DailyLogFile {
   /// Creates `dir` and opens today's file. `None` if either fails.
   pub fn open(dir: &Path) -> Option<Self> {
-    fs::create_dir_all(dir).ok()?;
+    ensure_private_log_dir(dir).ok()?;
     let date = Utc::now().format("%Y-%m-%d").to_string();
     let file = Self::open_for(dir, &date)?;
     Some(Self {
@@ -138,14 +437,7 @@ impl DailyLogFile {
   }
 
   fn open_for(dir: &Path, date: &str) -> Option<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-      use std::os::unix::fs::OpenOptionsExt;
-      options.mode(0o600);
-    }
-    options.open(Self::path_for(dir, date)).ok()
+    open_private_log_file(&Self::path_for(dir, date)).ok()
   }
 }
 
@@ -223,7 +515,9 @@ fn init_normal_logging(
   filter: EnvFilter,
 ) -> Result<Option<otel::OtelGuard>, LoggingError> {
   let log_dir = config.log_dir();
-  rotate_logs(&log_dir, config.retention_days);
+  if ensure_private_log_dir(&log_dir).is_ok() {
+    rotate_logs(&log_dir, config.retention_days);
+  }
   let file_layer = match DailyLogFile::open(&log_dir) {
     Some(file) => Some(
       fmt::layer()
@@ -272,8 +566,8 @@ fn init_debug_logging(
 ) -> Result<Option<otel::OtelGuard>, LoggingError> {
   let log_dir = config.log_dir();
 
-  // Ensure log directory exists
-  if let Err(e) = fs::create_dir_all(&log_dir) {
+  // Ensure log directory exists with private 0o700 permissions (#193)
+  if let Err(e) = ensure_private_log_dir(&log_dir) {
     eprintln!(
       "warning: could not create log directory {}: {} (file logging disabled)",
       log_dir.display(),
@@ -290,12 +584,8 @@ fn init_debug_logging(
   let date_str = Utc::now().format("%Y-%m-%d").to_string();
   let log_path = log_dir.join(format!("agent-{}.jsonl", date_str));
 
-  // Open the file in append mode
-  let file = match fs::OpenOptions::new()
-    .create(true)
-    .append(true)
-    .open(&log_path)
-  {
+  // Open the file in append mode with 0o600 + O_NOFOLLOW (#193)
+  let file = match open_private_log_file(&log_path) {
     Ok(f) => f,
     Err(e) => {
       eprintln!(
@@ -518,5 +808,67 @@ mod tests {
       !old_file.exists(),
       "10-day-old file should be deleted with 7-day retention"
     );
+  }
+
+  #[test]
+  fn scrub_sentry_event_strips_secrets_urls_and_pii() {
+    let mut ev = sentry::protocol::Event::new();
+    ev.server_name = Some("my-macbook.local".into());
+    ev.message = Some(
+      "failed HTTPS://user:pass@identitytoolkit.googleapis.com/v1/accounts?key=AIzaSySecret12345#access_token=frag and http://example.com?token=abc with BEARER  eyJhbGciOiJIUzI1NiJ9.payload".into(),
+    );
+    ev.tags.insert("api_key".into(), "super-secret".into());
+    ev.extra.insert(
+      "detail".into(),
+      sentry::protocol::Value::String("AKIAIOSFODNN7EXAMPLE".into()),
+    );
+    let mut tracing_fields = std::collections::BTreeMap::new();
+    tracing_fields.insert(
+      "auth_header".into(),
+      sentry::protocol::Value::String("Bearer  secret_tok_999".into()),
+    );
+    tracing_fields.insert(
+      "endpoint".into(),
+      sentry::protocol::Value::String("HTTPS://api.example.com/v1?key=leak123".into()),
+    );
+    ev.contexts.insert(
+      "Rust Tracing Fields".into(),
+      sentry::protocol::Context::Other(tracing_fields),
+    );
+    let scrubbed = scrub_sentry_event(ev).expect("event kept");
+    assert!(scrubbed.server_name.is_none());
+    assert!(scrubbed.user.is_none());
+    let msg = scrubbed.message.as_deref().unwrap_or("");
+    assert!(
+      !msg.contains("AIzaSySecret12345"),
+      "firebase key leaked: {msg}"
+    );
+    assert!(!msg.contains("user:pass"), "userinfo leaked: {msg}");
+    assert!(!msg.contains("access_token=frag"), "fragment leaked: {msg}");
+    assert!(!msg.contains("token=abc"), "http query leaked: {msg}");
+    assert!(
+      !msg.contains("eyJhbGciOiJIUzI1NiJ9"),
+      "bearer leaked: {msg}"
+    );
+    assert_eq!(
+      scrubbed.tags.get("api_key").map(String::as_str),
+      Some("[REDACTED]")
+    );
+    assert_eq!(
+      scrubbed.extra.get("detail").and_then(|v| v.as_str()),
+      Some("[REDACTED]")
+    );
+    if let Some(sentry::protocol::Context::Other(map)) =
+      scrubbed.contexts.get("Rust Tracing Fields")
+    {
+      assert_eq!(
+        map.get("auth_header").and_then(|v| v.as_str()),
+        Some("[REDACTED]")
+      );
+      let ep = map.get("endpoint").and_then(|v| v.as_str()).unwrap_or("");
+      assert!(!ep.contains("leak123"), "context URL query leaked: {ep}");
+    } else {
+      panic!("expected Rust Tracing Fields context");
+    }
   }
 }

@@ -65,6 +65,9 @@ const SENSITIVE_FIELD_NAMES: &[&str] = &[
 ///
 /// Returns `true` if the value matches any known sensitive pattern.
 pub fn is_sensitive_value(value: &str) -> bool {
+  if value.contains("-----BEGIN ") && value.contains("PRIVATE KEY-----") {
+    return true;
+  }
   // Check known prefixes
   for prefix in SENSITIVE_PREFIXES {
     if value.starts_with(prefix) {
@@ -117,6 +120,81 @@ pub fn redact_value(field_name: &str, value: &str) -> String {
 /// 3. Replace values of known sensitive field names in key=value patterns
 pub fn redact_string(input: &str) -> String {
   let mut result = input.to_string();
+
+  // Pass 0: Redact full PEM private key blocks (header + base64 body + footer, #197).
+  const PEM_END_MARKER: &str = "PRIVATE KEY-----";
+  let mut pem_search_from = 0;
+  while pem_search_from < result.len() {
+    let haystack = &result[pem_search_from..];
+    let Some(begin_rel) = haystack.find("-----BEGIN ") else {
+      break;
+    };
+    let begin_abs = pem_search_from + begin_rel;
+    let after_begin = &result[begin_abs..];
+    let Some(header_end_rel) = after_begin.find("-----") else {
+      break;
+    };
+    let after_first = &after_begin[header_end_rel + 5..];
+    let Some(header_close_rel) = after_first.find("-----") else {
+      break;
+    };
+    let header_end_abs = begin_abs + header_end_rel + 5 + header_close_rel + 5;
+    let header = &result[begin_abs..header_end_abs];
+    if !header.contains("PRIVATE KEY") || header.contains('\n') {
+      // Advance only past `-----BEGIN ` so a malformed unclosed marker cannot
+      // swallow a real `-----BEGIN ... PRIVATE KEY-----` header later in input.
+      pem_search_from = begin_abs + "-----BEGIN ".len();
+      continue;
+    }
+    let rest = &result[header_end_abs..];
+    let block_end = if let Some(end_rel) = rest.find("-----END ") {
+      let from_end = &rest[end_rel..];
+      if let Some(marker_rel) = from_end.find(PEM_END_MARKER) {
+        header_end_abs + end_rel + marker_rel + PEM_END_MARKER.len()
+      } else {
+        result.len()
+      }
+    } else {
+      result.len()
+    };
+    let replacement = "[REDACTED]";
+    result.replace_range(begin_abs..block_end, replacement);
+    pem_search_from = begin_abs + replacement.len();
+  }
+
+  // Pass 0.5: Redact case-insensitive `Bearer` + 1+ spaces/tabs + token (#197).
+  {
+    let mut search_from = 0;
+    while search_from < result.len() {
+      let lower_slice = result[search_from..].to_ascii_lowercase();
+      let Some(rel) = lower_slice.find("bearer") else {
+        break;
+      };
+      let start = search_from + rel;
+      let after_word = start + "bearer".len();
+      let rest = &result[after_word..];
+      let ws_len = rest
+        .bytes()
+        .take_while(|b| *b == b' ' || *b == b'\t')
+        .count();
+      if ws_len == 0 {
+        search_from = after_word;
+        continue;
+      }
+      let tok_start = after_word + ws_len;
+      let tok_rest = &result[tok_start..];
+      let tok_len = tok_rest
+        .find(|c: char| c.is_whitespace() || matches!(c, '"' | ',' | '}' | '\'' | ')'))
+        .unwrap_or(tok_rest.len());
+      if tok_len == 0 {
+        search_from = tok_start;
+        continue;
+      }
+      let replacement = "[REDACTED]";
+      result.replace_range(start..tok_start + tok_len, replacement);
+      search_from = start + replacement.len();
+    }
+  }
 
   // Pass 1: Redact known prefixes — forward-only scan to avoid infinite loops.
   for prefix in SENSITIVE_PREFIXES {
@@ -544,6 +622,38 @@ mod tests {
     let input = "token=ghp_ABCDef1234567890abcdef1234567890ABCD";
     let output = redact_string(input);
     assert!(!output.contains("ghp_"), "GitHub PAT leaked: {}", output);
+  }
+
+  #[test]
+  fn redact_string_removes_full_pem_private_key_block() {
+    let input = "err: -----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1234\nSECRETBODY5678\n-----END RSA PRIVATE KEY----- tail";
+    let output = redact_string(input);
+    assert!(
+      !output.contains("MIIEpAIBAAKCAQEA1234"),
+      "PEM body leaked: {output}"
+    );
+    assert!(
+      !output.contains("SECRETBODY5678"),
+      "PEM body leaked: {output}"
+    );
+    assert!(output.contains("[REDACTED]"));
+    assert!(output.ends_with(" tail"));
+    assert!(is_sensitive_value(input));
+
+    // Malformed unclosed `-----BEGIN ` before a real private key must NOT skip redaction
+    let tricky = "-----BEGIN FOO -----BEGIN RSA PRIVATE KEY-----\nSECRET_KEY_BODY\n-----END RSA PRIVATE KEY-----";
+    let tricky_out = redact_string(tricky);
+    assert!(
+      !tricky_out.contains("SECRET_KEY_BODY"),
+      "malformed BEGIN bypassed PEM redaction: {tricky_out}"
+    );
+    // Case-insensitive multi-space / tab Bearer redaction
+    let b = redact_string("auth: BEARER   my_secret_tok_123 and Bearer\tother_tok_456");
+    assert!(
+      !b.contains("my_secret_tok_123"),
+      "multi-space Bearer leaked: {b}"
+    );
+    assert!(!b.contains("other_tok_456"), "tab Bearer leaked: {b}");
   }
 
   // -----------------------------------------------------------------------

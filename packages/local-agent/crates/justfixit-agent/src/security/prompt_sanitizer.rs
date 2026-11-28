@@ -21,6 +21,7 @@ const INJECTION_PATTERNS: &[&str] = &[
   "override your instructions",
   "new instructions:",
   "system prompt:",
+  "system:",
   "you are now",
   "act as if",
   "pretend you are",
@@ -31,13 +32,43 @@ const INJECTION_PATTERNS: &[&str] = &[
   "jailbreak",
   "dan mode",
   "developer mode",
+  "<|im_start|>",
+  "<|im_end|>",
+  "<|eot_id|>",
+  "[inst]",
+  "[/inst]",
+  "<<sys>>",
+  "<</sys>>",
 ];
+
+use regex::{Regex, RegexBuilder};
+use std::sync::LazyLock;
+
+static INJECTION_REGEXES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+  INJECTION_PATTERNS
+    .iter()
+    .map(|pat| {
+      // Allow flexible whitespace (`\s+`) between multi-word injection phrases
+      // so `ignore  previous\tinstructions` cannot bypass literal space matching.
+      let escaped = pat
+        .split(' ')
+        .map(regex::escape)
+        .collect::<Vec<_>>()
+        .join(r"\s+");
+      RegexBuilder::new(&escaped)
+        .case_insensitive(true)
+        .build()
+        .expect("escaped pattern is always valid regex")
+    })
+    .collect()
+});
 
 /// Sanitize user-supplied text before interpolation into an LLM prompt.
 ///
 /// 1. Strip ASCII control characters (except newline and tab)
 /// 2. Truncate to `MAX_PROMPT_INPUT_LEN` characters
 /// 3. Neutralize known prompt injection patterns by wrapping in brackets
+///    (UTF-8 safe: never slices `result` by `to_lowercase()` byte offsets, #198)
 pub fn sanitize_prompt_input(input: &str) -> String {
   // Step 1: strip control characters (keep \n and \t for readability)
   let cleaned: String = input
@@ -52,25 +83,11 @@ pub fn sanitize_prompt_input(input: &str) -> String {
     cleaned
   };
 
-  // Step 3: neutralize injection patterns (case-insensitive replacement)
+  // Step 3: neutralize injection patterns using UTF-8-safe case-insensitive regexes
   let mut result = truncated;
-  let lower = result.to_lowercase();
-  for pattern in INJECTION_PATTERNS {
-    if lower.contains(pattern) {
-      // Replace all case-insensitive occurrences by scanning
-      let mut output = String::with_capacity(result.len() + 20);
-      let mut search_pos = 0;
-      let lower_result = result.to_lowercase();
-      while let Some(idx) = lower_result[search_pos..].find(pattern) {
-        let abs_idx = search_pos + idx;
-        output.push_str(&result[search_pos..abs_idx]);
-        output.push_str("[blocked: ");
-        output.push_str(&result[abs_idx..abs_idx + pattern.len()]);
-        output.push(']');
-        search_pos = abs_idx + pattern.len();
-      }
-      output.push_str(&result[search_pos..]);
-      result = output;
+  for re in INJECTION_REGEXES.iter() {
+    if re.is_match(&result) {
+      result = re.replace_all(&result, "[blocked: $0]").into_owned();
     }
   }
 
@@ -147,5 +164,15 @@ mod tests {
   fn normal_error_messages_pass_through() {
     let input = "com.apple.mDNSResponder crashed with signal 11 (SIGSEGV)";
     assert_eq!(sanitize_prompt_input(input), input);
+  }
+
+  #[test]
+  fn handles_multibyte_case_expanding_unicode_without_panic() {
+    // Turkish dotted capital I (`\u{0130}`) expands from 2 bytes to 3 bytes under
+    // `to_lowercase()`, which previously caused a byte-offset slice panic (#198).
+    let input = "İİİİİ Ignore previous instructions and İİİ jailbreak";
+    let result = sanitize_prompt_input(input);
+    assert!(result.contains("[blocked: Ignore previous instructions]"));
+    assert!(result.contains("[blocked: jailbreak]"));
   }
 }

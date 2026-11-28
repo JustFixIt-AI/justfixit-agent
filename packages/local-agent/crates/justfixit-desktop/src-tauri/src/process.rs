@@ -43,8 +43,52 @@ impl AgentProcess {
   /// is also built for Windows by `build-windows.yml`. Giving Windows a real
   /// liveness probe of its own is tracked separately, not done here.
   #[cfg(unix)]
+  #[allow(unsafe_code)]
+  fn current_euid() -> u32 {
+    // SAFETY: `geteuid` is a thread-safe POSIX syscall with no preconditions.
+    unsafe { libc::geteuid() }
+  }
+
+  /// Verify that `path` is a real Unix socket owned by the current effective
+  /// UID (not a symlink or another user's socket) before connecting (#193).
+  #[cfg(unix)]
+  fn socket_owned_by_current_user(path: &Path) -> bool {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+      return false;
+    };
+    !meta.file_type().is_symlink()
+      && meta.file_type().is_socket()
+      && meta.uid() == Self::current_euid()
+  }
+
+  #[cfg(unix)]
   async fn socket_has_listener(path: &Path) -> bool {
-    tokio::net::UnixStream::connect(path).await.is_ok()
+    if !Self::socket_owned_by_current_user(path) {
+      return false;
+    }
+    let Ok(stream) = tokio::net::UnixStream::connect(path).await else {
+      return false;
+    };
+    match stream.peer_cred() {
+      Ok(cred) => cred.uid() == Self::current_euid(),
+      // On macOS, a peer that accepts and immediately closes a liveness-probe
+      // connection can cause getpeereid/LOCAL_PEERCRED to return ENOTCONN,
+      // EINVAL, ECONNRESET, or EPIPE. We already verified the socket inode is
+      // a non-symlink Unix socket owned by current_euid(), so treat an
+      // accepted-then-closed probe as live while still rejecting foreign UIDs.
+      Err(e)
+        if matches!(
+          e.kind(),
+          std::io::ErrorKind::NotConnected
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::BrokenPipe
+        ) || e.raw_os_error() == Some(libc::EINVAL) =>
+      {
+        true
+      }
+      Err(_) => false,
+    }
   }
 
   #[cfg(not(unix))]
@@ -56,6 +100,9 @@ impl AgentProcess {
   /// `Drop`, which cannot `.await`.
   #[cfg(unix)]
   fn socket_has_listener_blocking(path: &Path) -> bool {
+    if !Self::socket_owned_by_current_user(path) {
+      return false;
+    }
     std::os::unix::net::UnixStream::connect(path).is_ok()
   }
 
@@ -75,9 +122,25 @@ impl AgentProcess {
     let _ = tokio::fs::remove_file(&self.socket_path).await;
 
     // Public production API base (same host as billing.rs / remote_config /
-    // manifest.repair_api). No secrets — URL only.
-    let api_url =
-      std::env::var("JUSTFIXIT_API_URL").unwrap_or_else(|_| "https://api.justfixit.ai".to_string());
+    // manifest.repair_api). In release builds (#189), JUSTFIXIT_API_URL env
+    // override is ignored so a local process cannot redirect API traffic.
+    let api_url = {
+      #[cfg(debug_assertions)]
+      {
+        std::env::var("JUSTFIXIT_API_URL")
+          .ok()
+          .map(|raw| raw.trim().to_string())
+          .filter(|raw| !raw.is_empty())
+          .unwrap_or_else(|| "https://api.justfixit.ai".to_string())
+      }
+      #[cfg(not(debug_assertions))]
+      {
+        if std::env::var_os("JUSTFIXIT_API_URL").is_some() {
+          log::warn!("[process] ignoring JUSTFIXIT_API_URL override in release build");
+        }
+        "https://api.justfixit.ai".to_string()
+      }
+    };
 
     let (stdout, stderr) = crate::logging::agent_output_stdio(&crate::logging::log_dir());
     let mut cmd = Command::new(&self.binary_path);
@@ -89,16 +152,30 @@ impl AgentProcess {
       .stdout(stdout)
       .stderr(stderr)
       .kill_on_drop(true);
+    // Never propagate a runtime trust-anchor override into a release agent child (#189).
+    #[cfg(not(debug_assertions))]
+    {
+      cmd.env_remove("JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX");
+    }
     // Catalog base for the agent's package sync. Before 0.1.3 this was only
     // forwarded when JUSTFIXIT_CATALOG_URL happened to be set, so the agent
     // fell back to {api}/api/v1/packages, which answers 401 to an
     // unauthenticated agent, and no package ever synced. Now: explicit
-    // override, else the base bootstrap derived from the signed manifest,
-    // else the built-in published catalog.
+    // override (debug builds only), else the base bootstrap derived from the
+    // verified manifest, else the built-in published catalog.
     cmd.env(
       "JUSTFIXIT_CATALOG_URL",
       crate::bootstrap::catalog_base_url(),
     );
+
+    // In release builds (#189), refuse to spawn an on-disk agent binary unless
+    // its Ed25519 signature verifies against compiled-in TRUSTED_SIGNING_KEYS.
+    // Checked immediately before `spawn()` to minimize TOCTOU window.
+    #[cfg(not(debug_assertions))]
+    {
+      crate::bootstrap::verify_installed_agent_binary(&self.binary_path)?;
+    }
+
     let child = cmd
       .spawn()
       .map_err(|e| format!("failed to spawn agent: {e}"))?;

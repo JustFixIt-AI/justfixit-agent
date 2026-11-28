@@ -40,11 +40,21 @@ pub struct ManifestEntry {
   pub category: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct BackupConfig {
   pub password: String,
   pub manifest_dir: PathBuf,
   pub skip_existing: bool,
+}
+
+impl std::fmt::Debug for BackupConfig {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("BackupConfig")
+      .field("password", &"[REDACTED]")
+      .field("manifest_dir", &self.manifest_dir)
+      .field("skip_existing", &self.skip_existing)
+      .finish()
+  }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -231,11 +241,18 @@ impl BackupOrchestrator {
         .await;
 
         let salt = encryption::generate_salt();
-        let key = encryption::derive_key(self.config.password.as_bytes(), &salt)
-          .map_err(|e| BackupError::EncryptionFailed(e.to_string()))?;
+        let key = secrecy::SecretBox::new(Box::new(
+          encryption::derive_key(self.config.password.as_bytes(), &salt)
+            .map_err(|e| BackupError::EncryptionFailed(e.to_string()))?,
+        ));
 
-        let (header, chunks) = encryption::encrypt_file(file_path, &key)
-          .map_err(|e| BackupError::EncryptionFailed(e.to_string()))?;
+        let encrypt_res = {
+          use secrecy::ExposeSecret;
+          encryption::encrypt_file_with_salt(file_path, key.expose_secret(), salt)
+        };
+        drop(key);
+        let (header, chunks) =
+          encrypt_res.map_err(|e| BackupError::EncryptionFailed(e.to_string()))?;
 
         // Serialize encrypted payload (header + chunks as JSON)
         let payload = serde_json::to_vec(&(&header, &chunks))

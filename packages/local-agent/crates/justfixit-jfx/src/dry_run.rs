@@ -757,12 +757,34 @@ mod tests {
 
   #[test]
   fn dry_run_delete_file_is_medium_risk() {
-    let pkg = make_package(
+    #[cfg(windows)]
+    let action =
+      r#"[{"step": 1, "action": "DELETE_FILE C:\\Temp\\test.txt", "on_fail": "CONTINUE"}]"#;
+    #[cfg(not(windows))]
+    let action = r#"[{"step": 1, "action": "DELETE_FILE /tmp/test.txt", "on_fail": "CONTINUE"}]"#;
+    let pkg = make_package(action);
+    let result = dry_run_package(&pkg);
+    assert!(result.valid, "errors: {:?}", result.validation_errors);
+    assert_eq!(result.plan[0].risk_level, DryRunRiskLevel::Medium);
+  }
+
+  #[test]
+  fn dry_run_delete_file_windows_translator_enforces_windows_path_rules() {
+    let valid_win = make_package(
+      r#"[{"step": 1, "action": "DELETE_FILE C:\\Temp\\test.txt", "on_fail": "CONTINUE"}]"#,
+    );
+    let ok_res = dry_run_with_translator(&valid_win, &platform::windows::WindowsTranslator);
+    assert!(ok_res.valid, "errors: {:?}", ok_res.validation_errors);
+    assert_eq!(ok_res.plan[0].risk_level, DryRunRiskLevel::Medium);
+
+    let unix_path_on_win = make_package(
       r#"[{"step": 1, "action": "DELETE_FILE /tmp/test.txt", "on_fail": "CONTINUE"}]"#,
     );
-    let result = dry_run_package(&pkg);
-    assert!(result.valid);
-    assert_eq!(result.plan[0].risk_level, DryRunRiskLevel::Medium);
+    let err_res = dry_run_with_translator(&unix_path_on_win, &platform::windows::WindowsTranslator);
+    assert!(
+      !err_res.valid,
+      "WindowsTranslator must reject leading-'/' paths to block icacls option-flag injection"
+    );
   }
 
   #[test]

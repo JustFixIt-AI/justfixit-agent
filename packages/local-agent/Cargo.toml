@@ -112,7 +112,7 @@ sha2 = "0.10"
 hex = "0.4"
 serde_jcs = "0.1"          # RFC 8785 (JCS) canonical JSON — cross-language content_hash agreement
 hmac = "0.12"
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 aes-gcm = "0.10"
 argon2 = "0.5"
 base64 = "0.22"

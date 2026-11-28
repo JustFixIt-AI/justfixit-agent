@@ -4,57 +4,231 @@
 
   let { onBack }: { onBack: () => void } = $props();
 
-  type DFState = "home" | "fixing" | "done" | "error";
+  type DFState = "home" | "searching" | "preview" | "fixing" | "done" | "error";
 
   let state = $state<DFState>("home");
   let description = $state("");
+  let previewResult = $state<any>(null);
+  let aiProposal = $state<any>(null);
+  let aiLoading = $state(false);
   let fixResult = $state<any>(null);
   let errorMsg = $state("");
+  let undoHandle = $state<string | null>(null);
+  let changedPaths = $state<string[]>([]);
+  let undoing = $state(false);
+  let undone = $state(false);
+  let undoError = $state("");
 
   // A stable problem_id for this session (refreshed each attempt).
   let problemId = $state(generateId());
+  // Monotonic token invalidated by reset() so cancelled in-flight IPC calls
+  // cannot overwrite a new session.
+  let requestSeq = 0;
 
   function generateId(): string {
     return "df-" + Math.random().toString(36).slice(2, 10);
   }
 
-  async function handleFix() {
+  function parseSymptoms(text: string): string[] {
+    const parts = text
+      .split(/[.,\n]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    return parts.length > 0 ? parts : [text.trim()];
+  }
+
+  // Step 1: Dry-run discovery (changes nothing on disk; shows matched certified
+  // fix or AI fallback so the user explicitly approves before any mutation).
+  async function handleSearch() {
     if (!description.trim()) return;
+    const seq = ++requestSeq;
 
-    state = "fixing";
+    state = "searching";
     errorMsg = "";
+    previewResult = null;
+    aiProposal = null;
     fixResult = null;
+    undoHandle = null;
+    changedPaths = [];
+    undone = false;
+    undoError = "";
 
-    // The Tauri command performs the two-step server-side consent internally
-    // (T-32-10): it calls request_discover_consent to mint a CSPRNG token
-    // keyed to problemId on the agent side, then passes it to discover_and_fix.
-    // The frontend never constructs or stores a consent token.
     try {
-      const symptoms = description
-        .split(/[.,\n]+/)
-        .map((s) => s.trim())
-        .filter((s) => s.length > 0);
-
+      const symptoms = parseSymptoms(description);
       const resp = await invoke("discover_and_fix", {
         problemId,
         symptoms,
         title: description.slice(0, 120),
-        dryRun: false,
+        dryRun: true,
       }) as any;
+      if (seq !== requestSeq) return;
 
-      fixResult = resp?.result ?? resp;
-      state = "done";
+      previewResult = resp?.result ?? resp;
+      state = "preview";
     } catch (e: any) {
+      if (seq !== requestSeq) return;
       errorMsg = humanizeFixError(e) ?? "Something went wrong. Nothing was changed.";
       state = "error";
     }
   }
 
+  // Step 2a: Apply the matched certified JFX package after explicit approval.
+  async function handleApplyCertified() {
+    const seq = ++requestSeq;
+    state = "fixing";
+    errorMsg = "";
+    try {
+      const symptoms = parseSymptoms(description);
+      const applyProblemId = generateId();
+      const resp = await invoke("discover_and_fix", {
+        problemId: applyProblemId,
+        symptoms,
+        title: description.slice(0, 120),
+        dryRun: false,
+      }) as any;
+      if (seq !== requestSeq) return;
+
+      const result = resp?.result ?? resp;
+      fixResult = result;
+      const exec = result?.execution ?? {};
+      undoHandle = typeof exec?.undo_handle === "string" && exec.undo_handle.trim()
+        ? exec.undo_handle
+        : null;
+      changedPaths = Array.isArray(exec?.changed_paths) ? exec.changed_paths : [];
+
+      if (result?.outcome === "executed" && exec?.status && exec.status !== "Success") {
+        errorMsg = exec?.error
+          ? humanizeFixError(exec.error) ?? exec.error
+          : (exec.rolled_back
+            ? "The fix didn't finish, so we automatically restored your backup."
+            : "The certified fix did not complete cleanly.");
+        state = "error";
+        return;
+      }
+      state = "done";
+    } catch (e: any) {
+      if (seq !== requestSeq) return;
+      errorMsg = humanizeFixError(e) ?? "Something went wrong. Nothing was changed.";
+      state = "error";
+    }
+  }
+
+  // Step 2b: When no certified package matched, ask the AI pipeline for a
+  // validated candidate plan to preview before applying.
+  async function handleProposeAi() {
+    const seq = ++requestSeq;
+    aiLoading = true;
+    errorMsg = "";
+    try {
+      const symptoms = parseSymptoms(description);
+      const resp = await invoke("propose_fix", {
+        problemId,
+        title: description.slice(0, 120),
+        description: description.trim(),
+        category: "other",
+        evidence: symptoms,
+        fixPackageId: null,
+      }) as any;
+      if (seq !== requestSeq) return;
+      const result = resp?.result ?? resp;
+      if (result?.actionable === false) {
+        errorMsg = result?.no_fix_reason ?? "We don't have a safe, tested fix for this yet. Nothing was changed.";
+        state = "error";
+      } else {
+        aiProposal = result;
+      }
+    } catch (e: any) {
+      if (seq !== requestSeq) return;
+      errorMsg = humanizeFixError(e) ?? "Could not generate a safe AI fix plan. Nothing was changed.";
+      state = "error";
+    } finally {
+      if (seq === requestSeq) {
+        aiLoading = false;
+      }
+    }
+  }
+
+  // Step 2c: Apply the previewed AI candidate plan after explicit approval.
+  async function handleApplyAi() {
+    if (!aiProposal?.consent_token) return;
+    const seq = ++requestSeq;
+    state = "fixing";
+    errorMsg = "";
+    try {
+      const symptoms = parseSymptoms(description);
+      const resp = await invoke("approve_and_execute_fix", {
+        problemId,
+        consentToken: aiProposal.consent_token,
+        title: description.slice(0, 120),
+        description: description.trim(),
+        category: "other",
+        evidence: symptoms,
+        fixPackageId: aiProposal.fix_package_id ?? null,
+      }) as any;
+      if (seq !== requestSeq) return;
+      const result = resp?.result ?? resp ?? {};
+      undoHandle = typeof result?.snapshot_name === "string" && result.snapshot_name.trim()
+        ? result.snapshot_name
+        : null;
+      changedPaths = Array.isArray(result?.changed_paths) ? result.changed_paths : [];
+      if (!result?.success) {
+        errorMsg = humanizeFixError(result?.error) ?? result?.error ?? "The fix did not complete. Nothing was changed.";
+        state = "error";
+        return;
+      }
+      fixResult = {
+        outcome: "executed",
+        fix_package_id: aiProposal.fix_package_id ?? "AI-generated JFX plan",
+      };
+      state = "done";
+    } catch (e: any) {
+      if (seq !== requestSeq) return;
+      errorMsg = humanizeFixError(e) ?? "Something went wrong. Nothing was changed.";
+      state = "error";
+    }
+  }
+
+  async function handleUndo() {
+    if (!undoHandle || undoing) return;
+    const seq = ++requestSeq;
+    undoing = true;
+    undoError = "";
+    try {
+      const resp = await invoke("rollback_fix", {
+        snapshotName: undoHandle,
+        changedPaths,
+      }) as any;
+      if (seq !== requestSeq) return;
+      const result = resp?.result ?? resp ?? {};
+      if (result?.success) {
+        undone = true;
+      } else {
+        undoError = typeof result?.message === "string" ? result.message : "Could not restore backup.";
+      }
+    } catch (e: any) {
+      if (seq !== requestSeq) return;
+      undoError = String(e?.message ?? e);
+    } finally {
+      if (seq === requestSeq) {
+        undoing = false;
+      }
+    }
+  }
+
   function reset() {
+    requestSeq++;
     state = "home";
     description = "";
+    previewResult = null;
+    aiProposal = null;
+    aiLoading = false;
     fixResult = null;
     errorMsg = "";
+    undoHandle = null;
+    changedPaths = [];
+    undoing = false;
+    undone = false;
+    undoError = "";
     problemId = generateId();
   }
 
@@ -100,35 +274,84 @@
       </div>
 
       <button data-testid="discover-fix-find-fix"
-        onclick={handleFix}
+        onclick={handleSearch}
         class="df-fix-btn"
         disabled={!description.trim()}
       >
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z"/>
         </svg>
-        Find &amp; Fix
+        Preview Fix
       </button>
 
       <div class="df-tip">
         <span class="df-tip-icon">&#128274;</span>
-        <span>Fixes are signature-verified and run through a safety snapshot — nothing changes without your approval.</span>
+        <span>Fixes are signature-verified and previewed before running — nothing changes without your approval.</span>
       </div>
+    </div>
+
+  {:else if state === "searching"}
+    <div class="df-center">
+      <div class="df-spinner"></div>
+      <p class="df-progress-text">Searching certified fixes...</p>
+      <p class="df-progress-sub">Preview only — nothing is changed yet</p>
+    </div>
+
+  {:else if state === "preview"}
+    <div class="df-center">
+      {#if aiProposal}
+        <p class="df-done-text">AI Fix Plan Ready</p>
+        <p class="df-done-sub">{aiProposal.diagnosis}</p>
+        {#if Array.isArray(aiProposal.steps) && aiProposal.steps.length > 0}
+          <div class="df-tip">
+            <span>{aiProposal.steps.map((s: any, i: number) => `${i + 1}. ${s.description}`).join(" · ")}</span>
+          </div>
+        {/if}
+        <button data-testid="discover-fix-apply-ai" onclick={handleApplyAi} class="df-done-btn">Apply AI Fix</button>
+        <button data-testid="discover-fix-cancel" onclick={reset} class="df-retry-btn">Cancel</button>
+      {:else if previewResult?.outcome === "executed" && (!previewResult?.execution?.status || previewResult.execution.status === "Success")}
+        <p class="df-done-text">Certified Fix Found</p>
+        {#if previewResult?.fix_package_id}
+          <p class="df-done-sub">Package: {previewResult.fix_package_id}</p>
+        {/if}
+        {#if previewResult?.decision?.diagnosis}
+          <p class="df-done-sub">{previewResult.decision.diagnosis}</p>
+        {/if}
+        <button data-testid="discover-fix-apply" onclick={handleApplyCertified} class="df-done-btn">Apply Certified Fix</button>
+        <button data-testid="discover-fix-cancel" onclick={reset} class="df-retry-btn">Cancel</button>
+      {:else}
+        <p class="df-done-text">No Certified Fix Matched</p>
+        <p class="df-done-sub">{previewResult?.decision?.diagnosis ?? "We didn't find a pre-built certified package for this issue."}</p>
+        <button data-testid="discover-fix-propose-ai" onclick={handleProposeAi} disabled={aiLoading} class="df-done-btn">
+          {aiLoading ? "Building AI Plan..." : "Try AI Fix Plan"}
+        </button>
+        <button data-testid="discover-fix-cancel" onclick={reset} class="df-retry-btn">Cancel</button>
+      {/if}
     </div>
 
   {:else if state === "fixing"}
     <div class="df-center">
       <div class="df-spinner"></div>
-      <p class="df-progress-text">Searching certified fixes...</p>
+      <p class="df-progress-text">Applying fix...</p>
       <p class="df-progress-sub">We create a backup first, just in case</p>
     </div>
 
   {:else if state === "done"}
     <div class="df-center">
       <div class="df-done-icon">&#10003;</div>
-      <p class="df-done-text">{outcomeLabel(fixResult?.outcome)}</p>
-      {#if fixResult?.fix_package_id}
+      <p class="df-done-text">{undone ? "Fix undone" : outcomeLabel(fixResult?.outcome)}</p>
+      {#if undone}
+        <p class="df-done-sub">Your backup has been restored.</p>
+      {:else if fixResult?.fix_package_id}
         <p class="df-done-sub">Package: {fixResult.fix_package_id}</p>
+      {/if}
+      {#if undoError}
+        <p class="df-error-text">{undoError}</p>
+      {/if}
+      {#if undoHandle && !undone}
+        <button data-testid="discover-fix-undo" onclick={handleUndo} disabled={undoing} class="df-retry-btn">
+          {undoing ? "Undoing..." : "Undo Fix"}
+        </button>
       {/if}
       <button data-testid="discover-fix-done" onclick={reset} class="df-done-btn">Done</button>
     </div>
@@ -136,7 +359,15 @@
   {:else if state === "error"}
     <div class="df-center">
       <div class="df-error-icon">&#9888;</div>
-      <p class="df-error-text">{errorMsg}</p>
+      <p class="df-error-text">{undone ? "Fix undone — backup restored." : errorMsg}</p>
+      {#if undoError}
+        <p class="df-error-text">{undoError}</p>
+      {/if}
+      {#if undoHandle && !undone}
+        <button data-testid="discover-fix-undo-error" onclick={handleUndo} disabled={undoing} class="df-retry-btn">
+          {undoing ? "Undoing..." : "Undo Fix"}
+        </button>
+      {/if}
       <button data-testid="discover-fix-try-again" onclick={reset} class="df-retry-btn">Try Again</button>
     </div>
   {/if}

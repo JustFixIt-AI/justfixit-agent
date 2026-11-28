@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "a218eed64df1df587a48d65f8fa4b8745d83c1ed9c9ac3222528713f7d2742de2e547e84e8b47742b7ac0dc934c421f7b438c5fde319f92f9b15c77482ad430e",
+      "signature": "244b058ea4648cc64c2143b527c19f6d000cf24353abe5bad55d3f1db3cbdf768391bf4e3f5ce99a3907f140ca9df63cffdea2e7485f4376fc82e042cc6ab506",
       "certificate": "test-certificate-vendor-wu-reset"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "a218eed64df1df587a48d65f8fa4b8745d83c1ed9c9ac3222528713f7d2742de2e547e84e8b47742b7ac0dc934c421f7b438c5fde319f92f9b15c77482ad430e",
+      "signature": "244b058ea4648cc64c2143b527c19f6d000cf24353abe5bad55d3f1db3cbdf768391bf4e3f5ce99a3907f140ca9df63cffdea2e7485f4376fc82e042cc6ab506",
       "certificate": "test-certificate-platform-wu-reset"
     },
-    "content_hash": "sha256:858c9a4243b1424885b01b4ccaa1fa5d1ef9c266a7d75a14199b65a1324354f5"
+    "content_hash": "sha256:a37ccf0075a811640e906f4591f852e1c4813369a70e32707f63f08190386b77"
   },
   "diagnostics": {
     "detection_rules": [
@@ -87,88 +87,48 @@
       },
       {
         "step": 6,
-        "action": "MOVE_FILE 'C:\\Windows\\SoftwareDistribution' 'C:\\Windows\\SoftwareDistribution.old'",
-        "on_fail": "ROLLBACK",
+        "action": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE",
         "timeout_seconds": 120
       },
       {
         "step": 7,
-        "action": "MOVE_FILE 'C:\\Windows\\System32\\catroot2' 'C:\\Windows\\System32\\catroot2.old'",
-        "on_fail": "ROLLBACK",
-        "timeout_seconds": 60
+        "action": "RUN_SYSTEM_TOOL 'dism' '/Online /Cleanup-Image /RestoreHealth'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 600
       },
       {
         "step": 8,
-        "action": "CREATE_DIRECTORY 'C:\\Windows\\SoftwareDistribution'",
-        "on_fail": "ROLLBACK"
-      },
-      {
-        "step": 9,
-        "action": "CREATE_DIRECTORY 'C:\\Windows\\System32\\catroot2'",
-        "on_fail": "ROLLBACK"
-      },
-      {
-        "step": 10,
-        "action": "RUN_SYSTEM_TOOL 'regsvr32' '/s wuaueng.dll'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 11,
-        "action": "RUN_SYSTEM_TOOL 'regsvr32' '/s wuaueng1.dll'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 12,
-        "action": "RUN_SYSTEM_TOOL 'regsvr32' '/s wucltui.dll'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 13,
-        "action": "RUN_SYSTEM_TOOL 'regsvr32' '/s wups.dll'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 14,
-        "action": "RUN_SYSTEM_TOOL 'regsvr32' '/s wups2.dll'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 15,
         "action": "RUN_SYSTEM_TOOL 'netsh' 'winsock reset'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
-        "step": 16,
+        "step": 9,
         "action": "START_SERVICE 'bits'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 30
       },
       {
-        "step": 17,
+        "step": 10,
         "action": "START_SERVICE 'wuauserv'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 30
       },
       {
-        "step": 18,
+        "step": 11,
         "action": "START_SERVICE 'cryptsvc'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
-        "step": 19,
+        "step": 12,
         "action": "START_SERVICE 'msiserver'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
-        "step": 20,
+        "step": 13,
         "action": "LOG 'Windows Update components reset complete'",
         "on_fail": "CONTINUE"
       }
@@ -183,37 +143,27 @@
     "steps": [
       {
         "step": 1,
-        "action": "MOVE_FILE 'C:\\Windows\\SoftwareDistribution.old' 'C:\\Windows\\SoftwareDistribution'",
-        "on_fail": "LOG_WARNING"
-      },
-      {
-        "step": 2,
-        "action": "MOVE_FILE 'C:\\Windows\\System32\\catroot2.old' 'C:\\Windows\\System32\\catroot2'",
-        "on_fail": "LOG_WARNING"
-      },
-      {
-        "step": 3,
         "action": "START_SERVICE 'bits'",
         "on_fail": "LOG_WARNING"
       },
       {
-        "step": 4,
+        "step": 2,
         "action": "START_SERVICE 'wuauserv'",
         "on_fail": "LOG_WARNING"
       },
       {
-        "step": 5,
+        "step": 3,
         "action": "START_SERVICE 'cryptsvc'",
         "on_fail": "LOG_WARNING"
       },
       {
-        "step": 6,
+        "step": 4,
         "action": "START_SERVICE 'msiserver'",
         "on_fail": "LOG_WARNING"
       },
       {
-        "step": 7,
-        "action": "LOG 'Rollback complete - original SoftwareDistribution and catroot2 restored'",
+        "step": 5,
+        "action": "LOG 'Rollback complete - Windows Update services restarted'",
         "on_fail": "CONTINUE"
       }
     ]

@@ -12,6 +12,13 @@
   let scanProgress = $state("");
   let fixProgress = $state("");
   let errorMsg = $state("");
+  let doneTitle = $state("All fixed!");
+  let doneSub = $state("Try launching Minecraft again. It should work now.");
+  let lastSnapshotName = $state<string | null>(null);
+  let lastChangedPaths = $state<string[]>([]);
+  let undoing = $state(false);
+  let undone = $state(false);
+  let undoError = $state("");
 
   // The shell bounds every agent call (0.1.3); a timeout comes back as an
   // error whose text starts with "timed out". Say so plainly instead of
@@ -86,17 +93,72 @@
   async function handleFixProblem(problemId: string) {
     state = "fixing";
     fixProgress = "Fixing the problem...";
+    lastSnapshotName = null;
+    lastChangedPaths = [];
+    undone = false;
+    undoError = "";
     try {
       // The Tauri `minecraft_fix` command generates a session-scoped consent
       // token internally (T-29-13) — the frontend does not supply it.
       const resp = await invoke("minecraft_fix", { problemId }) as any;
-      fixProgress = "All done!";
-      state = "done";
+      const result = resp?.result ?? resp ?? {};
+      const status = typeof result?.status === "string" ? result.status : "";
+      lastSnapshotName = typeof result?.snapshot_name === "string" && result.snapshot_name.trim()
+        ? result.snapshot_name
+        : null;
+      lastChangedPaths = Array.isArray(result?.changed_paths) ? result.changed_paths : [];
+
+      if (status === "success") {
+        fixProgress = "All done!";
+        doneTitle = "All fixed!";
+        doneSub = "Try launching Minecraft again. It should work now.";
+        state = "done";
+      } else if (status === "no_issues") {
+        doneTitle = "No issues to fix";
+        doneSub = "We checked your Minecraft installation and found nothing broken.";
+        state = "done";
+      } else if (status === "rolled_back") {
+        lastSnapshotName = null;
+        lastChangedPaths = [];
+        errorMsg = "The fix didn't finish, so we automatically restored your Minecraft backup. Nothing was changed.";
+        state = "error";
+      } else if (status === "partial_failure") {
+        errorMsg = "Only part of the fix succeeded. You can undo the changes to restore your backup.";
+        state = "error";
+      } else if (status === "nothing_fixed") {
+        errorMsg = "We found issues but couldn't repair them automatically. Nothing was changed.";
+        state = "error";
+      } else {
+        errorMsg = "We couldn't confirm that the fix succeeded. Check History or undo if needed.";
+        state = "error";
+      }
     } catch (e) {
       errorMsg = isTimeout(e)
         ? "The fix is taking longer than expected and may still finish. Check History before trying again."
         : "We couldn't fix that one. Don't worry, nothing was changed.";
       state = "error";
+    }
+  }
+
+  async function handleUndo() {
+    if (!lastSnapshotName || undoing) return;
+    undoing = true;
+    undoError = "";
+    try {
+      const resp = await invoke("rollback_fix", {
+        snapshotName: lastSnapshotName,
+        changedPaths: lastChangedPaths,
+      }) as any;
+      const result = resp?.result ?? resp ?? {};
+      if (result?.success) {
+        undone = true;
+      } else {
+        undoError = typeof result?.message === "string" ? result.message : "Could not restore backup.";
+      }
+    } catch (e) {
+      undoError = String((e as any)?.message ?? e);
+    } finally {
+      undoing = false;
     }
   }
 
@@ -106,6 +168,11 @@
     errorMsg = "";
     scanProgress = "";
     fixProgress = "";
+    lastSnapshotName = null;
+    lastChangedPaths = [];
+    undoing = false;
+    undone = false;
+    undoError = "";
   }
 
   function severityColor(severity: number): string {
@@ -253,15 +320,31 @@
   {:else if state === "done"}
     <div class="mc-center">
       <div class="mc-done-icon">&#10003;</div>
-      <p class="mc-done-text">All fixed!</p>
-      <p class="mc-done-sub">Try launching Minecraft again. It should work now.</p>
+      <p class="mc-done-text">{undone ? "Fix undone" : doneTitle}</p>
+      <p class="mc-done-sub">{undone ? "Your Minecraft files were restored from the backup." : doneSub}</p>
+      {#if undoError}
+        <p class="mc-error-text">{undoError}</p>
+      {/if}
+      {#if lastSnapshotName && !undone}
+        <button data-testid="minecraft-undo" onclick={handleUndo} disabled={undoing} class="mc-retry-btn">
+          {undoing ? "Undoing..." : "Undo Fix"}
+        </button>
+      {/if}
       <button data-testid="minecraft-done" onclick={reset} class="mc-done-btn">Done</button>
     </div>
 
   {:else if state === "error"}
     <div class="mc-center">
       <div class="mc-error-icon">&#9888;</div>
-      <p class="mc-error-text">{errorMsg}</p>
+      <p class="mc-error-text">{undone ? "Fix undone — your Minecraft backup has been restored." : errorMsg}</p>
+      {#if undoError}
+        <p class="mc-error-text">{undoError}</p>
+      {/if}
+      {#if lastSnapshotName && !undone}
+        <button data-testid="minecraft-undo-error" onclick={handleUndo} disabled={undoing} class="mc-retry-btn">
+          {undoing ? "Undoing..." : "Undo Fix"}
+        </button>
+      {/if}
       <button data-testid="minecraft-try-again" onclick={reset} class="mc-retry-btn">Try Again</button>
     </div>
   {/if}

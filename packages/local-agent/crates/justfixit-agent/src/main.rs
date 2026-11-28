@@ -231,8 +231,12 @@ async fn main() -> ExitCode {
     info!("debug logging enabled (verbose mode)");
   }
 
-  // Start IPC server if requested
-  let (_ipc_shutdown_tx, ipc_handle) = if let Some(ref socket_path) = cli.ipc {
+  // Start IPC server if requested.
+  // In Windows SCM `--service` mode, `platform::windows::service::run_service`
+  // owns its own Tokio runtime and IPC server lifecycle so we do not double-bind
+  // the named pipe before `service_dispatcher::start`.
+  let spawn_outer_ipc = !(cfg!(windows) && cli.mode == CliMode::Service);
+  let (_ipc_shutdown_tx, ipc_handle) = if spawn_outer_ipc && let Some(ref socket_path) = cli.ipc {
     if let Some(parent) = socket_path.parent().filter(|p| !p.as_os_str().is_empty()) {
       if let Err(e) = justfixit_agent::comms::ipc_server::ensure_private_dir(parent) {
         error!(error = %e, path = %parent.display(), "failed to create private IPC socket directory");

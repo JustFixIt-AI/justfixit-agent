@@ -80,7 +80,7 @@ pub fn analyze_events(events: &[ParsedEvent]) -> Vec<Issue> {
       ),
       severity: 0,
       category: "errors".into(),
-      fix_package_id: None,
+      fix_package_id: Some("com.generic.disk-health.check-repair".into()),
       evidence: vec![format!("{disk} disk/Ntfs/volsnap error events in 24h")],
     });
   }
@@ -120,8 +120,89 @@ pub fn analyze_events(events: &[ParsedEvent]) -> Vec<Issue> {
       ),
       severity: 0,
       category: "errors".into(),
-      fix_package_id: None,
+      fix_package_id: Some("com.generic.disk-health.check-repair".into()),
       evidence: vec![format!("{bsod} Kernel-Power 41 / WHEA / BugCheck events in 24h")],
+    });
+  }
+
+  let wu_errors = events
+    .iter()
+    .filter(|e| {
+      let p = e.provider.to_ascii_lowercase();
+      p.contains("windowsupdateclient") || p.contains("windowsupdate")
+    })
+    .count();
+  if wu_errors >= 2 {
+    issues.push(Issue {
+      id: "evtlog-windows-update".into(),
+      title: "Windows Update keeps failing".into(),
+      description: format!(
+        "Windows Update logged {wu_errors} error events in the past 24 hours. Resetting the Windows Update cache and services can clear stuck updates."
+      ),
+      severity: 1,
+      category: "errors".into(),
+      fix_package_id: Some("com.microsoft.windows-update.reset".into()),
+      evidence: vec![format!("{wu_errors} WindowsUpdateClient error events in 24h")],
+    });
+  }
+
+  let defender_errors = events
+    .iter()
+    .filter(|e| e.provider.to_ascii_lowercase().contains("windows defender"))
+    .count();
+  if defender_errors >= 2 {
+    issues.push(Issue {
+      id: "evtlog-defender".into(),
+      title: "Windows Defender reported repeated errors".into(),
+      description: format!(
+        "Windows Defender logged {defender_errors} errors in the past 24 hours. Repairing Defender services and refreshing definitions can restore protection."
+      ),
+      severity: 1,
+      category: "security".into(),
+      fix_package_id: Some("com.microsoft.defender.repair".into()),
+      evidence: vec![format!("{defender_errors} Windows Defender error events in 24h")],
+    });
+  }
+
+  let spooler_errors = events
+    .iter()
+    .filter(|e| {
+      let p = e.provider.to_ascii_lowercase();
+      p.contains("printservice") || p.contains("spooler")
+    })
+    .count();
+  if spooler_errors >= 2 {
+    issues.push(Issue {
+      id: "evtlog-print-spooler".into(),
+      title: "Print Spooler errors detected".into(),
+      description: format!(
+        "Windows logged {spooler_errors} print spooler errors in the past 24 hours. Clearing stuck print jobs and restarting the Spooler service usually fixes printing."
+      ),
+      severity: 1,
+      category: "errors".into(),
+      fix_package_id: Some("com.generic.printer-spooler.fix".into()),
+      evidence: vec![format!("{spooler_errors} PrintService/Spooler error events in 24h")],
+    });
+  }
+
+  let dns_errors = events
+    .iter()
+    .filter(|e| {
+      let p = e.provider.to_ascii_lowercase();
+      p.contains("dns-client") || p.contains("dns client")
+    })
+    .count();
+  if dns_errors >= 3 {
+    issues.push(Issue {
+      id: "evtlog-dns-client".into(),
+      title: "DNS resolution errors detected".into(),
+      description: format!(
+        "Windows logged {dns_errors} DNS Client errors in the past 24 hours. Flushing the DNS cache and restarting the DNS client service can restore name resolution."
+      ),
+      severity: 1,
+      category: "errors".into(),
+      fix_package_id: Some("com.generic.dns-cache.flush".into()),
+      evidence: vec![format!("{dns_errors} DNS Client error events in 24h")],
     });
   }
 
@@ -182,8 +263,7 @@ pub fn analyze_events(events: &[ParsedEvent]) -> Vec<Issue> {
 mod acquire {
   use super::{PER_CHANNEL_CAP, ParsedEvent};
 
-  const XPATH: &str =
-    "*[System[(Level=1 or Level=2) and TimeCreated[timediff(@SystemTime) <= 86400000]]]";
+  const XPATH: &str = "*[System[(Level=1 or Level=2 or (Level=3 and EventID=1014 and Provider[@Name='Microsoft-Windows-DNS-Client'])) and TimeCreated[timediff(@SystemTime) <= 86400000]]]";
 
   fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -280,6 +360,16 @@ pub fn outcome() -> CheckOutcome {
         Err(msg) => return CheckOutcome::error("log_errors", msg),
       }
     }
+    // Best-effort operational/admin channels for Defender and Print Spooler
+    // (may be unavailable or restricted on some SKUs; never fail the core scan).
+    for optional_channel in [
+      "Microsoft-Windows-Windows Defender/Operational",
+      "Microsoft-Windows-PrintService/Admin",
+    ] {
+      if let Ok(mut e) = acquire::query_channel(optional_channel) {
+        events.append(&mut e);
+      }
+    }
     CheckOutcome::ran("log_errors", analyze_events(&events))
   }
   #[cfg(not(windows))]
@@ -315,11 +405,47 @@ mod tests {
   #[test]
   fn disk_errors_are_critical() {
     let issues = analyze_events(&mk("Ntfs", 55, 2));
-    assert!(
-      issues
-        .iter()
-        .any(|i| i.severity == 0 && i.id == "evtlog-disk")
-    );
+    assert!(issues.iter().any(|i| {
+      i.severity == 0
+        && i.id == "evtlog-disk"
+        && i.fix_package_id.as_deref() == Some("com.generic.disk-health.check-repair")
+    }));
+  }
+
+  #[test]
+  fn bsod_maps_to_disk_health_package() {
+    let issues = analyze_events(&mk("Microsoft-Windows-Kernel-Power", 41, 1));
+    assert!(issues.iter().any(|i| {
+      i.id == "evtlog-bsod"
+        && i.fix_package_id.as_deref() == Some("com.generic.disk-health.check-repair")
+    }));
+  }
+
+  #[test]
+  fn windows_update_defender_spooler_and_dns_map_to_catalog_packages() {
+    let wu = analyze_events(&mk("Microsoft-Windows-WindowsUpdateClient", 20, 2));
+    assert!(wu.iter().any(|i| {
+      i.id == "evtlog-windows-update"
+        && i.fix_package_id.as_deref() == Some("com.microsoft.windows-update.reset")
+    }));
+
+    let def = analyze_events(&mk("Microsoft-Windows-Windows Defender", 2001, 2));
+    assert!(def.iter().any(|i| {
+      i.id == "evtlog-defender"
+        && i.fix_package_id.as_deref() == Some("com.microsoft.defender.repair")
+    }));
+
+    let sp = analyze_events(&mk("Microsoft-Windows-PrintService", 372, 2));
+    assert!(sp.iter().any(|i| {
+      i.id == "evtlog-print-spooler"
+        && i.fix_package_id.as_deref() == Some("com.generic.printer-spooler.fix")
+    }));
+
+    let dns = analyze_events(&mk("Microsoft-Windows-DNS-Client", 1014, 3));
+    assert!(dns.iter().any(|i| {
+      i.id == "evtlog-dns-client"
+        && i.fix_package_id.as_deref() == Some("com.generic.dns-cache.flush")
+    }));
   }
 
   #[test]

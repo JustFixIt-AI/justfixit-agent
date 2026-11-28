@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "adcab846778292e8860dfdc7124183da932f224b96c8585c89a904babbfa088683b3c234c91999555330ff9e14f4bcb5c26e9ea95cc45476f0a43d3d15e21303",
+      "signature": "2543d0e56f9bfde07020d36c11d042de0727aefe50fb94465993d50f678d0eab947bc9f53d205ac8465be9e35cfd67f581dd27f31729b58c39e55d7be1fefc02",
       "certificate": "test-certificate-vendor-defender-repair"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "adcab846778292e8860dfdc7124183da932f224b96c8585c89a904babbfa088683b3c234c91999555330ff9e14f4bcb5c26e9ea95cc45476f0a43d3d15e21303",
+      "signature": "2543d0e56f9bfde07020d36c11d042de0727aefe50fb94465993d50f678d0eab947bc9f53d205ac8465be9e35cfd67f581dd27f31729b58c39e55d7be1fefc02",
       "certificate": "test-certificate-platform-defender-repair"
     },
-    "content_hash": "sha256:b827860b37cdbe28e86d8d47823fee47895cb5cbd7a2eda86300e68e42ff7b97"
+    "content_hash": "sha256:6b8ae3f18b67da0603f896a141442ac18052f05d2d34fd127e9c961b4af8b42c"
   },
   "diagnostics": {
     "detection_rules": [
@@ -70,56 +70,45 @@
       },
       {
         "step": 3,
-        "action": "DELETE_FILE 'C:\\ProgramData\\Microsoft\\Windows Defender\\Scans\\History\\*'",
+        "action": "CLEAR_TEMP_FILES",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 4,
-        "action": "DELETE_FILE 'C:\\ProgramData\\Microsoft\\Windows Defender\\Definition Updates\\*'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 5,
         "action": "SET_REGISTRY 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\DisableAntiSpyware' 'REG_DWORD' '0'",
         "on_fail": "LOG_WARNING"
       },
       {
-        "step": 6,
+        "step": 5,
         "action": "START_SERVICE 'WinDefend'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 30
       },
       {
-        "step": 7,
+        "step": 6,
         "action": "START_SERVICE 'WdNisSvc'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
-        "step": 8,
+        "step": 7,
         "action": "WAIT 5",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 9,
-        "action": "RUN_SYSTEM_TOOL 'MpCmdRun.exe' '-SignatureUpdate'",
+        "step": 8,
+        "action": "RUN_SYSTEM_TOOL 'sfc' '/scannow'",
         "on_fail": "LOG_WARNING",
-        "timeout_seconds": 120
+        "timeout_seconds": 300
       },
       {
-        "step": 10,
-        "action": "WAIT 10",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 11,
+        "step": 9,
         "action": "VERIFY CHECK_SERVICE status 'WinDefend' == 'running' ON_FAIL ROLLBACK",
         "on_fail": "ROLLBACK"
       },
       {
-        "step": 12,
+        "step": 10,
         "action": "LOG 'Windows Defender repair completed'",
         "on_fail": "CONTINUE"
       }

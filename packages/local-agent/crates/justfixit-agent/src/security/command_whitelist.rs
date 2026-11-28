@@ -513,6 +513,107 @@ pub fn check_dangerous_subcommand_flags(base_lower: &str, args: &[&str]) -> Opti
         }
       }
     }
+    "diskutil" => {
+      let Some(first) = args.first() else {
+        return Some("diskutil requires an explicit safe subcommand".to_string());
+      };
+      let first_lower = first.to_lowercase();
+      if !matches!(
+        first_lower.as_str(),
+        "list" | "info" | "verifyvolume" | "repairvolume" | "verifydisk" | "repairdisk"
+      ) {
+        return Some(format!(
+          "diskutil subcommand '{}' is not on the safe allowlist",
+          first
+        ));
+      }
+    }
+    "spctl" => {
+      let Some(first) = args.first() else {
+        return Some("spctl requires an explicit safe flag".to_string());
+      };
+      let first_lower = first.to_lowercase();
+      match first_lower.as_str() {
+        "--status" | "--master-enable" => {
+          if args.len() != 1 {
+            return Some(format!(
+              "spctl '{}' does not accept additional arguments",
+              first
+            ));
+          }
+        }
+        "--assess" => {
+          for arg in args.iter().skip(1) {
+            let lower = arg.to_lowercase();
+            if lower.starts_with('-')
+              && !matches!(
+                lower.as_str(),
+                "-v" | "--verbose" | "-t" | "--type" | "--raw"
+              )
+              && !lower.starts_with("--type=")
+            {
+              return Some(format!(
+                "spctl --assess flag '{}' is not on the safe allowlist",
+                arg
+              ));
+            }
+          }
+        }
+        _ => {
+          return Some(format!(
+            "spctl flag '{}' is not on the safe allowlist",
+            first
+          ));
+        }
+      }
+    }
+    "nvram" => {
+      if args.is_empty()
+        || !args
+          .iter()
+          .all(|a| matches!(*a, "-p" | "-x" | "-xp" | "-px"))
+      {
+        return Some(
+          "nvram is restricted to read-only inspection flags (-p, -x, -xp, -px)".to_string(),
+        );
+      }
+    }
+    "launchctl" => {
+      let Some(first) = args.first() else {
+        return Some("launchctl requires an explicit safe subcommand".to_string());
+      };
+      let first_lower = first.to_lowercase();
+      if !matches!(
+        first_lower.as_str(),
+        "kickstart" | "start" | "stop" | "list" | "print" | "enable" | "disable"
+      ) {
+        return Some(format!(
+          "launchctl subcommand '{}' is not on the safe allowlist",
+          first
+        ));
+      }
+    }
+    "winget" => {
+      let Some(first) = args.first() else {
+        return Some("winget requires an explicit safe subcommand".to_string());
+      };
+      let first_lower = first.to_lowercase();
+      if !matches!(
+        first_lower.as_str(),
+        "install" | "uninstall" | "upgrade" | "list" | "show"
+      ) {
+        return Some(format!(
+          "winget subcommand '{}' is not on the safe allowlist",
+          first
+        ));
+      }
+      for arg in args.iter().skip(1) {
+        let lower = arg.to_lowercase();
+        if lower == "-m" || lower == "--manifest" || lower.starts_with("--manifest=") {
+          return Some(format!("winget local manifest flag '{}' is forbidden", arg));
+        }
+      }
+    }
     _ => {}
   }
   None

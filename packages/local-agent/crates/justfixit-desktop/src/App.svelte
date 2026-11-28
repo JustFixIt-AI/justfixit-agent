@@ -99,6 +99,7 @@
   $effect(() => {
     if (
       bootstrap.ready &&
+      bootstrap.modelChecked &&
       minTimePassed &&
       !bootstrap.showModelOptIn &&
       !bootstrap.modelDownloading &&
@@ -139,6 +140,10 @@
   }
 
   function goToCategoryScan(category: string) {
+    if (category === "minecraft") {
+      page = "minecraft";
+      return;
+    }
     diagnosis.startCategoryScan(category);
     page = "diagnosis";
   }

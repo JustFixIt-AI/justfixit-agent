@@ -5,6 +5,7 @@
 //! auto-start and crash recovery for production deployment.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use tracing::{error, info, warn};
@@ -24,6 +25,55 @@ const SERVICE_NAME: &str = "JustFixItAgent";
 const SERVICE_DISPLAY_NAME: &str = "JustFixIt AI Agent";
 const SERVICE_DESCRIPTION: &str =
   "justfixit.AI local agent — system diagnostics, health monitoring, and automated repair";
+
+/// Maximum time to wait for agent tasks and IPC server to shut down cleanly
+/// after SCM sends STOP/SHUTDOWN.
+const SERVICE_SHUTDOWN_GRACE: Duration = Duration::from_secs(15);
+
+/// Resolve the IPC socket/pipe anchor path for Windows service mode.
+///
+/// Honors `--ipc <path>` passed via SCM `StartService` arguments OR registered
+/// service `ImagePath` CLI arguments (`std::env::args_os()`); otherwise anchors
+/// under `%ProgramData%\JustFixIt\agent.sock` (protected with an owner-only +
+/// LocalSystem NTFS DACL by `ipc_server::ensure_private_dir`).
+///
+/// Note on Windows service vs desktop IPC boundary: when running as LocalSystem
+/// (`S-1-5-18`), the service runs the autonomous background repair/sync daemon
+/// and binds an `S-1-5-18`-scoped named pipe protected to LocalSystem. Interactive
+/// desktop sessions run their own per-user SID-scoped agent process so a standard
+/// desktop user can never bypass LocalSystem privilege boundaries over IPC.
+fn extract_ipc_arg<'a>(mut iter: impl Iterator<Item = &'a std::ffi::OsStr>) -> Option<PathBuf> {
+  while let Some(arg) = iter.next() {
+    if arg == "--ipc" {
+      if let Some(next) = iter.next() {
+        let s = next.to_string_lossy();
+        if !s.is_empty() && !s.starts_with("--") {
+          return Some(PathBuf::from(next));
+        }
+      }
+    }
+  }
+  None
+}
+
+fn resolve_service_ipc_path(arguments: &[OsString]) -> PathBuf {
+  if let Some(p) = extract_ipc_arg(arguments.iter().map(OsString::as_os_str)) {
+    return p;
+  }
+  let cli_args: Vec<OsString> = std::env::args_os().skip(1).collect();
+  if let Some(p) = extract_ipc_arg(cli_args.iter().map(OsString::as_os_str)) {
+    return p;
+  }
+  if let Some(program_data) = std::env::var_os("ProgramData") {
+    return PathBuf::from(program_data)
+      .join("JustFixIt")
+      .join("agent.sock");
+  }
+  dirs::home_dir()
+    .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+    .join(".justfixit")
+    .join("agent.sock")
+}
 
 /// Install the justfixit-agent as a Windows service.
 ///
@@ -183,16 +233,18 @@ fn service_main(arguments: Vec<OsString>) {
   }
 }
 
-fn run_service(_arguments: Vec<OsString>) -> Result<(), PlatformError> {
-  // Create a channel to receive stop events
-  let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
+fn run_service(arguments: Vec<OsString>) -> Result<(), PlatformError> {
+  // Broadcast watch channel bridges SCM stop/shutdown callbacks cleanly into
+  // both the IPC server and the full agent lifecycle runtime.
+  let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+  let handler_shutdown_tx = shutdown_tx.clone();
 
   // Register the service control handler
   let event_handler = move |control_event| -> ServiceControlHandlerResult {
     match control_event {
       ServiceControl::Stop | ServiceControl::Shutdown => {
         info!("received service stop/shutdown signal");
-        let _ = shutdown_tx.send(());
+        let _ = handler_shutdown_tx.send(true);
         ServiceControlHandlerResult::NoError
       }
       ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
@@ -204,6 +256,42 @@ fn run_service(_arguments: Vec<OsString>) -> Result<(), PlatformError> {
     service_control_handler::register(SERVICE_NAME, event_handler).map_err(|e| {
       PlatformError::ServiceFailed(format!("failed to register control handler: {e}"))
     })?;
+
+  let report_stopped = |code: u32| {
+    let _ = status_handle.set_service_status(ServiceStatus {
+      service_type: ServiceType::OWN_PROCESS,
+      current_state: ServiceState::Stopped,
+      controls_accepted: ServiceControlAccept::empty(),
+      exit_code: ServiceExitCode::Win32(code),
+      checkpoint: 0,
+      wait_hint: Duration::default(),
+      process_id: None,
+    });
+  };
+
+  let ipc_path = resolve_service_ipc_path(&arguments);
+  if let Some(parent) = ipc_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+    if let Err(e) = crate::comms::ipc_server::ensure_private_dir(parent) {
+      error!(error = %e, path = %parent.display(), "failed to prepare service IPC directory");
+      report_stopped(1);
+      return Err(PlatformError::ServiceFailed(format!(
+        "failed to prepare service IPC directory: {e}"
+      )));
+    }
+  }
+
+  // Construct the Tokio runtime BEFORE reporting ServiceState::Running so any
+  // startup failure reports ServiceState::Stopped cleanly to SCM.
+  let rt = match tokio::runtime::Runtime::new() {
+    Ok(rt) => rt,
+    Err(e) => {
+      error!(error = %e, "failed to create tokio runtime for Windows service");
+      report_stopped(1);
+      return Err(PlatformError::ServiceFailed(format!(
+        "failed to create tokio runtime: {e}"
+      )));
+    }
+  };
 
   // Report service as running
   status_handle
@@ -218,47 +306,108 @@ fn run_service(_arguments: Vec<OsString>) -> Result<(), PlatformError> {
     })
     .map_err(|e| PlatformError::ServiceFailed(format!("failed to set running status: {e}")))?;
 
-  info!("justfixit-agent service running");
+  info!(ipc_path = %ipc_path.display(), "justfixit-agent service running");
 
-  // Build and run the tokio runtime for the agent
-  let rt = tokio::runtime::Runtime::new()
-    .map_err(|e| PlatformError::ServiceFailed(format!("failed to create tokio runtime: {e}")))?;
-
-  rt.block_on(async {
-    // Spawn the agent main loop
-    let agent_handle = tokio::spawn(async {
-      // The actual agent logic would be called here.
-      // For now, we just loop and wait for shutdown.
-      info!("agent service loop started");
-      loop {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-      }
+  let exit_win32_code: u32 = rt.block_on(async {
+    let ipc_shutdown_rx = shutdown_rx.clone();
+    let ipc_path_clone = ipc_path.clone();
+    let mut ipc_handle = tokio::spawn(async move {
+      crate::comms::ipc_server::run(ipc_path_clone, ipc_shutdown_rx)
+        .await
+        .map_err(|e| e.to_string())
     });
 
-    // Wait for shutdown signal
-    tokio::task::spawn_blocking(move || {
-      let _ = shutdown_rx.recv();
-    })
-    .await
-    .ok();
+    let agent_shutdown_rx = shutdown_rx.clone();
+    let mut agent_handle = tokio::spawn(async move {
+      crate::agent::run_with_shutdown(agent_shutdown_rx)
+        .await
+        .map_err(|e| e.to_string())
+    });
 
-    // Cancel the agent task
-    agent_handle.abort();
-    info!("agent service loop stopped");
+    let mut wait_rx = shutdown_rx.clone();
+    let mut ipc_done = false;
+    let mut agent_done = false;
+    let mut failed = false;
+
+    if !*wait_rx.borrow() {
+      tokio::select! {
+        _ = wait_rx.changed() => {}
+        res = &mut ipc_handle => {
+          ipc_done = true;
+          match res {
+            Ok(Ok(())) => warn!("Windows service IPC server exited before SCM stop"),
+            Ok(Err(e)) => error!(error = %e, "Windows service IPC server exited with error"),
+            Err(e) => error!(error = %e, "Windows service IPC server task panicked"),
+          }
+          failed = true;
+          let _ = shutdown_tx.send(true);
+        }
+        res = &mut agent_handle => {
+          agent_done = true;
+          match res {
+            Ok(Ok(())) => warn!("Windows service agent runtime exited before SCM stop"),
+            Ok(Err(e)) => error!(error = %e, "Windows service agent runtime exited with error"),
+            Err(e) => error!(error = %e, "Windows service agent runtime task panicked"),
+          }
+          failed = true;
+          let _ = shutdown_tx.send(true);
+        }
+      }
+    }
+
+    // Report StopPending while background tasks flush models & clean up IPC state
+    let _ = status_handle.set_service_status(ServiceStatus {
+      service_type: ServiceType::OWN_PROCESS,
+      current_state: ServiceState::StopPending,
+      controls_accepted: ServiceControlAccept::empty(),
+      exit_code: ServiceExitCode::Win32(u32::from(failed)),
+      checkpoint: 1,
+      wait_hint: SERVICE_SHUTDOWN_GRACE,
+      process_id: None,
+    });
+
+    // Wait boundedly for remaining tasks to shut down cleanly
+    let graceful = tokio::time::timeout(SERVICE_SHUTDOWN_GRACE, async {
+      if !agent_done {
+        let _ = (&mut agent_handle).await;
+      }
+      if !ipc_done {
+        let _ = (&mut ipc_handle).await;
+      }
+    })
+    .await;
+
+    if graceful.is_err() {
+      warn!("Windows service shutdown grace period elapsed; aborting remaining tasks");
+      if !agent_done {
+        agent_handle.abort();
+      }
+      if !ipc_done {
+        ipc_handle.abort();
+      }
+    }
+    info!(failed, "agent service runtime stopped");
+    u32::from(failed)
   });
 
-  // Report service as stopped
+  // Report service as stopped (non-zero Win32 exit code triggers SCM crash recovery)
   status_handle
     .set_service_status(ServiceStatus {
       service_type: ServiceType::OWN_PROCESS,
       current_state: ServiceState::Stopped,
       controls_accepted: ServiceControlAccept::empty(),
-      exit_code: ServiceExitCode::Win32(0),
+      exit_code: ServiceExitCode::Win32(exit_win32_code),
       checkpoint: 0,
       wait_hint: Duration::default(),
       process_id: None,
     })
     .map_err(|e| PlatformError::ServiceFailed(format!("failed to set stopped status: {e}")))?;
+
+  if exit_win32_code != 0 {
+    return Err(PlatformError::ServiceFailed(
+      "Windows service task exited unexpectedly".into(),
+    ));
+  }
 
   info!("justfixit-agent service stopped cleanly");
   Ok(())

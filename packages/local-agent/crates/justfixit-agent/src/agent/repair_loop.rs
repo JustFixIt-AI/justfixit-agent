@@ -689,6 +689,7 @@ impl RepairLoop {
       source: response.model_name.clone(),
       rag_context: None,
       rag_confidence: None,
+      candidate_jfx_plan: None,
     };
 
     info!(
@@ -715,11 +716,24 @@ impl RepairLoop {
     symptoms: &[String],
     chain_ctx: &ChainContext,
   ) -> RepairAction {
-    #[allow(unused_variables)]
-    let package = match self.fix_resolver.resolve(fix_id).await {
-      Ok(pkg) => pkg,
-      Err(e) => {
-        warn!(fix_id = %fix_id, error = %e, "fix resolution failed");
+    // Try canonical Wire JFX 1.0 resolution & Ed25519 verification first so
+    // real cached packages execute under the compiled-in trust anchor in BOTH
+    // debug and release builds (ADR-015).
+    enum ResolvedFix {
+      Wire(justfixit_jfx::LoadedPackage),
+      Legacy(#[allow(dead_code)] crate::JfxPackage),
+    }
+
+    let resolved_wire = if let Some(trusted_key) = justfixit_jfx::resolve_trusted_key() {
+      self.fix_resolver.resolve_wire(fix_id, &trusted_key).await
+    } else {
+      None
+    };
+
+    let resolved = match resolved_wire {
+      Some(Ok(loaded)) => ResolvedFix::Wire(loaded),
+      Some(Err(e)) => {
+        warn!(fix_id = %fix_id, error = %e, "Wire JFX resolution/verification failed");
         let mut failures = self.consecutive_failures.write().await;
         *failures += 1;
         let action = RepairAction::FixFailed {
@@ -738,6 +752,29 @@ impl RepairLoop {
           .await;
         return action;
       }
+      None => match self.fix_resolver.resolve(fix_id).await {
+        Ok(pkg) => ResolvedFix::Legacy(pkg),
+        Err(e) => {
+          warn!(fix_id = %fix_id, error = %e, "fix resolution failed");
+          let mut failures = self.consecutive_failures.write().await;
+          *failures += 1;
+          let action = RepairAction::FixFailed {
+            error: format!("fix resolution failed: {e}"),
+            decision: decision.clone(),
+          };
+          self
+            .record_outcome(
+              symptoms,
+              fix_id,
+              "resolution_failed",
+              &action,
+              std::time::Duration::ZERO,
+              chain_ctx,
+            )
+            .await;
+          return action;
+        }
+      },
     };
 
     // ── SAFETY TIER CLASSIFICATION ──────────────────────────────
@@ -794,46 +831,48 @@ impl RepairLoop {
       s.is_executing = true;
     }
 
-    #[cfg(any(test, feature = "dev"))]
-    let exec_result = {
-      use crate::security::signatures;
-      use ed25519_dalek::Signer;
+    let kill_switch = dirs::home_dir()
+      .map(|home| crate::safety::kill_switch::KillSwitch::new(&home.join(".justfixit")));
+    let gates = executor::ExecutionGates::new(kill_switch, executor::ConsentGate::NotRequired);
 
-      let (signing_key, public_key_bytes) = signatures::generate_test_keypair();
+    let exec_result = match resolved {
+      ResolvedFix::Wire(ref loaded) => {
+        super::jfx_runner::execute_wire_package_gated(loaded, &gates, self.config.dry_run).await
+      }
+      ResolvedFix::Legacy(ref package) => {
+        #[cfg(any(test, feature = "dev"))]
+        {
+          use crate::security::signatures;
+          use ed25519_dalek::Signer;
 
-      // Third copy of the canonical hash, now removed. See the note in
-      // agent/mod.rs: keeping several hand-written implementations of a signing
-      // digest in agreement is not something discipline achieves.
-      let canonical = super::executor::canonical_package_bytes(&package);
-      let sig = signing_key.sign(&canonical);
+          let (signing_key, public_key_bytes) = signatures::generate_test_keypair();
+          let canonical = super::executor::canonical_package_bytes(package);
+          let sig = signing_key.sign(&canonical);
 
-      let mut signed_package = package.clone();
-      signed_package.signature = sig
-        .to_bytes()
-        .iter()
-        .map(|b| format!("{:02x}", b))
-        .collect();
+          let mut signed_package = package.clone();
+          signed_package.signature = sig
+            .to_bytes()
+            .iter()
+            .map(|b| format!("{:02x}", b))
+            .collect();
 
-      // FIX-H / FIX-F: gate the autonomous path with the on-disk kill switch
-      // so an engaged emergency halt refuses execution (was previously dead on
-      // every path). Consent for the autonomous loop is the loop's own policy.
-      let kill_switch = dirs::home_dir()
-        .map(|home| crate::safety::kill_switch::KillSwitch::new(&home.join(".justfixit")));
-      let gates = executor::ExecutionGates::new(kill_switch, executor::ConsentGate::NotRequired);
-      executor::execute_package_gated(
-        &signed_package,
-        &public_key_bytes,
-        self.config.dry_run,
-        &gates,
-      )
-      .await
-    };
-
-    #[cfg(not(any(test, feature = "dev")))]
-    let exec_result: Result<crate::ExecutionOutcome, executor::ExecutorError> = {
-      Err(executor::ExecutorError::SignatureInvalid(
-        "KMS key resolution not yet configured".into(),
-      ))
+          executor::execute_package_gated(
+            &signed_package,
+            &public_key_bytes,
+            self.config.dry_run,
+            &gates,
+          )
+          .await
+        }
+        #[cfg(not(any(test, feature = "dev")))]
+        {
+          let _ = package;
+          Err(executor::ExecutorError::SignatureInvalid(
+            "legacy domain JfxPackage cannot execute in release builds; use signed Wire JFX 1.0"
+              .into(),
+          ))
+        }
+      }
     };
 
     {

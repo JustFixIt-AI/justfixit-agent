@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "8507c53cd4c38ad1a320c3888bf6094befef0cab759416718fe0d22e46a13eda5954cbecda02d8b1d4c8c9d764de3c08abcb7e6d843abd64445750cdc24d3604",
+      "signature": "39237c37f002a2b65667ded8c02d8cf6b6a5db4732fdab4be2e88e43aaa39d149fba0111e834321b9b2de51d5931a17ab2cc53bac256b8970dd1261434837008",
       "certificate": "test-certificate-vendor-spotlight-rebuild"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "8507c53cd4c38ad1a320c3888bf6094befef0cab759416718fe0d22e46a13eda5954cbecda02d8b1d4c8c9d764de3c08abcb7e6d843abd64445750cdc24d3604",
+      "signature": "39237c37f002a2b65667ded8c02d8cf6b6a5db4732fdab4be2e88e43aaa39d149fba0111e834321b9b2de51d5931a17ab2cc53bac256b8970dd1261434837008",
       "certificate": "test-certificate-platform-spotlight-rebuild"
     },
-    "content_hash": "sha256:e0a9d12446ef00441617d87b9455673eaa0c82d677757739f54410a7739c4297"
+    "content_hash": "sha256:c684d871efc7bc38eac0b57449832922426b28e611be56dd50c031149ad42358"
   },
   "diagnostics": {
     "detection_rules": [
@@ -82,38 +82,32 @@
       },
       {
         "step": 6,
-        "action": "DELETE_FILE '/.Spotlight-V100/*'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 7,
         "action": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 8,
+        "step": 7,
         "action": "LOG 'Re-enabling Spotlight indexing'",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 9,
+        "step": 8,
         "action": "RUN_SYSTEM_TOOL 'mdutil' '-i on /'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 30
       },
       {
-        "step": 10,
+        "step": 9,
         "action": "WAIT 5",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 11,
+        "step": 10,
         "action": "VERIFY CHECK_PROCESS running 'mds' == true ON_FAIL LOG_WARNING",
         "on_fail": "LOG_WARNING"
       },
       {
-        "step": 12,
+        "step": 11,
         "action": "LOG 'Spotlight rebuild initiated. Indexing will complete in the background.'",
         "on_fail": "CONTINUE"
       }

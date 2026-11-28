@@ -444,8 +444,13 @@ impl PlatformTranslator for WindowsTranslator {
       JfxOperation::RunSystemTool { tool, args } => {
         let canonical = validate_system_tool(tool)?;
         validate_system_tool_args(args)?;
+        let exe_base = if canonical == "diskcleanup" {
+          "cleanmgr"
+        } else {
+          canonical
+        };
         Ok(PlatformCommand {
-          executable: format!("{canonical}.exe"),
+          executable: format!("{exe_base}.exe"),
           args: args.clone(),
           requires_admin: true,
           description: format!("Run system tool: {canonical}"),

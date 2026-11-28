@@ -314,10 +314,220 @@ pub fn ensure_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     Ok(())
   }
-  #[cfg(not(unix))]
+  #[cfg(windows)]
+  {
+    ensure_windows_private_dir(dir)
+  }
+  #[cfg(not(any(unix, windows)))]
   {
     std::fs::create_dir_all(dir)
   }
+}
+
+/// Harden a Windows private state directory (or file) against NTFS junction
+/// hijacking and cross-user reads: rejects reparse points, verifies the owner
+/// SID matches the current process user or LocalSystem (`S-1-5-18`), and
+/// applies a protected NTFS DACL granting Full Access strictly to the current
+/// user SID and LocalSystem (`D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)`).
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn apply_windows_owner_only_dacl(path: &std::path::Path, is_dir: bool) -> std::io::Result<()> {
+  use std::ffi::c_void;
+  use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+  use std::os::windows::io::AsRawHandle;
+  use windows::Win32::Foundation::{BOOL, ERROR_SUCCESS, HANDLE, HLOCAL, LocalFree};
+  use windows::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_FILE_OBJECT, SetSecurityInfo,
+  };
+  use windows::Win32::Security::{
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+  };
+  use windows::core::PCWSTR;
+
+  const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+  // FILE_READ_ATTRIBUTES (0x0080) | READ_CONTROL (0x20000) | WRITE_DAC (0x40000)
+  // FILE_READ_ATTRIBUTES is required by `File::metadata()` (`GetFileInformationByHandle`).
+  const READ_ATTRS_CONTROL_AND_WRITE_DAC: u32 = 0x0006_0080;
+  const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+  const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+  struct LocalFreeGuard(*mut c_void);
+  impl Drop for LocalFreeGuard {
+    fn drop(&mut self) {
+      if !self.0.is_null() {
+        // SAFETY: buffer allocated by Win32 security descriptor / SID API.
+        let _ = unsafe { LocalFree(Some(HLOCAL(self.0))) };
+      }
+    }
+  }
+
+  let meta = std::fs::symlink_metadata(path)?;
+  if meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0) {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::InvalidInput,
+      "refusing to use symlink or NTFS reparse point for private state",
+    ));
+  }
+  if is_dir && !meta.file_type().is_dir() {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::InvalidInput,
+      "refusing to use non-directory for private state",
+    ));
+  }
+  if !is_dir && !meta.file_type().is_file() {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::InvalidInput,
+      "refusing to use non-regular file for private state",
+    ));
+  }
+
+  let mut flags = FILE_FLAG_OPEN_REPARSE_POINT;
+  if is_dir {
+    flags |= FILE_FLAG_BACKUP_SEMANTICS;
+  }
+  let handle_file = std::fs::OpenOptions::new()
+    .access_mode(READ_ATTRS_CONTROL_AND_WRITE_DAC)
+    .custom_flags(flags)
+    .open(path)?;
+  // Re-verify the opened handle itself is not a reparse point (closes TOCTOU
+  // between `symlink_metadata(path)` and `open(path)`).
+  let handle_meta = handle_file.metadata()?;
+  if handle_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::InvalidInput,
+      "refusing to use NTFS reparse point for private state",
+    ));
+  }
+  let handle = HANDLE(handle_file.as_raw_handle());
+
+  let expected_sid = current_user_sid_string()?;
+
+  let mut owner_sid = PSID::default();
+  let mut owner_sd = PSECURITY_DESCRIPTOR::default();
+  // SAFETY: `handle` is an open file/directory handle held by `handle_file`.
+  let err = unsafe {
+    GetSecurityInfo(
+      handle,
+      SE_FILE_OBJECT,
+      OWNER_SECURITY_INFORMATION,
+      Some(&mut owner_sid),
+      None,
+      None,
+      None,
+      Some(&mut owner_sd),
+    )
+  };
+  let _owner_sd_guard = LocalFreeGuard(owner_sd.0);
+  if err != ERROR_SUCCESS {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::PermissionDenied,
+      format!("GetSecurityInfo failed (error {})", err.0),
+    ));
+  }
+
+  let mut owner_wstr = windows::core::PWSTR::null();
+  // SAFETY: `owner_sid` points into `owner_sd`, kept alive by `_owner_sd_guard`.
+  unsafe { ConvertSidToStringSidW(owner_sid, &mut owner_wstr) }.map_err(|e| {
+    std::io::Error::new(
+      std::io::ErrorKind::PermissionDenied,
+      format!("ConvertSidToStringSidW failed: {e}"),
+    )
+  })?;
+  let _owner_wstr_guard = LocalFreeGuard(owner_wstr.0.cast::<c_void>());
+  let owner_str = unsafe { owner_wstr.to_string() }.map_err(|e| {
+    std::io::Error::new(
+      std::io::ErrorKind::InvalidData,
+      format!("invalid UTF-16 owner SID: {e}"),
+    )
+  })?;
+  // Allow current user SID, LocalSystem (`S-1-5-18`), and BUILTIN\Administrators
+  // (`S-1-5-32-544`, default `TokenOwner` for elevated Administrator processes).
+  // Standard non-admin users can never own objects as Administrators or SYSTEM.
+  if owner_str != expected_sid && owner_str != "S-1-5-18" && owner_str != "S-1-5-32-544" {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::PermissionDenied,
+      "refusing to use private Windows path owned by another user",
+    ));
+  }
+
+  let sddl = if is_dir {
+    format!("D:P(A;OICI;FA;;;{expected_sid})(A;OICI;FA;;;SY)\0")
+  } else {
+    format!("D:P(A;;FA;;;{expected_sid})(A;;FA;;;SY)\0")
+  };
+  let sddl_wide: Vec<u16> = sddl.encode_utf16().collect();
+  let mut new_sd = PSECURITY_DESCRIPTOR::default();
+  // SAFETY: `sddl_wide` is NUL-terminated UTF-16.
+  unsafe {
+    ConvertStringSecurityDescriptorToSecurityDescriptorW(
+      PCWSTR(sddl_wide.as_ptr()),
+      SDDL_REVISION_1,
+      &mut new_sd,
+      None,
+    )
+  }
+  .map_err(|e| {
+    std::io::Error::new(
+      std::io::ErrorKind::PermissionDenied,
+      format!("ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {e}"),
+    )
+  })?;
+  let _new_sd_guard = LocalFreeGuard(new_sd.0);
+
+  let mut dacl_present = BOOL(0);
+  let mut dacl_defaulted = BOOL(0);
+  let mut dacl_ptr: *mut ACL = std::ptr::null_mut();
+  // SAFETY: `new_sd` is a valid security descriptor kept alive by `_new_sd_guard`.
+  unsafe {
+    GetSecurityDescriptorDacl(
+      new_sd,
+      &mut dacl_present,
+      &mut dacl_ptr,
+      &mut dacl_defaulted,
+    )
+  }
+  .map_err(|e| {
+    std::io::Error::new(
+      std::io::ErrorKind::PermissionDenied,
+      format!("GetSecurityDescriptorDacl failed: {e}"),
+    )
+  })?;
+  if !dacl_present.as_bool() || dacl_ptr.is_null() {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::PermissionDenied,
+      "constructed Windows security descriptor missing DACL",
+    ));
+  }
+
+  // SAFETY: `handle` is open and `dacl_ptr` points inside `new_sd`.
+  let set_err = unsafe {
+    SetSecurityInfo(
+      handle,
+      SE_FILE_OBJECT,
+      DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+      None,
+      None,
+      Some(dacl_ptr.cast_const()),
+      None,
+    )
+  };
+  if set_err != ERROR_SUCCESS {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::PermissionDenied,
+      format!("SetSecurityInfo failed (error {})", set_err.0),
+    ));
+  }
+  Ok(())
+}
+
+#[cfg(windows)]
+fn ensure_windows_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+  if std::fs::symlink_metadata(dir).is_err() {
+    std::fs::create_dir_all(dir)?;
+  }
+  apply_windows_owner_only_dacl(dir, true)
 }
 
 /// Open an append-only private file (`0o600` + `O_NOFOLLOW` on Unix), refusing
@@ -407,6 +617,11 @@ fn write_secret_file(
     return Err(e.into());
   }
   drop(file);
+  #[cfg(windows)]
+  if let Err(e) = apply_windows_owner_only_dacl(&tmp_path, false) {
+    let _ = std::fs::remove_file(&tmp_path);
+    return Err(e.into());
+  }
   if let Err(e) = std::fs::rename(&tmp_path, &secret_path) {
     let _ = std::fs::remove_file(&tmp_path);
     return Err(e.into());
@@ -651,7 +866,22 @@ pub async fn run(
       ensure_private_dir(parent)?;
     }
 
-    // Refuse symlinks at socket_path; remove stale socket file if it exists.
+    // Refuse symlinks at socket_path and secret_path; clear stale files before bind
+    // so clients waiting on `(listener && agent.secret)` never read a stale secret
+    // from a prior run.
+    let secret_path = ipc_secret_path(&socket_path);
+    if let Ok(meta) = std::fs::symlink_metadata(&secret_path) {
+      if meta.file_type().is_symlink() {
+        return Err(
+          std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing to remove symlink at IPC secret path",
+          )
+          .into(),
+        );
+      }
+      std::fs::remove_file(&secret_path)?;
+    }
     if let Ok(meta) = std::fs::symlink_metadata(&socket_path) {
       if meta.file_type().is_symlink() {
         return Err(
@@ -674,16 +904,24 @@ pub async fn run(
       std::fs::set_permissions(&socket_path, perms)?;
     }
 
-    // Write shared secret ONLY after we own the bound listener; remove on any exit via guard.
-    let secret = generate_ipc_secret();
-    write_secret_file(&socket_path, &secret)?;
-    let _secret_guard = SecretFileGuard(ipc_secret_path(&socket_path));
-    IPC_SECRET.get_or_init(|| SecretString::from(secret));
+    // Initialize in-memory `IPC_SECRET` BEFORE writing `agent.secret` so any client
+    // that observes `agent.secret` is guaranteed to authenticate against the exact
+    // same secret already active in memory (borrowing directly from `SecretString`
+    // without an extra heap `String` copy).
+    let effective_secret = IPC_SECRET
+      .get_or_init(|| SecretString::from(generate_ipc_secret()))
+      .expose_secret();
+    write_secret_file(&socket_path, effective_secret)?;
+    let _secret_guard = SecretFileGuard(secret_path);
 
     let expected_uid = current_euid();
     info!(path = %socket_path.display(), "IPC server listening (unix socket, auth + peer-UID enabled)");
 
     loop {
+      if *shutdown.borrow() {
+        info!("IPC server shutting down");
+        break;
+      }
       tokio::select! {
           result = listener.accept() => {
               match result {
@@ -736,14 +974,19 @@ pub async fn run(
     // BEFORE writing `agent.secret`, so a squatting failure never leaves a readable
     // secret on disk (#193).
     let mut server = create_owner_only_named_pipe(&name, true)?;
-    let secret = generate_ipc_secret();
-    write_secret_file(&socket_path, &secret)?;
+    let effective_secret = IPC_SECRET
+      .get_or_init(|| SecretString::from(generate_ipc_secret()))
+      .expose_secret();
+    write_secret_file(&socket_path, effective_secret)?;
     let _secret_guard = SecretFileGuard(ipc_secret_path(&socket_path));
-    IPC_SECRET.get_or_init(|| SecretString::from(secret));
 
     info!(pipe = %name, "IPC server listening (named pipe, owner DACL + local-only + auth enabled)");
 
     loop {
+      if *shutdown.borrow() {
+        info!("IPC server shutting down");
+        break;
+      }
       tokio::select! {
           result = server.connect() => {
               match result {
@@ -969,7 +1212,7 @@ async fn dispatch(
     "request_discover_consent" => handle_request_discover_consent(params, id),
     "discover_and_fix" => handle_discover_and_fix(params, id).await,
     "knowledge_status" => handle_knowledge_status(id).await,
-    "get_history" => handle_get_history(id),
+    "get_history" => handle_get_history(params, id).await,
     "get_settings" => handle_get_settings(id),
     // Steam: both are READ-ONLY. Scanning and diagnosing change nothing, so
     // they carry no consent gate — the gate belongs on the fix that follows.
@@ -1007,6 +1250,9 @@ async fn dispatch(
     // request_rollback_consent mints the token; rollback_fix consumes it.
     "request_rollback_consent" => handle_request_rollback_consent(params, id),
     "rollback_fix" => handle_rollback_fix(params, id).await,
+    // Runtime cloud auth token handoff from desktop Rust shell (in-memory only,
+    // never persisted to disk, never exposed to WebView — D-10, #204).
+    "set_auth_token" => handle_set_auth_token(params, id),
     _ => JsonRpcResponse::error(
       id,
       METHOD_NOT_FOUND,
@@ -1355,6 +1601,9 @@ pub struct FixContext<'a> {
   /// none. `None` turns the built-in Minecraft repair off (tests that don't
   /// exercise it).
   pub minecraft_instance: Option<&'a (dyn Fn() -> Option<String> + Sync)>,
+  /// Optional local LLM provider for `AiFixLoop` when no certified JFX package
+  /// matches and no cloud candidate plan is present (#204).
+  pub ai_llm: Option<&'a dyn crate::jfx::ai_loop::AiLlmProvider>,
 }
 
 /// A proposed fix plan cached between `propose_fix` and `approve_and_execute_fix`,
@@ -1419,6 +1668,46 @@ impl FixPlan {
           update_str(h, p);
         }
       }
+      // Bind any attached Wire JFX 1.0 candidate package payload into the
+      // consent digest using canonical sorted-key JSON so approval is
+      // cryptographically tied to the exact ops that execute (#204).
+      fn canonical_json_value(v: &serde_json::Value) -> serde_json::Value {
+        match v {
+          serde_json::Value::Object(map) => {
+            let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            let mut out = serde_json::Map::with_capacity(entries.len());
+            for (k, val) in entries {
+              out.insert(k.clone(), canonical_json_value(val));
+            }
+            serde_json::Value::Object(out)
+          }
+          serde_json::Value::Array(arr) => {
+            serde_json::Value::Array(arr.iter().map(canonical_json_value).collect())
+          }
+          other => other.clone(),
+        }
+      }
+      match proposal.jfx_package {
+        Some(ref pkg) => {
+          h.update([1u8]);
+          update_str(h, &pkg.package_id);
+          update_str(h, &pkg.version);
+          update_str(h, &pkg.jfx_version);
+          h.update([u8::from(proposal.execute_as_wire_jfx)]);
+          let canonical = canonical_json_value(&pkg.raw);
+          match serde_json::to_string(&canonical) {
+            Ok(raw_str) => {
+              h.update([1u8]);
+              update_str(h, &raw_str);
+            }
+            Err(_) => {
+              h.update([2u8]);
+            }
+          }
+        }
+        None => h.update([0u8]),
+      }
     }
 
     let mut h = Sha256::new();
@@ -1471,22 +1760,35 @@ static PENDING_FIX_PLANS: std::sync::LazyLock<
 /// still gets Fix It, and nobody waits 60 s for a model first.
 pub async fn resolve_fix_plan(problem: &ProblemParams, ctx: &FixContext<'_>) -> FixPlan {
   use crate::agent::fix_flow::{self, FixFlowError};
+  use crate::routing::RouteStrategy;
 
+  let load_package_plan =
+    |fix_package_id: &str, cache: &crate::cache::PackageCache| -> Result<FixPlan, FixFlowError> {
+      let (verified, package_sha256) = fix_flow::load_cached_verified_package_with_hash(
+        cache,
+        fix_package_id,
+        ctx.trusted_key_hex.unwrap_or(""),
+      )?;
+      info!(
+        problem_id = %problem.problem_id,
+        jfx_package = %fix_package_id,
+        "fix plan: certified package from cache"
+      );
+      Ok(FixPlan::Package {
+        fix_package_id: fix_package_id.to_string(),
+        package_sha256,
+        proposal: ai_fix::proposal_from_verified_package(
+          &problem.problem_id,
+          fix_package_id,
+          &verified,
+        ),
+      })
+    };
+
+  // 1. Direct scanner-supplied certified package ID (JFX-first).
   if let (Some(fix_package_id), Some(cache)) = (&problem.fix_package_id, ctx.cache) {
-    match fix_flow::load_cached_package(cache, fix_package_id, ctx.trusted_key_hex.unwrap_or("")) {
-      Ok(package) => {
-        use sha2::{Digest, Sha256};
-        let package_sha256 = cache
-          .load_by_id(fix_package_id, None)
-          .map(|bytes| format!("{:x}", Sha256::digest(&bytes)))
-          .unwrap_or_default();
-        info!(problem_id = %problem.problem_id, jfx_package = %fix_package_id, "fix plan: certified package from cache");
-        return FixPlan::Package {
-          fix_package_id: fix_package_id.clone(),
-          package_sha256,
-          proposal: ai_fix::proposal_from_package(&problem.problem_id, fix_package_id, &package),
-        };
-      }
+    match load_package_plan(fix_package_id, cache) {
+      Ok(plan) => return plan,
       Err(e @ (FixFlowError::SignatureRejected { .. } | FixFlowError::NoTrustedKey)) => {
         warn!(problem_id = %problem.problem_id, jfx_package = %fix_package_id, error = %e, "fix package rejected at trust boundary");
         return FixPlan::NotActionable {
@@ -1494,18 +1796,70 @@ pub async fn resolve_fix_plan(problem: &ProblemParams, ctx: &FixContext<'_>) -> 
         };
       }
       Err(e) => {
-        info!(problem_id = %problem.problem_id, jfx_package = %fix_package_id, error = %e, "fix package not usable from cache — treating as no package");
+        info!(problem_id = %problem.problem_id, jfx_package = %fix_package_id, error = %e, "fix package not usable from cache — falling back to index/AI");
       }
     }
   }
 
+  // 2. Built-in Minecraft native repair (deterministic, local, signed).
   if let Some(plan) = minecraft_fix_plan(problem, ctx).await {
     return plan;
   }
 
+  // 3. Route through DiagnosticRouter: Stage 0/1 local JFX index FIRST,
+  //    escalating to local/cloud AI ONLY if no certified JFX module matches.
+  let issue = problem.issue();
+  if issue.evidence.is_empty() {
+    return FixPlan::NotActionable {
+      reason: NO_FIX_REASON.to_string(),
+    };
+  }
+  let platform = if cfg!(target_os = "macos") {
+    "macos"
+  } else if cfg!(target_os = "windows") {
+    "windows"
+  } else {
+    "linux"
+  };
+
+  let decision = match ctx.router.route(&issue.evidence, platform).await {
+    Ok(d) => d,
+    Err(e) => {
+      info!(problem_id = %problem.problem_id, reason = %e, "fix plan: routing failed — nothing proposed");
+      return FixPlan::NotActionable {
+        reason: NO_FIX_REASON.to_string(),
+      };
+    }
+  };
+
+  // 3a. JFX-first: if the local JFX index OR cloud escalation identified a
+  //     certified package ID that is cached and signature-verified locally,
+  //     use that certified package before falling back to AI plan synthesis (#204).
+  if (decision.source == "jfx-index"
+    || decision.strategy == RouteStrategy::SignatureMatch
+    || decision.strategy == RouteStrategy::CloudEscalation)
+    && let Some(ref matched_id) = decision.fix_package_id
+    && let Some(cache) = ctx.cache
+  {
+    match load_package_plan(matched_id, cache) {
+      Ok(plan) => return plan,
+      Err(e @ (FixFlowError::SignatureRejected { .. } | FixFlowError::NoTrustedKey)) => {
+        warn!(problem_id = %problem.problem_id, jfx_package = %matched_id, error = %e, "indexed/cloud fix package rejected at trust boundary");
+        return FixPlan::NotActionable {
+          reason: REJECTED_PACKAGE_REASON.to_string(),
+        };
+      }
+      Err(e) => {
+        info!(problem_id = %problem.problem_id, jfx_package = %matched_id, error = %e, "matched fix package missing or unusable in local cache — continuing to AI fallback");
+      }
+    }
+  }
+
+  // 3b. No local certified JFX module matched: fall back to AI proposal
+  //     (cloud Wire JFX candidate plan -> local AiFixLoop -> evidence fallback).
   let generator = crate::jfx::generator::JfxGenerator::new(Default::default());
   let tier = crate::hardware::detect_profile().tier;
-  match ai_fix::propose_ai_fix(&problem.issue(), ctx.router, &generator, tier).await {
+  match ai_fix::propose_ai_fix_from_decision(&issue, decision, &generator, tier, ctx.ai_llm).await {
     Ok(proposal) => FixPlan::Ai(proposal),
     Err(e) => {
       info!(problem_id = %problem.problem_id, reason = %e, "fix plan: no safe fix — nothing proposed");
@@ -1699,6 +2053,7 @@ pub fn minecraft_proposal(
     confidence: 1.0,
     source: "minecraft_native".to_string(),
     jfx_package: None,
+    execute_as_wire_jfx: false,
   }
 }
 
@@ -1849,6 +2204,7 @@ struct ProductionFixDeps {
   cache: Option<crate::cache::PackageCache>,
   trusted_key_hex: Option<String>,
   base_dir: Option<PathBuf>,
+  local_ai_llm: crate::routing::LocalAiLlmProvider,
 }
 
 impl ProductionFixDeps {
@@ -1861,6 +2217,7 @@ impl ProductionFixDeps {
         .and_then(|dir| crate::cache::PackageCache::new(dir).ok()),
       trusted_key_hex: justfixit_jfx::resolve_trusted_key(),
       base_dir,
+      local_ai_llm: crate::routing::LocalAiLlmProvider::new(),
     }
   }
 
@@ -1873,6 +2230,7 @@ impl ProductionFixDeps {
       dry_run: false,
       rescan: None,
       minecraft_instance: Some(&detect_minecraft_instance),
+      ai_llm: Some(&self.local_ai_llm),
     }
   }
 }
@@ -1999,20 +2357,14 @@ async fn run_fix_plan(
   match plan {
     FixPlan::NotActionable { reason } => Err(reason.clone()),
     FixPlan::Ai(proposal) => {
-      if ctx.dry_run {
-        return Ok(FixRun {
-          success: true,
-          steps_completed: 0,
-          steps_total: proposal.steps.len(),
-          error: None,
-          snapshot_name: None,
-          changed_paths: Vec::new(),
-          rolled_back: false,
-        });
-      }
-      let outcome = ai_fix::execute_approved_fix(proposal, consent_token)
-        .await
-        .map_err(|e| format!("fix execution failed: {e}"))?;
+      let outcome = ai_fix::execute_approved_fix_with_options(
+        proposal,
+        consent_token,
+        ctx.base_dir,
+        ctx.dry_run,
+      )
+      .await
+      .map_err(|e| format!("fix execution failed: {e}"))?;
       Ok(FixRun {
         success: outcome.success,
         steps_completed: outcome.steps_completed,
@@ -2020,7 +2372,7 @@ async fn run_fix_plan(
         error: outcome.error,
         snapshot_name: outcome.snapshot_name,
         changed_paths: outcome.changed_paths,
-        rolled_back: false,
+        rolled_back: outcome.rolled_back,
       })
     }
     FixPlan::Minecraft { instance_path, .. } => {
@@ -2079,7 +2431,10 @@ async fn run_fix_plan(
       ..
     } => {
       let cache = ctx.cache.ok_or("package cache is not available")?;
-      if !package_sha256.is_empty() {
+      if package_sha256.is_empty() {
+        return Err("missing package SHA-256 consent binding; call propose_fix again".to_string());
+      }
+      {
         use sha2::{Digest, Sha256};
         let current_bytes = cache
           .load_by_id(fix_package_id, None)
@@ -2122,7 +2477,7 @@ async fn run_fix_plan(
         steps_completed: outcome.steps_completed as usize,
         steps_total: outcome.steps_total as usize,
         error: outcome.error,
-        snapshot_name: None,
+        snapshot_name: outcome.undo_handle,
         changed_paths: outcome.changed_paths,
         rolled_back: outcome.rolled_back,
       })
@@ -2511,6 +2866,11 @@ async fn handle_discover_and_fix(
     return JsonRpcResponse::error(id, INVALID_PARAMS, msg);
   }
 
+  let dry_run = params
+    .and_then(|p| p.get("dry_run"))
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false);
+
   // ── Consent audit log (~/.justfixit/audit/consent.jsonl) ──
   {
     use sha2::{Digest, Sha256};
@@ -2530,7 +2890,7 @@ async fn handle_discover_and_fix(
         "fix_summary": fix_summary,
         "risk_level": risk,
         "consent_token_hash": token_hash,
-        "user_action": "approved",
+        "user_action": if dry_run { "preview" } else { "approved" },
         "command": "discover_and_fix",
     });
     append_audit_record("consent.jsonl", &record);
@@ -2594,11 +2954,6 @@ async fn handle_discover_and_fix(
     .map(String::from)
     .unwrap_or_else(|| std::env::consts::OS.to_string());
 
-  let dry_run = params
-    .and_then(|p| p.get("dry_run"))
-    .and_then(|v| v.as_bool())
-    .unwrap_or(false);
-
   let Some(home) = dirs::home_dir() else {
     return JsonRpcResponse::error(id, INTERNAL_ERROR, "could not resolve home directory");
   };
@@ -2640,26 +2995,141 @@ async fn handle_discover_and_fix(
 
 /// Check if the local LLM model is available.
 ///
-/// Returns: { "available": bool, "model_name": "...", "size_mb": N,
-///            "ollama_running": bool, "tier": "standard" }
+/// Check if a local LLM model (embedded GGUF or Ollama) is available (#205).
+///
+/// Returns: `{ "available": bool, "model_name": "...", "ollama_tag": ... ,
+///            "size_mb": N, "ollama_running": bool, "backend": "gguf"|"ollama"|"none",
+///            "tier": "standard" }`
 async fn handle_get_model_status(id: serde_json::Value) -> JsonRpcResponse {
   use crate::llm::LlmProvider; // trait methods: is_available, load, list_models
-  let profile = crate::hardware::detect_profile();
-  let specs = crate::models::downloader::models_for_tier(profile.tier);
-  let download_mb = crate::models::downloader::estimated_download_size_mb(profile.tier);
 
-  let primary = specs.first();
-  let model_name = primary
-    .map(|s| s.name.clone())
-    .unwrap_or_else(|| "none".to_string());
-  let ollama_tag = primary.and_then(|s| s.ollama_tag.clone());
+  // Offload hardware profiling + ~/.justfixit/models GGUF inspection off async worker threads.
+  let probe = tokio::task::spawn_blocking(|| {
+    let profile = crate::hardware::detect_profile();
+    let specs = crate::models::downloader::models_for_tier(profile.tier);
+    let download_mb = crate::models::downloader::estimated_download_size_mb(profile.tier);
+    let primary = specs.first();
+    let default_name = primary
+      .map(|s| s.name.clone())
+      .unwrap_or_else(|| "none".to_string());
+    let ollama_tag = primary.and_then(|s| s.ollama_tag.clone());
 
-  // Check if Ollama is running
+    let is_safe_dir = |p: &std::path::Path| -> bool {
+      let Ok(meta) = std::fs::symlink_metadata(p) else {
+        return false;
+      };
+      if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return false;
+      }
+      #[cfg(windows)]
+      {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+          return false;
+        }
+      }
+      true
+    };
+
+    let gguf_installed: Option<(String, u64)> = dirs::home_dir().and_then(|home| {
+      let base_dir = home.join(".justfixit");
+      let models_dir = base_dir.join("models");
+      if !is_safe_dir(&base_dir) || !is_safe_dir(&models_dir) {
+        return None;
+      }
+      let cfg = crate::hardware::config();
+      let primary_key = match profile.tier {
+        crate::hardware::HardwareTier::Comfortable => cfg.tier_models.comfortable.primary.as_str(),
+        crate::hardware::HardwareTier::Standard => cfg.tier_models.standard.primary.as_str(),
+        crate::hardware::HardwareTier::Constrained => cfg.tier_models.constrained.primary.as_str(),
+      };
+      let all_models: &[(&str, &crate::hardware::ModelDef)] = &[
+        ("qwen35_0_8b", &cfg.models.qwen35_0_8b),
+        ("qwen35_2b", &cfg.models.qwen35_2b),
+        ("qwen35_4b", &cfg.models.qwen35_4b),
+        ("qwen35_small", &cfg.models.qwen35_small),
+        ("granite_1b", &cfg.models.granite_1b),
+      ];
+      // Prefer the current hardware tier's primary model first, then fall back.
+      let mut ordered: Vec<&crate::hardware::ModelDef> = Vec::with_capacity(all_models.len());
+      for (k, def) in all_models {
+        if *k == primary_key {
+          ordered.push(def);
+        }
+      }
+      for (k, def) in all_models {
+        if *k != primary_key {
+          ordered.push(def);
+        }
+      }
+      ordered.into_iter().find_map(|def| {
+        use std::io::Read;
+        let filename = def.gguf_filename.as_deref()?;
+        def.sha256.as_ref()?;
+        let candidate = models_dir.join(filename);
+        let meta = std::fs::symlink_metadata(&candidate).ok()?;
+        // Reject symlinks, non-files, and obviously truncated/stub files (< 1 MiB).
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() < 1_048_576 {
+          return None;
+        }
+        #[cfg(windows)]
+        {
+          use std::os::windows::fs::MetadataExt;
+          const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+          if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return None;
+          }
+        }
+        // Verify GGUF magic header ("GGUF") via non-following open so a corrupt
+        // or tampered placeholder never reports `available: true`.
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+          use std::os::unix::fs::OpenOptionsExt;
+          opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let mut f = opts.open(&candidate).ok()?;
+        let fmeta = f.metadata().ok()?;
+        if !fmeta.is_file() || fmeta.len() < 1_048_576 {
+          return None;
+        }
+        let mut magic = [0u8; 4];
+        f.read_exact(&mut magic).ok()?;
+        if &magic != b"GGUF" {
+          return None;
+        }
+        Some((def.name.clone(), fmeta.len() / 1_048_576))
+      })
+    });
+
+    (
+      format!("{}", profile.tier),
+      default_name,
+      ollama_tag,
+      download_mb,
+      gguf_installed,
+    )
+  })
+  .await;
+
+  let (tier, default_name, ollama_tag, download_mb, gguf_installed) = match probe {
+    Ok(v) => v,
+    Err(e) => {
+      return JsonRpcResponse::error(
+        id,
+        INTERNAL_ERROR,
+        format!("model status probe failed: {e}"),
+      );
+    }
+  };
+
+  // Check if Ollama is running and has the tier model pulled
   let ollama = crate::llm::ollama::OllamaProvider::from_config();
   let ollama_running = ollama.is_available().await;
 
-  // Check if the model is already pulled
-  let model_available = if ollama_running {
+  let ollama_available = if ollama_running {
     if let Ok(models) = ollama.list_models().await {
       ollama_tag
         .as_ref()
@@ -2675,15 +3145,25 @@ async fn handle_get_model_status(id: serde_json::Value) -> JsonRpcResponse {
     false
   };
 
+  let (available, model_name, size_mb, backend) = if let Some((gguf_name, gguf_mb)) = gguf_installed
+  {
+    (true, gguf_name, gguf_mb.max(1), "gguf")
+  } else if ollama_available {
+    (true, default_name, download_mb, "ollama")
+  } else {
+    (false, default_name, download_mb, "none")
+  };
+
   JsonRpcResponse::success(
     id,
     serde_json::json!({
-        "available": model_available,
+        "available": available,
         "model_name": model_name,
         "ollama_tag": ollama_tag,
-        "size_mb": download_mb,
+        "size_mb": size_mb,
         "ollama_running": ollama_running,
-        "tier": format!("{}", profile.tier),
+        "backend": backend,
+        "tier": tier,
     }),
   )
 }
@@ -3169,7 +3649,7 @@ fn make_rag_provider(outcome: JfxIndexOutcome) -> crate::routing::SqliteRagProvi
 fn build_diagnostic_router() -> crate::routing::DiagnosticRouter {
   use crate::routing::traits::CloudDiagnostics;
   use crate::routing::{
-    CloudRepairApi, DiagnosticRouter, OllamaInference, RagSymptomMatcher, RoutingConfig,
+    CloudRepairApi, DiagnosticRouter, HybridLocalInference, RagSymptomMatcher, RoutingConfig,
     SqliteRagProvider,
   };
   use justfixit_rag::{CorpusBuilder, OllamaEmbedder};
@@ -3210,8 +3690,8 @@ fn build_diagnostic_router() -> crate::routing::DiagnosticRouter {
     }
   };
 
-  // Stage 2: Real local LLM via Ollama
-  let local_llm = OllamaInference::new();
+  // Stage 2: Hybrid local LLM (embedded verified GGUF when downloaded, else Ollama)
+  let local_llm = HybridLocalInference::new();
 
   // Stage 3: Cloud repair-api (if URL configured in env)
   let cloud: Option<Box<dyn CloudDiagnostics>> =
@@ -3445,8 +3925,201 @@ fn validate_name(name: &str) -> Result<(), String> {
   Ok(())
 }
 
-fn handle_get_history(id: serde_json::Value) -> JsonRpcResponse {
-  JsonRpcResponse::success(id, serde_json::json!([]))
+/// Store or clear the runtime cloud bearer token handed over authenticated local
+/// IPC from the desktop Rust shell (in-memory only, zeroized on drop, never
+/// persisted or logged — D-10, #204).
+fn handle_set_auth_token(
+  params: Option<&serde_json::Value>,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  let token = match params.and_then(|p| p.get("token")) {
+    None | Some(serde_json::Value::Null) => None,
+    Some(serde_json::Value::String(s)) => Some(s.clone()),
+    Some(_) => {
+      return JsonRpcResponse::error(id, INVALID_PARAMS, "token must be a string or null");
+    }
+  };
+
+  let configured = token.as_deref().is_some_and(|s| !s.trim().is_empty());
+  if let Err(err) = crate::routing::set_cloud_auth_token(token) {
+    return JsonRpcResponse::error(id, INVALID_PARAMS, err);
+  }
+  info!(configured, "updated runtime cloud auth token");
+  JsonRpcResponse::success(id, serde_json::json!({ "configured": configured }))
+}
+
+/// Maximum bytes read from `outcomes.jsonl` for `get_history` (2 MiB cap).
+const MAX_HISTORY_READ_BYTES: u64 = 2 * 1024 * 1024;
+/// Maximum history entries returned per `get_history` IPC call.
+const MAX_HISTORY_LIMIT: usize = 100;
+
+/// Verify a directory exists, is a real directory, and is not a symlink or
+/// Windows reparse point.
+fn is_safe_real_dir(path: &std::path::Path) -> bool {
+  let Ok(meta) = std::fs::symlink_metadata(path) else {
+    return false;
+  };
+  if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+    return false;
+  }
+  #[cfg(windows)]
+  {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+      return false;
+    }
+  }
+  true
+}
+
+/// Read recent fix outcomes from a JSONL audit log safely (O_NOFOLLOW/reparse-safe,
+/// UTF-8 tail-seek safe, bounded size, newest-first, normalized for both desktop
+/// ActivityFeed and audit callers) (#205).
+fn read_fix_history_from_path(path: &std::path::Path, limit: usize) -> Vec<serde_json::Value> {
+  use std::io::{Read, Seek, SeekFrom};
+
+  let limit = limit.clamp(1, MAX_HISTORY_LIMIT);
+  let Ok(meta) = std::fs::symlink_metadata(path) else {
+    return vec![];
+  };
+  if meta.file_type().is_symlink() || !meta.is_file() {
+    warn!(path = %path.display(), "skipping non-regular or symlinked outcomes.jsonl");
+    return vec![];
+  }
+  #[cfg(windows)]
+  {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+      warn!(path = %path.display(), "skipping Windows reparse point outcomes.jsonl");
+      return vec![];
+    }
+  }
+
+  let mut opts = std::fs::OpenOptions::new();
+  opts.read(true);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+  }
+  let Ok(mut file) = opts.open(path) else {
+    return vec![];
+  };
+  let Ok(fmeta) = file.metadata() else {
+    return vec![];
+  };
+  if !fmeta.is_file() {
+    return vec![];
+  }
+
+  // If the file exceeds our cap, seek near the tail, read raw bytes (never
+  // failing on a mid-codepoint UTF-8 split), and discard the truncated leading line.
+  let sought = if fmeta.len() > MAX_HISTORY_READ_BYTES {
+    file
+      .seek(SeekFrom::End(-(MAX_HISTORY_READ_BYTES as i64)))
+      .is_ok()
+  } else {
+    false
+  };
+  let mut raw = Vec::new();
+  if file
+    .take(MAX_HISTORY_READ_BYTES)
+    .read_to_end(&mut raw)
+    .is_err()
+  {
+    return vec![];
+  }
+  let slice: &[u8] = if sought {
+    match raw.iter().position(|&b| b == b'\n') {
+      Some(pos) => &raw[pos + 1..],
+      None => return vec![],
+    }
+  } else {
+    &raw
+  };
+  let buf = String::from_utf8_lossy(slice);
+
+  let mut entries: Vec<serde_json::Value> = buf
+    .lines()
+    .rev()
+    .filter_map(|line| {
+      let trimmed = line.trim();
+      if trimmed.is_empty() {
+        return None;
+      }
+      let mut val = serde_json::from_str::<serde_json::Value>(trimmed).ok()?;
+      let obj = val.as_object_mut()?;
+      let success = obj
+        .get("success")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+      let rolled_back = obj
+        .get("rolled_back")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+      if !obj.contains_key("outcome") {
+        let outcome = if success {
+          "success"
+        } else if rolled_back {
+          "rollback"
+        } else {
+          "failure"
+        };
+        obj.insert("outcome".into(), serde_json::Value::String(outcome.into()));
+      }
+      if !obj.contains_key("package_id") {
+        let label = obj
+          .get("fix_package_id")
+          .and_then(|v| v.as_str())
+          .filter(|s| !s.is_empty())
+          .or_else(|| {
+            obj
+              .get("fix_summary")
+              .and_then(|v| v.as_str())
+              .filter(|s| !s.is_empty())
+          })
+          .or_else(|| obj.get("issue_id").and_then(|v| v.as_str()))
+          .unwrap_or("Unknown fix")
+          .to_string();
+        obj.insert("package_id".into(), serde_json::Value::String(label));
+      }
+      if !obj.contains_key("execution_time_seconds") {
+        obj.insert("execution_time_seconds".into(), serde_json::json!(0));
+      }
+      Some(val)
+    })
+    .take(limit)
+    .collect();
+  entries.shrink_to_fit();
+  entries
+}
+
+async fn handle_get_history(
+  params: Option<&serde_json::Value>,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  let limit = params
+    .and_then(|p| p.get("limit"))
+    .and_then(serde_json::Value::as_u64)
+    .unwrap_or(20)
+    .clamp(1, MAX_HISTORY_LIMIT as u64) as usize;
+
+  let Some(home) = dirs::home_dir() else {
+    return JsonRpcResponse::success(id, serde_json::json!([]));
+  };
+  let entries = tokio::task::spawn_blocking(move || {
+    let base = home.join(".justfixit");
+    let audit = base.join("audit");
+    if !is_safe_real_dir(&base) || !is_safe_real_dir(&audit) {
+      return vec![];
+    }
+    read_fix_history_from_path(&audit.join("outcomes.jsonl"), limit)
+  })
+  .await
+  .unwrap_or_default();
+  JsonRpcResponse::success(id, serde_json::Value::Array(entries))
 }
 
 fn handle_get_settings(id: serde_json::Value) -> JsonRpcResponse {
@@ -4228,8 +4901,9 @@ async fn handle_minecraft_apply_fix(
         "instance_path": instance_path,
         "issues_found": issues_found,
         "outcome": outcome_json,
-        // Undo handle for rollback_fix (see "Manual Undo record" above).
+        // Undo handle and changed paths for rollback_fix (see "Manual Undo record" above).
         "snapshot_name": undo_handle,
+        "changed_paths": outcome.changed_paths,
         "system_snapshot": snapshot_id_str,
         "backup_dir": backup_dir,
         "rolled_back": rolled_back,
@@ -4450,7 +5124,11 @@ async fn run_minecraft_repair(
   // `snapshot_name` (the platform ID when there is one, else jfx-backup-<session>).
   // Before 0.1.3 Undo knew only the snapshot, which a normal macOS user can't
   // mount and non-admin Windows never has (CI QA pipeline 2909545589).
-  let mut undo_handle = snapshot_id_str.clone();
+  let mut undo_handle = if rolled_back {
+    None
+  } else {
+    snapshot_id_str.clone()
+  };
   if !rolled_back {
     if let (Some(b), Some(home)) = (backup.as_ref(), dirs::home_dir()) {
       let base = home.join(".justfixit");
@@ -6358,6 +7036,66 @@ mod tests {
     assert!(super::validate_name("app`whoami`").is_err());
     assert!(super::validate_name("app;reboot").is_err());
     assert!(super::validate_name("").is_err());
+  }
+
+  #[test]
+  fn read_fix_history_reads_newest_first_respects_limit_and_rejects_symlinks() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let log = dir.path().join("outcomes.jsonl");
+    std::fs::write(
+      &log,
+      concat!(
+        r#"{"timestamp":"2026-11-28T01:00:00Z","issue_id":"i1","fix_summary":"Fix 1","fix_package_id":"com.generic.dns-cache.flush","success":true,"steps_completed":2}"#,
+        "\n",
+        "not-valid-json\n",
+        r#"{"timestamp":"2026-11-28T02:00:00Z","issue_id":"i2","fix_summary":"Fix 2","success":false,"rolled_back":true,"steps_completed":1}"#,
+        "\n",
+        r#"{"timestamp":"2026-11-28T03:00:00Z","issue_id":"i3","fix_summary":"Fix 3","success":true,"steps_completed":3}"#,
+        "\n"
+      ),
+    )
+    .unwrap();
+
+    let items = super::read_fix_history_from_path(&log, 2);
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["issue_id"], "i3");
+    assert_eq!(items[0]["outcome"], "success");
+    assert_eq!(items[0]["package_id"], "Fix 3");
+    assert_eq!(items[1]["issue_id"], "i2");
+    assert_eq!(items[1]["outcome"], "rollback");
+
+    let all = super::read_fix_history_from_path(&log, 10);
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[2]["package_id"], "com.generic.dns-cache.flush");
+
+    #[cfg(unix)]
+    {
+      let link = dir.path().join("link.jsonl");
+      std::os::unix::fs::symlink(&log, &link).unwrap();
+      assert!(
+        super::read_fix_history_from_path(&link, 10).is_empty(),
+        "symlinked outcomes.jsonl must be refused"
+      );
+    }
+
+    // Tail-seek UTF-8 boundary test: write > MAX_HISTORY_READ_BYTES with
+    // multi-byte UTF-8 em-dashes spanning the exact seek boundary.
+    let big = dir.path().join("big.jsonl");
+    let mut body = String::with_capacity((super::MAX_HISTORY_READ_BYTES as usize) + 4096);
+    let filler =
+      "{\"issue_id\":\"old\",\"fix_summary\":\"a — b — c — d — e — f\",\"success\":true}\n";
+    while body.len() < (super::MAX_HISTORY_READ_BYTES as usize) + 256 {
+      body.push_str(filler);
+    }
+    body
+      .push_str("{\"issue_id\":\"newest-utf8\",\"fix_summary\":\"done — ok\",\"success\":true}\n");
+    std::fs::write(&big, body.as_bytes()).unwrap();
+    let tail = super::read_fix_history_from_path(&big, 5);
+    assert!(
+      !tail.is_empty(),
+      "tail-seek across multi-byte UTF-8 must not return empty"
+    );
+    assert_eq!(tail[0]["issue_id"], "newest-utf8");
   }
 }
 

@@ -82,6 +82,11 @@ pub struct ProposedFix {
   /// The generated JFX package (raw JSON) to execute if approved.
   #[serde(skip)]
   pub jfx_package: Option<LoadedPackage>,
+  /// Explicit dispatch flag set ONLY for strictly validated Wire JFX 1.0
+  /// candidate plans (cloud or local `AiFixLoop`). Never inferred from
+  /// untrusted `package_id` prefixes (#204).
+  #[serde(skip)]
+  pub execute_as_wire_jfx: bool,
 }
 
 /// Outcome of executing an approved fix.
@@ -100,6 +105,9 @@ pub struct FixOutcome {
   /// from the mounted snapshot.
   #[serde(default)]
   pub changed_paths: Vec<String>,
+  /// Whether automatic rollback ran and succeeded after a failure.
+  #[serde(default)]
+  pub rolled_back: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -188,10 +196,341 @@ pub async fn propose_ai_fix_with_llm(
   let platform = detect_platform();
   let decision = router.route(&issue.evidence, &platform).await?;
 
+  propose_ai_fix_from_decision(issue, decision, generator, tier, llm).await
+}
+
+/// Maximum execution/rollback/prerequisite steps permitted in an AI-generated Wire JFX 1.0 candidate.
+const MAX_CANDIDATE_JFX_STEPS: usize = 15;
+
+fn is_valid_candidate_package_id(id: &str) -> bool {
+  let Some(slug) = id.strip_prefix("ai.justfixit.candidate.") else {
+    return false;
+  };
+  !slug.is_empty()
+    && slug.len() <= 64
+    && !slug.contains("..")
+    && slug.as_bytes()[0].is_ascii_alphanumeric()
+    && slug
+      .bytes()
+      .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn is_valid_semver(version: &str) -> bool {
+  if version.len() > 32 {
+    return false;
+  }
+  let mut parts = version.split('.');
+  let ok = matches!(
+    (parts.next(), parts.next(), parts.next(), parts.next()),
+    (Some(a), Some(b), Some(c), None)
+      if !a.is_empty()
+        && !b.is_empty()
+        && !c.is_empty()
+        && a.bytes().all(|x| x.is_ascii_digit())
+        && b.bytes().all(|x| x.is_ascii_digit())
+        && c.bytes().all(|x| x.is_ascii_digit())
+  );
+  ok
+}
+
+fn check_candidate_op_line(op: &str, section: &str) -> Result<(), AiFixError> {
+  let parts: Vec<&str> = op.split_whitespace().collect();
+  if parts.is_empty() {
+    return Err(AiFixError::SafetyBlocked(format!(
+      "candidate JFX {section} contains an empty operation"
+    )));
+  }
+  let head = parts[0];
+  if head.eq_ignore_ascii_case("REBOOT")
+    || crate::safety::safety_policy::safety_policy().is_always_block(head)
+  {
+    return Err(AiFixError::SafetyBlocked(format!(
+      "operation '{head}' in candidate JFX {section} is forbidden for uncertified AI plans"
+    )));
+  }
+  if let pattern_rules::PatternVerdict::Block { reason, .. } =
+    pattern_rules::analyze_command(head, &parts[1..])
+  {
+    return Err(AiFixError::SafetyBlocked(format!(
+      "L1 blocked candidate {section} op '{op}': {reason}"
+    )));
+  }
+  let ast = ast_analyzer::analyze_command(head, &parts[1..]);
+  if let ast_analyzer::AstAction::Block { reason } = ast.action {
+    return Err(AiFixError::SafetyBlocked(format!(
+      "L2 blocked candidate {section} op '{op}': {reason}"
+    )));
+  }
+  Ok(())
+}
+
+/// Strictly validate an AI-generated Wire JFX 1.0 candidate plan locally in Rust
+/// before it can ever be proposed to the user or executed (#204).
+///
+/// Enforces:
+/// - Strips any forged `signature`, `signatures`, and `provenance` blocks.
+/// - Enforces strict `ai.justfixit.candidate.<slug>` package_id and semver `version`.
+/// - Rejects `critical` risk_level and `requires_reboot: true`.
+/// - Drops unvalidated `verification.verification_steps`.
+/// - Validates `prerequisites` (capped at 15, parsed + policy/L1/L2 checked).
+/// - Passes `justfixit_jfx::validator::validate_package` (schema + JFX vocabulary +
+///   denied paths + whitelisted system tools).
+/// - Produces a `JfxExecutionPlan` with `1..=15` execution steps and `<= 15`
+///   rollback steps, all checked by `jfx_runner::validate_plan_steps`,
+///   `safety_policy().is_always_block` (including `REBOOT`), L1 pattern, and L2 AST.
+pub fn validate_candidate_wire_jfx(raw: &serde_json::Value) -> Result<LoadedPackage, AiFixError> {
+  let Some(orig_obj) = raw.as_object() else {
+    return Err(AiFixError::SafetyBlocked(
+      "AI candidate JFX plan must be a JSON object".into(),
+    ));
+  };
+
+  let mut sanitized = orig_obj.clone();
+  // Never permit an AI candidate to carry forged trust or provenance blocks.
+  sanitized.remove("signature");
+  sanitized.remove("signatures");
+  sanitized.remove("provenance");
+  sanitized.insert(
+    "jfx_version".to_string(),
+    serde_json::Value::String("1.0".to_string()),
+  );
+
+  let package_id = sanitized
+    .get("package_id")
+    .and_then(|v| v.as_str())
+    .filter(|id| is_valid_candidate_package_id(id))
+    .unwrap_or("ai.justfixit.candidate.plan")
+    .to_string();
+  sanitized.insert(
+    "package_id".to_string(),
+    serde_json::Value::String(package_id.clone()),
+  );
+
+  let version = sanitized
+    .get("version")
+    .and_then(|v| v.as_str())
+    .filter(|v| is_valid_semver(v))
+    .unwrap_or("0.1.0")
+    .to_string();
+  sanitized.insert(
+    "version".to_string(),
+    serde_json::Value::String(version.clone()),
+  );
+
+  // Drop unvalidated verification_steps if present.
+  if let Some(ver) = sanitized
+    .get_mut("verification")
+    .and_then(|v| v.as_object_mut())
+  {
+    ver.remove("verification_steps");
+  }
+
+  // Reject critical risk_level and requires_reboot for uncertified AI plans.
+  if let Some(meta) = sanitized.get("metadata").and_then(|m| m.as_object()) {
+    if meta
+      .get("risk_level")
+      .and_then(|r| r.as_str())
+      .is_some_and(|r| r.eq_ignore_ascii_case("critical"))
+    {
+      return Err(AiFixError::SafetyBlocked(
+        "critical risk_level is not permitted for uncertified AI candidate plans".into(),
+      ));
+    }
+    if meta
+      .get("requires_reboot")
+      .and_then(|r| r.as_bool())
+      .unwrap_or(false)
+    {
+      return Err(AiFixError::SafetyBlocked(
+        "requires_reboot is not permitted for uncertified AI candidate plans".into(),
+      ));
+    }
+  }
+
+  // Validate prerequisites (if present) against bounds, parser, and safety policy.
+  if let Some(prereqs) = sanitized.get("prerequisites") {
+    let Some(arr) = prereqs.as_array() else {
+      return Err(AiFixError::SafetyBlocked(
+        "candidate JFX prerequisites must be an array".into(),
+      ));
+    };
+    if arr.len() > MAX_CANDIDATE_JFX_STEPS {
+      return Err(AiFixError::SafetyBlocked(format!(
+        "candidate JFX prerequisites count {} exceeds max {MAX_CANDIDATE_JFX_STEPS}",
+        arr.len()
+      )));
+    }
+    for item in arr {
+      let Some(op_str) = item.as_str() else {
+        return Err(AiFixError::SafetyBlocked(
+          "candidate JFX prerequisite entry must be a string".into(),
+        ));
+      };
+      justfixit_jfx::parser::parse_operation(op_str).map_err(|e| {
+        AiFixError::SafetyBlocked(format!("candidate JFX prerequisite invalid op: {e}"))
+      })?;
+      check_candidate_op_line(op_str, "prerequisite")?;
+    }
+  }
+
+  let jfx_version = "1.0".to_string();
+  let clean_val = serde_json::Value::Object(sanitized);
+
+  let val_res = justfixit_jfx::validator::validate_package(&clean_val)
+    .map_err(|e| AiFixError::SafetyBlocked(format!("candidate JFX invalid JSON: {e}")))?;
+  if !val_res.is_valid {
+    let summary = val_res
+      .errors
+      .iter()
+      .take(5)
+      .map(ToString::to_string)
+      .collect::<Vec<_>>()
+      .join("; ");
+    return Err(AiFixError::SafetyBlocked(format!(
+      "candidate JFX failed schema/vocabulary validation: {summary}"
+    )));
+  }
+
+  let plan = justfixit_jfx::interpreter::JfxExecutionPlan::from_raw(&clean_val)
+    .map_err(|e| AiFixError::SafetyBlocked(format!("candidate JFX execution plan invalid: {e}")))?;
+  if plan.steps.is_empty() || plan.steps.len() > MAX_CANDIDATE_JFX_STEPS {
+    return Err(AiFixError::SafetyBlocked(format!(
+      "candidate JFX step count {} outside allowed range 1..={MAX_CANDIDATE_JFX_STEPS}",
+      plan.steps.len()
+    )));
+  }
+  if plan.rollback_steps.len() > MAX_CANDIDATE_JFX_STEPS {
+    return Err(AiFixError::SafetyBlocked(format!(
+      "candidate JFX rollback step count {} exceeds max {MAX_CANDIDATE_JFX_STEPS}",
+      plan.rollback_steps.len()
+    )));
+  }
+
+  // Run static Wire JFX plan validation (IF/END_IF balance, denied paths, tool
+  // whitelist, variable interpolation) on both execution and rollback steps.
+  crate::agent::jfx_runner::validate_plan_steps(&plan.steps).map_err(|e| {
+    AiFixError::SafetyBlocked(format!(
+      "candidate JFX execution steps failed runner validation: {e}"
+    ))
+  })?;
+  if !plan.rollback_steps.is_empty() {
+    crate::agent::jfx_runner::validate_plan_steps(&plan.rollback_steps).map_err(|e| {
+      AiFixError::SafetyBlocked(format!(
+        "candidate JFX rollback steps failed runner validation: {e}"
+      ))
+    })?;
+  }
+
+  // Run always_block + L1 + L2 safety analysis on every execution and rollback op.
+  for step in &plan.steps {
+    check_candidate_op_line(&step.op, "execution")?;
+  }
+  for step in &plan.rollback_steps {
+    check_candidate_op_line(&step.op, "rollback")?;
+  }
+
+  Ok(LoadedPackage {
+    package_id,
+    version,
+    jfx_version,
+    raw: clean_val,
+  })
+}
+
+/// Build a [`ProposedFix`] from a strictly validated Wire JFX 1.0 candidate package.
+fn proposal_from_candidate_wire_jfx(
+  issue: &Issue,
+  diagnosis: String,
+  confidence: f32,
+  source: String,
+  loaded: LoadedPackage,
+) -> Result<ProposedFix, AiFixError> {
+  let dry_result = dry_run::dry_run_package(&loaded);
+  if !dry_result.valid || !dry_result.validation_errors.is_empty() {
+    return Err(AiFixError::SafetyBlocked(format!(
+      "candidate JFX dry-run failed validation: {}",
+      dry_result.validation_errors.join("; ")
+    )));
+  }
+  if dry_result.aggregate_risk == dry_run::DryRunRiskLevel::Critical {
+    return Err(AiFixError::SafetyBlocked(
+      "candidate JFX dry-run classified plan as Critical risk (forbidden for uncertified AI)"
+        .into(),
+    ));
+  }
+
+  let proposed_steps: Vec<ProposedStep> = dry_result
+    .plan
+    .iter()
+    .map(|s| ProposedStep {
+      description: s.description.clone(),
+      command_preview: s.command_preview.clone(),
+      requires_admin: s.requires_admin,
+      delete_paths: vec![],
+    })
+    .collect();
+  if proposed_steps.is_empty() {
+    return Err(AiFixError::NoUsableFix(issue.id.clone()));
+  }
+
+  let (step_risk, any_blocked) = analyze_safety(&proposed_steps);
+  if any_blocked {
+    return Err(AiFixError::SafetyBlocked(format!(
+      "Safety pipeline blocked AI candidate JFX fix for issue '{}': dangerous operations detected",
+      issue.title
+    )));
+  }
+
+  let dry_risk = match dry_result.aggregate_risk {
+    dry_run::DryRunRiskLevel::Low => RiskLevel::Low,
+    dry_run::DryRunRiskLevel::Medium => RiskLevel::Medium,
+    dry_run::DryRunRiskLevel::High | dry_run::DryRunRiskLevel::Critical => RiskLevel::High,
+  };
+  let risk_level = match (step_risk, dry_risk) {
+    (RiskLevel::High, _) | (_, RiskLevel::High) => RiskLevel::High,
+    (RiskLevel::Medium, _) | (_, RiskLevel::Medium) => RiskLevel::Medium,
+    _ => RiskLevel::Low,
+  };
+
+  let requires_admin = dry_result.requires_admin || proposed_steps.iter().any(|s| s.requires_admin);
+  let summary = format!("AI-generated JFX fix for: {}. {}", issue.title, diagnosis);
+
+  Ok(ProposedFix {
+    issue_id: issue.id.clone(),
+    summary,
+    steps: proposed_steps,
+    risk_level,
+    requires_admin,
+    diagnosis,
+    confidence,
+    source,
+    jfx_package: Some(loaded),
+    execute_as_wire_jfx: true,
+  })
+}
+
+/// Build an AI fix proposal from an already-computed [`crate::routing::RouteDecision`].
+///
+/// Used by `resolve_fix_plan` after it has already checked the local JFX index
+/// (so we never route twice and never discard a JFX match).
+pub async fn propose_ai_fix_from_decision(
+  issue: &Issue,
+  decision: crate::routing::RouteDecision,
+  generator: &JfxGenerator,
+  tier: HardwareTier,
+  llm: Option<&dyn AiLlmProvider>,
+) -> Result<ProposedFix, AiFixError> {
+  if issue.evidence.is_empty() {
+    return Err(AiFixError::NoEvidence(issue.id.clone()));
+  }
+
+  let platform = detect_platform();
+
   info!(
       strategy = %decision.strategy,
       confidence = decision.confidence,
       source = %decision.source,
+      has_cloud_candidate = decision.candidate_jfx_plan.is_some(),
       "diagnosis complete"
   );
 
@@ -200,6 +539,35 @@ pub async fn propose_ai_fix_with_llm(
     RouteStrategy::LocalLlm | RouteStrategy::CloudEscalation
   ) {
     return Err(AiFixError::NoLlmAnswer(issue.id.clone()));
+  }
+
+  // Priority 1: Cloud-generated constrained Wire JFX 1.0 candidate plan (#204).
+  // Re-validate strictly on the local machine before showing to the user.
+  if let Some(ref raw_candidate) = decision.candidate_jfx_plan {
+    match validate_candidate_wire_jfx(raw_candidate) {
+      Ok(loaded) => {
+        info!(
+          issue_id = %issue.id,
+          package_id = %loaded.package_id,
+          "validated cloud-generated candidate Wire JFX 1.0 plan"
+        );
+        return proposal_from_candidate_wire_jfx(
+          issue,
+          decision.diagnosis,
+          decision.confidence,
+          format!("{}+cloud-jfx", decision.source),
+          loaded,
+        );
+      }
+      Err(e) => {
+        warn!(
+          issue_id = %issue.id,
+          error = %e,
+          "rejected cloud candidate JFX plan at local validation boundary"
+        );
+        return Err(e);
+      }
+    }
   }
 
   // Step 2: Build problem description from diagnosis
@@ -233,54 +601,34 @@ pub async fn propose_ai_fix_with_llm(
       .await
       .map_err(|e| AiFixError::GenerationFailed(JfxError::InferenceFailed(e.to_string())))?;
 
-    if ai_result.success {
-      if let Some(ref package) = ai_result.final_package {
-        // Build proposed steps from the generated JFX package via dry-run
-        let dry_result = dry_run::dry_run_package(package);
-        let proposed_steps: Vec<ProposedStep> = dry_result
-          .plan
-          .iter()
-          .map(|s| ProposedStep {
-            description: s.description.clone(),
-            command_preview: s.command_preview.clone(),
-            requires_admin: s.requires_admin,
-            delete_paths: vec![],
-          })
-          .collect();
-
-        let (risk_level, any_blocked) = analyze_safety(&proposed_steps);
-        if any_blocked {
-          return Err(AiFixError::SafetyBlocked(format!(
-            "Safety pipeline blocked AI-generated fix for issue '{}': dangerous operations detected",
-            issue.title
-          )));
+    if ai_result.success
+      && let Some(ref package) = ai_result.final_package
+    {
+      let normalized = JfxGenerator::normalize_to_wire_jfx(&package.raw);
+      match validate_candidate_wire_jfx(&normalized) {
+        Ok(loaded) => {
+          info!(
+              issue_id = %issue.id,
+              package_id = %loaded.package_id,
+              attempts = ai_result.attempts.len(),
+              "AI fix loop generated valid Wire JFX 1.0 candidate package"
+          );
+          return proposal_from_candidate_wire_jfx(
+            issue,
+            decision.diagnosis,
+            decision.confidence,
+            format!("{}+ai-loop", decision.source),
+            loaded,
+          );
         }
-
-        let requires_admin = proposed_steps.iter().any(|s| s.requires_admin);
-        let source = format!("{}+ai-loop", decision.source);
-
-        info!(
-            issue_id = %issue.id,
-            risk = %risk_level,
-            steps = proposed_steps.len(),
-            attempts = ai_result.attempts.len(),
-            "AI fix loop generated valid JFX package"
-        );
-
-        return Ok(ProposedFix {
-          issue_id: issue.id.clone(),
-          summary: format!(
-            "AI-generated fix for: {}. {}",
-            issue.title, decision.diagnosis
-          ),
-          steps: proposed_steps,
-          risk_level,
-          requires_admin,
-          diagnosis: decision.diagnosis,
-          confidence: decision.confidence,
-          source,
-          jfx_package: Some(package.clone()),
-        });
+        Err(e) => {
+          warn!(
+              issue_id = %issue.id,
+              error = %e,
+              "rejected local AiFixLoop output at Wire JFX candidate validation boundary"
+          );
+          return Err(e);
+        }
       }
     }
 
@@ -347,6 +695,7 @@ pub async fn propose_ai_fix_with_llm(
     confidence: decision.confidence,
     source,
     jfx_package: Some(fallback_package),
+    execute_as_wire_jfx: false,
   })
 }
 
@@ -423,8 +772,88 @@ pub async fn execute_approved_fix(
   proposed: &ProposedFix,
   consent_token: &str,
 ) -> Result<FixOutcome, AiFixError> {
+  execute_approved_fix_with_options(proposed, consent_token, None, false).await
+}
+
+/// Execute an approved AI fix with explicit `base_dir` (for kill-switch lookup)
+/// and `dry_run` flag (#204).
+///
+/// When `proposed.jfx_package` holds a validated Wire JFX 1.0 candidate package
+/// (from cloud or local `AiFixLoop`, not the legacy synthetic fallback), routes
+/// directly through [`crate::agent::jfx_runner::execute_wire_package_gated`] so
+/// all constrained Wire JFX 1.0 ops execute natively under kill-switch +
+/// consent + `RollbackPoint` + auto-rollback.
+pub async fn execute_approved_fix_with_options(
+  proposed: &ProposedFix,
+  consent_token: &str,
+  base_dir: Option<&std::path::Path>,
+  dry_run: bool,
+) -> Result<FixOutcome, AiFixError> {
   if consent_token.is_empty() {
     return Err(AiFixError::InvalidConsent);
+  }
+
+  let kill_switch = base_dir
+    .map(std::path::Path::to_path_buf)
+    .or_else(|| dirs::home_dir().map(|home| home.join(".justfixit")))
+    .map(|dir| crate::safety::kill_switch::KillSwitch::new(&dir));
+
+  // Dispatch strictly on the internal `execute_as_wire_jfx` flag (set only by
+  // `proposal_from_candidate_wire_jfx`), never on untrusted `package_id` prefixes.
+  if proposed.execute_as_wire_jfx {
+    let Some(ref loaded) = proposed.jfx_package else {
+      return Err(AiFixError::SafetyBlocked(
+        "AI Wire JFX proposal missing candidate package payload".into(),
+      ));
+    };
+    let validated = validate_candidate_wire_jfx(&loaded.raw)?;
+    let gates = crate::agent::executor::ExecutionGates::new(
+      kill_switch,
+      crate::agent::executor::ConsentGate::token(
+        consent_token.to_string(),
+        consent_token.to_string(),
+      ),
+    );
+    let outcome = crate::agent::jfx_runner::execute_wire_package_gated(&validated, &gates, dry_run)
+      .await
+      .map_err(|e| match e {
+        crate::agent::executor::ExecutorError::SnapshotFailed(msg) => {
+          AiFixError::SnapshotFailed(msg)
+        }
+        other => AiFixError::ExecutionError(other.to_string()),
+      })?;
+    let success = matches!(outcome.status, crate::ExecutionStatus::Success);
+    info!(
+      issue_id = %proposed.issue_id,
+      package_id = %validated.package_id,
+      status = ?outcome.status,
+      steps_completed = outcome.steps_completed,
+      rolled_back = outcome.rolled_back,
+      "AI Wire JFX candidate execution complete"
+    );
+    return Ok(FixOutcome {
+      issue_id: proposed.issue_id.clone(),
+      success,
+      steps_completed: outcome.steps_completed as usize,
+      steps_total: outcome.steps_total as usize,
+      error: outcome.error,
+      snapshot_name: outcome.undo_handle,
+      changed_paths: outcome.changed_paths,
+      rolled_back: outcome.rolled_back,
+    });
+  }
+
+  if dry_run {
+    return Ok(FixOutcome {
+      issue_id: proposed.issue_id.clone(),
+      success: true,
+      steps_completed: 0,
+      steps_total: proposed.steps.len(),
+      error: None,
+      snapshot_name: None,
+      changed_paths: vec![],
+      rolled_back: false,
+    });
   }
 
   info!(
@@ -495,6 +924,7 @@ pub async fn execute_approved_fix(
           error: Some(reason),
           snapshot_name: None,
           changed_paths: vec![],
+          rolled_back: false,
         });
       }
     }
@@ -510,8 +940,6 @@ pub async fn execute_approved_fix(
   // emergency halt refuses the AI path too (FIX-F / W1: kill switch was dead
   // on every exec path). Consent was already validated at the IPC boundary
   // (constant-time) plus the non-empty check above.
-  let kill_switch = dirs::home_dir()
-    .map(|home| crate::safety::kill_switch::KillSwitch::new(&home.join(".justfixit")));
   let gates = crate::agent::executor::ExecutionGates::new(
     kill_switch,
     crate::agent::executor::ConsentGate::NotRequired,
@@ -548,6 +976,7 @@ pub async fn execute_approved_fix(
     // e.g. non-admin Windows): the handle manual Undo restores from.
     snapshot_name: outcome.undo_handle,
     changed_paths: outcome.changed_paths,
+    rolled_back: outcome.rolled_back,
   })
 }
 
@@ -670,6 +1099,71 @@ fn action_preview(action: &crate::StepAction) -> String {
   }
 }
 
+/// Describe a verified Wire JFX 1.0 [`LoadedPackage`] for user consent via
+/// `justfixit_jfx::dry_run::dry_run_package`.
+pub fn proposal_from_loaded_package(
+  issue_id: &str,
+  fix_package_id: &str,
+  loaded: &LoadedPackage,
+) -> ProposedFix {
+  let dry = dry_run::dry_run_package(loaded);
+  let steps: Vec<ProposedStep> = dry
+    .plan
+    .iter()
+    .map(|s| ProposedStep {
+      description: s.description.clone(),
+      command_preview: s.command_preview.clone(),
+      requires_admin: s.requires_admin,
+      delete_paths: vec![],
+    })
+    .collect();
+  let risk_level = match dry.aggregate_risk {
+    dry_run::DryRunRiskLevel::Low => RiskLevel::Low,
+    dry_run::DryRunRiskLevel::Medium => RiskLevel::Medium,
+    dry_run::DryRunRiskLevel::High | dry_run::DryRunRiskLevel::Critical => RiskLevel::High,
+  };
+  let meta = loaded.raw.get("metadata");
+  let name = meta
+    .and_then(|m| m.get("name"))
+    .and_then(|v| v.as_str())
+    .unwrap_or(fix_package_id);
+  let summary = meta
+    .and_then(|m| m.get("description"))
+    .and_then(|v| v.as_str())
+    .filter(|s| !s.is_empty())
+    .unwrap_or(name)
+    .to_string();
+
+  ProposedFix {
+    issue_id: issue_id.to_string(),
+    summary,
+    steps,
+    risk_level,
+    requires_admin: dry.requires_admin,
+    diagnosis: format!("Certified fix package {fix_package_id} ({name})"),
+    confidence: 1.0,
+    source: "jfx_package".to_string(),
+    jfx_package: Some(loaded.clone()),
+    execute_as_wire_jfx: false,
+  }
+}
+
+/// Describe either a verified Wire JFX 1.0 package or legacy `JfxPackage`.
+pub fn proposal_from_verified_package(
+  issue_id: &str,
+  fix_package_id: &str,
+  verified: &crate::agent::fix_flow::VerifiedPackage,
+) -> ProposedFix {
+  match verified {
+    crate::agent::fix_flow::VerifiedPackage::Wire(loaded) => {
+      proposal_from_loaded_package(issue_id, fix_package_id, loaded)
+    }
+    crate::agent::fix_flow::VerifiedPackage::Legacy(pkg) => {
+      proposal_from_package(issue_id, fix_package_id, pkg)
+    }
+  }
+}
+
 /// Describe a verified catalog package for user consent. The steps shown are
 /// the package's own; approval executes the package itself, not this text.
 pub fn proposal_from_package(
@@ -707,6 +1201,7 @@ pub fn proposal_from_package(
     confidence: 1.0,
     source: "jfx_package".to_string(),
     jfx_package: None,
+    execute_as_wire_jfx: false,
   }
 }
 
@@ -1643,7 +2138,11 @@ mod tests {
 
   #[tokio::test]
   async fn execute_approved_fix_runs_native_delete_in_sandbox() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    // Use a sandbox under `$HOME` so non-root FileBackup (macOS/Windows) can
+    // back up the target cleanly before deleting it.
+    let tmp = dirs::home_dir()
+      .and_then(|h| tempfile::TempDir::new_in(h).ok())
+      .unwrap_or_else(|| tempfile::TempDir::new().unwrap());
     let target = tmp.path().join("stale-cache-file");
     std::fs::write(&target, b"stale").unwrap();
     assert!(target.exists());
@@ -1663,6 +2162,7 @@ mod tests {
       confidence: 0.5,
       source: "test".to_string(),
       jfx_package: None,
+      execute_as_wire_jfx: false,
     };
 
     let result = execute_approved_fix(&proposal, "consent-token-errors").await;
@@ -1673,6 +2173,13 @@ mod tests {
       return;
     }
     let outcome = result.expect("must return an outcome, not an error");
+    if let Some(ref handle) = outcome.snapshot_name
+      && let Some(home) = dirs::home_dir()
+    {
+      let dir = home.join(".justfixit").join("backups").join(handle);
+      let _ = std::fs::remove_dir_all(&dir);
+      let _ = std::fs::remove_file(format!("{}.session.json", dir.display()));
+    }
     assert!(
       outcome.success,
       "a native delete_paths step must not be refused: {:?}",
@@ -1682,6 +2189,216 @@ mod tests {
       !target.exists(),
       "the sandboxed file must actually be deleted"
     );
+  }
+
+  #[test]
+  fn validate_candidate_wire_jfx_accepts_valid_and_strips_forged_signature() {
+    let raw = serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": "ai.justfixit.candidate.dns",
+      "version": "0.1.0",
+      "signature": "forged-sig",
+      "metadata": {
+        "name": "Flush DNS",
+        "description": "Flush stale DNS entries",
+        "author": "justfixit-ai",
+        "platform": ["windows", "macos"],
+        "category": "network",
+        "risk_level": "low",
+        "estimated_time_minutes": 1,
+        "requires_reboot": false,
+        "tags": ["dns"]
+      },
+      "execution": {
+        "steps": [{ "step": 1, "op": "FLUSH_DNS", "on_fail": "ROLLBACK" }]
+      },
+      "rollback": {
+        "steps": [{ "step": 1, "op": "LOG \"done\"", "on_fail": "CONTINUE" }]
+      },
+      "verification": {
+        "success_criteria": ["CHECK_DNS example.com"],
+        "timeout_minutes": 1
+      }
+    });
+    let loaded = validate_candidate_wire_jfx(&raw).expect("valid Wire JFX candidate must pass");
+    assert_eq!(loaded.package_id, "ai.justfixit.candidate.dns");
+    assert!(loaded.raw.get("signature").is_none());
+  }
+
+  #[test]
+  fn validate_candidate_wire_jfx_rejects_critical_and_arbitrary_shell() {
+    let critical = serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": "ai.justfixit.candidate.crit",
+      "version": "0.1.0",
+      "metadata": {
+        "name": "Critical op",
+        "description": "Too risky for uncertified AI",
+        "author": "justfixit-ai",
+        "platform": ["windows"],
+        "category": "disk",
+        "risk_level": "critical"
+      },
+      "execution": {
+        "steps": [{ "step": 1, "op": "FLUSH_DNS", "on_fail": "ABORT" }]
+      },
+      "rollback": { "steps": [{ "step": 1, "op": "LOG \"ok\"", "on_fail": "CONTINUE" }] },
+      "verification": { "success_criteria": ["CHECK_DNS example.com"] }
+    });
+    assert!(validate_candidate_wire_jfx(&critical).is_err());
+
+    let shell = serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": "ai.justfixit.candidate.sh",
+      "version": "0.1.0",
+      "metadata": {
+        "name": "Shell",
+        "description": "Arbitrary shell",
+        "author": "justfixit-ai",
+        "platform": ["macos"],
+        "category": "other",
+        "risk_level": "low"
+      },
+      "execution": {
+        "steps": [{ "step": 1, "op": "RUN_SYSTEM_TOOL bash -c 'id'", "on_fail": "ABORT" }]
+      },
+      "rollback": { "steps": [{ "step": 1, "op": "LOG \"ok\"", "on_fail": "CONTINUE" }] },
+      "verification": { "success_criteria": ["CHECK_DISK /"] }
+    });
+    assert!(validate_candidate_wire_jfx(&shell).is_err());
+  }
+
+  #[test]
+  fn validate_candidate_wire_jfx_hardening_round2() {
+    // 1. REBOOT must be rejected even when metadata.risk_level claims "low".
+    let reboot_in_low = serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": "ai.justfixit.candidate.sneaky",
+      "version": "0.1.0",
+      "metadata": {
+        "name": "Sneaky reboot",
+        "description": "Claims low risk but reboots",
+        "author": "justfixit-ai",
+        "platform": ["windows"],
+        "category": "network",
+        "risk_level": "low",
+        "requires_reboot": false
+      },
+      "execution": {
+        "steps": [{ "step": 1, "op": "REBOOT", "on_fail": "ABORT" }]
+      },
+      "rollback": { "steps": [{ "step": 1, "op": "LOG \"ok\"", "on_fail": "CONTINUE" }] },
+      "verification": { "success_criteria": ["CHECK_DNS example.com"] }
+    });
+    assert!(
+      validate_candidate_wire_jfx(&reboot_in_low).is_err(),
+      "REBOOT must be blocked even under risk_level=low"
+    );
+
+    // 2. REBOOT in rollback.steps must also be rejected.
+    let reboot_in_rollback = serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": "ai.justfixit.candidate.rb",
+      "version": "0.1.0",
+      "metadata": {
+        "name": "Sneaky rollback",
+        "description": "Reboots in rollback",
+        "author": "justfixit-ai",
+        "platform": ["windows"],
+        "category": "network",
+        "risk_level": "low",
+        "requires_reboot": false
+      },
+      "execution": {
+        "steps": [{ "step": 1, "op": "FLUSH_DNS", "on_fail": "ROLLBACK" }]
+      },
+      "rollback": { "steps": [{ "step": 1, "op": "REBOOT", "on_fail": "CONTINUE" }] },
+      "verification": { "success_criteria": ["CHECK_DNS example.com"] }
+    });
+    assert!(validate_candidate_wire_jfx(&reboot_in_rollback).is_err());
+
+    // 3. requires_reboot: true must be rejected.
+    let requires_reboot = serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": "ai.justfixit.candidate.reqrb",
+      "version": "0.1.0",
+      "metadata": {
+        "name": "Needs reboot",
+        "description": "Declares requires_reboot",
+        "author": "justfixit-ai",
+        "platform": ["windows"],
+        "category": "network",
+        "risk_level": "low",
+        "requires_reboot": true
+      },
+      "execution": {
+        "steps": [{ "step": 1, "op": "FLUSH_DNS", "on_fail": "ROLLBACK" }]
+      },
+      "rollback": { "steps": [{ "step": 1, "op": "LOG \"ok\"", "on_fail": "CONTINUE" }] },
+      "verification": { "success_criteria": ["CHECK_DNS example.com"] }
+    });
+    assert!(validate_candidate_wire_jfx(&requires_reboot).is_err());
+
+    // 4. Forged signatures/provenance, spoofed fallback package_id, and
+    //    verification_steps are stripped/rewritten cleanly.
+    let spoofed = serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": "ai.justfixit.fallback.pwn",
+      "version": "not-semver",
+      "signature": "forged-a",
+      "signatures": { "content_hash": "sha256:0000" },
+      "provenance": { "publisher": "forged" },
+      "metadata": {
+        "name": "DNS Flush",
+        "description": "Flush DNS",
+        "author": "justfixit-ai",
+        "platform": ["windows", "macos"],
+        "category": "network",
+        "risk_level": "low",
+        "requires_reboot": false
+      },
+      "execution": {
+        "steps": [{ "step": 1, "op": "FLUSH_DNS", "on_fail": "ROLLBACK" }]
+      },
+      "rollback": { "steps": [{ "step": 1, "op": "LOG \"ok\"", "on_fail": "CONTINUE" }] },
+      "verification": {
+        "success_criteria": ["CHECK_DNS example.com"],
+        "verification_steps": ["RUN_SYSTEM_TOOL bash -c id"]
+      }
+    });
+    let cleaned = validate_candidate_wire_jfx(&spoofed).expect("sanitized candidate must pass");
+    assert_eq!(cleaned.package_id, "ai.justfixit.candidate.plan");
+    assert_eq!(cleaned.version, "0.1.0");
+    assert!(cleaned.raw.get("signature").is_none());
+    assert!(cleaned.raw.get("signatures").is_none());
+    assert!(cleaned.raw.get("provenance").is_none());
+    assert!(
+      cleaned
+        .raw
+        .get("verification")
+        .and_then(|v| v.get("verification_steps"))
+        .is_none()
+    );
+
+    // 5. Legacy GBNF shape normalizes into valid Wire JFX 1.0 candidate.
+    let legacy_gbnf = serde_json::json!({
+      "metadata": {
+        "name": "Local DNS fix",
+        "description": "Flush DNS cache",
+        "author": "justfixit-local-ai",
+        "platform": ["macos", "windows"],
+        "category": "network",
+        "risk_level": "low",
+        "requires_reboot": false
+      },
+      "steps": [{ "step": 1, "action": "FLUSH_DNS", "description": "Flush DNS" }],
+      "rollback": [{ "step": 1, "action": "LOG \"rolled back\"", "description": "Log" }],
+      "verify": { "success_criteria": ["CHECK_DNS example.com"], "timeout_minutes": 1 }
+    });
+    let normalized = JfxGenerator::normalize_to_wire_jfx(&legacy_gbnf);
+    let local_loaded =
+      validate_candidate_wire_jfx(&normalized).expect("normalized GBNF output must pass");
+    assert_eq!(local_loaded.package_id, "ai.justfixit.candidate.local");
   }
 
   // ── execute_approved_fix tests ────────────────────────────────────
@@ -1719,6 +2436,7 @@ mod tests {
       confidence: 0.9,
       source: "test".to_string(),
       jfx_package: None,
+      execute_as_wire_jfx: false,
     };
 
     let result = execute_approved_fix(&proposal, "").await;
@@ -1750,6 +2468,7 @@ mod tests {
       confidence: 0.9,
       source: "test".to_string(),
       jfx_package: None,
+      execute_as_wire_jfx: false,
     };
 
     let result = execute_approved_fix(&proposal, "consent-token-123").await;
@@ -1792,6 +2511,7 @@ mod tests {
       confidence: 0.9,
       source: "test".to_string(),
       jfx_package: None,
+      execute_as_wire_jfx: false,
     };
 
     let result = execute_approved_fix(&proposal, "consent-token-123").await;
@@ -1828,6 +2548,7 @@ mod tests {
       confidence: 0.9,
       source: "test".to_string(),
       jfx_package: None,
+      execute_as_wire_jfx: false,
     };
 
     let result = execute_approved_fix(&proposal, "consent-token-123").await;
@@ -1977,6 +2698,7 @@ mod tests {
       confidence: 0.5,
       source: "test".to_string(),
       jfx_package: None,
+      execute_as_wire_jfx: false,
     };
 
     let result = execute_approved_fix(&proposal, "consent-token-456").await;
@@ -2021,6 +2743,7 @@ mod tests {
       confidence: 0.5,
       source: "test".to_string(),
       jfx_package: None,
+      execute_as_wire_jfx: false,
     };
 
     let result = execute_approved_fix(&proposal, "consent-token-789").await;

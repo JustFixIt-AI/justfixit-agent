@@ -31,6 +31,39 @@ async fn ensure_agent(state: &AgentState) -> Result<(), String> {
   Ok(())
 }
 
+/// Forward the signed-in user's Firebase ID token strictly Rust-to-Rust over
+/// the authenticated local IPC socket/pipe so the agent can escalate to cloud
+/// `repair-api` on JFX misses while keeping raw tokens completely out of the
+/// WebView (D-10, #204).
+///
+/// Ignores `-32601` (method not found) on older agent binaries. When the user
+/// is signed out (`token: None`), fails closed if clearing the agent's cached
+/// token fails so a stale token cannot be reused across sessions.
+pub(crate) async fn sync_auth_token_to_agent(state: &AgentState) -> Result<(), String> {
+  let token = match crate::auth::get_stored_token_internal().await {
+    Ok(Some(t)) if !t.id_token.trim().is_empty() => Some(t.id_token),
+    _ => None,
+  };
+  let is_clearing = token.is_none();
+  let payload = serde_json::json!({ "token": token });
+  if let Err(e) = state.ipc.call("set_auth_token", Some(payload)).await {
+    match e {
+      IpcError::RpcError {
+        code: METHOD_NOT_FOUND,
+        ..
+      } => {}
+      other if is_clearing => {
+        warn!("[ipc] set_auth_token clear failed (failing closed): {other}");
+        return Err(format!("failed to clear agent auth session: {other}"));
+      }
+      other => {
+        warn!("[ipc] set_auth_token sync failed (non-fatal): {other}");
+      }
+    }
+  }
+  Ok(())
+}
+
 #[tauri::command]
 pub async fn get_health(state: tauri::State<'_, AgentState>) -> Result<Value, String> {
   ensure_agent(&state).await?;
@@ -135,6 +168,7 @@ pub async fn propose_fix(
   fix_package_id: Option<String>,
 ) -> Result<Value, String> {
   ensure_agent(&state).await?;
+  sync_auth_token_to_agent(&state).await?;
   let issue = IssueParams {
     problem_id,
     title,
@@ -441,6 +475,7 @@ pub async fn discover_and_fix(
   risk_level: Option<String>,
 ) -> Result<Value, String> {
   ensure_agent(&state).await?;
+  sync_auth_token_to_agent(&state).await?;
 
   // Step 1: mint a server-side consent token keyed to this problem_id.
   let mint_resp = state

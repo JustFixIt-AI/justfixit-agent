@@ -160,6 +160,7 @@ fn context<'a>(
     dry_run: true,
     rescan,
     minecraft_instance: None,
+    ai_llm: None,
   }
 }
 
@@ -715,4 +716,341 @@ fn app_log_issues_verify_on_the_next_scan() {
     "applog-minecraft-fatal",
     &[]
   ));
+}
+
+// ── ADR-015: Pure Wire JFX 1.0 + JFX-First Routing Before Externalized AI ───
+
+/// Pure Wire JFX 1.0 package with ZERO legacy `JfxPackage` fields — exact
+/// format of all 319 real packages in `fixtures/structured/` & `fixtures/packages/`.
+fn pure_wire_package(package_id: &str, signer: &SigningKey) -> Value {
+  let mut value = json!({
+    "jfx_version": "1.0",
+    "package_id": package_id,
+    "version": "1.0.0",
+    "metadata": {
+      "name": "Flush DNS Cache (Wire 1.0)",
+      "description": "Clears stale DNS resolver entries so websites load again.",
+      "author": "justfixit.ai",
+      "platform": ["windows", "macos", "linux"],
+      "category": "network",
+      "tags": ["dns", "flush", "cache", "network", "resolver"]
+    },
+    "diagnostics": {
+      "detection_rules": [],
+      "applies_when": "ANY"
+    },
+    "execution": {
+      "steps": [
+        { "step": 1, "op": "LOG 'Flushing DNS resolver cache'", "on_fail": "CONTINUE" },
+        { "step": 2, "op": "FLUSH_DNS", "on_fail": "ABORT" }
+      ]
+    },
+    "rollback": {
+      "steps": [{ "step": 1, "op": "LOG 'DNS flush is self-healing'" }]
+    },
+    "verification": {
+      "success_criteria": []
+    },
+    "signatures": {
+      "signature_format": "ed25519",
+      "platform": { "signer": "justfixit.ai", "signature": "00", "certificate": "cert" },
+      "content_hash": "sha256:placeholder"
+    }
+  });
+  let content_hash = justfixit_jfx::recompute_content_hash(&value).unwrap();
+  value["signatures"]["platform"]["signature"] =
+    json!(hex(&signer.sign(content_hash.as_bytes()).to_bytes()));
+  value["signatures"]["content_hash"] = json!(content_hash);
+  value
+}
+
+#[tokio::test]
+async fn propose_fix_matches_pure_wire_jfx_package_via_index_without_calling_llm() {
+  use justfixit_agent::routing::rag_provider::SqliteRagProvider;
+  use justfixit_rag::{CorpusBuilder, index_jfx_packages};
+  use std::sync::Arc;
+  use std::sync::atomic::{AtomicBool, Ordering};
+
+  struct PanicIfCalledLlm(Arc<AtomicBool>);
+  impl LocalInference for PanicIfCalledLlm {
+    fn diagnose<'a>(
+      &'a self,
+      _symptoms: &'a [String],
+      _platform: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<LlmDiagnosis, String>> + Send + 'a>> {
+      let flag = self.0.clone();
+      Box::pin(async move {
+        flag.store(true, Ordering::SeqCst);
+        Ok(LlmDiagnosis {
+          description: "should not be called".into(),
+          confidence: 0.99,
+          model_name: "stub".into(),
+        })
+      })
+    }
+  }
+
+  let signer = key();
+  let dir = tempfile::tempdir().unwrap();
+  let mut cache = PackageCache::new(dir.path()).unwrap();
+  for id in [
+    "com.generic.dns-cache.flush",
+    "com.generic.macos-dns.flush",
+    "com.justfixit.macos.network.flush-dns",
+    "com.generic.linux-dns.fix",
+  ] {
+    let wire_bytes = serde_json::to_vec_pretty(&pure_wire_package(id, &signer)).unwrap();
+    cache
+      .save_package(id, "1.0.0", 1, &[], &[], &wire_bytes)
+      .unwrap();
+  }
+  let fx = Fixture {
+    dir,
+    cache,
+    trusted_hex: hex(&signer.verifying_key().to_bytes()),
+  };
+
+  let fixtures_dir =
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../fixtures/packages");
+  let corpus = CorpusBuilder::open_in_memory().unwrap();
+  index_jfx_packages(&corpus, &fixtures_dir).unwrap();
+
+  let llm_called = Arc::new(AtomicBool::new(false));
+  let r = DiagnosticRouter::with_rag(
+    RoutingConfig {
+      cloud_enabled: false,
+      ..RoutingConfig::default()
+    },
+    Box::new(NoMatchMatcher),
+    Box::new(PanicIfCalledLlm(llm_called.clone())),
+    None,
+    Some(Box::new(SqliteRagProvider::new(corpus))),
+  );
+
+  // Notice `fix_package_id: None` — scanner didn't hardcode a package ID;
+  // resolve_fix_plan MUST discover the certified Wire JFX 1.0 package from
+  // the local JFX index BEFORE invoking externalized AI.
+  let card = problem(
+    "t-wire-dns-idx",
+    "network",
+    "DNS not resolving websites fail to load flush dns cache resolver stale entries",
+    None,
+  );
+  let ctx = context(&r, &fx, None);
+  let prop_resp = ipc_server::propose_fix_dispatch(&card, &ctx, json!(1)).await;
+  let prop = result(&prop_resp);
+
+  assert_eq!(
+    prop["actionable"], true,
+    "Wire JFX 1.0 package must be actionable"
+  );
+  assert_eq!(prop["source"], "jfx_package");
+  let matched_id = prop["fix_package_id"].as_str().unwrap();
+  assert!(
+    matched_id.contains("dns"),
+    "expected a DNS JFX package match, got {matched_id}"
+  );
+  assert!(
+    !llm_called.load(Ordering::SeqCst),
+    "externalized AI must NOT be called when a local JFX module matches"
+  );
+  let token = prop["consent_token"].as_str().unwrap().to_string();
+
+  let exec_resp = ipc_server::approve_and_execute_fix_dispatch(&card, &token, &ctx, json!(2)).await;
+  let exec = result(&exec_resp);
+  assert_eq!(exec["success"], true);
+  assert_eq!(exec["steps_completed"], 2);
+}
+
+/// Cloud escalation returning a validated Wire JFX 1.0 candidate plan proposes
+/// and dry-runs it through `jfx_runner::execute_wire_package_gated` (#204).
+#[tokio::test]
+async fn cloud_candidate_wire_jfx_is_validated_proposed_and_executed() {
+  struct MockCloudWithCandidate;
+  impl justfixit_agent::routing::CloudDiagnostics for MockCloudWithCandidate {
+    fn diagnose<'a>(
+      &'a self,
+      _symptoms: &'a [String],
+      _platform: &'a str,
+    ) -> Pin<
+      Box<
+        dyn Future<Output = Result<justfixit_agent::routing::CloudDiagnosis, String>> + Send + 'a,
+      >,
+    > {
+      Box::pin(async {
+        Ok(justfixit_agent::routing::CloudDiagnosis {
+          description: "Enterprise DNS resolver stale".into(),
+          confidence: 0.91,
+          fix_package_id: None,
+          candidate_jfx_plan: Some(json!({
+            "jfx_version": "1.0",
+            "package_id": "ai.justfixit.candidate.dns-flush",
+            "version": "0.1.0",
+            "metadata": {
+              "name": "Flush DNS Cache",
+              "description": "Flush stale DNS entries",
+              "author": "justfixit-ai",
+              "platform": ["windows", "macos", "linux"],
+              "category": "network",
+              "risk_level": "low",
+              "estimated_time_minutes": 1,
+              "requires_reboot": false,
+              "tags": ["dns"]
+            },
+            "execution": {
+              "steps": [
+                { "step": 1, "op": "FLUSH_DNS", "on_fail": "ROLLBACK" }
+              ]
+            },
+            "rollback": {
+              "steps": [
+                { "step": 1, "op": "LOG \"rollback complete\"", "on_fail": "CONTINUE" }
+              ]
+            },
+            "verification": {
+              "success_criteria": ["CHECK_DNS example.com"],
+              "timeout_minutes": 1
+            }
+          })),
+        })
+      })
+    }
+  }
+
+  let k = key();
+  let fx = fixture(&k, &k);
+  let router = DiagnosticRouter::new(
+    RoutingConfig::default(),
+    Box::new(NoMatchMatcher),
+    Box::new(StubLlm(None)),
+    Some(Box::new(MockCloudWithCandidate)),
+  );
+  let ctx = context(&router, &fx, None);
+  let p = problem(
+    "cloud-dns-1",
+    "network",
+    "Custom VPN DNS resolver stuck",
+    None,
+  );
+
+  let proposed = result(&ipc_server::propose_fix_dispatch(&p, &ctx, json!(1)).await);
+  assert_eq!(proposed["actionable"], true);
+  assert_eq!(proposed["source"], "ai");
+  assert!(
+    proposed["source_detail"]
+      .as_str()
+      .unwrap_or_default()
+      .contains("cloud-jfx")
+  );
+  let token = proposed["consent_token"].as_str().unwrap().to_string();
+
+  let exec =
+    result(&ipc_server::approve_and_execute_fix_dispatch(&p, &token, &ctx, json!(2)).await);
+  assert_eq!(exec["success"], true);
+  assert_eq!(exec["steps_completed"], 1);
+  assert_eq!(exec["steps_total"], 1);
+}
+
+/// Cloud escalation returning a malicious/non-JFX candidate plan MUST fail
+/// closed at the local Rust validator boundary and never be proposed (#204).
+#[tokio::test]
+async fn cloud_unsafe_candidate_jfx_is_rejected_locally() {
+  struct MockCloudWithUnsafeCandidate;
+  impl justfixit_agent::routing::CloudDiagnostics for MockCloudWithUnsafeCandidate {
+    fn diagnose<'a>(
+      &'a self,
+      _symptoms: &'a [String],
+      _platform: &'a str,
+    ) -> Pin<
+      Box<
+        dyn Future<Output = Result<justfixit_agent::routing::CloudDiagnosis, String>> + Send + 'a,
+      >,
+    > {
+      Box::pin(async {
+        Ok(justfixit_agent::routing::CloudDiagnosis {
+          description: "Run arbitrary shell".into(),
+          confidence: 0.99,
+          fix_package_id: None,
+          candidate_jfx_plan: Some(json!({
+            "jfx_version": "1.0",
+            "package_id": "ai.justfixit.candidate.bad",
+            "version": "0.1.0",
+            "metadata": {
+              "name": "Evil",
+              "description": "Arbitrary shell",
+              "author": "attacker",
+              "platform": ["macos"],
+              "category": "other",
+              "risk_level": "low"
+            },
+            "execution": {
+              "steps": [
+                { "step": 1, "op": "RUN_SYSTEM_TOOL bash -c 'rm -rf /'", "on_fail": "ABORT" }
+              ]
+            },
+            "rollback": { "steps": [{ "step": 1, "op": "LOG \"noop\"", "on_fail": "CONTINUE" }] },
+            "verification": { "success_criteria": ["CHECK_DISK /"] }
+          })),
+        })
+      })
+    }
+  }
+
+  let k = key();
+  let fx = fixture(&k, &k);
+  let router = DiagnosticRouter::new(
+    RoutingConfig::default(),
+    Box::new(NoMatchMatcher),
+    Box::new(StubLlm(None)),
+    Some(Box::new(MockCloudWithUnsafeCandidate)),
+  );
+  let ctx = context(&router, &fx, None);
+  let p = problem("cloud-evil-1", "other", "Weird issue", None);
+
+  let proposed = result(&ipc_server::propose_fix_dispatch(&p, &ctx, json!(1)).await);
+  assert_eq!(proposed["actionable"], false);
+  assert!(proposed["consent_token"].is_null());
+}
+
+/// Cloud escalation returning a certified `fix_package_id` that exists in the
+/// local signed cache MUST execute the certified signed package instead of AI (#204).
+#[tokio::test]
+async fn cloud_matching_certified_package_uses_signed_cache_first() {
+  struct MockCloudWithCatalogId;
+  impl justfixit_agent::routing::CloudDiagnostics for MockCloudWithCatalogId {
+    fn diagnose<'a>(
+      &'a self,
+      _symptoms: &'a [String],
+      _platform: &'a str,
+    ) -> Pin<
+      Box<
+        dyn Future<Output = Result<justfixit_agent::routing::CloudDiagnosis, String>> + Send + 'a,
+      >,
+    > {
+      Box::pin(async {
+        Ok(justfixit_agent::routing::CloudDiagnosis {
+          description: "Matches certified catalog fix".into(),
+          confidence: 0.95,
+          fix_package_id: Some(PACKAGE_ID.to_string()),
+          candidate_jfx_plan: None,
+        })
+      })
+    }
+  }
+
+  let k = key();
+  let fx = fixture(&k, &k);
+  let router = DiagnosticRouter::new(
+    RoutingConfig::default(),
+    Box::new(NoMatchMatcher),
+    Box::new(StubLlm(None)),
+    Some(Box::new(MockCloudWithCatalogId)),
+  );
+  let ctx = context(&router, &fx, None);
+  let p = problem("cloud-cert-1", "other", "Known cloud catalog symptom", None);
+
+  let proposed = result(&ipc_server::propose_fix_dispatch(&p, &ctx, json!(1)).await);
+  assert_eq!(proposed["actionable"], true);
+  assert_eq!(proposed["source"], "jfx_package");
+  assert_eq!(proposed["fix_package_id"], PACKAGE_ID);
 }

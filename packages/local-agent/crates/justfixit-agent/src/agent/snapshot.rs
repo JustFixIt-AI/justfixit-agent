@@ -123,13 +123,14 @@ pub async fn delete_snapshot(handle: &SnapshotHandle) -> Result<(), SnapshotErro
 
 /// What a fix can roll back to.
 ///
-/// The system snapshot is tried first (unchanged on macOS, where `tmutil`
-/// works for a normal user). When it can't be taken, e.g. VSS on non-admin
-/// Windows, or it is turned off with `JUSTFIXIT_DISABLE_SYSTEM_SNAPSHOT=1`,
-/// the fix runs on a file backup of the paths its steps name, using the same
-/// session/restore/cleanup machinery as Minecraft fixes and manual Undo
-/// (`fix/file_undo.rs`). If neither net can be made, the fix is refused
-/// before any step runs, and the error carries both reasons.
+/// The system snapshot is tried first when usable (root macOS `LaunchDaemon`
+/// APFS snapshots, elevated Windows VSS). When it can't be taken or mounted
+/// (non-root macOS where `mount_apfs` requires root, non-admin Windows VSS,
+/// Linux, or `JUSTFIXIT_DISABLE_SYSTEM_SNAPSHOT=1`), the fix runs on a file
+/// backup of the paths its steps name, using the same session/restore/cleanup
+/// machinery as Minecraft fixes and manual Undo (`fix/file_undo.rs`). If
+/// neither net can be made, the fix is refused before any step runs, and the
+/// error carries both reasons.
 pub enum RollbackPoint {
   System(SnapshotHandle),
   Files {
@@ -146,11 +147,38 @@ pub enum RollbackPoint {
   },
 }
 
+/// On macOS, `tmutil localsnapshot` succeeds for a normal non-root user, but
+/// `mount_apfs -s` (used for rollback) requires root (`euid == 0`). Skipping
+/// unmountable APFS snapshots when non-root routes fixes directly through the
+/// `FileBackup` fallback, which supports BOTH automatic rollback and manual Undo.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn system_snapshot_unusable_for_current_user() -> Option<&'static str> {
+  // SAFETY: `geteuid` is a thread-safe POSIX syscall with no preconditions.
+  if unsafe { libc::geteuid() } != 0 {
+    Some("APFS snapshot rollback requires root privileges; using file backup for undo")
+  } else {
+    None
+  }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_snapshot_unusable_for_current_user() -> Option<&'static str> {
+  None
+}
+
 impl RollbackPoint {
   /// Take the rollback point for a fix whose steps name `targets`.
   pub async fn create(description: &str, targets: Vec<String>) -> Result<Self, String> {
     let disabled = crate::fix::file_undo::system_snapshots_disabled();
     let home = dirs::home_dir();
+    if !disabled && let Some(reason) = system_snapshot_unusable_for_current_user() {
+      let reason_owned = reason.to_string();
+      return Self::create_with(description, targets, false, home, move |_| async move {
+        Err(SnapshotError::Unsupported(reason_owned))
+      })
+      .await;
+    }
     Self::create_with(description, targets, disabled, home, |d| async move {
       create_snapshot(&d).await
     })
@@ -481,5 +509,54 @@ mod tests {
     };
     assert!(err.contains("correct permissions"), "{err}");
     assert!(err.contains("outside your user folder"), "{err}");
+  }
+
+  #[cfg(target_os = "macos")]
+  #[tokio::test]
+  async fn non_root_macos_uses_file_backup_and_registers_undo_handle() {
+    // Only assert non-root behavior when running as a standard user (not `sudo cargo test`).
+    #[allow(unsafe_code)]
+    let is_root = unsafe { libc::geteuid() } == 0;
+    if is_root {
+      return;
+    }
+    let home = dirs::home_dir().expect("home dir");
+    let tmp = tempfile::Builder::new()
+      .prefix(".justfixit-snapshot-test-")
+      .tempdir_in(&home)
+      .unwrap();
+    let cfg = tmp.path().join("pref.cfg");
+    std::fs::write(&cfg, b"v1").unwrap();
+
+    let point = RollbackPoint::create("macos undo test", vec![cfg.display().to_string()])
+      .await
+      .expect("non-root macOS should fall back to FileBackup");
+    let backup_dir = match &point {
+      RollbackPoint::Files { backup, .. } => std::path::PathBuf::from(backup.backup_dir()),
+      other => panic!(
+        "expected FileBackup on non-root macOS, got {}",
+        other.describe()
+      ),
+    };
+
+    std::fs::write(&cfg, b"v2").unwrap();
+    let handle = point
+      .finish_success()
+      .await
+      .expect("non-root macOS FileBackup must register a manual Undo handle");
+    assert!(handle.starts_with(crate::fix::file_undo::FILE_BACKUP_HANDLE_PREFIX));
+
+    point.rollback(&[]).await.expect("file backup rollback");
+    assert_eq!(std::fs::read(&cfg).unwrap(), b"v1");
+
+    // Clean up test backup session and undo record under $HOME.
+    let _ = std::fs::remove_dir_all(&backup_dir);
+    let session_json = backup_dir.with_extension("session.json");
+    let _ = std::fs::remove_file(&session_json);
+    let undo_record = home
+      .join(".justfixit")
+      .join("undo")
+      .join(format!("{handle}.json"));
+    let _ = std::fs::remove_file(&undo_record);
   }
 }

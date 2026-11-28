@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "1a168d26f4dc2fa757a14f8f31b244472d3fda4ff77cdbc973ab0481e05ffd2137c549e26156bdf3e65a0e7efa5d2904c684b579ba79f6ea24dd132cac984f05",
+      "signature": "66285c87ab52bdb2c88030c1308380242a83a573a125f40287368b66e7e317284e7165c4789698536bd25df31045adae7c21c197ab02b8c705799862fcf3db0f",
       "certificate": "test-certificate-vendor-store-reset"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "1a168d26f4dc2fa757a14f8f31b244472d3fda4ff77cdbc973ab0481e05ffd2137c549e26156bdf3e65a0e7efa5d2904c684b579ba79f6ea24dd132cac984f05",
+      "signature": "66285c87ab52bdb2c88030c1308380242a83a573a125f40287368b66e7e317284e7165c4789698536bd25df31045adae7c21c197ab02b8c705799862fcf3db0f",
       "certificate": "test-certificate-platform-store-reset"
     },
-    "content_hash": "sha256:def97ddf417d19a0796b213a2d8c11cd5406673d1fc8fe39753b2fbdd3aafa51"
+    "content_hash": "sha256:473640dfc7c712f3f3cbca8aa689b129ea2f7a9608faba8607ee2c5135d92f2c"
   },
   "diagnostics": {
     "detection_rules": [
@@ -79,29 +79,23 @@
       },
       {
         "step": 5,
-        "action": "DELETE_FILE 'C:\\Users\\*\\AppData\\Local\\Packages\\Microsoft.WindowsStore_8wekyb3d8bbwe\\LocalCache\\*'",
+        "action": "CLEAR_TEMP_FILES",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 6,
-        "action": "RUN_SYSTEM_TOOL 'PowerShell' '-Command Get-AppXPackage -AllUsers | Foreach {Add-AppxPackage -DisableDevelopmentMode -Register \"$($_.InstallLocation)\\AppXManifest.xml\"}'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 300
-      },
-      {
-        "step": 7,
         "action": "START_SERVICE 'InstallService'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
-        "step": 8,
+        "step": 7,
         "action": "WAIT 5",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 9,
+        "step": 8,
         "action": "LOG 'Microsoft Store reset completed'",
         "on_fail": "CONTINUE"
       }

@@ -124,6 +124,17 @@ impl GgufProvider {
         model_path.display()
       )));
     }
+    #[cfg(windows)]
+    {
+      use std::os::windows::fs::MetadataExt;
+      const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+      if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Err(LlmError::LoadFailed(format!(
+          "refusing to load Windows reparse-point GGUF model: {}",
+          model_path.display()
+        )));
+      }
+    }
 
     let hashes = self.expected_hashes.lock().expect("lock poisoned");
 
@@ -338,11 +349,32 @@ impl LlmProvider for GgufProvider {
         )));
       }
 
-      // Verify SHA-256 integrity BEFORE loading into inference engine.
-      // The file could have been tampered with between download and load.
-      self.verify_integrity(&model_path, &tag)?;
-
-      let file_size = std::fs::metadata(&model_path).map(|m| m.len()).unwrap_or(0);
+      // Verify SHA-256 integrity off the Tokio async worker thread BEFORE
+      // loading into the inference engine (multi-GB files would otherwise
+      // starve Tokio workers, #204).
+      let expected_hash = self
+        .expected_hashes
+        .lock()
+        .expect("lock poisoned")
+        .get(&tag)
+        .cloned();
+      let verify_path = model_path.clone();
+      let verify_tag = tag.clone();
+      let models_dir_clone = self.models_dir.clone();
+      let file_size = tokio::task::spawn_blocking(move || -> Result<u64, LlmError> {
+        let tmp_provider = GgufProvider::new(models_dir_clone, 0, 0);
+        if let Some(ref h) = expected_hash {
+          tmp_provider.set_expected_hash(&verify_tag, h);
+        }
+        tmp_provider.verify_integrity(&verify_path, &verify_tag)?;
+        Ok(
+          std::fs::symlink_metadata(&verify_path)
+            .map(|m| m.len())
+            .unwrap_or(0),
+        )
+      })
+      .await
+      .map_err(|e| LlmError::LoadFailed(format!("integrity verification task failed: {e}")))??;
 
       info!(
           model = %tag,

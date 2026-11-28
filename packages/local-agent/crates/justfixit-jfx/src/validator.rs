@@ -161,23 +161,28 @@ pub fn validate_package(json: &Value) -> Result<ValidationResult, ValidatorError
     validate_rollback_coverage(exec, obj.get("rollback"), &mut errors);
   }
 
-  // Validate prerequisites
+  // Validate prerequisites (read-only predicate / diagnostic expressions)
   if let Some(prereqs) = obj.get("prerequisites") {
     if let Some(arr) = prereqs.as_array() {
       for (i, item) in arr.iter().enumerate() {
         if let Some(s) = item.as_str() {
-          validate_single_operation(s, &format!("$.prerequisites[{i}]"), &security, &mut errors);
+          validate_condition_expression(
+            s,
+            &format!("$.prerequisites[{i}]"),
+            &security,
+            &mut errors,
+          );
         }
       }
     }
   }
 
-  // Validate diagnostics
+  // Validate diagnostics (read-only predicate / diagnostic expressions)
   if let Some(diag) = obj.get("diagnostics") {
     if let Some(rules) = diag.get("detection_rules").and_then(|v| v.as_array()) {
       for (i, item) in rules.iter().enumerate() {
         if let Some(s) = item.as_str() {
-          validate_single_operation(
+          validate_condition_expression(
             s,
             &format!("$.diagnostics.detection_rules[{i}]"),
             &security,
@@ -675,6 +680,16 @@ fn count_steps(exec: &Value) -> usize {
   }
 }
 
+/// Returns true if a read-only `CHECK_DISK` or `CHECK_FILE` operation is safe
+/// to inspect system paths (excluding sensitive credential files).
+const fn is_stat_only_check(op: &crate::operations::JfxOperation) -> bool {
+  matches!(
+    op,
+    crate::operations::JfxOperation::CheckDisk { .. }
+      | crate::operations::JfxOperation::CheckFile { .. }
+  )
+}
+
 fn validate_single_operation(
   op_str: &str,
   path: &str,
@@ -693,24 +708,6 @@ fn validate_single_operation(
     return;
   }
 
-  // Check for non-ASCII characters in path tokens (unicode homoglyph defense)
-  for token in crate::security::denied_paths::extract_path_tokens(op_str) {
-    if let Err(e) = validate_path_ascii(&token) {
-      errors.push(ValidationError {
-        path: path.to_string(),
-        message: format!("path validation failed: {e}"),
-      });
-      return;
-    }
-    if let Err(e) = validate_path_length(&token) {
-      errors.push(ValidationError {
-        path: path.to_string(),
-        message: format!("path validation failed: {e}"),
-      });
-      return;
-    }
-  }
-
   let parsed = match parse_operation(op_str) {
     Ok(p) => p,
     Err(e) => {
@@ -721,6 +718,30 @@ fn validate_single_operation(
       return;
     }
   };
+
+  // Check for non-ASCII characters in path tokens (unicode homoglyph defense).
+  // Skip for pure LOG messages which carry human-readable prose, not filesystem paths.
+  if !matches!(
+    parsed.operation,
+    crate::operations::JfxOperation::Log { .. }
+  ) {
+    for token in crate::security::denied_paths::extract_path_tokens(op_str) {
+      if let Err(e) = validate_path_ascii(&token) {
+        errors.push(ValidationError {
+          path: path.to_string(),
+          message: format!("path validation failed: {e}"),
+        });
+        return;
+      }
+      if let Err(e) = validate_path_length(&token) {
+        errors.push(ValidationError {
+          path: path.to_string(),
+          message: format!("path validation failed: {e}"),
+        });
+        return;
+      }
+    }
+  }
 
   // Enforce WHITELISTED_SYSTEM_TOOLS on RUN_SYSTEM_TOOL (#187)
   if let crate::operations::JfxOperation::RunSystemTool { tool, args } = &parsed.operation {
@@ -749,7 +770,15 @@ fn validate_single_operation(
     _ => {}
   }
 
-  if security.operation_references_denied_path(op_str) {
+  let stat_only = is_stat_only_check(&parsed.operation);
+  if stat_only {
+    if security.operation_references_sensitive_stat(op_str) {
+      errors.push(ValidationError {
+        path: path.to_string(),
+        message: format!("operation references sensitive/denied read path: {op_str}"),
+      });
+    }
+  } else if security.operation_references_denied_path(op_str) {
     errors.push(ValidationError {
       path: path.to_string(),
       message: format!("operation references denied path: {op_str}"),
@@ -775,10 +804,46 @@ fn is_valid_var_ref(s: &str) -> bool {
     && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+/// Validate a literal RHS operand in a condition comparison (`==`, `!=`, `in [...]`).
+fn is_safe_condition_rhs(rhs: &str) -> bool {
+  !rhs.is_empty()
+    && rhs.is_ascii()
+    && !rhs.chars().any(char::is_control)
+    && !rhs
+      .chars()
+      .any(|c| matches!(c, ';' | '|' | '&' | '$' | '`' | '<' | '>' | '(' | ')'))
+}
+
+/// Strip a safe trailing comparison suffix (`== val`, `!= val`, `in [...]`)
+/// from a read-only diagnostic predicate expression so the LHS operation can be
+/// parsed and validated strictly.
+fn split_condition_predicate(expr: &str) -> Result<&str, &'static str> {
+  for op in [" == ", " != "] {
+    if let Some((lhs, rhs)) = expr.split_once(op) {
+      let rhs = rhs.trim();
+      if !is_safe_condition_rhs(rhs) {
+        return Err("unsafe or empty comparison right-hand side");
+      }
+      return Ok(lhs.trim());
+    }
+  }
+  for op in [" in ", " IN "] {
+    if let Some((lhs, rhs)) = expr.split_once(op) {
+      let rhs = rhs.trim();
+      if !rhs.starts_with('[') || !rhs.ends_with(']') || !is_safe_condition_rhs(rhs) {
+        return Err("unsafe or malformed `in [...]` list");
+      }
+      return Ok(lhs.trim());
+    }
+  }
+  Ok(expr)
+}
+
 /// Validate an `IF` condition, `VERIFY` criterion, or `step.verify` string.
 ///
 /// Permits strict `$var` existence checks, `$var == value` comparisons, or a valid
-/// **read-only** JFX diagnostic operation (`operations::is_read_only`).
+/// **read-only** JFX diagnostic operation (`operations::is_read_only`), optionally
+/// followed by a safe comparison predicate (`==`, `!=`, `in [...]`).
 /// Mutating or privileged operations are hard-rejected (#188).
 fn validate_condition_expression(
   expr: &str,
@@ -806,14 +871,28 @@ fn validate_condition_expression(
   if is_valid_var_ref(trimmed) {
     return;
   }
-  if let Some((lhs, rhs)) = trimmed.split_once("==") {
-    let lhs = lhs.trim();
-    let rhs = rhs.trim();
-    if is_valid_var_ref(lhs) && !rhs.is_empty() && !rhs.chars().any(char::is_control) {
-      return;
+  for op in ["==", "!="] {
+    if let Some((lhs, rhs)) = trimmed.split_once(op) {
+      let lhs = lhs.trim();
+      let rhs = rhs.trim();
+      if is_valid_var_ref(lhs) && is_safe_condition_rhs(rhs) {
+        return;
+      }
     }
   }
-  for token in crate::security::denied_paths::extract_path_tokens(trimmed) {
+
+  let op_part = match split_condition_predicate(trimmed) {
+    Ok(lhs) => lhs,
+    Err(reason) => {
+      errors.push(ValidationError {
+        path: path.to_string(),
+        message: format!("invalid condition/verify expression: {reason}"),
+      });
+      return;
+    }
+  };
+
+  for token in crate::security::denied_paths::extract_path_tokens(op_part) {
     if let Err(e) = validate_path_ascii(&token) {
       errors.push(ValidationError {
         path: path.to_string(),
@@ -829,7 +908,7 @@ fn validate_condition_expression(
       return;
     }
   }
-  match parse_operation(trimmed) {
+  match parse_operation(op_part) {
     Ok(parsed) => {
       if !crate::operations::is_read_only(&parsed.operation) {
         errors.push(ValidationError {
@@ -840,9 +919,14 @@ fn validate_condition_expression(
           ),
         });
       }
-      if security.operation_references_denied_path(trimmed)
-        || security.operation_references_denied_read(trimmed)
-      {
+      let stat_only = is_stat_only_check(&parsed.operation);
+      let hits_denied = if stat_only {
+        security.operation_references_sensitive_stat(op_part)
+      } else {
+        security.operation_references_denied_path(op_part)
+          || security.operation_references_denied_read(op_part)
+      };
+      if hits_denied {
         errors.push(ValidationError {
           path: path.to_string(),
           message: format!("condition/verify references denied path: {trimmed}"),

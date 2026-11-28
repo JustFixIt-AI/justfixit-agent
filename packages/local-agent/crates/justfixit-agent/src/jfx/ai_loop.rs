@@ -322,14 +322,19 @@ impl AiFixLoop {
 // ---------------------------------------------------------------------------
 
 fn check_safety(jfx: &serde_json::Value) -> Result<(), String> {
+  let empty = Vec::new();
   let steps = jfx
-    .get("steps")
+    .pointer("/execution/steps")
     .and_then(|v| v.as_array())
-    .unwrap_or(&Vec::new())
-    .clone();
+    .or_else(|| jfx.get("steps").and_then(|v| v.as_array()))
+    .unwrap_or(&empty);
 
-  for step in &steps {
-    let action = step.get("action").and_then(|v| v.as_str()).unwrap_or("");
+  for step in steps {
+    let action = step
+      .get("op")
+      .or_else(|| step.get("action"))
+      .and_then(|v| v.as_str())
+      .unwrap_or("");
 
     if action.is_empty() {
       continue;
@@ -360,14 +365,10 @@ fn check_safety(jfx: &serde_json::Value) -> Result<(), String> {
 }
 
 fn check_verify_block(jfx: &serde_json::Value) -> bool {
-  let verify = jfx.get("verify");
-  if verify.is_none() {
+  let Some(verify) = jfx.get("verification").or_else(|| jfx.get("verify")) else {
     return false;
-  }
-
-  let verify = verify.unwrap();
+  };
   let criteria = verify.get("success_criteria").and_then(|v| v.as_array());
-
   match criteria {
     Some(arr) => !arr.is_empty(),
     None => false,

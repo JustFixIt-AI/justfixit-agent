@@ -73,20 +73,76 @@ impl JfxGenerator {
 
   /// Validate that LLM output is a valid JFX package.
   ///
-  /// Checks:
-  /// - Valid JSON
-  /// - Has required top-level keys: metadata, diagnose, steps, rollback, verify
-  /// - rollback array is non-empty
-  /// - steps array is non-empty
+  /// Accepts both canonical Wire JFX 1.0 (`execution.steps`, `rollback.steps`,
+  /// `verification.success_criteria`) and legacy generator shape (`steps`,
+  /// `rollback`, `verify`), normalizing legacy outputs into Wire JFX 1.0 shape.
   pub fn validate_output(output: &str) -> Result<serde_json::Value, JfxError> {
     let trimmed = output.trim();
+    let cleaned = if let Some(rest) = trimmed.strip_prefix("```") {
+      let rest = rest.strip_prefix("json").unwrap_or(rest).trim_start();
+      rest.strip_suffix("```").unwrap_or(rest).trim()
+    } else {
+      trimmed
+    };
 
-    let value: serde_json::Value = serde_json::from_str(trimmed)
+    let mut value: serde_json::Value = serde_json::from_str(cleaned)
       .map_err(|e| JfxError::ValidationFailed(format!("invalid JSON: {e}")))?;
 
     let obj = value
-      .as_object()
+      .as_object_mut()
       .ok_or_else(|| JfxError::ValidationFailed("expected JSON object".into()))?;
+
+    if !obj.contains_key("metadata") {
+      return Err(JfxError::ValidationFailed(
+        "missing required key: metadata".into(),
+      ));
+    }
+
+    let is_wire = obj.contains_key("execution") || obj.contains_key("verification");
+    if is_wire {
+      if !obj.contains_key("execution") {
+        return Err(JfxError::ValidationFailed(
+          "missing required key: execution".into(),
+        ));
+      }
+      if !obj.contains_key("rollback") {
+        return Err(JfxError::ValidationFailed(
+          "missing required key: rollback".into(),
+        ));
+      }
+      if !obj.contains_key("verification") && !obj.contains_key("verify") {
+        return Err(JfxError::ValidationFailed(
+          "missing required key: verification".into(),
+        ));
+      }
+
+      let exec_steps = obj
+        .get("execution")
+        .and_then(|e| e.get("steps"))
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| JfxError::ValidationFailed("execution.steps must be an array".into()))?;
+      if exec_steps.is_empty() {
+        return Err(JfxError::ValidationFailed(
+          "execution.steps must not be empty".into(),
+        ));
+      }
+
+      let rb_steps = obj
+        .get("rollback")
+        .and_then(|r| {
+          r.get("steps")
+            .and_then(|v| v.as_array())
+            .or_else(|| r.as_array())
+        })
+        .ok_or_else(|| JfxError::ValidationFailed("rollback steps must be an array".into()))?;
+      if rb_steps.is_empty() {
+        return Err(JfxError::ValidationFailed(
+          "rollback array must not be empty".into(),
+        ));
+      }
+
+      return Ok(value);
+    }
 
     for key in &["metadata", "diagnose", "steps", "rollback", "verify"] {
       if !obj.contains_key(*key) {
@@ -122,6 +178,77 @@ impl JfxGenerator {
   /// Returns the generator configuration.
   pub fn config(&self) -> &JfxGeneratorConfig {
     &self.config
+  }
+
+  /// Normalize a validated generator output (either legacy GBNF `steps`/`action`/
+  /// `rollback`/`verify` or Wire JFX 1.0 `execution`/`rollback`/`verification`)
+  /// into canonical Wire JFX 1.0 JSON so downstream validation and
+  /// `jfx_runner::execute_wire_package_gated` work uniformly (#204).
+  pub fn normalize_to_wire_jfx(value: &serde_json::Value) -> serde_json::Value {
+    let Some(obj) = value.as_object() else {
+      return value.clone();
+    };
+    if obj.get("execution").is_some() {
+      return value.clone();
+    }
+
+    let map_steps = |arr: &[serde_json::Value], default_on_fail: &str| -> Vec<serde_json::Value> {
+      arr
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, s)| {
+          let s_obj = s.as_object()?;
+          let op = s_obj
+            .get("op")
+            .or_else(|| s_obj.get("action"))
+            .and_then(|v| v.as_str())?
+            .to_string();
+          let step_num = s_obj
+            .get("step")
+            .and_then(|v| v.as_u64())
+            .unwrap_or((idx + 1) as u64);
+          let on_fail = s_obj
+            .get("on_fail")
+            .and_then(|v| v.as_str())
+            .unwrap_or(default_on_fail);
+          Some(serde_json::json!({
+            "step": step_num,
+            "op": op,
+            "on_fail": on_fail,
+          }))
+        })
+        .collect()
+    };
+
+    let exec_steps = obj
+      .get("steps")
+      .and_then(|v| v.as_array())
+      .map(|a| map_steps(a, "ROLLBACK"))
+      .unwrap_or_default();
+    let rb_steps = obj
+      .get("rollback")
+      .and_then(|r| {
+        r.get("steps")
+          .and_then(|v| v.as_array())
+          .or_else(|| r.as_array())
+      })
+      .map(|a| map_steps(a, "CONTINUE"))
+      .unwrap_or_default();
+    let verify_obj = obj
+      .get("verification")
+      .or_else(|| obj.get("verify"))
+      .cloned()
+      .unwrap_or_else(|| serde_json::json!({}));
+
+    serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": "ai.justfixit.candidate.local",
+      "version": "0.1.0",
+      "metadata": obj.get("metadata").cloned().unwrap_or_else(|| serde_json::json!({})),
+      "execution": { "steps": exec_steps },
+      "rollback": { "steps": rb_steps },
+      "verification": verify_obj,
+    })
   }
 }
 

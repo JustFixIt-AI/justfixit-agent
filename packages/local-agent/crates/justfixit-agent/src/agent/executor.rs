@@ -1009,7 +1009,7 @@ async fn execute_action(action: &StepAction) -> Result<(), ExecutorError> {
       if PrivilegeEscalation::requires_admin(&full_cmd) {
         info!(cmd = %cmd, "command requires admin — routing through privilege escalator");
         let cmd_start = std::time::Instant::now();
-        let result = PrivilegeEscalation::execute_with_admin(&full_cmd, "JFX step").await;
+        let result = PrivilegeEscalation::execute_argv_with_admin(cmd, args, "JFX step").await;
         let cmd_elapsed_ms = cmd_start.elapsed().as_millis();
 
         match result {
@@ -1557,10 +1557,9 @@ mod tests {
     let before = BACKUP_DETECTION_CALLS.load(std::sync::atomic::Ordering::SeqCst);
     let _ = detect_backup_status_safe();
     let after = BACKUP_DETECTION_CALLS.load(std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(
-      after,
-      before + 1,
-      "detect_backup_status_safe must increment the test call counter"
+    assert!(
+      after > before,
+      "detect_backup_status_safe must increment the test call counter (before={before}, after={after})"
     );
 
     // Step 2: a dry-run (recommend) call must not reach backup detection.

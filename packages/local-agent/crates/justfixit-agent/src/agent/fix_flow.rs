@@ -100,14 +100,32 @@ pub struct TrustContext<'a> {
   pub executor_pubkey: &'a [u8; 32],
 }
 
-/// Load a certified package by id from the local cache: resolve the bytes
-/// (latest version for this platform), pass the load-time SignatureGate
-/// (AGNT-02, fail-closed), and deserialize into an executor package.
-pub fn load_cached_package(
+/// A cached fix package that has passed the load-time Ed25519 SignatureGate
+/// (`justfixit_jfx::load_verified`, RFC 8785 JCS + Ed25519).
+#[derive(Debug, Clone)]
+pub enum VerifiedPackage {
+  /// Canonical Wire JFX 1.0 package (`execution.steps`), executed directly by
+  /// [`crate::agent::jfx_runner::execute_wire_package_gated`].
+  Wire(justfixit_jfx::LoadedPackage),
+  /// Legacy domain `JfxPackage` (`steps: Vec<FixStep>`), retained only for
+  /// backward compatibility with legacy test fixtures.
+  Legacy(JfxPackage),
+}
+
+/// Load and verify a certified package by id from the local cache, returning
+/// both the verified package and the exact hex SHA-256 of the verified bytes
+/// from a single read (eliminating double-read TOCTOU).
+///
+/// Enforces:
+/// 1. Non-empty trust anchor (`NoTrustedKey` fail-closed).
+/// 2. Load-time Ed25519 SignatureGate (`justfixit_jfx::load_verified`, RFC 8785 JCS).
+/// 3. Exact `loaded.package_id == fix_package_id` binding (prevents cross-package
+///    cache substitution attacks).
+pub fn load_cached_verified_package_with_hash(
   cache: &PackageCache,
   fix_package_id: &str,
   trusted_key_hex: &str,
-) -> Result<JfxPackage, FixFlowError> {
+) -> Result<(VerifiedPackage, String), FixFlowError> {
   if trusted_key_hex.trim().is_empty() {
     return Err(FixFlowError::NoTrustedKey);
   }
@@ -120,22 +138,77 @@ pub fn load_cached_package(
         source,
       })?;
 
-  justfixit_jfx::load_verified(&bytes, trusted_key_hex).map_err(|e| {
+  use sha2::{Digest, Sha256};
+  let sha256_hex = format!("{:x}", Sha256::digest(&bytes));
+
+  let loaded = justfixit_jfx::load_verified(&bytes, trusted_key_hex).map_err(|e| {
     FixFlowError::SignatureRejected {
       id: fix_package_id.to_string(),
       reason: e.to_string(),
     }
   })?;
 
-  serde_json::from_slice(&bytes).map_err(|e| FixFlowError::MalformedPackage {
-    id: fix_package_id.to_string(),
-    reason: e.to_string(),
-  })
+  if loaded.package_id != fix_package_id {
+    return Err(FixFlowError::SignatureRejected {
+      id: fix_package_id.to_string(),
+      reason: format!(
+        "signed package_id '{}' does not match requested '{}'",
+        loaded.package_id, fix_package_id
+      ),
+    });
+  }
+
+  let has_wire_steps = loaded
+    .raw
+    .get("execution")
+    .and_then(|e| e.get("steps"))
+    .and_then(serde_json::Value::as_array)
+    .is_some_and(|steps| !steps.is_empty());
+
+  if has_wire_steps {
+    return Ok((VerifiedPackage::Wire(loaded), sha256_hex));
+  }
+
+  let legacy: JfxPackage =
+    serde_json::from_slice(&bytes).map_err(|e| FixFlowError::MalformedPackage {
+      id: fix_package_id.to_string(),
+      reason: e.to_string(),
+    })?;
+  Ok((VerifiedPackage::Legacy(legacy), sha256_hex))
+}
+
+/// Load a certified package by id from the local cache: resolve the bytes
+/// (latest version for this platform) and pass the load-time Ed25519
+/// SignatureGate (`justfixit_jfx::load_verified`, fail-closed).
+pub fn load_cached_verified_package(
+  cache: &PackageCache,
+  fix_package_id: &str,
+  trusted_key_hex: &str,
+) -> Result<VerifiedPackage, FixFlowError> {
+  load_cached_verified_package_with_hash(cache, fix_package_id, trusted_key_hex).map(|(pkg, _)| pkg)
+}
+
+/// Load a legacy domain [`JfxPackage`] from the local cache (retained for
+/// legacy callers; prefer [`load_cached_verified_package`] for Wire JFX 1.0).
+pub fn load_cached_package(
+  cache: &PackageCache,
+  fix_package_id: &str,
+  trusted_key_hex: &str,
+) -> Result<JfxPackage, FixFlowError> {
+  match load_cached_verified_package(cache, fix_package_id, trusted_key_hex)? {
+    VerifiedPackage::Legacy(pkg) => Ok(pkg),
+    VerifiedPackage::Wire(loaded) => {
+      serde_json::from_value(loaded.raw).map_err(|e| FixFlowError::MalformedPackage {
+        id: fix_package_id.to_string(),
+        reason: e.to_string(),
+      })
+    }
+  }
 }
 
 /// Execute a cached certified package through the single gated entry point
 /// (kill switch + consent + whitelist + snapshot + auto-rollback). Shared by
-/// `discover_and_fix` and the Fix It path (`approve_and_execute_fix`).
+/// `discover_and_fix`, `RepairLoop`, and the Fix It path (`approve_and_execute_fix`).
 pub async fn execute_cached_package(
   cache: &PackageCache,
   fix_package_id: &str,
@@ -143,8 +216,14 @@ pub async fn execute_cached_package(
   gates: &ExecutionGates,
   dry_run: bool,
 ) -> Result<crate::ExecutionOutcome, FixFlowError> {
-  let package = load_cached_package(cache, fix_package_id, trust.trusted_key_hex)?;
-  Ok(executor::execute_package_gated(&package, trust.executor_pubkey, dry_run, gates).await?)
+  match load_cached_verified_package(cache, fix_package_id, trust.trusted_key_hex)? {
+    VerifiedPackage::Wire(loaded) => {
+      Ok(crate::agent::jfx_runner::execute_wire_package_gated(&loaded, gates, dry_run).await?)
+    }
+    VerifiedPackage::Legacy(package) => {
+      Ok(executor::execute_package_gated(&package, trust.executor_pubkey, dry_run, gates).await?)
+    }
+  }
 }
 
 /// Run the generic discover -> load -> execute loop for a diagnosed problem.

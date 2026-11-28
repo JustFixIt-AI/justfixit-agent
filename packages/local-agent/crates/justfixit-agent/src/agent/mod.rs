@@ -16,6 +16,7 @@ pub mod executor;
 pub mod fix_flow;
 pub mod fix_resolver;
 pub mod health;
+pub mod jfx_runner;
 pub mod loader;
 pub mod monitor;
 pub mod outcome_reporter;
@@ -35,7 +36,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{error, info, instrument, warn};
 
-use crate::agent::fix_resolver::DirectoryFixResolver;
+use crate::agent::fix_resolver::CacheFixResolver;
 use crate::agent::repair_loop::RepairLoop;
 use crate::agent::repair_loop_config::RepairLoopConfig;
 use crate::safety::kill_switch::KillSwitch;
@@ -174,9 +175,32 @@ pub async fn execute_fix_from_file_dev(
   ))
 }
 
-/// Main entry point — runs the agent until a shutdown signal is received.
+/// Main entry point — runs the agent until Ctrl+C is received.
 #[instrument]
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
+  let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+  let signal_task = tokio::spawn(async move {
+    if let Err(e) = tokio::signal::ctrl_c().await {
+      error!(error = %e, "failed to listen for ctrl_c shutdown signal");
+    }
+    let _ = shutdown_tx.send(true);
+  });
+
+  let result = run_with_shutdown(shutdown_rx).await;
+  signal_task.abort();
+  result
+}
+
+/// Run the full agent lifecycle (hardware profiling, memory guards, health
+/// monitor, cloud catalog sync, autonomous repair loop) until `shutdown_rx`
+/// transitions to `true` (or its sender is dropped).
+///
+/// Used both by the CLI daemon (`agent::run()`) and the Windows SCM service
+/// (`platform::windows::service`).
+#[instrument(skip(shutdown_rx))]
+pub async fn run_with_shutdown(
+  mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> Result<(), Box<dyn std::error::Error>> {
   let state = Arc::new(RwLock::new(AgentState::default()));
 
   info!("agent lifecycle starting");
@@ -323,7 +347,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // execute_package_gated checks is_active() before any execution side-effect.
     let _kill_switch = KillSwitch::new(&base_dir);
 
-    let fix_resolver = Box::new(DirectoryFixResolver::new(cache_dir));
+    let fix_resolver = Box::new(CacheFixResolver::new(cache_dir));
 
     // Conservative, detection-first config.
     // poll_interval: 60s (default) — does not hammer the system.
@@ -374,7 +398,11 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
   }
 
   // ── 6. Wait for shutdown signal ────────────────────────────────────
-  tokio::signal::ctrl_c().await?;
+  while !*shutdown_rx.borrow() {
+    if shutdown_rx.changed().await.is_err() {
+      break;
+    }
+  }
   info!("shutdown signal received");
 
   // Graceful shutdown: signal the repair loop first, then unload model.
@@ -633,10 +661,10 @@ mod daemon_loop_tests {
 
   /// SAFETY BOUND 2: Tier-1 candidates execute through execute_package_gated.
   ///
-  /// With no RAG confidence on the RouteDecision, `classify_candidate_tier`
-  /// falls back to `SafetyTier::Auto`. The dry_run=true path in
-  /// `execute_package_gated` completes without real side-effects, proving
-  /// the wired exec path works end-to-end for Tier-1.
+  /// Uses explicit `tier_override: Some(SafetyTier::Auto)` (since missing RAG
+  /// confidence fails closed to `SafetyTier::Consent` per #198). The
+  /// `dry_run=true` path completes without real side-effects, proving the wired
+  /// exec path works end-to-end for Tier-1.
   #[tokio::test]
   async fn daemon_loop_tier1_auto_executes_via_gated_path() {
     let fix_id = "FIX-TIER1-001";
@@ -649,7 +677,11 @@ mod daemon_loop_tests {
         similarity: 0.90,
       }),
       Box::new(MockAllCandidatesResolver {
-        candidates: vec![],
+        candidates: vec![crate::agent::fix_resolver::FixCandidate {
+          fix_id: fix_id.into(),
+          score: 0.92,
+          tier_override: Some(crate::safety::tier_classifier::SafetyTier::Auto),
+        }],
         package: Some(minimal_jfx_package(fix_id)),
       }),
       RepairLoopConfig {

@@ -29,15 +29,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "df3eb91c6c1ce5071acdf30ee25bce4ce1b2c6cfe255c8726a3f1681252285b244333cb06bcbc847f9fd6040454203844c664fccb407af5d2e7ba0e856b16604",
+      "signature": "6020a1f4f9306164526f03e4c132278bac1e19a9936d3435c256e42358c8bbd14373780d9939629f57a082e96338db3036c31e05a252062de99677e919f3e50e",
       "certificate": "test-certificate-vendor-browser-cache"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "df3eb91c6c1ce5071acdf30ee25bce4ce1b2c6cfe255c8726a3f1681252285b244333cb06bcbc847f9fd6040454203844c664fccb407af5d2e7ba0e856b16604",
+      "signature": "6020a1f4f9306164526f03e4c132278bac1e19a9936d3435c256e42358c8bbd14373780d9939629f57a082e96338db3036c31e05a252062de99677e919f3e50e",
       "certificate": "test-certificate-platform-browser-cache"
     },
-    "content_hash": "sha256:b1acfbfa1cf4fc85839a6d4317ecb72cd44f182c341692eac249390db36e6b9a"
+    "content_hash": "sha256:15dd2039c71bf0c2c6eaa9bde3f08e311127996aeef1cd4a821ad02923ca163d"
   },
   "diagnostics": {
     "detection_rules": [
@@ -78,7 +78,7 @@
       },
       {
         "step": 4,
-        "action": "KILL_PROCESS 'Google Chrome'",
+        "action": "KILL_PROCESS 'Chrome'",
         "on_fail": "CONTINUE"
       },
       {
@@ -98,7 +98,7 @@
       },
       {
         "step": 8,
-        "action": "KILL_PROCESS 'Microsoft Edge'",
+        "action": "KILL_PROCESS 'msedge'",
         "on_fail": "CONTINUE"
       },
       {

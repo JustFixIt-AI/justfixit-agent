@@ -85,7 +85,14 @@ fn write_step(order: u32, path: &str, content: &str, on_fail: FailurePolicy) -> 
 /// paths. Proves snapshot taken AND rollback fired AND changed paths tracked.
 #[tokio::test]
 async fn real_fix_failure_triggers_snapshot_and_rollback() {
-  let tmp = std::env::temp_dir().join(format!("jfx_consol_rollback_{}.txt", std::process::id()));
+  // Place target under `$HOME` so non-root FileBackup (macOS/Windows/Linux)
+  // backs it up cleanly instead of refusing out-of-home temp paths.
+  let sandbox = dirs::home_dir()
+    .and_then(|h| tempfile::TempDir::new_in(h).ok())
+    .unwrap_or_else(|| tempfile::TempDir::new().unwrap());
+  let tmp = sandbox
+    .path()
+    .join(format!("jfx_consol_rollback_{}.txt", std::process::id()));
   let tmp_str = tmp.to_string_lossy().to_string();
   let _ = std::fs::remove_file(&tmp);
 
@@ -110,9 +117,6 @@ async fn real_fix_failure_triggers_snapshot_and_rollback() {
 
   let outcome = match executor::execute_package(&signed, &key, false).await {
     Ok(o) => o,
-    // VSS shadow copies need elevation the Windows CI runner doesn't have, and
-    // Linux platform snapshots fail closed as Unsupported (#192) so fallback
-    // FileBackup intentionally refuses out-of-home `std::env::temp_dir()` paths.
     Err(ExecutorError::SnapshotFailed(e)) if cfg!(any(windows, target_os = "linux")) => {
       eprintln!(
         "SKIP-SNAPSHOT real_fix_failure_triggers_snapshot_and_rollback: snapshot unavailable on this OS/env: {e}"
@@ -121,6 +125,14 @@ async fn real_fix_failure_triggers_snapshot_and_rollback() {
     }
     Err(e) => panic!("execution should return an outcome (not error): {e}"),
   };
+
+  if let Some(ref handle) = outcome.undo_handle
+    && let Some(home) = dirs::home_dir()
+  {
+    let dir = home.join(".justfixit").join("backups").join(handle);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_file(format!("{}.session.json", dir.display()));
+  }
 
   // Snapshot must have been created (we got past snapshot stage into steps).
   assert_eq!(outcome.steps_completed, 1, "step 1 (write) should complete");
@@ -289,6 +301,7 @@ async fn ai_path_refuses_non_whitelisted_command() {
     confidence: 0.5,
     source: "test".into(),
     jfx_package: None,
+    execute_as_wire_jfx: false,
   };
 
   let outcome = fix::ai_fix::execute_approved_fix(&proposed, "consent-xyz")
@@ -338,6 +351,7 @@ async fn ai_path_executes_whitelisted_argv_command() {
     confidence: 0.9,
     source: "test".into(),
     jfx_package: None,
+    execute_as_wire_jfx: false,
   };
 
   let result = fix::ai_fix::execute_approved_fix(&proposed, "consent-xyz").await;
@@ -374,6 +388,7 @@ async fn ai_path_empty_consent_refused() {
     confidence: 0.5,
     source: "test".into(),
     jfx_package: None,
+    execute_as_wire_jfx: false,
   };
   let result = fix::ai_fix::execute_approved_fix(&proposed, "").await;
   assert!(result.is_err(), "empty consent must error");

@@ -56,6 +56,10 @@ export class DiagnosisStore {
     this.state = "diagnosing";
     this.error = null;
     this.problems = [];
+    this.rollbackLoading = null;
+    this.rollbackError = null;
+    this.rollbackErrorId = null;
+    this.rollbackSuccess = null;
     try {
       const resp: unknown = await invoke("diagnose");
       const result = (resp as Record<string, unknown>)?.result ?? resp;
@@ -74,6 +78,10 @@ export class DiagnosisStore {
     this.state = "diagnosing";
     this.error = null;
     this.problems = [];
+    this.rollbackLoading = null;
+    this.rollbackError = null;
+    this.rollbackErrorId = null;
+    this.rollbackSuccess = null;
     try {
       const resp: unknown = await invoke("scan_category", { category });
       const result = (resp as Record<string, unknown>)?.result ?? resp;
@@ -95,9 +103,16 @@ export class DiagnosisStore {
     this.proposalLoading = true;
     this.currentFixId = problemId;
     this.proposal = null;
+    // Clear prior card error immediately so retrying shows the loading spinner
+    // and prevents duplicate clicks.
+    const startIdx = this.problems.findIndex(p => p.id === problemId);
+    if (startIdx >= 0 && this.problems[startIdx].fix_error) {
+      this.problems[startIdx] = { ...this.problems[startIdx], fix_error: undefined };
+    }
 
     try {
       const resp: unknown = await invoke("propose_fix", proposeArgs(problem));
+      if (this.currentFixId !== problemId) return;
       const result = ((resp as Record<string, unknown>)?.result ?? resp) as Record<string, unknown>;
       if (proposalIsActionable(result)) {
         this.proposal = result as unknown as Proposal;
@@ -107,10 +122,22 @@ export class DiagnosisStore {
         this.currentFixId = null;
       }
     } catch (e: unknown) {
+      if (this.currentFixId !== problemId) return;
       this.proposal = null;
-      this.error = `Proposal failed: ${String(e)}`;
+      this.currentFixId = null;
+      const msg = String(e);
+      this.error = `Proposal failed: ${msg}`;
+      const idx = this.problems.findIndex(p => p.id === problemId);
+      if (idx >= 0) {
+        this.problems[idx] = {
+          ...this.problems[idx],
+          fix_error: msg,
+        };
+      }
     } finally {
-      this.proposalLoading = false;
+      if (this.currentFixId === problemId || this.currentFixId === null) {
+        this.proposalLoading = false;
+      }
     }
   }
 
@@ -191,6 +218,7 @@ export class DiagnosisStore {
 
   rollbackLoading = $state<string | null>(null);
   rollbackError = $state<string | null>(null);
+  rollbackErrorId = $state<string | null>(null);
   rollbackSuccess = $state<string | null>(null);
 
   async rollbackFix(problemId: string) {
@@ -199,6 +227,7 @@ export class DiagnosisStore {
 
     this.rollbackLoading = problemId;
     this.rollbackError = null;
+    this.rollbackErrorId = null;
     this.rollbackSuccess = null;
 
     try {
@@ -224,9 +253,11 @@ export class DiagnosisStore {
         this.rollbackSuccess = problemId;
       } else {
         this.rollbackError = (r.message as string) ?? "Rollback failed";
+        this.rollbackErrorId = problemId;
       }
     } catch (e: unknown) {
       this.rollbackError = String(e);
+      this.rollbackErrorId = problemId;
     } finally {
       this.rollbackLoading = null;
     }
@@ -242,6 +273,7 @@ export class DiagnosisStore {
     this.error = null;
     this.rollbackLoading = null;
     this.rollbackError = null;
+    this.rollbackErrorId = null;
     this.rollbackSuccess = null;
   }
 }

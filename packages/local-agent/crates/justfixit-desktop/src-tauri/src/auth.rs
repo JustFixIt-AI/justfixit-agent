@@ -1152,8 +1152,32 @@ async fn refresh_token_internal(refresh_token: &str) -> Result<TokenResponse, Re
 }
 
 #[tauri::command]
-pub async fn clear_stored_token() -> Result<(), String> {
+pub async fn clear_stored_token(
+  agent_state: tauri::State<'_, crate::commands::AgentState>,
+) -> Result<(), String> {
   delete_token();
+  let connected = if agent_state.ipc.is_connected().await {
+    true
+  } else {
+    let is_running = {
+      let mut proc = agent_state.process.lock().await;
+      proc.is_running().await
+    };
+    if is_running {
+      agent_state.ipc.connect().await.is_ok()
+    } else {
+      false
+    }
+  };
+  if connected {
+    if let Err(e) = agent_state
+      .ipc
+      .call("set_auth_token", Some(serde_json::json!({ "token": null })))
+      .await
+    {
+      log::warn!("[auth] clear_stored_token: failed to clear agent token: {e}");
+    }
+  }
   Ok(())
 }
 

@@ -60,6 +60,11 @@
   const wasRolledBack = $derived(
     problem.rolled_back || diagnosis.rollbackSuccess === problem.id
   );
+  const cardRollbackError = $derived(
+    diagnosis.rollbackError && diagnosis.rollbackErrorId === problem.id
+      ? diagnosis.rollbackError
+      : null
+  );
 
   let showTechDetails = $state(false);
   let showExplanation = $state(false);
@@ -282,18 +287,23 @@
             </button>
           {/if}
         </div>
-      {:else if problem.fix_error}
-        <div class="error-badge">{problem.verification === "failed" ? problem.fix_error : (humanizeFixError(problem.fix_error) ?? humanizeSnapshotError(problem.fix_error))}</div>
-        <button data-testid="problem-card-try-again" onclick={handleAnalyze} class="fix-btn retry">Try Again</button>
       {:else if isLoading}
         <div class="loading-indicator">
           <div class="small-spinner"></div>
           Looking for solutions...
         </div>
+      {:else if problem.fix_error}
+        <div class="error-badge">{problem.verification === "failed" ? problem.fix_error : (humanizeFixError(problem.fix_error) ?? humanizeSnapshotError(problem.fix_error))}</div>
+        <button data-testid="problem-card-try-again" onclick={handleAnalyze} class="fix-btn retry">Try Again</button>
       {:else}
         <button data-testid="problem-card-see-fix-options" onclick={handleAnalyze} class="fix-btn">See Fix Options</button>
       {/if}
     </div>
+    {#if cardRollbackError}
+      <div class="error-badge" data-testid="problem-card-rollback-error" style="margin-top: 8px;">
+        Could not undo fix: {cardRollbackError}
+      </div>
+    {/if}
   {/if}
 </div>
 

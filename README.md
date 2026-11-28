@@ -6,7 +6,7 @@ fix, checks the result and rolls back if needed — plus the Tauri 2 desktop
 app (Svelte 5 UI) that people actually click.
 
 > **Status: source preview.** This repository is a curated snapshot of the
-> JustFixIt source, exported from source commit `49867dd6a423`. Repository
+> JustFixIt source, exported from source commit `7ddb0c74acfd`. Repository
 > history is not published. There is no public installer built from this
 > repository yet, and the hosted JustFixIt API is not open to community users
 > yet. See [docs/public/RELEASE_STATUS.md](docs/public/RELEASE_STATUS.md).

@@ -25,6 +25,20 @@ export class SettingsStore {
       this.modelId = (r.model_id as string) ?? "none";
       this.modelSize = (r.model_size as string) ?? "";
     } catch { /* use defaults */ }
+    try {
+      const mResp = await invoke("get_model_status") as Record<string, unknown>;
+      const m = ((mResp as Record<string, unknown>).result ?? mResp) as Record<string, unknown>;
+      if (m.available && typeof m.model_name === "string" && m.model_name && m.model_name !== "none") {
+        this.modelId = m.model_name;
+        const sizeMb = typeof m.size_mb === "number" ? m.size_mb : 0;
+        this.modelSize = sizeMb >= 1024
+          ? `${(sizeMb / 1024).toFixed(1)} GB`
+          : (sizeMb > 0 ? `${sizeMb} MB` : "");
+      } else {
+        this.modelId = "none";
+        this.modelSize = "";
+      }
+    } catch { /* model status optional */ }
     this.loading = false;
   }
 

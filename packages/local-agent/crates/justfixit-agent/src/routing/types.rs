@@ -43,4 +43,8 @@ pub struct RouteDecision {
   /// RAG confidence score for Phase 11 safety tier input (D-11).
   #[serde(skip_serializing_if = "Option::is_none")]
   pub rag_confidence: Option<f32>,
+  /// Optional Wire JFX 1.0 candidate plan returned by cloud AI escalation when
+  /// no certified package matched (#204).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub candidate_jfx_plan: Option<serde_json::Value>,
 }

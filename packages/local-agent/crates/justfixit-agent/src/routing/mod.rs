@@ -23,7 +23,10 @@ pub mod types;
 
 pub use cloud_router::CloudRouter;
 pub use config::RoutingConfig;
-pub use live::{CloudRepairApi, OllamaInference};
+pub use live::{
+  CloudRepairApi, HybridLocalInference, LocalAiLlmProvider, OllamaInference,
+  clear_cloud_auth_token, set_cloud_auth_token,
+};
 pub use model_router::{ModelRouter, ModelRouterConfig, ModelSelection};
 pub use rag_provider::{RagProvider, RagSymptomMatcher, SqliteRagProvider};
 pub use traits::{
@@ -176,6 +179,7 @@ impl DiagnosticRouter {
             source: "jfx-index".to_string(),
             rag_context: rag_context_str,
             rag_confidence: rag_confidence_val,
+            candidate_jfx_plan: None,
           });
         }
       }
@@ -202,6 +206,7 @@ impl DiagnosticRouter {
           source: format!("signature:{}", m.signature_id),
           rag_context: rag_context_str,
           rag_confidence: rag_confidence_val,
+          candidate_jfx_plan: None,
         });
       }
       Ok(Some(m)) => {
@@ -247,6 +252,7 @@ impl DiagnosticRouter {
           source: format!("local:{}", diag.model_name),
           rag_context: rag_context_str,
           rag_confidence: rag_confidence_val,
+          candidate_jfx_plan: None,
         });
       }
       Ok(diag) => {
@@ -282,6 +288,7 @@ impl DiagnosticRouter {
               source: "cloud:repair-api".to_string(),
               rag_context: rag_context_str,
               rag_confidence: rag_confidence_val,
+              candidate_jfx_plan: diag.candidate_jfx_plan,
             });
           }
           Err(e) => {
@@ -548,6 +555,7 @@ mod tests {
           description: "Multi-model consensus: driver rollback needed".to_string(),
           confidence: 0.95,
           fix_package_id: Some("FIX-DR-042".to_string()),
+          candidate_jfx_plan: None,
         }),
         error: None,
       })),
@@ -617,6 +625,7 @@ mod tests {
           description: "should not be reached".to_string(),
           confidence: 0.99,
           fix_package_id: None,
+          candidate_jfx_plan: None,
         }),
         error: None,
       })),

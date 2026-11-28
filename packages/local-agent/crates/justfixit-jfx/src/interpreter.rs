@@ -398,7 +398,7 @@ fn substitute_variables(input: &str, vars: &IndexMap<String, String>) -> String 
 
 fn parse_on_fail_policy(raw: Option<&str>) -> OnFailPolicy {
   match raw.map(|s| s.trim().to_uppercase()).as_deref() {
-    Some("CONTINUE") => OnFailPolicy::Continue,
+    Some("CONTINUE" | "LOG_WARNING") => OnFailPolicy::Continue,
     Some("ABORT") => OnFailPolicy::Abort,
     Some("ROLLBACK") => OnFailPolicy::Rollback,
     Some("SKIP") => OnFailPolicy::Skip,

@@ -106,17 +106,18 @@ filenames = [
 
 [windows]
 allowed = [
-  "sc", "net", "reg", "sfc", "dism", "chkdsk", "ipconfig", "netsh",
-  "taskkill", "shutdown", "vssadmin", "wmic",
-  "cleanmgr", "msiexec", "ping", "nslookup", "tracert", "pathping",
+  "sc", "net", "reg", "sfc", "dism", "chkdsk", "chkntfs", "ipconfig", "netsh",
+  "taskkill", "tasklist", "systeminfo", "shutdown", "vssadmin", "wmic",
+  "cleanmgr", "winget", "wsreset", "msiexec", "ping", "nslookup", "tracert", "pathping",
   "echo", "type", "del", "copy", "move", "mkdir", "rmdir",
   "attrib", "icacls", "takeown",
 ]
 
 [macos]
 allowed = [
-  "launchctl", "killall", "rm", "cp", "mv", "mkdir", "chmod",
-  "dscacheutil", "networksetup", "brew", "tmutil", "pgrep", "ping",
+  "launchctl", "killall", "pkill", "rm", "cp", "mv", "mkdir", "chmod",
+  "dscacheutil", "networksetup", "brew", "tmutil", "diskutil", "mdutil",
+  "softwareupdate", "spctl", "purge", "nvram", "pmset", "pgrep", "ping",
   "dig", "cat", "sw_vers", "system_profiler", "sleep", "echo",
   "test", "df", "shutdown", "cancel", "lpadmin", "lpstat",
 ]

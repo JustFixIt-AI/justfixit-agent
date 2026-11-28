@@ -103,7 +103,7 @@ fn current_user_sid_string() -> std::io::Result<String> {
 /// or LocalSystem (`S-1-5-18`) before transmitting `agent.secret` (#193).
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn verify_named_pipe_owner(
+pub(crate) fn verify_named_pipe_owner(
   client: &tokio::net::windows::named_pipe::NamedPipeClient,
 ) -> Result<(), IpcError> {
   use std::ffi::c_void;
@@ -158,7 +158,9 @@ fn verify_named_pipe_owner(
   let owner_str = unsafe { sid_wstr.to_string() }
     .map_err(|e| IpcError::ConnectionFailed(format!("invalid UTF-16 pipe owner SID: {e}")))?;
 
-  if owner_str != expected_sid && owner_str != "S-1-5-18" {
+  // Allow current user SID, LocalSystem (`S-1-5-18`), and BUILTIN\Administrators
+  // (`S-1-5-32-544`, default `TokenOwner` when running as an elevated admin).
+  if owner_str != expected_sid && owner_str != "S-1-5-18" && owner_str != "S-1-5-32-544" {
     return Err(IpcError::ConnectionFailed(
       "IPC named pipe owner SID mismatch — refusing untrusted listener".into(),
     ));
@@ -169,7 +171,7 @@ fn verify_named_pipe_owner(
 /// Derive the Windows named-pipe name from the socket path, scoped per user SID.
 /// MUST match the agent server's derivation in `justfixit-agent`'s `ipc_server::pipe_name`.
 #[cfg(windows)]
-fn pipe_name(socket_path: &std::path::Path) -> Result<String, IpcError> {
+pub(crate) fn pipe_name(socket_path: &std::path::Path) -> Result<String, IpcError> {
   use sha2::{Digest, Sha256};
   let stem = socket_path
     .file_stem()
@@ -360,7 +362,11 @@ impl AgentIpc {
     let conn = {
       use tokio::net::windows::named_pipe::ClientOptions;
       let name = pipe_name(&self.socket_path)?;
+      // SECURITY_ANONYMOUS (`0`, with Tokio applying `SECURITY_SQOS_PRESENT`)
+      // prevents a rogue pipe squatter from impersonating this process before
+      // `verify_named_pipe_owner` runs.
       let client = ClientOptions::new()
+        .security_qos_flags(0)
         .open(&name)
         .map_err(|e| IpcError::ConnectionFailed(e.to_string()))?;
       verify_named_pipe_owner(&client)?;
@@ -410,6 +416,28 @@ impl AgentIpc {
         // Reset backoff on success
         *self.reconnect_delay.lock().await = Self::BACKOFF_INITIAL;
         Ok(v)
+      }
+      // Startup race or agent restart with a rotated `agent.secret`: `-32001`
+      // is rejected BEFORE any handler executes, so reloading `agent.secret`
+      // and retrying once is safe even for mutating methods. Skip the retry if
+      // the on-disk secret is missing or unchanged so we don't burn a second
+      // strike against `MAX_CONSECUTIVE_AUTH_FAILURES`.
+      Err(err @ IpcError::RpcError { code: -32001, .. }) => {
+        let fresh = Self::read_ipc_secret(&self.socket_path);
+        let changed = {
+          let mut guard = self.ipc_secret.lock().await;
+          if fresh.is_some() && *guard != fresh {
+            *guard = fresh;
+            true
+          } else {
+            false
+          }
+        };
+        if changed {
+          self.call_inner(method, params, budget).await
+        } else {
+          Err(err)
+        }
       }
       // Only transport failures are worth a reconnect. An RPC error is the
       // agent's real answer, and a timeout already spent the whole budget.
@@ -697,6 +725,15 @@ mod tests {
                   let resp = serde_json::json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"invalid or expired consent token"}});
                   let _ = w.write_all(format!("{resp}\n").as_bytes()).await;
                 }
+                Some("auth_check") => {
+                  let got_secret = req["params"]["__ipc_secret"].as_str();
+                  let resp = if got_secret == Some("fresh-secret-xyz") {
+                    serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"authed":true}})
+                  } else {
+                    serde_json::json!({"jsonrpc":"2.0","id":id,"error":{"code":-32001,"message":"Unauthorized"}})
+                  };
+                  let _ = w.write_all(format!("{resp}\n").as_bytes()).await;
+                }
                 _ => {
                   let resp = serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}});
                   let _ = w.write_all(format!("{resp}\n").as_bytes()).await;
@@ -810,6 +847,24 @@ mod tests {
         1,
         "the agent's answer is final — resending would burn a second consent token"
       );
+    }
+
+    #[tokio::test]
+    async fn unauthorized_reloads_secret_file_and_retries_once() {
+      let dir = tempfile::TempDir::new().unwrap();
+      let (sock, seen) = spawn_fake_agent(dir.path());
+      let ipc = AgentIpc::new(sock.clone());
+      // Connect BEFORE `agent.secret` exists (reproducing the Unix startup race).
+      ipc.connect().await.unwrap();
+      // Now the agent finishes writing `agent.secret`.
+      std::fs::write(sock.with_extension("secret"), "fresh-secret-xyz").unwrap();
+
+      let resp = ipc
+        .call_with_timeout("auth_check", None, Duration::from_secs(5))
+        .await
+        .expect("should reload agent.secret on -32001 and succeed");
+      assert_eq!(resp["authed"], true);
+      assert_eq!(seen.load(Ordering::SeqCst), 2);
     }
   }
 }

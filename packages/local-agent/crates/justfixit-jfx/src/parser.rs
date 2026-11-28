@@ -122,7 +122,7 @@ fn extract_on_fail(tokens: &[String]) -> Result<(&[String], Option<OnFailPolicy>
       }
       let policy_str = &tokens[i + 1];
       let policy = match policy_str.as_str() {
-        "CONTINUE" => OnFailPolicy::Continue,
+        "CONTINUE" | "LOG_WARNING" => OnFailPolicy::Continue,
         "ABORT" => OnFailPolicy::Abort,
         "ROLLBACK" => OnFailPolicy::Rollback,
         "SKIP" => OnFailPolicy::Skip,
@@ -543,9 +543,37 @@ fn build_operation(name: &str, args: &[String]) -> Result<JfxOperation, ParseErr
     }
     "RUN_SYSTEM_TOOL" => {
       need(1, 10)?;
+      // Fixtures frequently bundle flags inside a single quoted second token, e.g.
+      // `RUN_SYSTEM_TOOL 'dism' '/Online /Cleanup-Image /RestoreHealth'`.
+      // Split only that single bundled-flag case (filtering empty strings) so
+      // multi-arg invocations like `RUN_SYSTEM_TOOL 'diskutil' 'verifyVolume' '/Volumes/Macintosh HD'`
+      // preserve spaces inside quoted path arguments.
+      let expanded_args: Vec<String> = if args.len() == 2 {
+        let single = args[1].trim();
+        if single.is_empty() {
+          Vec::new()
+        } else if single.contains(char::is_whitespace) {
+          let split: Vec<String> = single.split_whitespace().map(str::to_string).collect();
+          if split.len() > 16 {
+            return Err(ParseError::MalformedArgs {
+              operation: name.into(),
+              reason: "RUN_SYSTEM_TOOL accepts at most 16 arguments".into(),
+            });
+          }
+          split
+        } else {
+          vec![single.to_string()]
+        }
+      } else {
+        args[1..]
+          .iter()
+          .filter(|a| !a.is_empty())
+          .cloned()
+          .collect()
+      };
       Ok(JfxOperation::RunSystemTool {
         tool: args[0].clone(),
-        args: args[1..].to_vec(),
+        args: expanded_args,
       })
     }
 

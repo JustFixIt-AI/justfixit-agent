@@ -54,24 +54,48 @@ pub fn is_service_running(name: &str) -> bool {
   }
 }
 
-/// Restart a macOS service via `launchctl kickstart`.
-pub async fn restart_service(name: &str) -> Result<(), PlatformError> {
-  info!(service = %name, "restarting macOS service");
-
-  // Try launchctl kickstart -k for a running service
-  let output = tokio::process::Command::new("launchctl")
-    .args(["kickstart", "-k", &format!("system/{}", name)])
-    .output()
-    .await
-    .map_err(|e| PlatformError::ServiceFailed(e.to_string()))?;
-
-  if !output.status.success() {
-    let stderr = String::from_utf8_lossy(&output.stderr);
+/// Validate a macOS launchd service label before passing to `/bin/launchctl`.
+fn validate_macos_service_name(name: &str) -> Result<(), PlatformError> {
+  if name.is_empty()
+    || name.len() > 256
+    || name.starts_with('-')
+    || name.starts_with('/')
+    || name.starts_with('.')
+    || name.contains("..")
+    || !name
+      .chars()
+      .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+  {
     return Err(PlatformError::ServiceFailed(format!(
-      "launchctl kickstart failed for {}: {}",
-      name, stderr
+      "invalid macOS service name: '{name}'"
     )));
   }
+  Ok(())
+}
+
+/// Restart a macOS service via elevated `/bin/launchctl kickstart -k system/<name>`.
+///
+/// Uses [`crate::fix::privilege::PrivilegeEscalation::execute_argv_with_admin`]
+/// so non-root desktop fixes prompt natively via `osascript` instead of failing
+/// with `EPERM`, while root LaunchDaemon runs execute directly.
+pub async fn restart_service(name: &str) -> Result<(), PlatformError> {
+  validate_macos_service_name(name)?;
+  info!(service = %name, "restarting macOS service");
+
+  let args = vec![
+    "kickstart".to_string(),
+    "-k".to_string(),
+    format!("system/{name}"),
+  ];
+  crate::fix::privilege::PrivilegeEscalation::execute_argv_with_admin(
+    "/bin/launchctl",
+    &args,
+    &format!("Restart macOS service {name}"),
+  )
+  .await
+  .map_err(|e| {
+    PlatformError::ServiceFailed(format!("launchctl kickstart failed for {name}: {e}"))
+  })?;
 
   Ok(())
 }

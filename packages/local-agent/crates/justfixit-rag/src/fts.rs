@@ -114,7 +114,26 @@ impl<'a> FtsSearcher<'a> {
       os_version: os_version.map(String::from),
       limit,
     };
-    self.search(&query)
+    let strict_hits = self.search(&query)?;
+    if !strict_hits.is_empty() {
+      return Ok(strict_hits);
+    }
+
+    // Real scanner evidence strings are full sentences (e.g., "DNS lookups
+    // failing on interface en0 after sleep") where requiring ALL words in a
+    // single symptom to co-occur in one package doc yields 0 hits. Fall back
+    // to a quoted stop-word-filtered OR query so BM25 ranks packages sharing
+    // the strongest domain tokens (while still returning 0 hits for lexically
+    // disjoint queries).
+    let relaxed_text = build_relaxed_fts5_query(symptoms);
+    if relaxed_text.is_empty() {
+      return Ok(Vec::new());
+    }
+    let relaxed_query = SearchQuery {
+      query: relaxed_text,
+      ..query
+    };
+    self.search(&relaxed_query)
   }
 
   fn search_single_table(
@@ -275,6 +294,52 @@ pub fn build_safe_fts5_query(symptoms: &[String]) -> String {
     }
   }
   clauses.join(" OR ")
+}
+
+/// Build a safe relaxed FTS5 MATCH query joining meaningful tokens with `OR`.
+///
+/// Drops common stop words so natural-language scanner evidence sentences match
+/// relevant JFX packages ranked by BM25. Every token is strictly quoted as an
+/// FTS5 string literal (immune to FTS5 operator/column injection).
+#[must_use]
+pub fn build_relaxed_fts5_query(symptoms: &[String]) -> String {
+  const STOP_WORDS: &[&str] = &[
+    "the", "and", "for", "with", "not", "are", "was", "were", "has", "have", "had", "from", "this",
+    "that", "your", "into", "out", "can", "cant", "cannot", "does", "dont", "after", "before",
+    "when", "while", "still", "very", "too", "some", "any", "all", "its", "but", "you", "our",
+    "fail", "failed", "failing", "error", "errors", "issue", "issues", "problem",
+  ];
+  let mut terms: Vec<String> = Vec::new();
+  let mut inspected: usize = 0;
+  for symptom in symptoms {
+    for raw_word in symptom.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-') {
+      inspected += 1;
+      if inspected > 512 {
+        break;
+      }
+      let word = raw_word.trim_matches('-');
+      if word.len() < 3 {
+        continue;
+      }
+      let lower = word.to_ascii_lowercase();
+      if STOP_WORDS.contains(&lower.as_str()) {
+        continue;
+      }
+      let bounded: String = word.chars().take(128).collect();
+      let escaped = bounded.replace('"', "\"\"");
+      let quoted = format!("\"{escaped}\"");
+      if !terms.contains(&quoted) {
+        terms.push(quoted);
+      }
+      if terms.len() >= 32 {
+        break;
+      }
+    }
+    if terms.len() >= 32 || inspected > 512 {
+      break;
+    }
+  }
+  terms.join(" OR ")
 }
 
 /// SRCH-04: True if `agent_version` satisfies the stored `constraint`.
@@ -886,5 +951,42 @@ mod tests {
       .search_for_diagnosis(&malicious, "macos", 10)
       .expect("malicious symptoms must not trigger FTS5 parse error");
     assert!(!results.is_empty(), "quoted DNS term should still match");
+  }
+
+  #[test]
+  fn relaxed_fts5_query_filters_stop_words_caps_terms_and_blocks_injection() {
+    let malicious =
+      vec!["the DNS lookups are failing with NEAR/3 description:secret* \"OR\" 1=1".to_string()];
+    let relaxed = build_relaxed_fts5_query(&malicious);
+    assert!(relaxed.contains("\"DNS\""));
+    assert!(relaxed.contains("\"lookups\""));
+    assert!(!relaxed.contains("\"the\""));
+    assert!(!relaxed.contains("\"failing\""));
+    assert!(!relaxed.contains(':'));
+    assert!(!relaxed.contains('*'));
+
+    // Cap at 32 unique terms even on huge inputs
+    let huge = vec![
+      (0..100)
+        .map(|i| format!("token{i:03}"))
+        .collect::<Vec<_>>()
+        .join(" "),
+    ];
+    let capped = build_relaxed_fts5_query(&huge);
+    assert_eq!(capped.split(" OR ").count(), 32);
+
+    // Relaxed fallback finds DNS package for a natural-language sentence where strict AND returns 0
+    let corpus = populated_corpus();
+    let searcher = FtsSearcher::new(corpus.connection());
+    let sentence = vec![
+      "websites stopped loading after sleep because DNS resolver cache seems stale".to_string(),
+    ];
+    let hits = searcher
+      .search_for_diagnosis(&sentence, "macos", 5)
+      .expect("relaxed fallback must succeed");
+    assert!(
+      !hits.is_empty(),
+      "relaxed FTS5 fallback should match DNS fix"
+    );
   }
 }

@@ -4,22 +4,18 @@
   "version": "1.0.0",
   "metadata": {
     "name": "macOS Storage Reclaimer",
-    "description": "Detects and cleans the top hidden storage hogs on macOS: user caches (>10GB), stale downloads (.dmg/.zip/.pkg older than 90 days), unemptied Trash (>1GB), bloated system logs (/var/log >1GB), and Time Machine local snapshots. Frees up tens of gigabytes without touching user documents or application data. All deletions target regenerable or disposable data only.",
+    "description": "Safely clears regenerable macOS temporary files, thumbnail caches, and browser caches without touching user documents or system files.",
     "author": "justfixit.ai",
     "platform": [
       "macos"
     ],
-    "category": "storage",
-    "risk_level": "medium",
-    "estimated_time_minutes": 10,
+    "category": "disk",
+    "risk_level": "low",
+    "estimated_time_minutes": 5,
     "requires_reboot": false,
     "tags": [
       "storage",
       "caches",
-      "downloads",
-      "trash",
-      "logs",
-      "time-machine",
       "disk-space",
       "cleanup",
       "macos"
@@ -28,23 +24,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "90ffeeffe340b3ece007838c0a20fa6d52255e1af2fb5e65c2ab3e549ba6fa596fc84897fa1d98c9165d899b287b0ab7f6b3783c88afbbe3ce538ed16e8bdb0d",
+      "signature": "2bc48439da10484108cfb73b715209ce89cff32f5af94898490a9916671895485053a6b166a9608bb987cd90951a0955984eb08e43c366e7cca2c6ec48f8fe0d",
       "certificate": "test-certificate-vendor-macos-storage-reclaimer"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "90ffeeffe340b3ece007838c0a20fa6d52255e1af2fb5e65c2ab3e549ba6fa596fc84897fa1d98c9165d899b287b0ab7f6b3783c88afbbe3ce538ed16e8bdb0d",
+      "signature": "2bc48439da10484108cfb73b715209ce89cff32f5af94898490a9916671895485053a6b166a9608bb987cd90951a0955984eb08e43c366e7cca2c6ec48f8fe0d",
       "certificate": "test-certificate-platform-macos-storage-reclaimer"
     },
-    "content_hash": "sha256:e8a641435e45a65cff5bd6b9cd636459b902914b75455fbe7a479cd6ca8314ea"
+    "content_hash": "sha256:849833dd100ac1467bd71c49c3ece284164866a927ed471d21c6806d9ec1fbf7"
   },
   "diagnostics": {
     "detection_rules": [
-      "RUN_COMMAND 'du -sk ~/Library/Caches/ 2>/dev/null | cut -f1' CHECK_OUTPUT > 10485760",
-      "RUN_COMMAND 'du -sk ~/Downloads/ 2>/dev/null | cut -f1' CHECK_OUTPUT > 5242880",
-      "RUN_COMMAND 'du -sk ~/.Trash/ 2>/dev/null | cut -f1' CHECK_OUTPUT > 1048576",
-      "RUN_COMMAND 'du -sk /var/log/ 2>/dev/null | cut -f1' CHECK_OUTPUT > 1048576",
-      "RUN_COMMAND 'tmutil listlocalsnapshots / 2>/dev/null | wc -l' CHECK_OUTPUT > 5"
+      "CHECK_DISK space / 10 == false"
     ],
     "applies_when": "ANY"
   },
@@ -55,126 +47,63 @@
   "execution": {
     "pre_flight": [
       "LOG 'Starting macOS Storage Reclaimer'",
-      "LOG 'Scanning caches, downloads, trash, logs, and Time Machine snapshots'",
-      "RUN_COMMAND 'df -h / | tail -1'"
+      "CHECK_DISK space / 1"
     ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Phase 1: Clearing user caches (~/Library/Caches/)'",
-        "on_fail": "CONTINUE"
+        "action": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 120
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'du -sh ~/Library/Caches/ 2>/dev/null'",
-        "on_fail": "CONTINUE"
+        "action": "CLEAR_THUMBNAIL_CACHE",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
       },
       {
         "step": 3,
-        "action": "DELETE_FILE '~/Library/Caches/*'",
+        "action": "CLEAR_BROWSER_CACHE 'safari'",
         "on_fail": "CONTINUE",
-        "timeout_seconds": 300
+        "timeout_seconds": 60
       },
       {
         "step": 4,
-        "action": "LOG 'Phase 2: Removing stale installer files from ~/Downloads/'",
-        "on_fail": "CONTINUE"
+        "action": "CLEAR_BROWSER_CACHE 'chrome'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
       },
       {
         "step": 5,
-        "action": "RUN_COMMAND 'find ~/Downloads -maxdepth 1 -type f \\( -name \"*.dmg\" -o -name \"*.zip\" -o -name \"*.pkg\" \\) -mtime +90 -exec rm -f {} +'",
+        "action": "CLEAR_BROWSER_CACHE 'firefox'",
         "on_fail": "CONTINUE",
-        "timeout_seconds": 120
+        "timeout_seconds": 60
       },
       {
         "step": 6,
-        "action": "LOG 'Phase 3: Emptying Trash'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 7,
-        "action": "RUN_COMMAND 'du -sh ~/.Trash/ 2>/dev/null'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 8,
-        "action": "DELETE_FILE '~/.Trash/*'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 120
-      },
-      {
-        "step": 9,
-        "action": "LOG 'Phase 4: Clearing old system logs'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 10,
-        "action": "RUN_COMMAND 'sudo find /var/log -name \"*.gz\" -mtime +30 -delete 2>/dev/null'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 60
-      },
-      {
-        "step": 11,
-        "action": "RUN_COMMAND 'sudo find /var/log -name \"*.bz2\" -mtime +30 -delete 2>/dev/null'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 60
-      },
-      {
-        "step": 12,
-        "action": "LOG 'Phase 5: Thinning Time Machine local snapshots'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 13,
-        "action": "RUN_COMMAND 'tmutil thinlocalsnapshots / 10000000000 1 2>/dev/null'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 300
-      },
-      {
-        "step": 14,
         "action": "LOG 'Storage reclamation complete'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "RUN_COMMAND 'df -h / | tail -1'",
-      "LOG 'Storage reclaimer finished. Check disk usage above for space recovered.'"
+      "CHECK_DISK space / 1",
+      "LOG 'Storage reclaimer finished. Regenerable caches have been cleared.'"
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Rollback note: Caches are regenerated automatically by applications on next use.'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "LOG 'Rollback note: Deleted downloads (.dmg/.zip/.pkg >90 days old) can be re-downloaded from original sources.'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 3,
-        "action": "LOG 'Rollback note: Trash was already marked for deletion by the user. Emptying is non-reversible.'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 4,
-        "action": "LOG 'Rollback note: Compressed log archives (>30 days) were removed. Active logs are untouched.'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 5,
-        "action": "LOG 'Rollback note: Time Machine snapshots were thinned, not deleted. Time Machine will create new snapshots on next backup.'",
+        "action": "LOG 'Caches are regenerated automatically by applications on next use.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "CHECK_DISK space / 1 == true",
-      "RUN_COMMAND 'df -h / | tail -1' CHECK_OUTPUT contains '%'"
+      "CHECK_DISK space / 1 == true"
     ],
-    "timeout_minutes": 15
+    "timeout_minutes": 5
   }
 }

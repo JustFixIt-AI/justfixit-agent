@@ -20,6 +20,7 @@ pub enum ScanCategory {
   Browser,
   Startup,
   Performance,
+  Network,
   Malware,
 }
 
@@ -31,6 +32,7 @@ impl ScanCategory {
       "browser" => Self::Browser,
       "startup" | "unwanted" => Self::Startup,
       "performance" | "slow" => Self::Performance,
+      "network" | "wifi" | "internet" | "dns" => Self::Network,
       "malware" | "security" | "virus" => Self::Malware,
       _ => Self::All,
     }
@@ -44,6 +46,7 @@ impl ScanCategory {
       Self::Browser => "browser",
       Self::Startup => "startup",
       Self::Performance => "performance",
+      Self::Network => "network",
       Self::Malware => "malware",
     }
   }

@@ -141,7 +141,7 @@ pub fn analyze_startup(entries: &[StartupEntry]) -> Vec<Issue> {
       ),
       severity: 2,
       category: "startup".into(),
-      fix_package_id: None,
+      fix_package_id: Some("com.generic.slow-boot.optimize".into()),
       evidence: entries.iter().take(5).map(|e| e.name.clone()).collect(),
     });
   }
@@ -329,11 +329,11 @@ mod tests {
       .map(|i| entry(&format!("A{i}"), r"C:\ok\a.exe", true))
       .collect();
     let issues = analyze_startup(&entries);
-    assert!(
-      issues
-        .iter()
-        .any(|i| i.id == "startup-crowded" && i.severity == 2)
-    );
+    assert!(issues.iter().any(|i| {
+      i.id == "startup-crowded"
+        && i.severity == 2
+        && i.fix_package_id.as_deref() == Some("com.generic.slow-boot.optimize")
+    }));
   }
 
   #[test]

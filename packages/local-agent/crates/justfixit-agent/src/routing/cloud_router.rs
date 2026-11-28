@@ -258,6 +258,7 @@ impl CloudDiagnostics for CloudRouter {
         description: diagnosis,
         confidence,
         fix_package_id,
+        candidate_jfx_plan: None,
       })
     })
   }

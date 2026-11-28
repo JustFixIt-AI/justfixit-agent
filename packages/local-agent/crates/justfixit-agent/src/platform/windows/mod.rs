@@ -21,10 +21,23 @@ use tracing::{info, warn};
 // Service management
 // ---------------------------------------------------------------------------
 
-/// List Windows services by querying `sc query type=service state=all`.
+/// Win32 `CREATE_NO_WINDOW` flag to avoid flashing console windows on probes.
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Resolve `%SystemRoot%\System32\<exe>` so Windows system utilities are never
+/// resolved from an untrusted `PATH` or CWD entry.
+pub(crate) fn system32_tool(exe: &str) -> std::path::PathBuf {
+  let root =
+    std::env::var_os("SystemRoot").unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
+  std::path::PathBuf::from(root).join("System32").join(exe)
+}
+
+/// List Windows services by querying `%SystemRoot%\System32\sc.exe query type=service state=all`.
 pub fn list_services() -> Vec<ServiceInfo> {
-  let output = std::process::Command::new("sc")
+  use std::os::windows::process::CommandExt as _;
+  let output = std::process::Command::new(system32_tool("sc.exe"))
     .args(["query", "type=service", "state=all"])
+    .creation_flags(CREATE_NO_WINDOW)
     .output();
 
   match output {
@@ -45,8 +58,10 @@ pub fn list_services() -> Vec<ServiceInfo> {
 
 /// Check if a Windows service is running.
 pub fn is_service_running(name: &str) -> bool {
-  let output = std::process::Command::new("sc")
+  use std::os::windows::process::CommandExt as _;
+  let output = std::process::Command::new(system32_tool("sc.exe"))
     .args(["query", name])
+    .creation_flags(CREATE_NO_WINDOW)
     .output();
 
   match output {
@@ -58,36 +73,87 @@ pub fn is_service_running(name: &str) -> bool {
   }
 }
 
-/// Restart a Windows service via `net stop` / `net start`.
-pub async fn restart_service(name: &str) -> Result<(), PlatformError> {
-  info!(service = %name, "restarting Windows service");
+/// Check if a Windows service has reached the `STOPPED` state (distinguishing
+/// `STOPPED` from `STOP_PENDING` so `sc.exe start` does not race a stopping service).
+fn is_service_stopped(name: &str) -> bool {
+  use std::os::windows::process::CommandExt as _;
+  let output = std::process::Command::new(system32_tool("sc.exe"))
+    .args(["query", name])
+    .creation_flags(CREATE_NO_WINDOW)
+    .output();
 
-  // Stop the service
-  let stop = tokio::process::Command::new("net")
-    .args(["stop", name])
-    .output()
-    .await
-    .map_err(|e| PlatformError::ServiceFailed(e.to_string()))?;
-
-  if !stop.status.success() {
-    let stderr = String::from_utf8_lossy(&stop.stderr);
-    warn!(service = %name, stderr = %stderr, "net stop failed (may already be stopped)");
+  match output {
+    Ok(o) if o.status.success() => {
+      let text = String::from_utf8_lossy(&o.stdout);
+      text.contains("STOPPED")
+    }
+    _ => true,
   }
+}
 
-  // Start the service
-  let start = tokio::process::Command::new("net")
-    .args(["start", name])
-    .output()
-    .await
-    .map_err(|e| PlatformError::ServiceFailed(e.to_string()))?;
-
-  if !start.status.success() {
-    let stderr = String::from_utf8_lossy(&start.stderr);
+/// Validate a Windows service name before invoking `sc.exe`.
+fn validate_windows_service_name(name: &str) -> Result<(), PlatformError> {
+  if name.is_empty()
+    || name.len() > 256
+    || name.starts_with('-')
+    || name.starts_with('/')
+    || !name
+      .chars()
+      .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '$'))
+  {
     return Err(PlatformError::ServiceFailed(format!(
-      "net start {} failed: {}",
-      name, stderr
+      "invalid Windows service name: '{name}'"
     )));
   }
+  Ok(())
+}
+
+/// Restart a Windows service via elevated `sc.exe stop` / `sc.exe start`.
+///
+/// Uses [`crate::fix::privilege::PrivilegeEscalation::execute_argv_with_admin`]
+/// so the restart executes directly when already elevated (LocalSystem service
+/// or elevated desktop) and prompts UAC cleanly when unelevated.
+pub async fn restart_service(name: &str) -> Result<(), PlatformError> {
+  validate_windows_service_name(name)?;
+  info!(service = %name, "restarting Windows service");
+
+  let stop_args = vec!["stop".to_string(), name.to_string()];
+  if let Err(e) = crate::fix::privilege::PrivilegeEscalation::execute_argv_with_admin(
+    "sc.exe",
+    &stop_args,
+    &format!("Stop Windows service {name}"),
+  )
+  .await
+  {
+    if matches!(e, crate::fix::privilege::PrivilegeError::UserCancelled) {
+      return Err(PlatformError::ServiceFailed(e.to_string()));
+    }
+    // Service may already be stopped (sc.exe exit code 1062); log and proceed to start.
+    warn!(service = %name, error = %e, "sc.exe stop returned non-zero (service may already be stopped)");
+  }
+
+  // Give SCM up to 10 seconds to finish transitioning from STOP_PENDING -> STOPPED
+  // before calling start (otherwise `sc.exe start` fails with Error 1056/1061).
+  let name_owned = name.to_string();
+  for _ in 0..20 {
+    let check_name = name_owned.clone();
+    let stopped = tokio::task::spawn_blocking(move || is_service_stopped(&check_name))
+      .await
+      .unwrap_or(false);
+    if stopped {
+      break;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+  }
+
+  let start_args = vec!["start".to_string(), name.to_string()];
+  crate::fix::privilege::PrivilegeEscalation::execute_argv_with_admin(
+    "sc.exe",
+    &start_args,
+    &format!("Start Windows service {name}"),
+  )
+  .await
+  .map_err(|e| PlatformError::ServiceFailed(format!("sc.exe start {name} failed: {e}")))?;
 
   Ok(())
 }
@@ -209,12 +275,14 @@ pub async fn delete_snapshot(platform_id: &str) -> Result<(), PlatformError> {
 // Registry
 // ---------------------------------------------------------------------------
 
-/// Set a registry value via `reg add`.
+/// Set a registry value via `%SystemRoot%\System32\reg.exe add`.
 pub fn set_registry_value(key: &str, value_name: &str, value: &str) -> Result<(), PlatformError> {
+  use std::os::windows::process::CommandExt as _;
   info!(key = %key, value_name = %value_name, "setting registry value");
 
-  let output = std::process::Command::new("reg")
+  let output = std::process::Command::new(system32_tool("reg.exe"))
     .args(["add", key, "/v", value_name, "/d", value, "/f"])
+    .creation_flags(CREATE_NO_WINDOW)
     .output()
     .map_err(|e| PlatformError::CommandFailed(e.to_string()))?;
 

@@ -186,14 +186,22 @@ impl fmt::Display for JfxOperation {
 }
 
 /// Only these tools may be invoked via RUN_SYSTEM_TOOL.
+///
+/// NOTE: `launchctl` and `winget` are intentionally excluded because they have
+/// typed JFX operations (`START_SERVICE`/`RESTART_SERVICE`, `INSTALL_PACKAGE`/
+/// `UPDATE_PACKAGE`); exposing them raw via `RUN_SYSTEM_TOOL` would permit
+/// `launchctl submit` / `winget configure` arbitrary code execution.
 pub const WHITELISTED_SYSTEM_TOOLS: &[&str] = &[
   // Windows
   "sfc",
   "dism",
   "chkdsk",
+  "chkntfs",
   "diskcleanup",
+  "cleanmgr",
   "ipconfig",
   "netsh",
+  "wsreset",
   // macOS
   "dscacheutil",
   "tmutil",
@@ -202,6 +210,11 @@ pub const WHITELISTED_SYSTEM_TOOLS: &[&str] = &[
   "system_profiler",
   "mdutil",
   "softwareupdate",
+  "networksetup",
+  "spctl",
+  "purge",
+  "nvram",
+  "pmset",
   // Linux
   "systemctl",
   "journalctl",

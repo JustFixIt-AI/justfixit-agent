@@ -362,6 +362,14 @@ fn extract_steps(pkg: &LoadedPackage) -> Vec<RawStep> {
 }
 
 fn parse_action_to_operation(action: &str) -> Result<JfxOperation, String> {
+  if action.trim().is_empty() {
+    return Err("empty action".to_string());
+  }
+  // Prefer the full JFX DSL parser so quoted paths, ON_FAIL suffixes, and
+  // variable captures (`→ $var`) parse identically to runtime execution.
+  if let Ok(parsed) = crate::parser::parse_operation(action) {
+    return Ok(parsed.operation);
+  }
   let parts: Vec<&str> = action.split_whitespace().collect();
   if parts.is_empty() {
     return Err("empty action".to_string());

@@ -76,7 +76,9 @@ pub fn check() -> Vec<Issue> {
                 ),
                 severity: 1, // warning
                 category: "stability".into(),
-                fix_package_id: Some("com.apple.macos-crash.doctor".into()),
+                // Route through JFX index / externalized AI fallback rather than a
+                // nonexistent hardcoded package ID.
+                fix_package_id: None,
                 evidence: crashes.iter().take(3).cloned().collect(),
             });
     }

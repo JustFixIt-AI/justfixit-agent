@@ -15,12 +15,14 @@ pub mod event_log;
 pub mod launch_agents;
 #[cfg(target_os = "macos")]
 pub mod log_errors;
+pub mod macos_health;
 #[cfg(target_os = "macos")]
 pub mod malware_indicators;
 #[cfg(target_os = "macos")]
 pub mod process_health;
 pub mod startup_items_windows;
 pub mod wer_crashes;
+pub mod windows_health;
 
 use super::Issue;
 
@@ -121,13 +123,29 @@ fn startup_outcome() -> CheckOutcome {
   }
 }
 
+fn process_health_outcome() -> CheckOutcome {
+  #[cfg(target_os = "macos")]
+  {
+    CheckOutcome::ran("process_health", process_health::check())
+  }
+  #[cfg(windows)]
+  {
+    windows_health::outcome()
+  }
+  #[cfg(not(any(target_os = "macos", windows)))]
+  {
+    CheckOutcome::unsupported("process_health")
+  }
+}
+
 pub fn run_all_outcomes() -> Vec<CheckOutcome> {
   vec![
     crash_reports_outcome(),
     log_errors_outcome(),
     startup_outcome(),
     macos_only!("browser_extensions", browser_extensions),
-    macos_only!("process_health", process_health),
+    process_health_outcome(),
+    macos_health::outcome(),
     macos_only!("malware_indicators", malware_indicators),
     app_logs::outcome(),
   ]
@@ -139,8 +157,44 @@ pub fn run_category_outcomes(category: &str) -> Vec<CheckOutcome> {
     "errors" | "logs" => vec![log_errors_outcome(), app_logs::outcome()],
     "startup" | "unwanted" => vec![startup_outcome()],
     "browser" => vec![macos_only!("browser_extensions", browser_extensions)],
-    "performance" | "slow" => vec![macos_only!("process_health", process_health)],
-    "malware" | "security" => vec![macos_only!("malware_indicators", malware_indicators)],
+    "performance" | "slow" => {
+      #[cfg(target_os = "macos")]
+      {
+        vec![process_health_outcome(), macos_health::outcome()]
+      }
+      #[cfg(not(target_os = "macos"))]
+      {
+        vec![process_health_outcome()]
+      }
+    }
+    "network" | "wifi" | "internet" | "dns" => {
+      #[cfg(target_os = "macos")]
+      {
+        vec![macos_health::outcome()]
+      }
+      #[cfg(windows)]
+      {
+        vec![windows_health::outcome(), event_log::outcome()]
+      }
+      #[cfg(not(any(target_os = "macos", windows)))]
+      {
+        vec![CheckOutcome::unsupported("network_health")]
+      }
+    }
+    "malware" | "security" => {
+      #[cfg(windows)]
+      {
+        vec![
+          macos_only!("malware_indicators", malware_indicators),
+          windows_health::outcome(),
+          event_log::outcome(),
+        ]
+      }
+      #[cfg(not(windows))]
+      {
+        vec![macos_only!("malware_indicators", malware_indicators)]
+      }
+    }
     _ => run_all_outcomes(),
   }
 }

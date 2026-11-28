@@ -25,15 +25,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "e9db23cc155e2802df99aa6141150ef9d7f7c6a0977ada195b00705176d2d63bf81b21d827d11353c15e886cb8dcda3cbc38738e8fa9031446b5ae801c368305",
+      "signature": "fca9cd2dacbcf4580a0db4d546ab3de40e9e8e60f550c808e72657b71e0b7385be065ad394d042f8ad742e667634f310b2d14bd4554444614bca886f0911c40f",
       "certificate": "test-certificate-vendor-temp-cleanup"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "e9db23cc155e2802df99aa6141150ef9d7f7c6a0977ada195b00705176d2d63bf81b21d827d11353c15e886cb8dcda3cbc38738e8fa9031446b5ae801c368305",
+      "signature": "fca9cd2dacbcf4580a0db4d546ab3de40e9e8e60f550c808e72657b71e0b7385be065ad394d042f8ad742e667634f310b2d14bd4554444614bca886f0911c40f",
       "certificate": "test-certificate-platform-temp-cleanup"
     },
-    "content_hash": "sha256:4978ea7070993abb4a0f79a60fb6574c6e6c34e08e7d8a96e3fc6abf41b30da1"
+    "content_hash": "sha256:3ebb7c720162fbda36d82df590866723507f559fae9c5e82fd0d3135740fb3d3"
   },
   "diagnostics": {
     "detection_rules": [
@@ -61,36 +61,12 @@
       },
       {
         "step": 2,
-        "action": "DELETE_FILE 'C:\\Windows\\Temp\\*'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 60
-      },
-      {
-        "step": 3,
-        "action": "DELETE_FILE '%TEMP%\\*'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 60
-      },
-      {
-        "step": 4,
         "action": "CLEAR_THUMBNAIL_CACHE",
         "on_fail": "CONTINUE",
         "timeout_seconds": 30
       },
       {
-        "step": 5,
-        "action": "DELETE_FILE 'C:\\Windows\\SoftwareDistribution\\Download\\*'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 60
-      },
-      {
-        "step": 6,
-        "action": "DELETE_FILE 'C:\\Windows\\Prefetch\\*'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 7,
+        "step": 3,
         "action": "LOG 'Temporary files cleanup completed'",
         "on_fail": "CONTINUE"
       }

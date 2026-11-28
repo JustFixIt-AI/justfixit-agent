@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "ab070b4c2cb46c53b46b932e02468bccd8cbe820124a8f8b9618ce823b62e147af475e430ba5feddc04d8deb2da382e8523e96891873c5b9bb036c2a39cbe00b",
+      "signature": "38f95f1ac9be36eff60b39ebc358f3e1afc0ad8ef543542fb45887ae510769a5f6eacb374ce75a2b83d0a2333bf88a56dec6cafcd3dc6d7732b83ea154f00b0a",
       "certificate": "test-certificate-vendor-slow-boot"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "ab070b4c2cb46c53b46b932e02468bccd8cbe820124a8f8b9618ce823b62e147af475e430ba5feddc04d8deb2da382e8523e96891873c5b9bb036c2a39cbe00b",
+      "signature": "38f95f1ac9be36eff60b39ebc358f3e1afc0ad8ef543542fb45887ae510769a5f6eacb374ce75a2b83d0a2333bf88a56dec6cafcd3dc6d7732b83ea154f00b0a",
       "certificate": "test-certificate-platform-slow-boot"
     },
-    "content_hash": "sha256:bc88559fe22811a6c87d1cd7eb8dd49228414288127eb2563dd44d3058a72686"
+    "content_hash": "sha256:1e6b6e883066c522c4db958b32bf57fe7b9a10a4bd5583497a7edc3d91335cf2"
   },
   "diagnostics": {
     "detection_rules": [
@@ -67,7 +67,7 @@
       },
       {
         "step": 3,
-        "action": "DELETE_FILE 'C:\\Windows\\Prefetch\\*'",
+        "action": "CLEAR_THUMBNAIL_CACHE",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },

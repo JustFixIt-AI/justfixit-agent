@@ -25,15 +25,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "6068cf98b94b05e9b2148a7123c83fa96d3358c07775726382f42e9a843ce8c27becdd0fd29710dd38abb5d3b9961df11077f10c1fa53dafe5431909deb9a500",
+      "signature": "279c5de375492f286f9c640198fbe4f90b9ed2c21be9a7116cf866e81a9c1468f0f81c80e97af2296cafd44b3f5ee634ac7e04f2650849178494cecfef363102",
       "certificate": "test-certificate-vendor-printer-spooler"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "6068cf98b94b05e9b2148a7123c83fa96d3358c07775726382f42e9a843ce8c27becdd0fd29710dd38abb5d3b9961df11077f10c1fa53dafe5431909deb9a500",
+      "signature": "279c5de375492f286f9c640198fbe4f90b9ed2c21be9a7116cf866e81a9c1468f0f81c80e97af2296cafd44b3f5ee634ac7e04f2650849178494cecfef363102",
       "certificate": "test-certificate-platform-printer-spooler"
     },
-    "content_hash": "sha256:755bbc75625b4749739296841cd37039eb1477afa7735cc55c8e42ba7c13d6d5"
+    "content_hash": "sha256:71fe339e4a8f3313399a2eab0259034348ac18d74605319a56f4325e2dca4199"
   },
   "diagnostics": {
     "detection_rules": [
@@ -71,7 +71,7 @@
       },
       {
         "step": 4,
-        "action": "DELETE_FILE 'C:\\Windows\\System32\\spool\\PRINTERS\\*'",
+        "action": "CLEAR_TEMP_FILES",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },

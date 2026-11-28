@@ -34,6 +34,21 @@ pub trait FixResolver: Send + Sync {
     fix_id: &'a str,
   ) -> Pin<Box<dyn Future<Output = Result<JfxPackage, String>> + Send + 'a>>;
 
+  /// Resolve and Ed25519-verify a canonical Wire JFX 1.0 package directly
+  /// under `trusted_key_hex` (RFC 8785 JCS + Ed25519).
+  ///
+  /// Default returns `None` for legacy/test resolvers that only produce domain
+  /// [`JfxPackage`] values.
+  fn resolve_wire<'a>(
+    &'a self,
+    fix_id: &'a str,
+    trusted_key_hex: &'a str,
+  ) -> Pin<Box<dyn Future<Output = Option<Result<justfixit_jfx::LoadedPackage, String>>> + Send + 'a>>
+  {
+    let _ = (fix_id, trusted_key_hex);
+    Box::pin(async { None })
+  }
+
   /// Return multiple ranked fix candidates for the given symptoms and platform.
   ///
   /// Default implementation returns an empty vec (backward compatible).
@@ -75,6 +90,50 @@ impl FixResolver for DirectoryFixResolver {
         ));
       }
       crate::agent::loader::load_package(&path).map_err(|e| e.to_string())
+    })
+  }
+}
+
+/// Resolves certified Wire JFX 1.0 packages from the nested [`PackageCache`]
+/// directory layout (`{vendor|community|experimental}/{domain}/{pkg}/{ver}.jfx`).
+pub struct CacheFixResolver {
+  cache_dir: std::path::PathBuf,
+}
+
+impl CacheFixResolver {
+  pub fn new(cache_dir: std::path::PathBuf) -> Self {
+    Self { cache_dir }
+  }
+}
+
+impl FixResolver for CacheFixResolver {
+  fn resolve<'a>(
+    &'a self,
+    fix_id: &'a str,
+  ) -> Pin<Box<dyn Future<Output = Result<JfxPackage, String>> + Send + 'a>> {
+    Box::pin(async move {
+      let cache = crate::cache::PackageCache::new(&self.cache_dir).map_err(|e| e.to_string())?;
+      let bytes = cache.load_by_id(fix_id, None).map_err(|e| e.to_string())?;
+      serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+    })
+  }
+
+  fn resolve_wire<'a>(
+    &'a self,
+    fix_id: &'a str,
+    trusted_key_hex: &'a str,
+  ) -> Pin<Box<dyn Future<Output = Option<Result<justfixit_jfx::LoadedPackage, String>>> + Send + 'a>>
+  {
+    Box::pin(async move {
+      let cache = match crate::cache::PackageCache::new(&self.cache_dir) {
+        Ok(c) => c,
+        Err(e) => return Some(Err(format!("failed to open package cache: {e}"))),
+      };
+      match crate::agent::fix_flow::load_cached_verified_package(&cache, fix_id, trusted_key_hex) {
+        Ok(crate::agent::fix_flow::VerifiedPackage::Wire(loaded)) => Some(Ok(loaded)),
+        Ok(crate::agent::fix_flow::VerifiedPackage::Legacy(_)) => None,
+        Err(e) => Some(Err(e.to_string())),
+      }
     })
   }
 }

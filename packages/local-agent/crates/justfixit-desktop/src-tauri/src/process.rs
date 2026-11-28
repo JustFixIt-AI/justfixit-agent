@@ -35,13 +35,14 @@ impl AgentProcess {
   /// exist at all), any file left at `path` is a stale leftover from a
   /// process that's already gone, and is safe to remove.
   ///
-  /// Unix domain sockets only — this whole liveness-probe strategy is
-  /// macOS/Linux-specific (Windows IPC here uses named pipes, a different
-  /// transport entirely; see `justfixit-agent`'s named-pipe JSON-RPC path).
-  /// The `#[cfg(not(unix))]` fallback below preserves the pre-fix behavior
-  /// (mere file existence) so non-Unix targets keep compiling — this crate
-  /// is also built for Windows by `build-windows.yml`. Giving Windows a real
-  /// liveness probe of its own is tracked separately, not done here.
+  /// On Unix, connects to the Unix domain socket after verifying it is a
+  /// non-symlink socket owned by the current effective UID, then checks
+  /// `peer_cred().uid() == current_euid()`.
+  ///
+  /// On Windows, opens the per-user SID-scoped named pipe with
+  /// `SECURITY_ANONYMOUS` SQOS (`security_qos_flags(0)`) and verifies the pipe
+  /// owner SID via `ipc::verify_named_pipe_owner` (failing closed on persistent
+  /// `ERROR_PIPE_BUSY` so a rogue squatter cannot spoof liveness).
   #[cfg(unix)]
   #[allow(unsafe_code)]
   fn current_euid() -> u32 {
@@ -91,13 +92,45 @@ impl AgentProcess {
     }
   }
 
-  #[cfg(not(unix))]
+  #[cfg(windows)]
+  async fn socket_has_listener(path: &Path) -> bool {
+    use tokio::net::windows::named_pipe::ClientOptions;
+
+    const ERROR_PIPE_BUSY: i32 = 231;
+
+    let Ok(name) = crate::ipc::pipe_name(path) else {
+      return false;
+    };
+
+    for attempt in 0..3 {
+      // `security_qos_flags(0)` requests SECURITY_ANONYMOUS (Tokio ORs
+      // SECURITY_SQOS_PRESENT) so a rogue pipe listener cannot impersonate
+      // this client before `verify_named_pipe_owner` executes.
+      match ClientOptions::new().security_qos_flags(0).open(&name) {
+        Ok(client) => return crate::ipc::verify_named_pipe_owner(&client).is_ok(),
+        Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+          // Another client is briefly occupying the pipe instance while the
+          // server spins up the next instance. Retry briefly, but fail closed
+          // (`false`) if we never obtain an owner-verified handle.
+          if attempt < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            continue;
+          }
+          return false;
+        }
+        Err(_) => return false,
+      }
+    }
+    false
+  }
+
+  #[cfg(not(any(unix, windows)))]
   async fn socket_has_listener(path: &Path) -> bool {
     path.exists()
   }
 
   /// Blocking counterpart of [`Self::socket_has_listener`] for use from
-  /// `Drop`, which cannot `.await`.
+  /// `Drop` (Unix socket cleanup only; Windows named pipes are kernel objects).
   #[cfg(unix)]
   fn socket_has_listener_blocking(path: &Path) -> bool {
     if !Self::socket_owned_by_current_user(path) {
@@ -106,19 +139,24 @@ impl AgentProcess {
     std::os::unix::net::UnixStream::connect(path).is_ok()
   }
 
-  #[cfg(not(unix))]
-  fn socket_has_listener_blocking(path: &Path) -> bool {
-    path.exists()
-  }
-
   pub async fn start(&mut self) -> Result<(), String> {
     if self.is_running().await {
       return Ok(());
     }
 
-    // `is_running()` just confirmed nothing answers on `socket_path`, so any
-    // file left there is stale (from an agent that has since exited) rather
-    // than a live orphan — safe to clear before binding a fresh listener.
+    // `is_running()` just confirmed nothing answers on the IPC endpoint, so any
+    // leftover `.sock` (Unix) or `.secret` (Unix & Windows) file is stale from a
+    // crashed prior run. Refuse symlinks and clear stale files before spawning.
+    let secret_path = self.socket_path.with_extension("secret");
+    if let Ok(meta) = std::fs::symlink_metadata(&secret_path) {
+      if meta.file_type().is_symlink() {
+        return Err("refusing to remove symlink at agent secret path".into());
+      }
+      if meta.file_type().is_file() {
+        let _ = tokio::fs::remove_file(&secret_path).await;
+      }
+    }
+    #[cfg(unix)]
     let _ = tokio::fs::remove_file(&self.socket_path).await;
 
     // Public production API base (same host as billing.rs / remote_config /
@@ -182,46 +220,48 @@ impl AgentProcess {
 
     self.child = Some(child);
 
-    // Wait for socket to appear
-    for _ in 0..10 {
+    // Wait for BOTH the IPC listener AND a valid private `agent.secret` file
+    // (`O_NOFOLLOW`, owner-checked regular file), failing fast if the child exits.
+    for _ in 0..30 {
       tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-      if self.socket_path.exists() {
+      if Self::socket_has_listener(&self.socket_path).await
+        && crate::logging::read_private_string(&secret_path, 1024).is_ok()
+      {
         return Ok(());
+      }
+      if let Some(child) = self.child.as_mut() {
+        if child.try_wait().ok().flatten().is_some() {
+          self.child = None;
+          return Err("agent process exited before IPC listener was ready".into());
+        }
       }
     }
 
-    // Socket didn't appear but process may still be starting
+    // Listener didn't answer within 3s, but the process may still be finishing startup
     if self.is_running().await {
       Ok(())
     } else {
-      Err("agent process exited before socket was created".into())
+      Err("agent process exited before IPC listener was created".into())
     }
   }
 
   pub async fn stop(&mut self) {
     if let Some(mut child) = self.child.take() {
       // We spawned this child ourselves, so we can actually kill it — and,
-      // since we know it (and only it) owns the socket, it's safe to
+      // since we know it (and only it) owns the Unix socket, it's safe to
       // unconditionally clean up the file afterward.
       let _ = child.kill().await;
       let _ = child.wait().await;
+      #[cfg(unix)]
       let _ = tokio::fs::remove_file(&self.socket_path).await;
       return;
     }
 
     // No child handle: either `start()` was never called on this instance,
     // or `is_running()` adopted an agent this instance didn't spawn (e.g. an
-    // orphan left behind by a previous, force-quit app instance). We have no
-    // PID for that process and deliberately don't go chase one down (see
-    // `socket_has_listener`'s doc comment) — so there's nothing to kill here.
-    //
-    // What we must NOT do is unconditionally unlink the socket file: if that
-    // adopted process is still alive and serving it, deleting the path
-    // severs every future client from it while the process itself keeps
-    // running — manufacturing a fresh, unreachable orphan and tricking the
-    // next `is_running()` into reporting "not running," which would make
-    // `start()` spawn a second live agent. Only clean up when nothing
-    // actually answers.
+    // orphan left behind by a previous, force-quit app instance). Only clean
+    // up a stale Unix socket file when nothing actually answers.
+    #[cfg(unix)]
     if !Self::socket_has_listener(&self.socket_path).await {
       let _ = tokio::fs::remove_file(&self.socket_path).await;
     }
@@ -233,7 +273,7 @@ impl AgentProcess {
         return true;
       }
       // Our own spawned child has exited; drop the stale handle and fall
-      // through to the socket check below (in case something else is now
+      // through to the socket/pipe check below (in case something else is now
       // serving the path).
       self.child = None;
     }
@@ -251,15 +291,15 @@ impl Drop for AgentProcess {
   fn drop(&mut self) {
     if let Some(ref mut child) = self.child {
       let _ = child.start_kill();
-      // We spawned this child; safe to unconditionally clean up its socket.
+      // We spawned this child; safe to unconditionally clean up its Unix socket.
+      #[cfg(unix)]
       let _ = std::fs::remove_file(&self.socket_path);
       return;
     }
     // Same reasoning as `stop()`: no child handle means we never spawned
-    // whatever (if anything) is serving this socket, so only remove the
-    // file if nothing actually answers on it — otherwise we'd sever an
-    // adopted orphan from all future clients instead of leaving it reachable
-    // for the next `AgentProcess` to adopt in turn.
+    // whatever (if anything) is serving this Unix socket, so only remove the
+    // file if nothing actually answers on it.
+    #[cfg(unix)]
     if !Self::socket_has_listener_blocking(&self.socket_path) {
       let _ = std::fs::remove_file(&self.socket_path);
     }
@@ -267,9 +307,8 @@ impl Drop for AgentProcess {
 }
 
 // Unix-only: these tests directly exercise std::os::unix::net::UnixListener
-// to simulate a live/stale socket, which doesn't exist on non-Unix targets.
-// The #[cfg(not(unix))] fallback in socket_has_listener above is untested by
-// these (tracked separately, see its doc comment).
+// to simulate a live/stale socket; Windows named-pipe liveness is tested in
+// `windows_tests` below.
 #[cfg(all(test, unix))]
 mod tests {
   use super::*;
@@ -419,5 +458,66 @@ mod tests {
       !socket_path.exists(),
       "stop() should remove a genuinely stale socket file"
     );
+  }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+  use super::*;
+  use tokio::net::windows::named_pipe::ServerOptions;
+
+  #[tokio::test]
+  async fn missing_named_pipe_is_not_reported_as_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let unique = format!("jfi-absent-{}.sock", std::process::id());
+    let socket_path = dir.path().join(unique);
+    let mut proc = AgentProcess::new(r"C:\does-not-exist\agent.exe".into(), socket_path);
+    assert!(
+      !proc.is_running().await,
+      "absent Windows named pipe must not be reported as running"
+    );
+  }
+
+  #[tokio::test]
+  async fn live_named_pipe_listener_is_detected_and_adopted_by_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let unique = format!("jfi-live-{}.sock", std::process::id());
+    let socket_path = dir.path().join(unique);
+    let pipe = crate::ipc::pipe_name(&socket_path).expect("derive pipe name");
+
+    let server = ServerOptions::new()
+      .first_pipe_instance(true)
+      .create(&pipe)
+      .expect("bind test named pipe");
+
+    // Keep the pipe server accepting connections in the background.
+    let accept_task = tokio::spawn(async move {
+      let mut current = server;
+      for _ in 0..4 {
+        if current.connect().await.is_err() {
+          break;
+        }
+        let Ok(next) = ServerOptions::new().create(&pipe) else {
+          break;
+        };
+        current = next;
+      }
+    });
+
+    let mut proc = AgentProcess::new(
+      r"C:\definitely-missing\justfixit-agent.exe".into(),
+      socket_path,
+    );
+    assert!(
+      proc.is_running().await,
+      "live Windows named pipe listener must be detected even without an on-disk .sock file"
+    );
+    assert!(
+      proc.start().await.is_ok(),
+      "start() must adopt an existing live named pipe listener without spawning"
+    );
+    assert!(proc.child.is_none());
+
+    accept_task.abort();
   }
 }

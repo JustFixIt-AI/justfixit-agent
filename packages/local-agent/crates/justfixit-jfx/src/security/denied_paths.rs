@@ -275,6 +275,64 @@ impl DeniedPathsConfig {
     }
     false
   }
+
+  /// Check if a normalized path points to a credential system file
+  /// (`/etc/shadow`, `/etc/sudoers`, `/etc/sudoers.d/*`, or Windows registry
+  /// hives under `.../system32/config/{sam,system,security}` on any drive/UNC).
+  fn is_credential_system_path(normalized: &str) -> bool {
+    if path_matches(normalized, "/etc/shadow")
+      || path_matches(normalized, "/etc/sudoers")
+      || path_matches(normalized, "/etc/sudoers.d")
+    {
+      return true;
+    }
+    for hive in [
+      "/system32/config/sam",
+      "/system32/config/system",
+      "/system32/config/security",
+    ] {
+      if normalized.ends_with(hive)
+        || normalized
+          .find(hive)
+          .is_some_and(|idx| normalized.as_bytes().get(idx + hive.len()) == Some(&b'/'))
+      {
+        return true;
+      }
+    }
+    false
+  }
+
+  /// Check if an operation references credential/secret read patterns
+  /// (`denied_read_paths`, sensitive extensions/filenames, or credential system
+  /// files) without flagging generic mount/OS roots like `/` or `C:\Windows`.
+  /// Enforces relative `..` rooted-traversal and symlink resolution checks.
+  /// Used strictly for stat-only checks (`CHECK_DISK`, `CHECK_FILE`).
+  pub fn operation_references_sensitive_stat(&self, operation: &str) -> bool {
+    for token in extract_path_tokens(operation) {
+      let normalized = normalize_path(&token);
+      if self.check_read_deny_patterns(&normalized) || Self::is_credential_system_path(&normalized)
+      {
+        return true;
+      }
+      // Mirror is_denied_path's rooted_traversal check for relative `../../etc/shadow`.
+      if !normalized.starts_with('/') && token.contains("..") {
+        let rooted = format!("/{normalized}");
+        if self.check_read_deny_patterns(&rooted) || Self::is_credential_system_path(&rooted) {
+          return true;
+        }
+      }
+      if let Some(resolved) = resolve_symlinks_if_exists(&token) {
+        let resolved_norm = normalize_path(&resolved);
+        if resolved_norm != normalized
+          && (self.check_read_deny_patterns(&resolved_norm)
+            || Self::is_credential_system_path(&resolved_norm))
+        {
+          return true;
+        }
+      }
+    }
+    false
+  }
 }
 
 /// Errors from path validation.

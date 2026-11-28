@@ -200,3 +200,84 @@ async fn core_host_catalog_fixtures_pass_wire_runner_dry_run() {
     "expected at least one core catalog fixture for host OS {host_os}"
   );
 }
+
+#[tokio::test]
+async fn native_cross_platform_diagnostics_and_permissions_execute_in_process() {
+  let dir = home_tempdir();
+  let test_file = dir.path().join("native-check.txt");
+  std::fs::write(&test_file, "ok").unwrap();
+
+  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let port = listener.local_addr().unwrap().port();
+
+  #[cfg(unix)]
+  let steps = json!([
+    { "step": 1, "op": "CHECK_DISK space '/' 0" },
+    { "step": 2, "op": format!("CHECK_PORT {port}") },
+    { "step": 3, "op": "WAIT_FOR_PROCESS 'justfixit_nonexistent_proc_42' 1" },
+    { "step": 4, "op": format!("SET_PERMISSIONS '{}' '0600'", test_file.display()) },
+    { "step": 5, "op": format!("CHECK_PERMISSION '{}'", test_file.display()) }
+  ]);
+  #[cfg(windows)]
+  let steps = json!([
+    { "step": 1, "op": "CHECK_DISK space 'C:' 0" },
+    { "step": 2, "op": format!("CHECK_PORT {port}") },
+    { "step": 3, "op": "WAIT_FOR_PROCESS 'justfixit_nonexistent_proc_42' 1" },
+    { "step": 4, "op": "LIST_INSTALLED_SOFTWARE" },
+    { "step": 5, "op": format!("CHECK_PERMISSION '{}'", test_file.display()) }
+  ]);
+
+  let loaded = loaded_from_steps(&steps);
+  let outcome = execute_wire_package_gated(&loaded, &ExecutionGates::none(), false)
+    .await
+    .expect("native cross-platform JFX ops must succeed without powershell.exe");
+  assert_eq!(
+    outcome.status,
+    ExecutionStatus::Success,
+    "native cross-platform steps failed: {:?}",
+    outcome.error
+  );
+  assert_eq!(outcome.steps_completed, 5);
+  drop(listener);
+}
+
+#[tokio::test]
+async fn wire_runner_blocks_protected_process_service_and_sensitive_registry_in_preflight() {
+  let mut blocked_ops: Vec<&str> = vec![
+    "KILL_PROCESS 'lsass.exe'",
+    "STOP_PROCESS 'WindowServer'",
+    "STOP_SERVICE 'RpcSs'",
+    "DISABLE_SERVICE 'JustFixItAgent'",
+    "DISABLE_SERVICE 'WinDefend'",
+    r"READ_REGISTRY 'HKLM\SAM\SAM\Domains'",
+    r"READ_REGISTRY 'HKLM\SYSTEM\ControlSet001\Control\Lsa\Secrets'",
+    r"DELETE_REGISTRY 'HKCU\Software'",
+    r"SET_REGISTRY 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' 'Shell' 'evil.exe'",
+    r"SET_REGISTRY 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager' 'BootExecute' 'evil'",
+    r"SET_REGISTRY 'HKLM\SYSTEM\CurrentControlSet\Services\JustFixItAgent' 'ImagePath' 'C:\evil.exe'",
+    r"SET_REGISTRY 'HKLM\SOFTWARE\Policies\Microsoft\Windows Defender' 'DisableAntiSpyware' '1'",
+  ];
+  #[cfg(unix)]
+  {
+    blocked_ops.push("SET_PERMISSIONS '/etc/hosts' '0666'");
+    blocked_ops.push("SET_PERMISSIONS '/tmp/test.txt' '4755'");
+  }
+  #[cfg(windows)]
+  {
+    blocked_ops.push(r"SET_PERMISSIONS 'C:\Temp\test.txt' 'Everyone:F'");
+  }
+
+  for blocked in blocked_ops {
+    let loaded = loaded_from_steps(&json!([{ "step": 1, "op": blocked }]));
+    let Err(err) = execute_wire_package_gated(&loaded, &ExecutionGates::none(), true).await else {
+      panic!("expected preflight block for: {blocked}");
+    };
+    assert!(
+      matches!(
+        err,
+        justfixit_agent::agent::executor::ExecutorError::PreflightFailed(_)
+      ),
+      "got {err:?} for {blocked}"
+    );
+  }
+}

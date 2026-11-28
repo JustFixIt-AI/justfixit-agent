@@ -19,6 +19,7 @@ pub mod health;
 pub mod jfx_runner;
 pub mod loader;
 pub mod monitor;
+pub mod native_ops;
 pub mod outcome_reporter;
 pub mod repair_loop;
 pub mod repair_loop_config;

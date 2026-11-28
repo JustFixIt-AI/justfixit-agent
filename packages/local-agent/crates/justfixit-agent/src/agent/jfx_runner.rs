@@ -42,6 +42,7 @@ use uuid::Uuid;
 use crate::agent::diagnostics;
 use crate::agent::executor::{ExecutionGates, ExecutorError, detect_backup_status_safe};
 use crate::agent::health;
+use crate::agent::native_ops::{self, ProcessStopOutcome, RegistryUndoLog};
 use crate::agent::snapshot;
 use crate::fix::privilege::PrivilegeEscalation;
 use crate::safety::pattern_rules::{self, PatternVerdict};
@@ -217,6 +218,7 @@ pub async fn execute_wire_package_gated(
   let if_block_map = build_if_block_map(&plan.steps);
   let mut variables: BTreeMap<String, String> = BTreeMap::new();
   let mut changed_paths: Vec<String> = Vec::new();
+  let mut registry_undo = RegistryUndoLog::new();
   let mut steps_completed: u32 = 0;
   let mut last_error: Option<String> = None;
   let mut rolled_back = false;
@@ -275,7 +277,7 @@ pub async fn execute_wire_package_gated(
       );
       error!(%msg);
       last_error = Some(msg);
-      rolled_back = attempt_rollback(&snapshot_handle, &changed_paths).await;
+      rolled_back = attempt_rollback(&snapshot_handle, &changed_paths, &mut registry_undo).await;
       break;
     }
 
@@ -284,7 +286,7 @@ pub async fn execute_wire_package_gated(
       Err(reason) => {
         error!(step = step_num, %reason, "blocked tainted variable substitution");
         last_error = Some(reason);
-        rolled_back = attempt_rollback(&snapshot_handle, &changed_paths).await;
+        rolled_back = attempt_rollback(&snapshot_handle, &changed_paths, &mut registry_undo).await;
         break;
       }
     };
@@ -295,7 +297,7 @@ pub async fn execute_wire_package_gated(
         format!("step {step_num} refused: resolved operation references denied/sensitive path");
       error!(%msg);
       last_error = Some(msg);
-      rolled_back = attempt_rollback(&snapshot_handle, &changed_paths).await;
+      rolled_back = attempt_rollback(&snapshot_handle, &changed_paths, &mut registry_undo).await;
       break;
     }
 
@@ -305,7 +307,7 @@ pub async fn execute_wire_package_gated(
         let msg = format!("step {step_num} parse error: {e}");
         warn!(%msg);
         last_error = Some(msg);
-        rolled_back = attempt_rollback(&snapshot_handle, &changed_paths).await;
+        rolled_back = attempt_rollback(&snapshot_handle, &changed_paths, &mut registry_undo).await;
         break;
       }
     };
@@ -330,6 +332,7 @@ pub async fn execute_wire_package_gated(
         &denied_cfg,
         timeout,
         &mut changed_paths,
+        &mut registry_undo,
       )
       .await
       {
@@ -400,7 +403,7 @@ pub async fn execute_wire_package_gated(
           "step {step_num} ({}): {step_err_msg}",
           parsed.operation
         ));
-        rolled_back = attempt_rollback(&snapshot_handle, &changed_paths).await;
+        rolled_back = attempt_rollback(&snapshot_handle, &changed_paths, &mut registry_undo).await;
         break;
       }
     }
@@ -443,14 +446,28 @@ pub async fn execute_wire_package_gated(
 async fn attempt_rollback(
   snapshot_handle: &snapshot::RollbackPoint,
   changed_paths: &[String],
+  registry_undo: &mut RegistryUndoLog,
 ) -> bool {
-  match snapshot_handle.rollback(changed_paths).await {
+  let reg_ok = match registry_undo.rollback_all() {
+    Ok(()) => true,
+    Err(re) => {
+      error!(error = %re, "native Windows registry rollback failed");
+      false
+    }
+  };
+  let fs_paths: Vec<String> = changed_paths
+    .iter()
+    .filter(|p| !p.starts_with("registry:"))
+    .cloned()
+    .collect();
+  let fs_ok = match snapshot_handle.rollback(&fs_paths).await {
     Ok(()) => true,
     Err(re) => {
       error!(error = %re, "rollback failed");
       false
     }
-  }
+  };
+  reg_ok && fs_ok
 }
 
 // ---------------------------------------------------------------------------
@@ -488,21 +505,59 @@ fn has_disallowed_var_position(raw: &str) -> bool {
   false
 }
 
+/// Quote-aware tokenizer that preserves backslashes (so unquoted Windows paths like `C:\`
+/// are never mangled by POSIX `shlex` backslash-escaping).
+fn split_preserving_backslashes(input: &str) -> Vec<String> {
+  let mut tokens = Vec::new();
+  let mut current = String::new();
+  let mut quote: Option<char> = None;
+  for ch in input.chars() {
+    match quote {
+      Some(q) if ch == q => quote = None,
+      Some(_) => current.push(ch),
+      None if ch == '\'' || ch == '"' => quote = Some(ch),
+      None if ch.is_whitespace() => {
+        if !current.is_empty() {
+          tokens.push(std::mem::take(&mut current));
+        }
+      }
+      None => current.push(ch),
+    }
+  }
+  if !current.is_empty() {
+    tokens.push(current);
+  }
+  tokens
+}
+
 fn operation_hits_denied_policy(op_str: &str, denied_cfg: &DeniedPathsConfig) -> bool {
-  if denied_cfg.operation_references_denied_path(op_str)
+  let (core, _) = split_trailing_capture(op_str);
+  let tokens = split_preserving_backslashes(core);
+  let is_stat_only_disk = tokens
+    .first()
+    .is_some_and(|v| v.eq_ignore_ascii_case("CHECK_DISK"));
+
+  if is_stat_only_disk {
+    if denied_cfg.operation_references_sensitive_stat(op_str) {
+      return true;
+    }
+  } else if denied_cfg.operation_references_denied_path(op_str)
     || denied_cfg.operation_references_denied_read(op_str)
   {
     return true;
   }
+
   let policy = command_whitelist::policy();
-  let (core, _) = split_trailing_capture(op_str);
-  let tokens =
-    shlex::split(core).unwrap_or_else(|| core.split_whitespace().map(str::to_string).collect());
   // Inspect every non-verb token against the agent's canonical security policy
   // (covers `~/.ssh`, `/Users/*/.ssh`, `~/Library/Keychains`, `.env`, etc.).
+  // For stat-only `CHECK_DISK`, permit bare volume mount roots (`/` / `C:` / `C:\`)
+  // while still blocking every sensitive credential path.
   for tok in tokens.iter().skip(1) {
     let cleaned = tok.trim().trim_matches('\'').trim_matches('"');
     if cleaned.is_empty() {
+      continue;
+    }
+    if is_stat_only_disk && native_ops::is_bare_volume_root(cleaned) {
       continue;
     }
     if policy.is_denied_path(cleaned) || policy.is_sensitive_read_path(cleaned) {
@@ -550,8 +605,8 @@ pub(crate) fn validate_plan_steps(steps: &[JfxStep]) -> Result<(), ExecutorError
       continue;
     }
     match parse_operation(&step.op) {
-      Ok(parsed) => {
-        if let JfxOperation::RunSystemTool { ref tool, ref args } = parsed.operation {
+      Ok(parsed) => match parsed.operation {
+        JfxOperation::RunSystemTool { ref tool, ref args } => {
           if platform::validate_system_tool(tool).is_err()
             || platform::validate_system_tool_args(args).is_err()
           {
@@ -572,7 +627,66 @@ pub(crate) fn validate_plan_steps(steps: &[JfxStep]) -> Result<(), ExecutorError
             errors += 1;
           }
         }
-      }
+        JfxOperation::KillProcess { ref name } | JfxOperation::StopProcess { ref name }
+          if native_ops::validate_process_name(name).is_err()
+            || native_ops::is_protected_process(name) =>
+        {
+          warn!(step = i + 1, process = %name, "Wire JFX static check rejected invalid or protected process");
+          errors += 1;
+        }
+        JfxOperation::StopService { ref name } | JfxOperation::RestartService { ref name }
+          if validate_identifier(name, "service name").is_err()
+            || native_ops::is_protected_service(name) =>
+        {
+          warn!(step = i + 1, service = %name, "Wire JFX static check rejected invalid or protected service");
+          errors += 1;
+        }
+        JfxOperation::DisableService { ref name }
+          if validate_identifier(name, "service name").is_err()
+            || native_ops::is_protected_disable_service(name) =>
+        {
+          warn!(step = i + 1, service = %name, "Wire JFX static check rejected invalid or protected DISABLE_SERVICE");
+          errors += 1;
+        }
+        JfxOperation::SetPermissions { ref path, ref mode }
+        | JfxOperation::SetPermission { ref path, ref mode } => {
+          if native_ops::is_system_permission_denied_path(path) {
+            warn!(step = i + 1, path = %path, "Wire JFX static check rejected denied path in SET_PERMISSIONS");
+            errors += 1;
+          }
+          #[cfg(unix)]
+          if native_ops::parse_safe_unix_mode(mode).is_err() {
+            warn!(step = i + 1, mode = %mode, "Wire JFX static check rejected unsafe Unix permission mode");
+            errors += 1;
+          }
+          #[cfg(windows)]
+          if native_ops::validate_windows_acl_grant(mode).is_err() {
+            warn!(step = i + 1, mode = %mode, "Wire JFX static check rejected unsafe Windows ACL grant");
+            errors += 1;
+          }
+        }
+        JfxOperation::CheckRegistry { ref path } | JfxOperation::ReadRegistry { ref path }
+          if native_ops::validate_registry_operation_policy(path, false, false).is_err() =>
+        {
+          warn!(step = i + 1, path = %path, "Wire JFX static check rejected sensitive/invalid registry read");
+          errors += 1;
+        }
+        JfxOperation::SetRegistry {
+          ref path,
+          ref key,
+          ref value,
+        } if native_ops::parse_set_registry_spec(path, key, value).is_err() => {
+          warn!(step = i + 1, path = %path, "Wire JFX static check rejected sensitive/protected SET_REGISTRY");
+          errors += 1;
+        }
+        JfxOperation::DeleteRegistry { ref path }
+          if native_ops::validate_registry_operation_policy(path, true, true).is_err() =>
+        {
+          warn!(step = i + 1, path = %path, "Wire JFX static check rejected sensitive/shallow DELETE_REGISTRY");
+          errors += 1;
+        }
+        _ => {}
+      },
       Err(e) => {
         warn!(step = i + 1, op = %step.op, error = %e, "Wire JFX static parse error");
         errors += 1;
@@ -589,13 +703,18 @@ pub(crate) fn validate_plan_steps(steps: &[JfxStep]) -> Result<(), ExecutorError
 // Step Execution: Pure-Rust Native Ops + Whitelisted OS Utilities
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_lines)]
 async fn execute_single_operation(
   op: &JfxOperation,
   translator: &dyn platform::PlatformTranslator,
   denied_cfg: &DeniedPathsConfig,
   timeout: Duration,
   changed_paths: &mut Vec<String>,
+  registry_undo: &mut RegistryUndoLog,
 ) -> Result<String, String> {
+  #[cfg(not(windows))]
+  let _ = registry_undo;
+
   match op {
     // ── Flow Control ─────────────────────────────────────────────
     JfxOperation::Log { message } => {
@@ -639,6 +758,60 @@ async fn execute_single_operation(
       let (content, _) = read_regular_file_bounded(&resolved)?;
       Ok(content)
     }
+    JfxOperation::CheckDisk { path, min_gb } => {
+      native_ops::check_disk_native(path.as_deref(), *min_gb, denied_cfg).await
+    }
+    JfxOperation::CheckPort { port } => native_ops::check_port_native(*port, timeout).await,
+    JfxOperation::CheckDns { domain } => {
+      native_ops::check_dns_native(domain.as_deref(), timeout).await
+    }
+    JfxOperation::CheckPermission { path } => {
+      let resolved = validate_and_expand_path(path, denied_cfg)?;
+      ensure_no_symlink_ancestors(&resolved)?;
+      native_ops::check_permission_native(&resolved)
+    }
+    JfxOperation::ListInstalledSoftware => {
+      if let Some(result) = native_ops::list_installed_software_native().await {
+        result
+      } else {
+        let cmd = translator.translate(op).map_err(|e| e.to_string())?;
+        run_whitelisted_command(&cmd, timeout).await
+      }
+    }
+
+    // ── Pure-Rust Process Operations (`sysinfo`) ─────────────────
+    JfxOperation::CheckProcess { name } => native_ops::check_process_native(name).await,
+    JfxOperation::WaitForProcess { name, timeout_secs } => {
+      native_ops::wait_for_process_native(name, *timeout_secs).await
+    }
+    JfxOperation::StopProcess { name } => match native_ops::stop_process_native(name).await? {
+      ProcessStopOutcome::Completed(msg) => Ok(msg),
+      ProcessStopOutcome::NeedsGracefulWindowsFallback(pids) => {
+        let mut signaled = 0usize;
+        let mut last_err: Option<String> = None;
+        for pid in pids {
+          let cmd = PlatformCommand {
+            executable: "taskkill.exe".into(),
+            args: vec!["/PID".into(), pid.to_string()],
+            requires_admin: false,
+            description: format!("Gracefully stop process {name} (PID {pid})"),
+          };
+          match run_whitelisted_command(&cmd, timeout).await {
+            Ok(_) => signaled += 1,
+            Err(e) if e.to_ascii_lowercase().contains("not found") => signaled += 1,
+            Err(e) => last_err = Some(e),
+          }
+        }
+        if signaled > 0 {
+          Ok(format!(
+            "sent graceful stop to {signaled} process(es) named '{name}'"
+          ))
+        } else {
+          Err(last_err.unwrap_or_else(|| format!("failed to stop process '{name}'")))
+        }
+      }
+    },
+    JfxOperation::KillProcess { name } => native_ops::kill_process_native(name).await,
 
     // ── Pure-Rust File / Directory / Config Operations ───────────
     JfxOperation::DeleteFile { path } => {
@@ -756,9 +929,19 @@ async fn execute_single_operation(
       Ok(format!("updated {} in {}", key, resolved.display()))
     }
 
-    // ── Guarded Permission Changes (validate target before translating) ──
-    JfxOperation::SetPermissions { path, .. } | JfxOperation::SetPermission { path, .. } => {
+    // ── Guarded Permission Changes (native on Unix/macOS, icacls on Windows) ──
+    JfxOperation::SetPermissions { path, mode } | JfxOperation::SetPermission { path, mode } => {
       let resolved = validate_and_expand_path(path, denied_cfg)?;
+      let resolved_str = resolved.to_string_lossy().to_string();
+      if native_ops::is_system_permission_denied_path(path)
+        || native_ops::is_system_permission_denied_path(&resolved_str)
+      {
+        return Err(format!(
+          "refusing to change permissions on system path: {}",
+          resolved.display()
+        ));
+      }
+      ensure_not_protected_root(&resolved)?;
       ensure_no_symlink_ancestors(&resolved)?;
       if let Ok(meta) = std::fs::symlink_metadata(&resolved)
         && is_symlink_or_reparse(&meta)
@@ -768,8 +951,145 @@ async fn execute_single_operation(
           resolved.display()
         ));
       }
-      let cmd = translator.translate(op).map_err(|e| e.to_string())?;
-      run_whitelisted_command(&cmd, timeout).await
+      #[cfg(unix)]
+      {
+        let out = native_ops::set_permissions_unix_native(&resolved, mode)?;
+        changed_paths.push(resolved_str);
+        Ok(out)
+      }
+      #[cfg(not(unix))]
+      {
+        let clean_grant = native_ops::validate_windows_acl_grant(mode)?;
+        let cmd = PlatformCommand {
+          executable: "icacls.exe".into(),
+          args: vec![resolved_str.clone(), "/grant".into(), clean_grant.into()],
+          requires_admin: true,
+          description: format!("Set Windows ACL {clean_grant} on {resolved_str}"),
+        };
+        let out = run_whitelisted_command(&cmd, timeout).await?;
+        changed_paths.push(resolved_str);
+        Ok(out)
+      }
+    }
+
+    // ── Native Windows Registry (`winreg` with rollback + exact-spec UAC fallback) ──
+    JfxOperation::CheckRegistry { path } => {
+      let (hive, subkey) = native_ops::validate_registry_operation_policy(path, false, false)?;
+      #[cfg(windows)]
+      {
+        match native_ops::windows_reg::check_registry_native(path) {
+          native_ops::NativeWindowsOutcome::Ok(out) => Ok(out),
+          native_ops::NativeWindowsOutcome::AccessDenied => {
+            let cmd = native_ops::build_windows_reg_query_command(hive, &subkey, None);
+            run_whitelisted_command(&cmd, timeout).await
+          }
+          native_ops::NativeWindowsOutcome::AccessDeniedValue {
+            hive: h,
+            parent_subkey,
+            value_name,
+          } => {
+            let cmd =
+              native_ops::build_windows_reg_query_command(h, &parent_subkey, Some(&value_name));
+            run_whitelisted_command(&cmd, timeout).await
+          }
+          native_ops::NativeWindowsOutcome::Err(e) => Err(e),
+        }
+      }
+      #[cfg(not(windows))]
+      {
+        let _ = (hive, subkey);
+        let cmd = translator.translate(op).map_err(|e| e.to_string())?;
+        run_whitelisted_command(&cmd, timeout).await
+      }
+    }
+    JfxOperation::ReadRegistry { path } => {
+      let (hive, subkey) = native_ops::validate_registry_operation_policy(path, false, false)?;
+      #[cfg(windows)]
+      {
+        match native_ops::windows_reg::read_registry_native(path) {
+          native_ops::NativeWindowsOutcome::Ok(out) => Ok(out),
+          native_ops::NativeWindowsOutcome::AccessDenied => {
+            let cmd = native_ops::build_windows_reg_query_command(hive, &subkey, None);
+            run_whitelisted_command(&cmd, timeout).await
+          }
+          native_ops::NativeWindowsOutcome::AccessDeniedValue {
+            hive: h,
+            parent_subkey,
+            value_name,
+          } => {
+            let cmd =
+              native_ops::build_windows_reg_query_command(h, &parent_subkey, Some(&value_name));
+            run_whitelisted_command(&cmd, timeout).await
+          }
+          native_ops::NativeWindowsOutcome::Err(e) => Err(e),
+        }
+      }
+      #[cfg(not(windows))]
+      {
+        let _ = (hive, subkey);
+        let cmd = translator.translate(op).map_err(|e| e.to_string())?;
+        run_whitelisted_command(&cmd, timeout).await
+      }
+    }
+    JfxOperation::SetRegistry { path, key, value } => {
+      let spec = native_ops::parse_set_registry_spec(path, key, value)?;
+      #[cfg(windows)]
+      {
+        match native_ops::windows_reg::set_registry_native(&spec, registry_undo, changed_paths) {
+          native_ops::NativeWindowsOutcome::Ok(out) => Ok(out),
+          native_ops::NativeWindowsOutcome::AccessDenied
+          | native_ops::NativeWindowsOutcome::AccessDeniedValue { .. } => {
+            let cmd = native_ops::build_windows_reg_add_command(&spec);
+            let out = run_whitelisted_command(&cmd, timeout).await?;
+            let reg_target = format!(
+              "{}\\{}\\{}",
+              spec.hive.short_name(),
+              spec.subkey,
+              spec.value_name
+            );
+            registry_undo.record_untracked_uac_mutation(reg_target.clone());
+            changed_paths.push(format!("registry:{reg_target}"));
+            Ok(out)
+          }
+          native_ops::NativeWindowsOutcome::Err(e) => Err(e),
+        }
+      }
+      #[cfg(not(windows))]
+      {
+        let _ = spec;
+        let cmd = translator.translate(op).map_err(|e| e.to_string())?;
+        run_whitelisted_command(&cmd, timeout).await
+      }
+    }
+    JfxOperation::DeleteRegistry { path } => {
+      native_ops::validate_registry_operation_policy(path, true, true)?;
+      #[cfg(windows)]
+      {
+        match native_ops::windows_reg::delete_registry_native(path, registry_undo, changed_paths) {
+          native_ops::NativeWindowsOutcome::Ok(out) => Ok(out),
+          native_ops::NativeWindowsOutcome::AccessDeniedValue {
+            hive,
+            parent_subkey,
+            value_name,
+          } => {
+            let cmd =
+              native_ops::build_windows_reg_delete_value_command(hive, &parent_subkey, &value_name);
+            let out = run_whitelisted_command(&cmd, timeout).await?;
+            registry_undo.record_untracked_uac_mutation(path.clone());
+            changed_paths.push(format!("registry:{path}"));
+            Ok(out)
+          }
+          native_ops::NativeWindowsOutcome::AccessDenied => Err(format!(
+            "DELETE_REGISTRY on subkey '{path}' requires elevated agent privileges (refusing recursive reg.exe delete fallback)"
+          )),
+          native_ops::NativeWindowsOutcome::Err(e) => Err(e),
+        }
+      }
+      #[cfg(not(windows))]
+      {
+        let cmd = translator.translate(op).map_err(|e| e.to_string())?;
+        run_whitelisted_command(&cmd, timeout).await
+      }
     }
 
     // ── Pure-Rust Cache Cleanup Operations ───────────────────────
@@ -800,11 +1120,140 @@ async fn execute_single_operation(
       Ok(format!("cleared {removed} thumbnail cache entries"))
     }
 
-    // ── Multi-Phase Native OS Operations ─────────────────────────
+    // ── Native Service Control (Windows SCM + macOS/Linux) ───────
+    JfxOperation::CheckService { name } => {
+      let clean_name = validate_identifier(name, "service name").map_err(|e| e.to_string())?;
+      #[cfg(windows)]
+      {
+        match native_ops::windows_scm::check_service_native(clean_name).await {
+          native_ops::NativeWindowsOutcome::Ok(out) => Ok(out),
+          native_ops::NativeWindowsOutcome::AccessDenied
+          | native_ops::NativeWindowsOutcome::AccessDeniedValue { .. } => {
+            let cmd = translator.translate(op).map_err(|e| e.to_string())?;
+            run_whitelisted_command(&cmd, timeout).await
+          }
+          native_ops::NativeWindowsOutcome::Err(e) => Err(e),
+        }
+      }
+      #[cfg(not(windows))]
+      {
+        let _ = clean_name;
+        let cmd = translator.translate(op).map_err(|e| e.to_string())?;
+        run_whitelisted_command(&cmd, timeout).await
+      }
+    }
+    JfxOperation::StartService { name } => {
+      let clean_name = validate_identifier(name, "service name").map_err(|e| e.to_string())?;
+      #[cfg(windows)]
+      {
+        match native_ops::windows_scm::start_service_native(clean_name, timeout).await {
+          native_ops::NativeWindowsOutcome::Ok(out) => Ok(out),
+          native_ops::NativeWindowsOutcome::AccessDenied
+          | native_ops::NativeWindowsOutcome::AccessDeniedValue { .. } => {
+            let cmd = translator.translate(op).map_err(|e| e.to_string())?;
+            run_whitelisted_command(&cmd, timeout).await
+          }
+          native_ops::NativeWindowsOutcome::Err(e) => Err(e),
+        }
+      }
+      #[cfg(not(windows))]
+      {
+        let _ = clean_name;
+        let cmd = translator.translate(op).map_err(|e| e.to_string())?;
+        run_whitelisted_command(&cmd, timeout).await
+      }
+    }
+    JfxOperation::StopService { name } => {
+      let clean_name = validate_identifier(name, "service name").map_err(|e| e.to_string())?;
+      if native_ops::is_protected_service(clean_name) {
+        return Err(format!(
+          "refusing to stop protected system service '{clean_name}'"
+        ));
+      }
+      #[cfg(windows)]
+      {
+        match native_ops::windows_scm::stop_service_native(clean_name, timeout).await {
+          native_ops::NativeWindowsOutcome::Ok(out) => Ok(out),
+          native_ops::NativeWindowsOutcome::AccessDenied
+          | native_ops::NativeWindowsOutcome::AccessDeniedValue { .. } => {
+            let cmd = translator.translate(op).map_err(|e| e.to_string())?;
+            run_whitelisted_command(&cmd, timeout).await
+          }
+          native_ops::NativeWindowsOutcome::Err(e) => Err(e),
+        }
+      }
+      #[cfg(not(windows))]
+      {
+        let cmd = translator.translate(op).map_err(|e| e.to_string())?;
+        run_whitelisted_command(&cmd, timeout).await
+      }
+    }
     JfxOperation::RestartService { name } => {
       let clean_name = validate_identifier(name, "service name").map_err(|e| e.to_string())?;
+      if native_ops::is_protected_service(clean_name) {
+        return Err(format!(
+          "refusing to restart protected system service '{clean_name}'"
+        ));
+      }
       restart_service_native(clean_name, timeout).await
     }
+    JfxOperation::EnableService { name } => {
+      let clean_name = validate_identifier(name, "service name").map_err(|e| e.to_string())?;
+      #[cfg(windows)]
+      {
+        // `sc.exe config` requires a separate token after `start=` so `lpBinaryPathName`
+        // is untouched (preventing `svchost.exe` image path corruption).
+        let cmd = PlatformCommand {
+          executable: "sc.exe".into(),
+          args: vec![
+            "config".into(),
+            clean_name.into(),
+            "start=".into(),
+            "auto".into(),
+          ],
+          requires_admin: true,
+          description: format!("Enable Windows service {clean_name}"),
+        };
+        run_whitelisted_command(&cmd, timeout).await
+      }
+      #[cfg(not(windows))]
+      {
+        let _ = clean_name;
+        let cmd = translator.translate(op).map_err(|e| e.to_string())?;
+        run_whitelisted_command(&cmd, timeout).await
+      }
+    }
+    JfxOperation::DisableService { name } => {
+      let clean_name = validate_identifier(name, "service name").map_err(|e| e.to_string())?;
+      if native_ops::is_protected_disable_service(clean_name) {
+        return Err(format!(
+          "refusing to disable protected system/security service '{clean_name}'"
+        ));
+      }
+      #[cfg(windows)]
+      {
+        let cmd = PlatformCommand {
+          executable: "sc.exe".into(),
+          args: vec![
+            "config".into(),
+            clean_name.into(),
+            "start=".into(),
+            "disabled".into(),
+          ],
+          requires_admin: true,
+          description: format!("Disable Windows service {clean_name}"),
+        };
+        run_whitelisted_command(&cmd, timeout).await
+      }
+      #[cfg(not(windows))]
+      {
+        let cmd = translator.translate(op).map_err(|e| e.to_string())?;
+        run_whitelisted_command(&cmd, timeout).await
+      }
+    }
+
+    // ── Multi-Phase Network Operations ───────────────────────────
+    JfxOperation::FlushDns => flush_dns_native(translator, timeout).await,
     JfxOperation::ResetNetworkAdapter { name } => {
       let clean_name = validate_adapter_name(name).map_err(|e| e.to_string())?;
       reset_network_adapter_native(clean_name, timeout).await
@@ -818,9 +1267,70 @@ async fn execute_single_operation(
   }
 }
 
+async fn flush_dns_native(
+  translator: &dyn platform::PlatformTranslator,
+  timeout: Duration,
+) -> Result<String, String> {
+  #[cfg(target_os = "macos")]
+  {
+    let _ = translator;
+    // Run `dscacheutil -flushcache` unelevated first (succeeds unprivileged on macOS,
+    // avoiding a second back-to-back admin password dialog); escalate only if needed.
+    command_whitelist::is_command_safe("dscacheutil", &["-flushcache".to_string()])
+      .map_err(|e| format!("command blocked by security policy: {e}"))?;
+    let direct_flush = tokio::time::timeout(
+      timeout,
+      Command::new("/usr/bin/dscacheutil")
+        .arg("-flushcache")
+        .output(),
+    )
+    .await;
+    let flush_ok = matches!(direct_flush, Ok(Ok(ref o)) if o.status.success());
+    if !flush_ok {
+      let flush_cmd = PlatformCommand {
+        executable: "dscacheutil".into(),
+        args: vec!["-flushcache".into()],
+        requires_admin: true,
+        description: "Flush macOS DNS cache".into(),
+      };
+      let _ = run_whitelisted_command(&flush_cmd, timeout).await?;
+    }
+
+    // Signal `mDNSResponder` (single admin prompt on standard macOS sessions).
+    let hup_cmd = PlatformCommand {
+      executable: "killall".into(),
+      args: vec!["-HUP".into(), "mDNSResponder".into()],
+      requires_admin: true,
+      description: "Reload macOS mDNSResponder".into(),
+    };
+    match run_whitelisted_command(&hup_cmd, timeout).await {
+      Ok(_) => Ok("flushed macOS DNS cache and signaled mDNSResponder".to_string()),
+      Err(e) if e.to_ascii_lowercase().contains("no matching processes") => {
+        Ok("flushed macOS DNS cache (mDNSResponder not running)".to_string())
+      }
+      Err(e) => Err(e),
+    }
+  }
+  #[cfg(not(target_os = "macos"))]
+  {
+    let cmd = translator
+      .translate(&JfxOperation::FlushDns)
+      .map_err(|e| e.to_string())?;
+    run_whitelisted_command(&cmd, timeout).await
+  }
+}
+
 async fn restart_service_native(name: &str, timeout: Duration) -> Result<String, String> {
   #[cfg(windows)]
   {
+    match native_ops::windows_scm::restart_service_native(name, timeout).await {
+      native_ops::NativeWindowsOutcome::Ok(out) => return Ok(out),
+      native_ops::NativeWindowsOutcome::Err(e) => return Err(e),
+      native_ops::NativeWindowsOutcome::AccessDenied
+      | native_ops::NativeWindowsOutcome::AccessDeniedValue { .. } => {
+        // Standard desktop user without elevation: fall back to UAC-elevated `sc.exe`.
+      }
+    }
     let stop_cmd = PlatformCommand {
       executable: "sc.exe".into(),
       args: vec!["stop".into(), name.into()],
@@ -828,10 +1338,11 @@ async fn restart_service_native(name: &str, timeout: Duration) -> Result<String,
       description: format!("Stop Windows service {name}"),
     };
     // Tolerate exit 1062 (service already stopped) before starting it back up.
-    if let Err(e) = run_whitelisted_command(&stop_cmd, timeout).await {
-      if !e.contains("1062") && !e.to_ascii_lowercase().contains("not been started") {
-        warn!(service = %name, error = %e, "sc.exe stop returned non-zero; attempting start");
-      }
+    if let Err(e) = run_whitelisted_command(&stop_cmd, timeout).await
+      && !e.contains("1062")
+      && !e.to_ascii_lowercase().contains("not been started")
+    {
+      warn!(service = %name, error = %e, "sc.exe stop returned non-zero; attempting start");
     }
     tokio::time::sleep(Duration::from_secs(1)).await;
     let start_cmd = PlatformCommand {
@@ -1705,12 +2216,14 @@ async fn evaluate_condition(
     return false;
   }
   let mut dummy = Vec::new();
+  let mut dummy_reg_undo = RegistryUndoLog::new();
   execute_single_operation(
     &parsed.operation,
     translator,
     denied_cfg,
     Duration::from_secs(15),
     &mut dummy,
+    &mut dummy_reg_undo,
   )
   .await
   .is_ok()

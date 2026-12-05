@@ -6,7 +6,7 @@ description = "Local RAG system with SQLite FTS5 corpus for diagnostic knowledge
 license = "Apache-2.0"
 
 [dependencies]
-rusqlite = { version = "0.32", features = ["bundled", "modern_sqlite"] }
+rusqlite = { version = "0.41", features = ["bundled", "modern_sqlite"] }
 sqlite-vec = "0.1"
 indexmap = { workspace = true }
 serde = { workspace = true }

@@ -26,19 +26,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "30b8f65e4a9b3f9e8d1382386bca26f808be959b497d1216dba280c0f3b8489a37418ba25e568fb3913754c1133597dc9720ca8f80677bb66ec420c342b49105",
+      "signature": "b286773d5ca5979361c3e09246f35fecc4e4d9bc18fe4d26803189e250395c56992d69a118192ca681a0910d7850297607dd45e4fd45c09b9d03a3d8bb4f160b",
       "certificate": "test-certificate-vendor-handoff-fix"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "30b8f65e4a9b3f9e8d1382386bca26f808be959b497d1216dba280c0f3b8489a37418ba25e568fb3913754c1133597dc9720ca8f80677bb66ec420c342b49105",
+      "signature": "b286773d5ca5979361c3e09246f35fecc4e4d9bc18fe4d26803189e250395c56992d69a118192ca681a0910d7850297607dd45e4fd45c09b9d03a3d8bb4f160b",
       "certificate": "test-certificate-platform-handoff-fix"
     },
-    "content_hash": "sha256:43526e59fa302e0c09b62099f266397175810ac67035e820bd566bf97ebff654"
+    "content_hash": "sha256:4ddf79cb9c73d8ad0f47d349684c8cbb92990c3981ec2e0806d2298379944b37"
   },
   "diagnostics": {
     "detection_rules": [
-      "RUN_COMMAND 'defaults read com.apple.coreservices.useractivityd ActivityAdvertisingAllowed 2>/dev/null || echo 0' CHECK_OUTPUT contains '0'"
+      "CHECK_PROCESS 'bluetoothd' == true"
     ],
     "applies_when": "ANY"
   },
@@ -46,97 +46,46 @@
     "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
   ],
   "execution": {
-    "pre_flight": [
-      "LOG 'Starting Handoff/Continuity Fix'",
-      "RUN_COMMAND 'echo \"Handoff advertising:\" && defaults read com.apple.coreservices.useractivityd ActivityAdvertisingAllowed 2>/dev/null || echo \"disabled\"'",
-      "RUN_COMMAND 'echo \"Handoff receiving:\" && defaults read com.apple.coreservices.useractivityd ActivityReceivingAllowed 2>/dev/null || echo \"disabled\"'"
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Phase 1: Enabling Handoff advertising'",
+        "op": "LOG 'Restarting macOS Continuity, Sharing, and Bluetooth daemons'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'defaults write com.apple.coreservices.useractivityd ActivityAdvertisingAllowed -bool true && echo \"Handoff advertising enabled\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
+        "op": "RESTART_SERVICE 'com.apple.sharingd'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "LOG 'Phase 2: Enabling Handoff receiving'",
+        "op": "RESTART_SERVICE 'com.apple.bluetoothd'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "RUN_COMMAND 'defaults write com.apple.coreservices.useractivityd ActivityReceivingAllowed -bool true && echo \"Handoff receiving enabled\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "LOG 'Phase 3: Restarting Handoff daemon'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 6,
-        "action": "RUN_COMMAND 'sudo killall -9 useractivityd 2>/dev/null && echo \"useractivityd restarted\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 7,
-        "action": "LOG 'Phase 4: Verifying WiFi and Bluetooth status'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 8,
-        "action": "RUN_COMMAND 'echo \"WiFi:\" && networksetup -getairportpower en0 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 9,
-        "action": "RUN_COMMAND 'echo \"Bluetooth:\" && system_profiler SPBluetoothDataType 2>/dev/null | grep \"State:\" | head -1'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 15
-      },
-      {
-        "step": 10,
-        "action": "LOG 'Handoff fix complete. Both WiFi and Bluetooth must be on for Continuity to work.'",
+        "op": "LOG 'Handoff and Continuity daemons restarted.'",
         "on_fail": "CONTINUE"
       }
-    ],
-    "post_flight": [
-      "LOG 'Handoff re-enabled. Make sure your iPhone/iPad is on the same WiFi network and signed into the same iCloud account.'"
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "RUN_COMMAND 'defaults write com.apple.coreservices.useractivityd ActivityAdvertisingAllowed -bool false 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 2,
-        "action": "RUN_COMMAND 'defaults write com.apple.coreservices.useractivityd ActivityReceivingAllowed -bool false 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 3,
-        "action": "LOG 'Handoff disabled.'",
-        "on_fail": "CONTINUE"
+        "op": "RESTART_SERVICE 'com.apple.sharingd'",
+        "on_fail": "LOG_WARNING"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "RUN_COMMAND 'defaults read com.apple.coreservices.useractivityd ActivityAdvertisingAllowed 2>/dev/null' CHECK_OUTPUT contains '1'"
-    ],
-    "timeout_minutes": 3
+      "CHECK_PROCESS 'bluetoothd' == true"
+    ]
   }
 }

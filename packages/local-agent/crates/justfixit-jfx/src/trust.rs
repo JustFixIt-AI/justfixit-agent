@@ -37,17 +37,28 @@ const DEMO_TRUSTED_PUBLIC_KEY_HEX_RAW: &str =
 
 /// The committed fixture dev public key (`fixtures/dev-trusted-pubkey.hex`).
 /// Never a valid trust root for a release build (#189).
-const DEV_FIXTURE_PUBLIC_KEY_HEX: &str =
-  "2e2995f974ae60c1ab0250e8ef8598aabd2c1293c7ed88ed8515c5a5fd092383";
+const DEV_FIXTURE_PUBLIC_KEY_HEX_RAW: &str =
+  include_str!("../../../../../fixtures/dev-trusted-pubkey.hex");
+
+/// Historical retired dev fixture public keys (always rejected in release builds
+/// even after dev fixture key rotation).
+const RETIRED_DEV_FIXTURE_PUBLIC_KEYS: &[&str] = &[
+  "2e2995f974ae60c1ab0250e8ef8598aabd2c1293c7ed88ed8515c5a5fd092383",
+  "72f8a0433dbc8c6603d87b3bc85fcc38fb1fba1dc76d9ab944ca77dc3a30dc00",
+  "e15313af7da27bdb32b05cc11fb125c0c4380878541bacb942509b7e6791bfa5",
+  "b3d3c0a91c008ea2ade8bd81844e89b58df69ba5e64c656d803c51b1eb1170a7",
+];
 
 /// Return `true` for keys that must never verify anything in a release build.
 ///
 /// Matches the committed demo anchor, the committed `fixtures/dev-trusted-pubkey.hex`
-/// key, and degenerate placeholders (a single repeated hex digit such as all-zeros).
+/// key (plus any retired dev keys), and degenerate placeholders (a single repeated
+/// hex digit such as all-zeros).
 pub fn is_demo_or_placeholder_key(key_hex: &str) -> bool {
   let key = key_hex.trim().to_ascii_lowercase();
   if key == DEMO_TRUSTED_PUBLIC_KEY_HEX_RAW.trim().to_ascii_lowercase()
-    || key == DEV_FIXTURE_PUBLIC_KEY_HEX
+    || key == DEV_FIXTURE_PUBLIC_KEY_HEX_RAW.trim().to_ascii_lowercase()
+    || RETIRED_DEV_FIXTURE_PUBLIC_KEYS.contains(&key.as_str())
   {
     return true;
   }
@@ -264,10 +275,14 @@ mod tests {
     assert!(is_demo_or_placeholder_key(
       &DEMO_TRUSTED_PUBLIC_KEY_HEX_RAW.to_uppercase()
     ));
-    assert!(is_demo_or_placeholder_key(DEV_FIXTURE_PUBLIC_KEY_HEX));
+    assert!(is_demo_or_placeholder_key(DEV_FIXTURE_PUBLIC_KEY_HEX_RAW));
     assert!(is_demo_or_placeholder_key(
-      &DEV_FIXTURE_PUBLIC_KEY_HEX.to_uppercase()
+      &DEV_FIXTURE_PUBLIC_KEY_HEX_RAW.to_uppercase()
     ));
+    for retired in RETIRED_DEV_FIXTURE_PUBLIC_KEYS {
+      assert!(is_demo_or_placeholder_key(retired));
+      assert!(is_demo_or_placeholder_key(&retired.to_uppercase()));
+    }
     assert!(is_demo_or_placeholder_key(&"0".repeat(64)));
     assert!(is_demo_or_placeholder_key(""));
     assert!(!is_demo_or_placeholder_key(&"ab".repeat(32)));

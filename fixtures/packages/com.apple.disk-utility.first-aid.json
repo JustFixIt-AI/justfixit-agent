@@ -83,17 +83,6 @@
       },
       {
         "step": 7,
-        "op": "LOG 'Phase 3: Verifying disk permissions'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 8,
-        "op": "RUN_SYSTEM_TOOL 'diskutil' 'resetUserPermissions / $(id -u)'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 120
-      },
-      {
-        "step": 9,
         "op": "LOG 'Disk Utility First Aid completed'",
         "on_fail": "CONTINUE"
       }
@@ -115,7 +104,12 @@
     "steps": [
       {
         "step": 1,
-        "op": "LOG 'Disk First Aid is a non-destructive repair operation. No rollback needed.'",
+        "op": "RUN_SYSTEM_TOOL 'diskutil' 'verifyVolume /'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Disk First Aid rollback verification completed.'",
         "on_fail": "CONTINUE"
       }
     ]
@@ -130,15 +124,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "23e2940a605d459bea23f7a5b0fdc9e787a89347783a75f667ed32cb9bcb171d85000b536628c7eeb65a78a6de4ee299085ce41c1fab3115ad8edbef7b194e0a",
+      "signature": "8709b9ba3206500aed9d594b4ed3c25a648b6be1b793153c329cd2b740360a91d3391ebf327f89be0591634c09a4eb839b409be0bf33048286306cfaf7c22b01",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "23e2940a605d459bea23f7a5b0fdc9e787a89347783a75f667ed32cb9bcb171d85000b536628c7eeb65a78a6de4ee299085ce41c1fab3115ad8edbef7b194e0a",
+      "signature": "8709b9ba3206500aed9d594b4ed3c25a648b6be1b793153c329cd2b740360a91d3391ebf327f89be0591634c09a4eb839b409be0bf33048286306cfaf7c22b01",
       "certificate": ""
     },
-    "content_hash": "sha256:30ee4aadbaf21c7fe8000b3dfe75d0cc4753d917bff6cc7396ac077b68d5987a",
+    "content_hash": "sha256:a56055cb757f8d4cfda2b1be43d5e8565d7110f79a4971b05cf18fd0142c87ec",
     "signature_format": "ed25519"
   }
 }

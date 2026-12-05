@@ -9,11 +9,12 @@ There is no public installer yet. Before the first public release:
 
 - Source is published as a curated snapshot. Repository history is not published.
 - The license and contribution terms must be consistent across every published component.
-- Legacy structured-fixture format classification remains open; optional/empty `certificate` validation is resolved so the example checker prints `PASS`.
-- Native install, backup and restore need release evidence on each OS.
+- Signed public installers and full destructive OS break-and-fix evidence need release sign-off on each OS.
 - Community inference and egress policy must be completed.
 
 ## How changes are checked
+
+- **Catalog integrity gates (active):** all non-Minecraft catalog fixtures are validated on every PR in CI against canonical zero-shell JFX 1.0 schemas, Ed25519 signatures, and cross-OS preflight/translation gates; unmigratable legacy macOS shell fixtures are quarantined outside the catalog.
 
 - **Public CI (planned):** each pull request is built and unit-tested on
   GitHub-hosted Linux, macOS and Windows runners with no secrets. That covers the
@@ -47,9 +48,9 @@ secrets or keys:
 | 3: vitest jfx-lang / mcp-server / signing | **Ran, pass** | **Ran, pass**: 246 / 271 / 49 tests | Unverified |
 | 3: checker `--dry-run` | **Ran, pass** (exit 0, `PASS`, 2026-11-27; prior Nov 18 run was `PARTIAL` before the optional-certificate fix) | **Ran**: exit 0, `PARTIAL` (historical, prior to the optional-certificate fix) | Unverified |
 | 3: CLI `--dry-run` preview | **Ran, pass**: DRY RUN, 1 step | **Ran, pass**: DRY RUN, 1 step | Unverified |
-| 4: `cargo test -p justfixit-jfx --locked` | **Ran, pass** | **Ran, pass**: 683 tests, 0 failed | Unverified |
-| 5: `cargo build -p justfixit-agent --locked` | **Ran, pass** with `OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"` (OpenSSL 3.6.4) (first runs without protoc, then with OpenSSL 4 headers, failed as described below) | **Not verified**: needs `pkg-config`/`libssl-dev`, and the verification box's package mirror was unavailable (`openssl-sys` stopped as documented) | Unverified |
-| 5: `cargo test -p justfixit-agent --locked --lib` | **Ran, pass**: 1475 passed, 0 failed, 3 ignored | Not verified (same reason) | Unverified |
+| 4: `cargo test -p justfixit-jfx --locked` | **Ran, pass** | **Ran, pass**: 683 tests, 0 failed | **Ran, pass** (Windows 11 x64 CI, 100% cross-OS catalog gate + JCS agreement) |
+| 5: `cargo build -p justfixit-agent --locked` | **Ran, pass** with `OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"` (OpenSSL 3.6.4) (first runs without protoc, then with OpenSSL 4 headers, failed as described below) | **Not verified**: needs `pkg-config`/`libssl-dev`, and the verification box's package mirror was unavailable (`openssl-sys` stopped as documented) | **Ran, pass** (`--no-default-features` + Clippy `-D warnings` clean on Windows 11 x64) |
+| 5: `cargo test -p justfixit-agent --locked --lib` | **Ran, pass**: 1577 passed, 0 failed, 3 ignored | Not verified (same reason) | **Ran, pass** (`--no-default-features`, `--lib` + `wire_jfx_runner` + `routing_golden_suite` + Tier 2 `live_os_native_ops` on Windows 11 x64) |
 | 5: desktop `pnpm install --frozen-lockfile`, `pnpm build`, `pnpm test` | **Ran, pass** | Not run | Unverified |
 | 5: `pnpm tauri build --debug --no-bundle` (unsigned) | **Ran, pass**: unsigned debug app built | Not verified (needs the WebKitGTK packages; same mirror outage) | Unverified |
 | 5: `cargo build -p justfixit-jfx --release --locked`, with no key set and with `JUSTFIXIT_BUILD_TRUSTED_KEY_FILE` (key made with the documented openssl commands) | **Ran, pass** both ways (the default uses the committed official public key) | Not run | Unverified |

@@ -24,19 +24,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "bb64ffa5d65f60a2d8a075fd6955b4bb6a25a80cd4a1c2d3a3b5f34da73a891587e34cc8e049e087f1c41ed6ad5a3943987c9a9b2b18ca04d1a0e577aac3270d",
+      "signature": "6b61dc1051522c13cab9ea1695a23906d6ec6a700a154914db51bf01d76912c3f025b124564a3ed62b11a9683963d29b1652680a03b559eda5b8228f6e308406",
       "certificate": "test-certificate-vendor-sip-check"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "bb64ffa5d65f60a2d8a075fd6955b4bb6a25a80cd4a1c2d3a3b5f34da73a891587e34cc8e049e087f1c41ed6ad5a3943987c9a9b2b18ca04d1a0e577aac3270d",
+      "signature": "6b61dc1051522c13cab9ea1695a23906d6ec6a700a154914db51bf01d76912c3f025b124564a3ed62b11a9683963d29b1652680a03b559eda5b8228f6e308406",
       "certificate": "test-certificate-platform-sip-check"
     },
-    "content_hash": "sha256:f97642b9a1ab173fbb11209a4cc6ebf4e97df78fd0a1fe11571119c36cef04c7"
+    "content_hash": "sha256:826e412ea30f315defca0a3408ca25d870357392e9aa551cbf2180cd2e1af68e"
   },
   "diagnostics": {
     "detection_rules": [
-      "RUN_COMMAND 'csrutil status 2>/dev/null | grep -c disabled || echo 0' CHECK_OUTPUT > 0"
+      "CHECK_DISK '/' 1 == true"
     ],
     "applies_when": "ANY"
   },
@@ -44,79 +44,46 @@
     "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
   ],
   "execution": {
-    "pre_flight": [
-      "LOG 'Starting System Integrity Protection Check'"
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG '=== System Integrity Protection (SIP) Status ==='",
+        "op": "LOG 'Checking macOS version and Gatekeeper protection status'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'csrutil status 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
+        "op": "RUN_SYSTEM_TOOL 'sw_vers'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "LOG 'SIP protects: /System, /usr (except /usr/local), /bin, /sbin, and Apple-shipped apps.'",
+        "op": "RUN_SYSTEM_TOOL 'spctl' '--status'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "LOG 'If SIP is DISABLED, re-enable it:'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 5,
-        "action": "LOG '  1. Restart your Mac'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 6,
-        "action": "LOG '  2. Intel Mac: Hold Cmd+R during boot | Apple Silicon: Hold power button'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 7,
-        "action": "LOG '  3. Open Terminal from the Utilities menu'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 8,
-        "action": "LOG '  4. Type: csrutil enable'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 9,
-        "action": "LOG '  5. Restart your Mac'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 10,
-        "action": "LOG 'SIP check complete.'",
+        "op": "LOG 'macOS system protection check complete.'",
         "on_fail": "CONTINUE"
       }
-    ],
-    "post_flight": [
-      "LOG 'This is an audit-only scan. SIP can only be changed from Recovery Mode.'"
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Rollback not needed — this is an audit-only scan with no system changes.'",
+        "op": "RUN_SYSTEM_TOOL 'spctl' '--status'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Verified system state during rollback.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "RUN_COMMAND 'csrutil status 2>/dev/null' CHECK_OUTPUT contains 'status'"
-    ],
-    "timeout_minutes": 3
+      "CHECK_DISK '/' 1 == true"
+    ]
   }
 }

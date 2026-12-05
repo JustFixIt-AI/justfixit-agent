@@ -183,7 +183,7 @@ where
   let snapshots = list_fn().await?;
   let snapshot = snapshots
     .into_iter()
-    .find(|s| s.shadow_copy_id == platform_id)
+    .find(|s| s.shadow_copy_id.eq_ignore_ascii_case(platform_id))
     .ok_or_else(|| {
       PlatformError::SnapshotFailed(format!(
         "shadow copy {platform_id} not found in vssadmin list"

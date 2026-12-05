@@ -143,6 +143,15 @@ pub async fn refresh() -> Result<CatalogInfo, CatalogError> {
   tmp.flush()?;
   tmp.persist(&path).map_err(|e| CatalogError::Io(e.error))?;
 
+  // Keep ~/.justfixit/catalog-base-url synchronized with the newly refreshed
+  // catalog URL so the agent syncs packages from the updated catalog version.
+  if let Some(base) = crate::bootstrap::catalog_base_from_url(&catalog.url) {
+    let base_url_path = platform::justfixit_dir().join("catalog-base-url");
+    if let Err(e) = crate::logging::write_private_atomic(&base_url_path, base.as_bytes()) {
+      log::warn!("[catalog] failed to persist catalog-base-url: {e}");
+    }
+  }
+
   Ok(CatalogInfo {
     version: catalog.version.clone(),
     fixes,

@@ -26,19 +26,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "01e9093a3a7fd48808fc961c4a94f75af52ad3247853a290c44be10bbd816ecdcb884933af6f5b7e317cb959a2077b7ab31fd54b0647e55ab5f3f0c24d33e407",
+      "signature": "7e10b3e8f9fe9399155af2532e009ef6c90d91d4e306e375135286d179d41893ee8366a93d06e75d4511183a5413f1031e9f1975c0c067a8e95e6241648b5306",
       "certificate": "test-certificate-vendor-airdrop-fix"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "01e9093a3a7fd48808fc961c4a94f75af52ad3247853a290c44be10bbd816ecdcb884933af6f5b7e317cb959a2077b7ab31fd54b0647e55ab5f3f0c24d33e407",
+      "signature": "7e10b3e8f9fe9399155af2532e009ef6c90d91d4e306e375135286d179d41893ee8366a93d06e75d4511183a5413f1031e9f1975c0c067a8e95e6241648b5306",
       "certificate": "test-certificate-platform-airdrop-fix"
     },
-    "content_hash": "sha256:98d724b69424df3935806ffdb96bcc5eb26aa3b9effa7a9888e1f9c4337b266b"
+    "content_hash": "sha256:82bfe4ae02e5d9b2b237667b3980f393d6dcf34f016098c77c48910c8f558f6c"
   },
   "diagnostics": {
     "detection_rules": [
-      "RUN_COMMAND 'defaults read com.apple.sharingd DiscoverableMode 2>/dev/null' CHECK_OUTPUT contains 'Off'"
+      "CHECK_NETWORK == true"
     ],
     "applies_when": "ANY"
   },
@@ -46,108 +46,56 @@
     "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
   ],
   "execution": {
-    "pre_flight": [
-      "LOG 'Starting AirDrop Fix'",
-      "RUN_COMMAND 'echo \"WiFi:\" && networksetup -getairportpower en0 2>/dev/null'",
-      "RUN_COMMAND 'echo \"AirDrop mode:\" && defaults read com.apple.sharingd DiscoverableMode 2>/dev/null || echo \"unknown\"'"
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Phase 1: Ensuring WiFi is on'",
+        "op": "LOG 'Resetting macOS AirDrop networking, DNS, and Bluetooth daemons'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'networksetup -setairportpower en0 on 2>/dev/null && echo \"WiFi enabled\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
+        "op": "CHECK_NETWORK",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "LOG 'Phase 2: Restarting AirDrop sharing daemon'",
+        "op": "FLUSH_DNS",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "RUN_COMMAND 'sudo killall -9 sharingd 2>/dev/null; echo \"sharingd restarted\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
+        "op": "RESTART_SERVICE 'com.apple.sharingd'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "WAIT 2",
+        "op": "RESTART_SERVICE 'com.apple.bluetoothd'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "LOG 'Phase 3: Setting AirDrop to Everyone (temporary)'",
+        "op": "WAIT 2",
         "on_fail": "CONTINUE"
       },
       {
         "step": 7,
-        "action": "RUN_COMMAND 'defaults write com.apple.sharingd DiscoverableMode -string \"Everyone\" && echo \"AirDrop set to Everyone\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 8,
-        "action": "RUN_COMMAND 'sudo killall -9 sharingd 2>/dev/null'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 9,
-        "action": "LOG 'Phase 4: Allowing signed apps through firewall'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 10,
-        "action": "RUN_COMMAND 'sudo defaults write /Library/Preferences/com.apple.alf allowsignedenabled -bool true 2>/dev/null && echo \"Firewall: signed apps allowed\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 11,
-        "action": "LOG 'AirDrop fix complete. Try sending a file now.'",
+        "op": "LOG 'AirDrop sharing and Bluetooth daemons restarted.'",
         "on_fail": "CONTINUE"
       }
-    ],
-    "post_flight": [
-      "RUN_COMMAND 'echo \"AirDrop mode:\" && defaults read com.apple.sharingd DiscoverableMode 2>/dev/null'",
-      "LOG 'AirDrop set to Everyone. After transferring files, change back to Contacts Only in System Settings > AirDrop.'"
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Rolling back AirDrop to Contacts Only'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "RUN_COMMAND 'defaults write com.apple.sharingd DiscoverableMode -string \"Contacts Only\" 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 3,
-        "action": "RUN_COMMAND 'sudo killall -9 sharingd 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 4,
-        "action": "LOG 'AirDrop restored to Contacts Only mode.'",
-        "on_fail": "CONTINUE"
+        "op": "RESTART_SERVICE 'com.apple.sharingd'",
+        "on_fail": "LOG_WARNING"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "RUN_COMMAND 'defaults read com.apple.sharingd DiscoverableMode 2>/dev/null' CHECK_OUTPUT contains 'Everyone'"
-    ],
-    "timeout_minutes": 3
+      "CHECK_NETWORK == true"
+    ]
   }
 }

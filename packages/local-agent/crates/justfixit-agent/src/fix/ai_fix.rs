@@ -2449,7 +2449,7 @@ mod tests {
     // `echo` is a shell builtin with no .exe on Windows; `ipconfig` is
     // whitelisted there and a real spawnable binary.
     #[cfg(windows)]
-    const BENIGN_COMMAND: &str = "ipconfig";
+    const BENIGN_COMMAND: &str = "ipconfig /all";
     #[cfg(not(windows))]
     const BENIGN_COMMAND: &str = "echo fix_applied";
 

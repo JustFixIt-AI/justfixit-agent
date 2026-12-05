@@ -315,19 +315,19 @@ fn create_directory_linux() {
 #[test]
 fn clear_temp_files_macos() {
   let cmd = macos().translate(&JfxOperation::ClearTempFiles).unwrap();
-  assert!(!cmd.executable.is_empty());
+  assert_ne!(cmd.executable, "");
 }
 
 #[test]
 fn clear_temp_files_windows() {
   let cmd = windows().translate(&JfxOperation::ClearTempFiles).unwrap();
-  assert!(!cmd.executable.is_empty());
+  assert_ne!(cmd.executable, "");
 }
 
 #[test]
 fn clear_temp_files_linux() {
   let cmd = linux().translate(&JfxOperation::ClearTempFiles).unwrap();
-  assert!(!cmd.executable.is_empty());
+  assert_ne!(cmd.executable, "");
 }
 
 // ---------------------------------------------------------------------------
@@ -355,7 +355,7 @@ fn install_package_linux() {
     })
     .unwrap();
   // Should use apt-get or similar
-  assert!(!cmd.executable.is_empty());
+  assert_ne!(cmd.executable, "");
 }
 
 // ---------------------------------------------------------------------------

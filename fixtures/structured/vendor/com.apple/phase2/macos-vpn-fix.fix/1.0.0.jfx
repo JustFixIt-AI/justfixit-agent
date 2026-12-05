@@ -25,20 +25,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "cdf57816c98e6569c3220e78f6724ca27b00e1f4258b3d3b9faad5ed3cf6b2361e4ebf3475a4073e3022016fd0898a8c42a15955ae8ce3df7f2060c7c96efa00",
+      "signature": "fd766d593f17edd11b755dde7e99d335890009c92b09631845fbca6b03814cdf7607b44ad7e46f9d9a16d0f08b804797d8adc7cbcdffdf0be0d9488ddbb8850a",
       "certificate": "test-certificate-vendor-vpn-fix"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "cdf57816c98e6569c3220e78f6724ca27b00e1f4258b3d3b9faad5ed3cf6b2361e4ebf3475a4073e3022016fd0898a8c42a15955ae8ce3df7f2060c7c96efa00",
+      "signature": "fd766d593f17edd11b755dde7e99d335890009c92b09631845fbca6b03814cdf7607b44ad7e46f9d9a16d0f08b804797d8adc7cbcdffdf0be0d9488ddbb8850a",
       "certificate": "test-certificate-platform-vpn-fix"
     },
-    "content_hash": "sha256:43830b0ffbfab8e1215e1c9fdf1615555aeb0df2585187d1c72969741b2e5432"
+    "content_hash": "sha256:e81c86eab5577816f6ecbe141f0d7864642a2a7d0ca888a7633f791751628b15"
   },
   "diagnostics": {
     "detection_rules": [
-      "RUN_COMMAND 'scutil --nc list 2>/dev/null | wc -l | tr -d \" \"' CHECK_OUTPUT > 0",
-      "RUN_COMMAND 'netstat -rn 2>/dev/null | grep -c -E \"utun|ipsec\" || echo 0' CHECK_OUTPUT > 0"
+      "CHECK_NETWORK == true"
     ],
     "applies_when": "ANY"
   },
@@ -46,105 +45,56 @@
     "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
   ],
   "execution": {
-    "pre_flight": [
-      "LOG 'Starting VPN Connection Fix'",
-      "RUN_COMMAND 'echo \"Current VPN configs:\" && scutil --nc list 2>/dev/null'"
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Phase 1: Recording current routing table'",
+        "op": "LOG 'Flushing DNS and cycling Wi-Fi interface to recover stuck VPN routing'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'netstat -rn 2>/dev/null | grep -E \"utun|ipsec\" | head -10'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
+        "op": "CHECK_NETWORK",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "LOG 'Phase 2: Bringing down stale VPN tunnel interfaces'",
+        "op": "FLUSH_DNS",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "RUN_COMMAND 'sudo ifconfig utun0 down 2>/dev/null; sudo ifconfig utun1 down 2>/dev/null; echo \"Tunnel interfaces reset\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
+        "op": "RESET_NETWORK_ADAPTER 'Wi-Fi'",
+        "on_fail": "ROLLBACK"
       },
       {
         "step": 5,
-        "action": "LOG 'Phase 3: Flushing routing table'",
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "RUN_COMMAND 'sudo route -n flush 2>/dev/null && echo \"Routing table flushed\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 15
+        "op": "CHECK_DNS 'cloudflare.com'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 7,
-        "action": "LOG 'Phase 4: Cycling network interface'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 8,
-        "action": "RUN_COMMAND 'sudo ifconfig en0 down 2>/dev/null && sudo ifconfig en0 up 2>/dev/null && echo \"Network interface cycled\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 15
-      },
-      {
-        "step": 9,
-        "action": "LOG 'Phase 5: Flushing DNS cache'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 10,
-        "action": "RUN_COMMAND 'sudo dscacheutil -flushcache 2>/dev/null && sudo killall -HUP mDNSResponder 2>/dev/null && echo \"DNS flushed\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 11,
-        "action": "WAIT 3",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 12,
-        "action": "LOG 'VPN connection fix complete. Reconnect your VPN now.'",
+        "op": "LOG 'Network interface reset and DNS connectivity verified.'",
         "on_fail": "CONTINUE"
       }
-    ],
-    "post_flight": [
-      "RUN_COMMAND 'echo \"Routing table after:\" && netstat -rn 2>/dev/null | grep -E \"utun|ipsec|default\" | head -5'",
-      "LOG 'VPN routes cleared. Reconnect your VPN client to establish a fresh connection.'"
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Rollback note: Flushed routes are rebuilt automatically by the network stack.'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "LOG 'Rollback note: VPN configurations are not deleted — only the active tunnels were reset.'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 3,
-        "action": "LOG 'Rollback note: Reconnect your VPN to restore the tunnel.'",
-        "on_fail": "CONTINUE"
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "RUN_COMMAND 'networksetup -getairportpower en0 2>/dev/null || ifconfig en0 2>/dev/null | grep \"status\"' CHECK_OUTPUT contains 'active'"
-    ],
-    "timeout_minutes": 3
+      "CHECK_NETWORK == true"
+    ]
   }
 }

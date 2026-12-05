@@ -27,11 +27,11 @@ uuid = { workspace = true }
 rand = { workspace = true }
 toml = { workspace = true }
 dirs = { workspace = true }
-llama-cpp-2 = { workspace = true }
-fastembed = { workspace = true }
-lancedb = { workspace = true }
-arrow-array = { workspace = true }
-arrow-schema = { workspace = true }
+llama-cpp-2 = { workspace = true, optional = true }
+fastembed = { workspace = true, optional = true }
+lancedb = { workspace = true, optional = true }
+arrow-array = { workspace = true, optional = true }
+arrow-schema = { workspace = true, optional = true }
 futures = { workspace = true }
 opentelemetry = { workspace = true }
 opentelemetry_sdk = { workspace = true }
@@ -61,8 +61,16 @@ quick-xml = { workspace = true }
 workspace = true
 
 [features]
-metal = ["llama-cpp-2/metal"]
-cuda = ["llama-cpp-2/cuda"]
+default = ["local-ml"]
+local-ml = [
+  "dep:llama-cpp-2",
+  "dep:fastembed",
+  "dep:lancedb",
+  "dep:arrow-array",
+  "dep:arrow-schema",
+]
+metal = ["local-ml", "llama-cpp-2/metal"]
+cuda = ["local-ml", "llama-cpp-2/cuda"]
 wasm = ["dep:justfixit-wasm-host"]
 dev = []
 
@@ -70,7 +78,7 @@ dev = []
 tokio-test = { workspace = true }
 tempfile = { workspace = true }
 regex-lite = { workspace = true }
-justfixit-agent = { path = ".", features = ["dev"] }
+justfixit-agent = { path = ".", default-features = false, features = ["dev"] }
 
 [target.'cfg(windows)'.dependencies]
 wmi = { workspace = true }
@@ -81,3 +89,7 @@ winreg = { workspace = true }
 [[bin]]
 name = "justfixit-agent"
 path = "src/main.rs"
+
+[[test]]
+name = "signature_matching_test"
+required-features = ["local-ml"]

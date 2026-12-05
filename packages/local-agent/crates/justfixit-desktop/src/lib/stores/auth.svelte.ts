@@ -1,4 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
+import { classifyRefreshError } from "$lib/auth-refresh";
+import { account } from "./account.svelte";
+
+const TRANSIENT_REFRESH_RETRY_MS = 5 * 60 * 1000;
 
 export interface AuthUser {
   uid: string;
@@ -71,6 +75,7 @@ class AuthStore {
     }
     this.user = null;
     this.skipped = false;
+    account.clear();
     if (this.refreshTimer) {
       clearTimeout(this.refreshTimer);
       this.refreshTimer = null;
@@ -103,8 +108,20 @@ class AuthStore {
     try {
       const result = await invoke<AuthSessionInfo>("refresh_auth_token");
       this.setUser(result);
-    } catch {
-      this.user = null;
+    } catch (e: unknown) {
+      if (classifyRefreshError(e) === "permanent") {
+        this.user = null;
+        account.clear();
+        if (this.refreshTimer) {
+          clearTimeout(this.refreshTimer);
+          this.refreshTimer = null;
+        }
+      } else {
+        // Offline or transient upstream failure: keep the signed-in session
+        // alive during the 30-day offline grace window and retry later.
+        if (this.refreshTimer) clearTimeout(this.refreshTimer);
+        this.refreshTimer = setTimeout(() => this.refreshToken(), TRANSIENT_REFRESH_RETRY_MS);
+      }
     }
   }
 }

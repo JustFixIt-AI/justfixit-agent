@@ -11,6 +11,7 @@
 
 use crate::SnapshotInfo;
 use chrono::Utc;
+use std::path::PathBuf;
 use tracing::{debug, info, instrument, warn};
 use uuid::Uuid;
 
@@ -278,8 +279,77 @@ impl RollbackPoint {
   /// file backup and register it for manual Undo. Returns the Undo handle
   /// (`snapshot_name`) when there is one.
   pub async fn finish_success(&self) -> Option<String> {
+    self
+      .finish_success_with_extras(Vec::new(), Vec::new())
+      .await
+  }
+
+  /// Like [`Self::finish_success`], additionally persisting captured Windows
+  /// registry undo entries and validated package rollback steps into the
+  /// `UndoRecord` so manual desktop Undo can revert non-file mutations too.
+  pub async fn finish_success_with_extras(
+    &self,
+    registry_undo: Vec<crate::agent::native_ops::PersistedRegistryUndoEntry>,
+    rollback_steps: Vec<String>,
+  ) -> Option<String> {
+    self
+      .finish_success_with_metadata(registry_undo, rollback_steps, Vec::new(), None, None)
+      .await
+  }
+
+  /// Like [`Self::finish_success_with_extras`], additionally persisting
+  /// authoritative executor-recorded `changed_paths` (non-`registry:` paths)
+  /// and OS-verified `caller_id` into an optional `undo_base_dir_override`
+  /// (used by the Phase 1B privileged helper store).
+  pub async fn finish_success_with_metadata(
+    &self,
+    registry_undo: Vec<crate::agent::native_ops::PersistedRegistryUndoEntry>,
+    rollback_steps: Vec<String>,
+    changed_paths: Vec<String>,
+    undo_base_dir_override: Option<PathBuf>,
+    caller_id: Option<String>,
+  ) -> Option<String> {
+    let fs_changed_paths: Vec<String> = changed_paths
+      .into_iter()
+      .filter(|p| !p.starts_with("registry:"))
+      .collect();
+    let resolve_base = || -> Option<PathBuf> {
+      undo_base_dir_override
+        .clone()
+        .or_else(|| dirs::home_dir().map(|h| h.join(".justfixit")))
+    };
+
     match self {
       Self::System(h) => {
+        if (!registry_undo.is_empty() || !rollback_steps.is_empty() || !fs_changed_paths.is_empty())
+          && let Some(base) = resolve_base()
+        {
+          // Keep the system snapshot alive when undo actions or changed files are
+          // registered so manual Undo can revert both files (via snapshot)
+          // and registry/rollback steps without silently dropping file restore.
+          let snap_id = h.info.platform_id.clone();
+          match tokio::task::spawn_blocking(move || {
+            crate::fix::file_undo::register_with_metadata(
+              &base,
+              None,
+              Some(&snap_id),
+              registry_undo,
+              rollback_steps,
+              fs_changed_paths,
+              caller_id,
+            )
+          })
+          .await
+          {
+            Ok(Ok(handle)) => return Some(handle),
+            Ok(Err(e)) => {
+              warn!(error = %e, "could not register post-snapshot registry/rollback undo record");
+            }
+            Err(e) => {
+              warn!(error = %e, "post-snapshot undo registration task failed");
+            }
+          }
+        }
         if let Err(e) = delete_snapshot(h).await {
           warn!(error = %e, "failed to delete snapshot after successful fix (non-fatal)");
         }
@@ -290,9 +360,18 @@ impl RollbackPoint {
         base_dir,
         snapshot_error,
       } => {
-        let (backup, base) = (backup.clone(), base_dir.clone());
+        let base = undo_base_dir_override.unwrap_or_else(|| base_dir.clone());
+        let backup = backup.clone();
         match tokio::task::spawn_blocking(move || {
-          crate::fix::file_undo::register(&base, &backup, None)
+          crate::fix::file_undo::register_with_metadata(
+            &base,
+            Some(&backup),
+            None,
+            registry_undo,
+            rollback_steps,
+            fs_changed_paths,
+            caller_id,
+          )
         })
         .await
         {
@@ -310,7 +389,36 @@ impl RollbackPoint {
           }
         }
       }
-      Self::NoFiles { .. } => None,
+      Self::NoFiles { .. } => {
+        if (!registry_undo.is_empty() || !rollback_steps.is_empty())
+          && let Some(base) = resolve_base()
+        {
+          return match tokio::task::spawn_blocking(move || {
+            crate::fix::file_undo::register_with_metadata(
+              &base,
+              None,
+              None,
+              registry_undo,
+              rollback_steps,
+              fs_changed_paths,
+              caller_id,
+            )
+          })
+          .await
+          {
+            Ok(Ok(handle)) => Some(handle),
+            Ok(Err(e)) => {
+              warn!(error = %e, "could not register no-files registry/rollback undo record");
+              None
+            }
+            Err(e) => {
+              warn!(error = %e, "no-files undo registration task failed");
+              None
+            }
+          };
+        }
+        None
+      }
     }
   }
 }

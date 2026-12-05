@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "450f210c3d102ca7677b24deb0c78786a4d1c4c742bc63a9cb3cd871e100565596f7f03e16bf405fa1e3606f01b5f80bbd58bf39e9ec16a9294823f28bd81700",
+      "signature": "3dae523cc90be733b0ceb58f7546b57b6c9cea1cfb5ba75323b2d8fb23dcd86f6675b04ebd2d04afbfabf075d7a9b32200ae96d5848d7063988c9ef3fa3fca07",
       "certificate": "test-certificate-vendor-office-repair"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "450f210c3d102ca7677b24deb0c78786a4d1c4c742bc63a9cb3cd871e100565596f7f03e16bf405fa1e3606f01b5f80bbd58bf39e9ec16a9294823f28bd81700",
+      "signature": "3dae523cc90be733b0ceb58f7546b57b6c9cea1cfb5ba75323b2d8fb23dcd86f6675b04ebd2d04afbfabf075d7a9b32200ae96d5848d7063988c9ef3fa3fca07",
       "certificate": "test-certificate-platform-office-repair"
     },
-    "content_hash": "sha256:887a01c75d859a80bd47d9dd6149e133a0bb0fa23d8c4339ed9f5349622ee987"
+    "content_hash": "sha256:a1e39bd2bba3a77cf8dbd9daed0c2652f670ec8ca0bca050494935c8683b19f7"
   },
   "diagnostics": {
     "detection_rules": [
@@ -100,7 +100,7 @@
       },
       {
         "step": 9,
-        "action": "RUN_SYSTEM_TOOL 'OfficeClickToRun.exe' 'scenario=Repair platform=x64 culture=en-us forceappshutdown=True'",
+        "action": "RUN_SYSTEM_TOOL 'OfficeClickToRun.exe' 'scenario=Repair platform=x64 culture=en-us forceappshutdown=True RepairType=QuickRepair DisplayLevel=False'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 900
       },

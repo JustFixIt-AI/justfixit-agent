@@ -25,20 +25,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "877cbf3d55651768d5b2d660eec9543bffeddfa8b77e4a1d2a7ac762ecdffd03356bf3512fcfe4013aeb0935ede6e7b9829290809121da1e5203908abedfd802",
+      "signature": "62488a1f9be0ef5e59f19828c3ab5ad544e59a5cd3ccc174c427ab9657a3ad7613e8d365ad68f3ed721d24b1d676157eea6a02e7d4f231ee8b8a306d1513ee01",
       "certificate": "test-certificate-vendor-wifi-disconnect"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "877cbf3d55651768d5b2d660eec9543bffeddfa8b77e4a1d2a7ac762ecdffd03356bf3512fcfe4013aeb0935ede6e7b9829290809121da1e5203908abedfd802",
+      "signature": "62488a1f9be0ef5e59f19828c3ab5ad544e59a5cd3ccc174c427ab9657a3ad7613e8d365ad68f3ed721d24b1d676157eea6a02e7d4f231ee8b8a306d1513ee01",
       "certificate": "test-certificate-platform-wifi-disconnect"
     },
-    "content_hash": "sha256:287a715d58a86bce4a62e38eaf330407d707e148e04b77011602bc7666d28b01"
+    "content_hash": "sha256:aa0c191647481a02d7721919a1330c600ce574f0a073fe7e62273edf2e736b86"
   },
   "diagnostics": {
     "detection_rules": [
-      "RUN_COMMAND 'log show --predicate \"subsystem == \\\"com.apple.wifi\\\" AND eventMessage contains \\\"disassociated\\\"\" --last 24h --style compact 2>/dev/null | wc -l | tr -d \" \"' CHECK_OUTPUT > 5",
-      "RUN_COMMAND 'system_profiler SPAirPortDataType 2>/dev/null | grep \"Signal / Noise\" | head -1 | awk \"{print \\$4}\"' CHECK_OUTPUT < -70"
+      "CHECK_NETWORK == true"
     ],
     "applies_when": "ANY"
   },
@@ -46,121 +45,56 @@
     "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
   ],
   "execution": {
-    "pre_flight": [
-      "LOG 'Starting WiFi Disconnect Fix'",
-      "LOG 'Backing up current WiFi configuration before reset'",
-      "RUN_COMMAND 'cp /Library/Preferences/SystemConfiguration/com.apple.wifi.message-tracer.plist /tmp/jfx-backup-wifi-tracer.plist 2>/dev/null || true'"
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Phase 1: Recording current WiFi state'",
+        "op": "LOG 'Cycling macOS Wi-Fi interface and flushing DNS cache'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'networksetup -getairportnetwork en0 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
+        "op": "CHECK_NETWORK",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "RUN_COMMAND 'system_profiler SPAirPortDataType 2>/dev/null | grep -E \"Signal / Noise|Channel|PHY Mode\" | head -3'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 15
+        "op": "RESET_NETWORK_ADAPTER 'Wi-Fi'",
+        "on_fail": "ROLLBACK"
       },
       {
         "step": 4,
-        "action": "LOG 'Phase 2: Removing stale WiFi preference files'",
+        "op": "FLUSH_DNS",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "RUN_COMMAND 'sudo rm -f /Library/Preferences/SystemConfiguration/com.apple.wifi.message-tracer.plist 2>/dev/null'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "LOG 'Phase 3: Flushing DNS cache'",
+        "op": "CHECK_DNS 'apple.com'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 7,
-        "action": "RUN_COMMAND 'sudo dscacheutil -flushcache 2>/dev/null'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 8,
-        "action": "RUN_COMMAND 'sudo killall -HUP mDNSResponder 2>/dev/null'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 9,
-        "action": "LOG 'Phase 4: Cycling WiFi interface'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 10,
-        "action": "RUN_COMMAND 'networksetup -setairportpower en0 off 2>/dev/null'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 11,
-        "action": "WAIT 3",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 12,
-        "action": "RUN_COMMAND 'networksetup -setairportpower en0 on 2>/dev/null'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 13,
-        "action": "LOG 'WiFi interface reset complete. A reboot is recommended for full effect.'",
+        "op": "LOG 'Wi-Fi adapter recycled and DNS flushed.'",
         "on_fail": "CONTINUE"
       }
-    ],
-    "post_flight": [
-      "RUN_COMMAND 'networksetup -getairportnetwork en0 2>/dev/null'",
-      "LOG 'WiFi disconnect fix complete. Reboot your Mac to rebuild network configuration.'"
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Rolling back WiFi preference changes'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "RUN_COMMAND 'cp /tmp/jfx-backup-wifi-tracer.plist /Library/Preferences/SystemConfiguration/com.apple.wifi.message-tracer.plist 2>/dev/null || true'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 3,
-        "action": "RUN_COMMAND 'networksetup -setairportpower en0 on 2>/dev/null'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 4,
-        "action": "LOG 'Rollback complete. You may need to re-enter your WiFi password.'",
-        "on_fail": "CONTINUE"
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "RUN_COMMAND 'networksetup -getairportpower en0 2>/dev/null' CHECK_OUTPUT contains 'On'",
-      "RUN_COMMAND 'networksetup -getairportnetwork en0 2>/dev/null' CHECK_OUTPUT contains 'Current'"
-    ],
-    "timeout_minutes": 5
+      "CHECK_NETWORK == true"
+    ]
   }
 }

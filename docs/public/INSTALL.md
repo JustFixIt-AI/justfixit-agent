@@ -2,44 +2,110 @@
 
 ## Choose the right path
 
-| Goal | Current path |
+| Goal | Recommended path |
 | --- | --- |
-| Use a public desktop installer | Pending an approved GitHub release and tested platform matrix |
-| Preview a JFX plan without changing the machine | Follow [source setup](SETUP.md), then [the user guide](USER_GUIDE.md) |
-| Develop JFX/packages/adapters | Follow [source setup](SETUP.md) and [JFX development](DEVELOP_JFX.md) |
-| Run a full independent backend/lab | Still a release gate; use only configurations with explicit evidence and independently owned credentials |
+| **Use a prebuilt desktop installer** *(coming at launch)* | Download signed Windows (`.msi`/`.exe`) or macOS (`.dmg`) installers from [JustFixIt-AI/justfixit-agent Releases](https://github.com/JustFixIt-AI/justfixit-agent/releases) once published (see [Prebuilt installer verification](#1-prebuilt-desktop-installer-once-published)). |
+| **Build & run the Rust agent and desktop app from source today** | Follow [Path 2: Build the client from source](#2-build-the-client-and-rust-agent-from-source-today) and [SETUP.md](SETUP.md). |
+| **Run the 5-minute local full stack (Cloud CE + Ollama + MCP)** | Follow [Path 3: Local self-hosted stack](#3-run-the-5-minute-local-stack-cloud-ce--ollama--mcp) and [SELF_HOSTING.md](SELF_HOSTING.md). |
+| **Author, generate, and `--dry-run` preview JFX packages** | Follow [DEVELOP_JFX.md](DEVELOP_JFX.md) and [USER_GUIDE.md](USER_GUIDE.md) (100% offline, zero machine changes). |
 
-A GitHub source ZIP, private staging build, or globally installed package name is
-not proof of a supported installer. Current workspace packages are private; this
-guide does not advertise an unverified `npm install -g` command.
+A GitHub source ZIP, private staging build, or globally installed npm name is
+not proof of a supported installer. Current workspace packages are private; do
+not rely on an unverified `npm install -g` command.
 
-## When an approved installer is published
+## 1. Prebuilt desktop installer (once published)
 
-1. Open the release page linked from the approved public root README. Confirm the
-   project owner and release tag. Choose the artifact matching your OS and CPU.
-2. Read the supported-platform/known-limitations table and the release's backup,
-   permissions, data/network and cost notes before installing.
-3. Verify the downloaded artifact against the release's checksum and applicable
-   signature/notarization instructions. Use the published verification identity;
-   a checksum alone does not establish who produced the file.
-4. Follow that artifact's platform-specific installation instructions. Configure
-   the community mode and review any optional independently owned inference setup.
-5. Run the documented diagnostic/preview smoke test first. Confirm where data goes
-   and what will change before authorizing a repair.
+When signed GitHub Releases are live on `JustFixIt-AI/justfixit-agent`:
 
-Maintainers must supply actual download URLs, filenames, verification commands,
-minimum OS versions and screenshots for each tested platform before this section
-becomes a release installation procedure. No installer or verification identity
-has been invented here.
+1. Open [JustFixIt-AI/justfixit-agent Releases](https://github.com/JustFixIt-AI/justfixit-agent/releases) and confirm the repository owner (`JustFixIt-AI`) and release tag.
+2. Download the installer matching your OS and CPU architecture (`windows-x64` `.msi`/`.exe`, `macos-arm64` / `macos-x64` `.dmg`, or Linux package) plus `SHA256SUMS.txt`.
+3. Verify the downloaded artifact's SHA-256 checksum **and** platform code signature:
+   - **macOS:** `shasum -a 256 -c SHA256SUMS.txt` and `spctl --assess --type open --context context:primary-signature -vv JustFixIt.dmg`
+   - **Windows (PowerShell):** `Get-FileHash .\JustFixIt-Setup.msi -Algorithm SHA256` and `Get-AuthenticodeSignature .\JustFixIt-Setup.msi`
+4. Launch the app and run a read-only system scan first. Review every step in the fix preview before clicking **Approve & Fix**.
+
+## 2. Build the client and Rust agent from source today
+
+No JustFixIt subscription, cloud account, or API key is required. Local builds
+are unsigned and safe to test in read-only / unit-test mode.
+
+### macOS (Apple Silicon & Intel)
+
+```bash
+# Prerequisites (Homebrew)
+brew install cmake protobuf openssl@3 node pnpm
+rustup default stable
+
+git clone https://github.com/JustFixIt-AI/justfixit-agent.git
+cd justfixit-agent/packages/local-agent
+
+# 1. Fast offline JFX runtime tests (zero changes to your machine)
+cargo test -p justfixit-jfx --locked
+
+# 2. Build the Rust local agent (pin openssl@3; OpenSSL 4 headers break llama.cpp)
+OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" cargo build -p justfixit-agent --locked
+
+# 3. Build an unsigned Tauri 2 desktop app (debug, no installer bundle)
+cd crates/justfixit-desktop
+pnpm install --frozen-lockfile
+pnpm build
+pnpm tauri build --debug --no-bundle
+```
+
+### Linux (Debian / Ubuntu)
+
+```bash
+sudo apt-get update && sudo apt-get install -y \
+  build-essential clang libclang-dev cmake protobuf-compiler pkg-config lld \
+  libssl-dev libdbus-1-dev libwebkit2gtk-4.1-dev libgtk-3-dev \
+  libayatana-appindicator3-dev librsvg2-dev
+
+git clone https://github.com/JustFixIt-AI/justfixit-agent.git
+cd justfixit-agent/packages/local-agent
+cargo test -p justfixit-jfx --locked
+```
+
+### Windows 10 / 11
+
+Install Visual Studio 2022 Build Tools ("Desktop development with C++"), LLVM
+(set `LIBCLANG_PATH`), CMake, `protoc`, Rust (`x86_64-pc-windows-msvc`), Node 24,
+and pnpm, then run:
+
+```powershell
+git clone https://github.com/JustFixIt-AI/justfixit-agent.git
+cd justfixit-agent\packages\local-agent
+cargo test -p justfixit-jfx --locked
+```
+
+See [SETUP.md](SETUP.md) for detailed troubleshooting and per-OS notes.
+
+## 3. Run the 5-minute local stack (Cloud CE + Ollama + MCP)
+
+To test the complete self-hosted API, BYO signed catalog, and AI assistant MCP
+integration on your own machine today:
+
+```bash
+# 1. Start JustFixIt Cloud Community Edition (+ optional local Ollama)
+git clone https://github.com/JustFixIt-AI/justfixit-cloud-ce.git
+cd justfixit-cloud-ce/packages/cloud-ce
+export CLOUD_CE_API_KEY="jfx_local_ce_key"
+docker compose --profile ollama up -d
+curl -s http://127.0.0.1:8080/health
+
+# 2. Build the MCP server and connect Claude Desktop / Claude Code / Cursor
+git clone https://github.com/JustFixIt-AI/justfixit-mcp.git
+cd justfixit-mcp
+corepack enable && pnpm install --frozen-lockfile && pnpm build && pnpm test
+```
+
+Then add `justfixit-mcp` to your MCP client pointing at
+`JUSTFIXIT_API_URL=http://localhost:8080` and
+`JUSTFIXIT_API_KEY=jfx_local_ce_key` (see the `justfixit-mcp` README).
 
 ## Updates, uninstall and recovery
 
 Use the instructions shipped with the same distribution. A community fork must
-not silently use the official updater/catalog/signing identity. Before release,
-maintainers must verify upgrade/downgrade, application removal, background-service
-removal, data retention/export and recovery after failed repair. Uninstalling the
-app does not prove changes made by a repair were reversed.
-
-Until those artifacts and evidence exist, the safe documented entry point is the
-[source-only read-only preview](SETUP.md). It needs no JustFixIt subscription,
-maintainer credential, provider API key or worker-farm node.
+not silently reuse the official updater, catalog, or signing identity.
+Uninstalling the app removes the application and `~/.justfixit/` cache/logs,
+but does not reverse repairs already applied to the OS — rely on the pre-fix
+snapshot or package rollback steps if you need to undo a repair.

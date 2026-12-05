@@ -27,15 +27,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "3415af9edcde64f8a476dd71f64227aa9a3086476e7ca7dea3910491d4e9c93b59118160d9e02e6ba384b79b4664f2fbbeb3ce7123bc2235a61dbc9823ed7106",
+      "signature": "4ebab3b4c42bc629fdd37b97d98f5729cf652cd0a7d16b3615713d6f44553080bdaa60fd93ec9b68a22c26a3a97262f428f3d0520360ad199b059b7e3ce95a0b",
       "certificate": "test-certificate-vendor-disk-firstaid"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "3415af9edcde64f8a476dd71f64227aa9a3086476e7ca7dea3910491d4e9c93b59118160d9e02e6ba384b79b4664f2fbbeb3ce7123bc2235a61dbc9823ed7106",
+      "signature": "4ebab3b4c42bc629fdd37b97d98f5729cf652cd0a7d16b3615713d6f44553080bdaa60fd93ec9b68a22c26a3a97262f428f3d0520360ad199b059b7e3ce95a0b",
       "certificate": "test-certificate-platform-disk-firstaid"
     },
-    "content_hash": "sha256:1b4ba7df6c3dc675e7d67deafe62b364a3165d152a462da0a88ab1c0ca1bbcb7"
+    "content_hash": "sha256:08498b34fb9f6ff88d4646cb144959eebb924a5d6f3dbd5400f711a8d45d20b2"
   },
   "diagnostics": {
     "detection_rules": [
@@ -56,50 +56,39 @@
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Phase 1: Verifying boot disk'",
+        "op": "LOG 'Phase 1: Verifying boot disk'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_SYSTEM_TOOL 'diskutil' 'verifyVolume /'",
+        "op": "RUN_SYSTEM_TOOL 'diskutil' 'verifyVolume /'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 600
       },
       {
         "step": 3,
-        "action": "WAIT 3",
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "LOG 'Phase 2: Running First Aid repair on boot disk'",
+        "op": "LOG 'Phase 2: Running First Aid repair on boot disk'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "RUN_SYSTEM_TOOL 'diskutil' 'repairVolume /'",
+        "op": "RUN_SYSTEM_TOOL 'diskutil' 'repairVolume /'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 900
       },
       {
         "step": 6,
-        "action": "WAIT 3",
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 7,
-        "action": "LOG 'Phase 3: Verifying disk permissions'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 8,
-        "action": "RUN_SYSTEM_TOOL 'diskutil' 'resetUserPermissions / $(id -u)'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 120
-      },
-      {
-        "step": 9,
-        "action": "LOG 'Disk Utility First Aid completed'",
+        "op": "LOG 'Disk Utility First Aid completed'",
         "on_fail": "CONTINUE"
       }
     ],
@@ -112,7 +101,12 @@
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Disk First Aid is a non-destructive repair operation. No rollback needed.'",
+        "op": "RUN_SYSTEM_TOOL 'diskutil' 'verifyVolume /'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Re-verified boot volume integrity after First Aid rollback.'",
         "on_fail": "CONTINUE"
       }
     ]

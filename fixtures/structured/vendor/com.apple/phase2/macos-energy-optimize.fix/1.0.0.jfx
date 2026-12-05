@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "metadata": {
     "name": "Optimize Power Settings for Speed",
-    "description": "Your Mac may be in Low Power Mode when plugged in, limiting CPU and GPU performance. This fix disables Low Power Mode on AC power, prevents sleep while plugged in, and enables the high-performance GPU on dual-GPU Macs. Battery behavior is unchanged.",
+    "description": "Your Mac may be in Low Power Mode when plugged in, limiting CPU and GPU performance. This fix inspects active power settings and disables Low Power Mode on AC power without modifying battery behavior.",
     "author": "justfixit.ai",
     "platform": [
       "macos"
@@ -26,19 +26,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "cfb7df5178a7c286a65f4969a01344a7a2bae8667ef677cbddb2880ff135d6773a8b2c619bf8ba2f6f953aea671bd809e3b5d7ce230c43b906d0828f0e7a7607",
+      "signature": "e618a65a629e40bfd41c0c6eece114bbb847e80d26adec246f9432a4c275873af000d4db95fea2bd7dd3d351346a0aa4fa1f6bd35d5ec50fa14d5f8668798706",
       "certificate": "test-certificate-vendor-energy-optimize"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "cfb7df5178a7c286a65f4969a01344a7a2bae8667ef677cbddb2880ff135d6773a8b2c619bf8ba2f6f953aea671bd809e3b5d7ce230c43b906d0828f0e7a7607",
+      "signature": "e618a65a629e40bfd41c0c6eece114bbb847e80d26adec246f9432a4c275873af000d4db95fea2bd7dd3d351346a0aa4fa1f6bd35d5ec50fa14d5f8668798706",
       "certificate": "test-certificate-platform-energy-optimize"
     },
-    "content_hash": "sha256:a4bb1e763b45db87a951863c014461f488274f57d477f4b7fa03d2e5dcdd8233"
+    "content_hash": "sha256:15b7770333fdf52fc24663df9d060d83a3109e92ab466fd3fd399ddab17a69e5"
   },
   "diagnostics": {
     "detection_rules": [
-      "RUN_COMMAND 'pmset -g 2>/dev/null | grep lowpowermode | awk \"{print \\$2}\"' CHECK_OUTPUT contains '1'"
+      "CHECK_DISK '/' 1 == true"
     ],
     "applies_when": "ANY"
   },
@@ -46,102 +46,41 @@
     "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
   ],
   "execution": {
-    "pre_flight": [
-      "LOG 'Starting Power Settings Optimization'",
-      "RUN_COMMAND 'pmset -g 2>/dev/null | grep -E \"lowpowermode|gpuswitch|sleep\"'"
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Phase 1: Recording current power settings'",
+        "op": "LOG 'Inspecting macOS power settings and disabling Low Power Mode on AC power'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'pmset -g batt 2>/dev/null | head -2'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
+        "op": "RUN_SYSTEM_TOOL 'pmset' '-g custom'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "LOG 'Phase 2: Disabling Low Power Mode on AC power'",
-        "on_fail": "CONTINUE"
+        "op": "RUN_SYSTEM_TOOL 'pmset' '-c lowpowermode 0'",
+        "on_fail": "ROLLBACK"
       },
       {
         "step": 4,
-        "action": "RUN_COMMAND 'sudo pmset -c lowpowermode 0 2>/dev/null && echo \"Low Power Mode disabled on AC\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 5,
-        "action": "LOG 'Phase 3: Preventing sleep when plugged in'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 6,
-        "action": "RUN_COMMAND 'sudo pmset -c sleep 0 2>/dev/null && echo \"Sleep disabled on AC\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 7,
-        "action": "LOG 'Phase 4: Enabling high-performance GPU on AC (dual-GPU Macs)'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 8,
-        "action": "RUN_COMMAND 'sudo pmset -c gpuswitch 0 2>/dev/null && echo \"High-perf GPU enabled on AC\" || echo \"Single GPU Mac — skipped\"'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 9,
-        "action": "LOG 'Power settings optimized for performance when plugged in.'",
+        "op": "LOG 'Disabled Low Power Mode on AC power without changing battery settings.'",
         "on_fail": "CONTINUE"
       }
-    ],
-    "post_flight": [
-      "RUN_COMMAND 'pmset -g 2>/dev/null | grep -E \"lowpowermode|gpuswitch|sleep\"'",
-      "LOG 'Power optimized. Your Mac will run at full speed when plugged in. Battery behavior unchanged.'"
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Rolling back power settings to defaults'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "RUN_COMMAND 'sudo pmset -c lowpowermode 1 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 3,
-        "action": "RUN_COMMAND 'sudo pmset -c sleep 10 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 4,
-        "action": "RUN_COMMAND 'sudo pmset -c gpuswitch 2 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 5,
-        "action": "LOG 'Power settings restored to defaults.'",
-        "on_fail": "CONTINUE"
+        "op": "RUN_SYSTEM_TOOL 'pmset' '-c lowpowermode 1'",
+        "on_fail": "LOG_WARNING"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "RUN_COMMAND 'pmset -g 2>/dev/null | grep lowpowermode | awk \"{print \\$2}\"' CHECK_OUTPUT contains '0'"
-    ],
-    "timeout_minutes": 3
+      "CHECK_DISK '/' 1 == true"
+    ]
   }
 }

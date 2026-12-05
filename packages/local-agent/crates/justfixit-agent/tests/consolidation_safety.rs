@@ -332,7 +332,7 @@ async fn ai_path_executes_whitelisted_argv_command() {
   // Whitelisted, argv-parseable, no metacharacters — and spawnable as a real
   // binary on the host (`echo` is a shell builtin with no .exe on Windows).
   #[cfg(windows)]
-  const BENIGN_COMMAND: &str = "ipconfig";
+  const BENIGN_COMMAND: &str = "ipconfig /all";
   #[cfg(not(windows))]
   const BENIGN_COMMAND: &str = "echo hello";
 

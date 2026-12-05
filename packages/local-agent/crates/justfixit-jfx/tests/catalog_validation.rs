@@ -10,9 +10,11 @@
 use std::fs;
 use std::path::Path;
 
-use justfixit_jfx::dry_run::dry_run_package;
+use justfixit_jfx::dry_run::{dry_run_package, dry_run_with_translator};
 use justfixit_jfx::interpreter::JfxExecutionPlan;
 use justfixit_jfx::load_verified;
+use justfixit_jfx::parser::parse_operation;
+use justfixit_jfx::platform::linux::LinuxTranslator;
 use justfixit_jfx::platform::macos::MacosTranslator;
 use justfixit_jfx::platform::windows::WindowsTranslator;
 use justfixit_jfx::platform::{PlatformTranslator, detect_platform};
@@ -32,6 +34,7 @@ const CORE_CATALOG_FIXTURES: &[&str] = &[
   "experimental/com.generic/browser-cache.clear/1.0.0.jfx",
   "vendor/com.microsoft/windows-update.reset/1.0.0.jfx",
   "vendor/com.microsoft/defender.repair/1.0.0.jfx",
+  "vendor/com.microsoft/office.repair-install/1.0.0.jfx",
   "vendor/com.microsoft/store.reset/1.0.0.jfx",
   // macOS core (scanner-mapped + vendor)
   "experimental/com.generic/macos-dns.flush/1.0.0.jfx",
@@ -217,5 +220,511 @@ fn stat_only_checks_block_credential_symlinks_traversals_and_hives() {
     ok_res.is_valid,
     "expected ON_FAIL LOG_WARNING to validate: {:?}",
     ok_res.errors
+  );
+}
+
+fn walk_jfx_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+  let Ok(entries) = fs::read_dir(dir) else {
+    return;
+  };
+  for entry in entries.flatten() {
+    let p = entry.path();
+    if p.is_dir() {
+      walk_jfx_files(&p, out);
+    } else if p.extension().and_then(|e| e.to_str()) == Some("jfx") {
+      out.push(p);
+    }
+  }
+}
+
+fn is_minecraft_fixture(rel: &str) -> bool {
+  rel.starts_with("experimental/com.minecraft/")
+    || rel.starts_with("community/io.justfixit.gaming/minecraft-")
+}
+
+/// Rejects catalog operations that violate shipped-catalog safety invariants:
+/// - `RUN_COMMAND` (arbitrary shell commands are forbidden in shipped catalog fixtures)
+/// - `STOP_SERVICE` / `RESTART_SERVICE` on Windows `Dnscache` (non-stoppable protected service,
+///   Win32 1052; fixtures must use `START_SERVICE 'Dnscache'` + `FLUSH_DNS`).
+fn check_forbidden_catalog_op(section: &str, idx: usize, op_text: &str, errs: &mut Vec<String>) {
+  if op_text
+    .split_whitespace()
+    .any(|w| w.eq_ignore_ascii_case("RUN_COMMAND"))
+  {
+    errs.push(format!("{section}[{idx}]: forbidden `RUN_COMMAND` op"));
+  }
+  // Windows `Dnscache` is a non-stoppable protected service (Win32 1052);
+  // packages must use `START_SERVICE 'Dnscache'` + `FLUSH_DNS`, never STOP/RESTART.
+  // Raw `RUN_SYSTEM_TOOL 'launchctl'` (quoted, unquoted, or path-qualified) is
+  // forbidden in favor of typed JFX service ops (BUG-002).
+  let is_launchctl_tool = |raw_tool: &str| {
+    let trimmed = raw_tool.trim().trim_matches(|c| c == '\'' || c == '"');
+    let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let stripped = base
+      .strip_suffix(".exe")
+      .or_else(|| base.strip_suffix(".EXE"))
+      .unwrap_or(base);
+    stripped.eq_ignore_ascii_case("launchctl")
+  };
+  if let Ok(parsed_op) = parse_operation(op_text) {
+    if matches!(
+      &parsed_op.operation,
+      justfixit_jfx::operations::JfxOperation::StopService { name }
+        | justfixit_jfx::operations::JfxOperation::RestartService { name }
+        if name.trim().eq_ignore_ascii_case("Dnscache")
+    ) {
+      errs.push(format!(
+        "{section}[{idx}]: non-stoppable Windows service `Dnscache` cannot be stopped/restarted; use `START_SERVICE 'Dnscache'` + `FLUSH_DNS`"
+      ));
+    }
+    if let justfixit_jfx::operations::JfxOperation::RunSystemTool { tool, .. } =
+      &parsed_op.operation
+      && is_launchctl_tool(tool)
+    {
+      errs.push(format!(
+        "{section}[{idx}]: raw `RUN_SYSTEM_TOOL 'launchctl'` forbidden (BUG-002); use typed JFX service ops"
+      ));
+    }
+  } else {
+    // Fail-closed fallback for malformed or lowercase `run_system_tool` strings
+    // that fail `parse_operation` (e.g., lowercase op name or excess unquoted args).
+    let mut tokens = op_text.split_whitespace();
+    if tokens
+      .next()
+      .is_some_and(|op| op.eq_ignore_ascii_case("RUN_SYSTEM_TOOL"))
+      && tokens.next().is_some_and(is_launchctl_tool)
+    {
+      errs.push(format!(
+        "{section}[{idx}]: raw `RUN_SYSTEM_TOOL 'launchctl'` forbidden (BUG-002); use typed JFX service ops"
+      ));
+    }
+  }
+}
+
+/// Phase 3 100% Catalog Gate: validates EVERY non-Minecraft `.jfx` fixture in
+/// `fixtures/structured/` for Ed25519 signature integrity, canonical JFX 1.0
+/// syntax (zero legacy `params`/`args` step objects, zero `RUN_COMMAND`, zero
+/// `STOP_SERVICE`/`RESTART_SERVICE` on non-stoppable `Dnscache` across all
+/// sections), non-empty valid platform declarations, `validate_package`,
+/// `JfxExecutionPlan::from_raw`, platform-specific `preflight`,
+/// `dry_run_with_translator`, and rollback translation across every declared
+/// platform (Windows/macOS/Linux) on every host OS.
+#[test]
+fn all_non_minecraft_structured_catalog_fixtures_validate_and_preflight() {
+  let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    .parent()
+    .unwrap()
+    .parent()
+    .unwrap()
+    .parent()
+    .unwrap()
+    .parent()
+    .unwrap();
+  let fixtures_dir = repo_root.join("fixtures/structured");
+  let trusted_pub_hex =
+    fs::read_to_string(repo_root.join("config/trust/jfx-production-public-key.hex"))
+      .expect("read production JFX public key")
+      .trim()
+      .to_string();
+
+  let mut all_files = Vec::new();
+  walk_jfx_files(&fixtures_dir, &mut all_files);
+  all_files.sort();
+
+  let win_translator = WindowsTranslator;
+  let mac_translator = MacosTranslator;
+  let linux_translator = LinuxTranslator;
+
+  let mut checked = 0usize;
+  let mut failures: Vec<(String, Vec<String>)> = Vec::new();
+
+  for path in all_files {
+    let rel = path
+      .strip_prefix(&fixtures_dir)
+      .unwrap_or(&path)
+      .to_string_lossy()
+      .replace('\\', "/");
+    // Minecraft packages execute on the dedicated `justfixit-minecraft-native` engine.
+    if is_minecraft_fixture(&rel) {
+      continue;
+    }
+    checked += 1;
+    let mut errs = Vec::new();
+
+    let bytes = match fs::read(&path) {
+      Ok(b) => b,
+      Err(e) => {
+        failures.push((rel, vec![format!("read failed: {e}")]));
+        continue;
+      }
+    };
+
+    let loaded = match load_verified(&bytes, &trusted_pub_hex) {
+      Ok(p) => p,
+      Err(e) => {
+        failures.push((rel, vec![format!("load_verified: {e}")]));
+        continue;
+      }
+    };
+
+    // Enforce zero legacy `params`/`args` schemas, zero `RUN_COMMAND`, and zero
+    // `STOP_SERVICE`/`RESTART_SERVICE` on non-stoppable `Dnscache` across every section.
+    for section in [
+      "/execution/steps",
+      "/rollback/steps",
+      "/execution/pre_flight",
+      "/execution/post_flight",
+      "/verification/success_criteria",
+      "/verification/verification_steps",
+      "/diagnostics/detection_rules",
+      "/prerequisites",
+    ] {
+      if let Some(items) = loaded.raw.pointer(section).and_then(|v| v.as_array()) {
+        for (idx, item) in items.iter().enumerate() {
+          if item.get("params").is_some() {
+            errs.push(format!(
+              "{section}[{idx}]: legacy `params` schema forbidden"
+            ));
+          }
+          if item.get("args").is_some() {
+            errs.push(format!(
+              "{section}[{idx}]: legacy `args` object schema forbidden"
+            ));
+          }
+          if let Some(s) = item.as_str() {
+            check_forbidden_catalog_op(section, idx, s, &mut errs);
+          } else {
+            for field in ["action", "op"] {
+              if let Some(s) = item.get(field).and_then(|v| v.as_str()) {
+                check_forbidden_catalog_op(section, idx, s, &mut errs);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    match validate_package(&loaded.raw) {
+      Ok(res) if !res.is_valid => {
+        for err in res.errors {
+          errs.push(format!("validate_package: {err}"));
+        }
+      }
+      Err(e) => errs.push(format!("validate_package error: {e}")),
+      Ok(_) => {}
+    }
+
+    let parsed_plan = match JfxExecutionPlan::from_raw(&loaded.raw) {
+      Ok(plan) => {
+        if plan.steps.is_empty() {
+          errs.push("JfxExecutionPlan has 0 steps".into());
+        }
+        Some(plan)
+      }
+      Err(e) => {
+        errs.push(format!("JfxExecutionPlan::from_raw: {e}"));
+        None
+      }
+    };
+
+    let Some(raw_platforms) = loaded
+      .raw
+      .pointer("/metadata/platform")
+      .and_then(|v| v.as_array())
+    else {
+      errs.push("missing /metadata/platform array".into());
+      failures.push((rel, errs));
+      continue;
+    };
+    if raw_platforms.is_empty() {
+      errs.push("/metadata/platform array must not be empty".into());
+    }
+
+    let mut platforms = Vec::new();
+    for (idx, p) in raw_platforms.iter().enumerate() {
+      match p.as_str().map(str::to_lowercase) {
+        Some(plat) if matches!(plat.as_str(), "windows" | "macos" | "linux") => {
+          platforms.push(plat);
+        }
+        Some(unknown) => {
+          errs.push(format!(
+            "/metadata/platform[{idx}]: unknown platform `{unknown}`"
+          ));
+        }
+        None => {
+          errs.push(format!(
+            "/metadata/platform[{idx}]: non-string platform entry"
+          ));
+        }
+      }
+    }
+
+    for plat in &platforms {
+      let translator: &dyn PlatformTranslator = match plat.as_str() {
+        "windows" => &win_translator,
+        "macos" => &mac_translator,
+        "linux" => &linux_translator,
+        _ => continue,
+      };
+      let report = preflight(&loaded, translator);
+      if !report.passed {
+        for e in report.errors {
+          errs.push(format!("preflight[{plat}]: {}: {}", e.code, e.message));
+        }
+      }
+      let dry = dry_run_with_translator(&loaded, translator);
+      if !dry.valid || !dry.validation_errors.is_empty() {
+        for e in dry.validation_errors {
+          errs.push(format!("dry_run[{plat}]: {e}"));
+        }
+      }
+      if let Some(plan) = &parsed_plan {
+        for rb in &plan.rollback_steps {
+          match parse_operation(&rb.op) {
+            Ok(parsed) => {
+              if let Err(e) = translator.translate(&parsed.operation) {
+                errs.push(format!(
+                  "rollback[{plat}] step {}: translate error — {e}",
+                  rb.step
+                ));
+              }
+            }
+            Err(e) => {
+              errs.push(format!(
+                "rollback[{plat}] step {}: parse error — {e}",
+                rb.step
+              ));
+            }
+          }
+        }
+      }
+    }
+
+    if !errs.is_empty() {
+      failures.push((rel, errs));
+    }
+  }
+
+  assert!(
+    checked >= 70,
+    "expected >= 70 non-Minecraft structured catalog fixtures, checked {checked}"
+  );
+
+  if !failures.is_empty() {
+    for (rel, errs) in &failures {
+      eprintln!("FAILED {rel}:");
+      for e in errs {
+        eprintln!("  - {e}");
+      }
+    }
+    panic!(
+      "{} of {} non-Minecraft structured catalog fixtures failed validation",
+      failures.len(),
+      checked
+    );
+  }
+}
+
+#[test]
+fn check_forbidden_catalog_op_rejects_run_command_and_dnscache_stop_restart_and_allows_safe_ops() {
+  for forbidden in [
+    "RUN_COMMAND 'ipconfig /flushdns'",
+    "run_command 'echo hi'",
+    "STOP_SERVICE 'Dnscache'",
+    "RESTART_SERVICE 'Dnscache'",
+    "RESTART_SERVICE \"dnscache\"",
+    "STOP_SERVICE DNSCACHE",
+    "RESTART_SERVICE ' Dnscache '",
+    "RESTART_SERVICE 'Dnscache' ON_FAIL LOG_WARNING",
+    "RUN_SYSTEM_TOOL 'launchctl' 'kickstart -k system/com.apple.audio.coreaudiod'",
+    "RUN_SYSTEM_TOOL launchctl kickstart -k system/com.apple.alf",
+    "RUN_SYSTEM_TOOL 'LaunchCtl' 'list'",
+    "RUN_SYSTEM_TOOL '/bin/launchctl' 'list'",
+    "RUN_SYSTEM_TOOL /bin/launchctl list",
+    "run_system_tool 'launchctl' 'list'",
+  ] {
+    let mut errs = Vec::new();
+    check_forbidden_catalog_op("/rollback/steps", 0, forbidden, &mut errs);
+    assert!(
+      !errs.is_empty(),
+      "expected forbidden op `{forbidden}` to be rejected"
+    );
+  }
+
+  for allowed in [
+    "START_SERVICE 'Dnscache'",
+    "START_SERVICE 'Dnscache' ON_FAIL LOG_WARNING",
+    "FLUSH_DNS",
+    "RESTART_SERVICE 'Spooler'",
+    "STOP_SERVICE 'wuauserv'",
+  ] {
+    let mut errs = Vec::new();
+    check_forbidden_catalog_op("/execution/steps", 0, allowed, &mut errs);
+    assert!(
+      errs.is_empty(),
+      "expected safe op `{allowed}` to pass, got: {errs:?}"
+    );
+  }
+}
+
+/// BUG-001 / BUG-002 regression: every OSS-exported developer fixture under
+/// `fixtures/packages/*.json` must verify against `fixtures/dev-trusted-pubkey.hex`,
+/// must never attempt to stop or restart non-stoppable `Dnscache` or Tamper-Protected
+/// Defender services (`WinDefend`, `WdNisSvc`), and must never invoke raw
+/// `RUN_SYSTEM_TOOL 'launchctl'` (use typed service ops instead).
+#[test]
+fn dev_fixtures_packages_verify_and_forbid_dnscache_or_defender_service_restarts() {
+  let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    .parent()
+    .expect("crates dir")
+    .parent()
+    .expect("local-agent dir")
+    .parent()
+    .expect("packages dir")
+    .parent()
+    .expect("repo root");
+  let packages_dir = repo_root.join("fixtures/packages");
+  let dev_pub_hex = fs::read_to_string(repo_root.join("fixtures/dev-trusted-pubkey.hex"))
+    .expect("read fixtures/dev-trusted-pubkey.hex")
+    .trim()
+    .to_string();
+
+  let mut files: Vec<std::path::PathBuf> = fs::read_dir(&packages_dir)
+    .expect("read fixtures/packages")
+    .filter_map(|e| e.ok().map(|e| e.path()))
+    .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+    .collect();
+  files.sort();
+  assert!(
+    !files.is_empty(),
+    "expected at least one fixture under fixtures/packages"
+  );
+
+  let mut failures = Vec::new();
+  for path in &files {
+    let name = path
+      .file_name()
+      .map(|n| n.to_string_lossy().into_owned())
+      .unwrap_or_default();
+    let bytes = fs::read(path).unwrap_or_else(|e| panic!("read {name}: {e}"));
+    let loaded = match load_verified(&bytes, &dev_pub_hex) {
+      Ok(p) => p,
+      Err(e) => {
+        failures.push(format!("{name}: load_verified failed: {e}"));
+        continue;
+      }
+    };
+
+    // BUG-004 regression: every dev fixture must pass full Rust schema + semantic validation
+    // (valid category enum, zero wildcard DELETE_FILE paths, only whitelisted RUN_SYSTEM_TOOL)
+    // AND translate cleanly on every declared `metadata.platform` via PlatformTranslator.
+    match validate_package(&loaded.raw) {
+      Ok(res) if res.is_valid => {}
+      Ok(res) => {
+        for err in res.errors {
+          failures.push(format!("{name}: validator error {err}"));
+        }
+      }
+      Err(e) => {
+        failures.push(format!("{name}: validator failed: {e}"));
+      }
+    }
+
+    let declared_platforms: Vec<String> = loaded
+      .raw
+      .pointer("/metadata/platform")
+      .and_then(|v| v.as_array())
+      .map(|arr| {
+        arr
+          .iter()
+          .filter_map(|p| p.as_str().map(str::to_ascii_lowercase))
+          .collect()
+      })
+      .unwrap_or_default();
+
+    for section in [
+      "/execution/pre_flight",
+      "/execution/steps",
+      "/execution/post_flight",
+      "/rollback/steps",
+    ] {
+      let Some(items) = loaded.raw.pointer(section).and_then(|v| v.as_array()) else {
+        continue;
+      };
+      for (idx, item) in items.iter().enumerate() {
+        let Some(op_text) = item
+          .as_str()
+          .or_else(|| item.get("op").and_then(|v| v.as_str()))
+          .or_else(|| item.get("action").and_then(|v| v.as_str()))
+        else {
+          continue;
+        };
+        if let Ok(parsed_op) = parse_operation(op_text) {
+          for plat in &declared_platforms {
+            let translate_res = match plat.as_str() {
+              "windows" => WindowsTranslator.translate(&parsed_op.operation),
+              "macos" => MacosTranslator.translate(&parsed_op.operation),
+              "linux" => LinuxTranslator.translate(&parsed_op.operation),
+              _ => continue,
+            };
+            if let Err(e) = translate_res {
+              failures.push(format!(
+                "{name}: {section}[{idx}] failed {plat} translation for `{op_text}`: {e}"
+              ));
+            }
+          }
+        }
+      }
+    }
+
+    for section in [
+      "/execution/pre_flight",
+      "/execution/steps",
+      "/execution/post_flight",
+      "/rollback/steps",
+      "/diagnostics/detection_rules",
+      "/prerequisites",
+      "/verification/success_criteria",
+    ] {
+      let Some(items) = loaded.raw.pointer(section).and_then(|v| v.as_array()) else {
+        continue;
+      };
+      for (idx, item) in items.iter().enumerate() {
+        let texts: Vec<&str> = if let Some(s) = item.as_str() {
+          vec![s]
+        } else {
+          ["action", "op"]
+            .into_iter()
+            .filter_map(|k| item.get(k).and_then(|v| v.as_str()))
+            .collect()
+        };
+        for op_text in texts {
+          let mut errs = Vec::new();
+          check_forbidden_catalog_op(section, idx, op_text, &mut errs);
+          for e in errs {
+            failures.push(format!("{name}: {e}"));
+          }
+          if let Ok(parsed_op) = parse_operation(op_text)
+            && matches!(
+              &parsed_op.operation,
+              justfixit_jfx::operations::JfxOperation::StopService { name: svc }
+                | justfixit_jfx::operations::JfxOperation::RestartService { name: svc }
+                if svc.trim().eq_ignore_ascii_case("WinDefend")
+                  || svc.trim().eq_ignore_ascii_case("WdNisSvc")
+            )
+          {
+            failures.push(format!(
+              "{name}: {section}[{idx}]: protected Defender service cannot be stopped/restarted; use START_SERVICE + MpCmdRun.exe"
+            ));
+          }
+        }
+      }
+    }
+  }
+
+  assert!(
+    failures.is_empty(),
+    "fixtures/packages validation failed:\n{}",
+    failures.join("\n")
   );
 }

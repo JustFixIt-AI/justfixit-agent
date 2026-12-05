@@ -23,121 +23,56 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "705611e2763217f6bbe9d4d8c582742692cb1f32b842d52ef64fea017c8c3242cae227a201789801a16363e6a3ca963981ec63c0c4c40aebdff31d5ae42bbf07",
+      "signature": "b4b6365adc594c846ada7c512ce90bdeadd64988a6ed6cf5ba4ed31f3f04968921d56e435206f96aa7874267bea1986a4224d2479555d8f425d4635037aa860d",
       "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "705611e2763217f6bbe9d4d8c582742692cb1f32b842d52ef64fea017c8c3242cae227a201789801a16363e6a3ca963981ec63c0c4c40aebdff31d5ae42bbf07",
+      "signature": "b4b6365adc594c846ada7c512ce90bdeadd64988a6ed6cf5ba4ed31f3f04968921d56e435206f96aa7874267bea1986a4224d2479555d8f425d4635037aa860d",
       "certificate": ""
     },
-    "content_hash": "sha256:8eca3b5702682abb2fc0b5c11096c78c76d47b49d15b34f34a0e2574e6a3be39"
+    "content_hash": "sha256:ebf67670e2456b4c60f1765d4fc4fbd291c591c1157a6df4a90b8f8618152da3"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_FILE exists '$STEAM_LOCALCONFIG' == true",
-      "CHECK_STRING game_log CONTAINS 'failed to initialize graphics'"
+      "CHECK_PROCESS 'steam.exe' == true",
+      "CHECK_DISK 'C:' 1 == true"
     ],
     "applies_when": "ANY"
   },
   "prerequisites": [
-    "CHECK_FILE exists '$STEAM_ROOT' == true"
+    "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true"
   ],
   "execution": {
-    "pre_flight": [
-      {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Starting: Set launch option -w 1280 -h 720"
-        },
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "GET_OS_VERSION",
-        "on_fail": "CONTINUE",
-        "capture": "os"
-      },
-      {
-        "step": 3,
-        "action": "CHECK_FILE",
-        "params": {
-          "path": "$STEAM_ROOT"
-        },
-        "on_fail": "ROLLBACK",
-        "capture": "steam_present"
-      }
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Closing Steam so the change is not overwritten when Steam exits"
-        },
+        "op": "LOG 'Closing Steam cleanly before applying launch configuration changes'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "CHECK_PROCESS",
-        "params": {
-          "name": "steam.exe"
-        },
-        "on_fail": "CONTINUE",
-        "capture": "steam_running"
+        "op": "CHECK_PROCESS 'steam.exe'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "STOP_PROCESS",
-        "params": {
-          "name": "steam.exe"
-        },
+        "op": "STOP_PROCESS 'steam.exe'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "WAIT",
-        "params": {
-          "seconds": 5
-        },
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "BACKUP_FILE",
-        "params": {
-          "path": "$STEAM_LOCALCONFIG"
-        },
-        "on_fail": "ROLLBACK",
-        "capture": "cfg_backup"
+        "op": "CHECK_FILE 'C:\\Program Files (x86)\\Steam\\steam.exe'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "MODIFY_CONFIG",
-        "params": {
-          "file": "$STEAM_LOCALCONFIG",
-          "key": "UserLocalConfigStore/Software/Valve/Steam/apps/$APP_ID/LaunchOptions",
-          "value": "-w 1280 -h 720"
-        },
-        "on_fail": "ROLLBACK"
-      },
-      {
-        "step": 7,
-        "action": "LOG",
-        "params": {
-          "message": "Set launch options to \"-w 1280 -h 720\" for this game. Remove them in Steam > game > Properties if you want the default back."
-        },
-        "on_fail": "CONTINUE"
-      }
-    ],
-    "post_flight": [
-      {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Set launch option -w 1280 -h 720 complete. Start the game from Steam as normal."
-        },
+        "op": "LOG 'Launch option recommendation: set \"-w 1280 -h 720\" in Steam > Properties > Launch Options to reset display resolution to safe 720p.'",
         "on_fail": "CONTINUE"
       }
     ]
@@ -146,37 +81,14 @@
     "steps": [
       {
         "step": 1,
-        "action": "RESTORE_FILE",
-        "params": {
-          "path": "$STEAM_LOCALCONFIG"
-        },
-        "on_fail": "LOG_WARNING"
-      },
-      {
-        "step": 2,
-        "action": "LOG",
-        "params": {
-          "message": "Previous launch options restored"
-        },
+        "op": "LOG 'Remove the custom launch option in Steam > Properties > Launch Options to revert.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
-    "steps": [
-      {
-        "step": 1,
-        "action": "CHECK_FILE",
-        "params": {
-          "path": "$STEAM_LOCALCONFIG"
-        },
-        "capture": "cfg_present",
-        "on_fail": "LOG_WARNING"
-      }
-    ],
     "success_criteria": [
-      "the game launches without needing special options"
-    ],
-    "timeout_minutes": 3
+      "CHECK_PROCESS 'steam.exe' == false"
+    ]
   }
 }

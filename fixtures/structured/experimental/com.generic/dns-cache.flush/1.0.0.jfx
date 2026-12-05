@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "3e8754852da514fb21369269ee4e85f5d4aec2a641757d88118c5e4654aaaab7ef33ffefac6cfe45d87e8d2eb7a15dcd5e3a24e6d43c6f8c3fe3f059875d5009",
+      "signature": "1400dbf6b83c2f94585a7f0f2cb8fb84874f8017961e5515fc2b66b990c0815c0671370e2a81cdb80c0c0b94a19dd1c4a6eef327f2229b479f490c84d0a3930e",
       "certificate": "test-certificate-vendor-dns-flush"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "3e8754852da514fb21369269ee4e85f5d4aec2a641757d88118c5e4654aaaab7ef33ffefac6cfe45d87e8d2eb7a15dcd5e3a24e6d43c6f8c3fe3f059875d5009",
+      "signature": "1400dbf6b83c2f94585a7f0f2cb8fb84874f8017961e5515fc2b66b990c0815c0671370e2a81cdb80c0c0b94a19dd1c4a6eef327f2229b479f490c84d0a3930e",
       "certificate": "test-certificate-platform-dns-flush"
     },
-    "content_hash": "sha256:ba701b3ef3f8a52ec266a451aecaffadbed71a25a198d7314eada32abfda3aee"
+    "content_hash": "sha256:d755a1d236bedc78c2504905bdbbd6ce9c60cc94aca192085827c21369e2f539"
   },
   "diagnostics": {
     "detection_rules": [
@@ -61,7 +61,7 @@
       },
       {
         "step": 2,
-        "action": "RESTART_SERVICE 'Dnscache'",
+        "action": "START_SERVICE 'Dnscache'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
@@ -96,12 +96,17 @@
     "steps": [
       {
         "step": 1,
-        "action": "RESTART_SERVICE 'Dnscache'",
+        "action": "START_SERVICE 'Dnscache'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "action": "LOG 'Rollback complete - DNS service restarted'",
+        "action": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Rollback complete - DNS client verified and cache refreshed'",
         "on_fail": "CONTINUE"
       }
     ]

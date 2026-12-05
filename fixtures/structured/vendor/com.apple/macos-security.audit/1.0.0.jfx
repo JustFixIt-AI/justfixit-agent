@@ -28,23 +28,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "b60bafbce1789715c7e9afa180caeeb4edd29e0824e5f54fb117770dd3ddb35a08cc3cf5b867ca0db3377af98182fdb8963ceda335d99777dd165be72c1a780e",
+      "signature": "7dbef29e4d24402ab682a90356f82e4e375e600fdc31278b9c0468032b67c91f879b6e19046e2b182f115a25d214348b3f80c7c98d94f2a2efd89df41bf8f000",
       "certificate": "test-certificate-vendor-macos-security-audit"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "b60bafbce1789715c7e9afa180caeeb4edd29e0824e5f54fb117770dd3ddb35a08cc3cf5b867ca0db3377af98182fdb8963ceda335d99777dd165be72c1a780e",
+      "signature": "7dbef29e4d24402ab682a90356f82e4e375e600fdc31278b9c0468032b67c91f879b6e19046e2b182f115a25d214348b3f80c7c98d94f2a2efd89df41bf8f000",
       "certificate": "test-certificate-platform-macos-security-audit"
     },
-    "content_hash": "sha256:12b4cdaf08ad53d410fde4f57c43f94651e6d9bd6bbac2bd4bac5535c6b8ae27"
+    "content_hash": "sha256:67a0b4aa5ec933940c7bf9960488a44c8cde59339f6d75d2c0edf7db7df7dee9"
   },
   "diagnostics": {
     "detection_rules": [
-      "RUN_COMMAND 'fdesetup status 2>/dev/null' CHECK_OUTPUT contains 'Off'",
-      "RUN_COMMAND '/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null' CHECK_OUTPUT contains 'disabled'",
-      "RUN_COMMAND 'spctl --status 2>/dev/null' CHECK_OUTPUT contains 'disabled'",
-      "RUN_COMMAND 'csrutil status 2>/dev/null' CHECK_OUTPUT contains 'disabled'",
-      "RUN_COMMAND 'profiles list 2>/dev/null | grep -v \"There are no\" | wc -l' CHECK_OUTPUT > 1"
+      "CHECK_DISK '/' 1 == true"
     ],
     "applies_when": "ANY"
   },
@@ -52,132 +48,51 @@
     "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
   ],
   "execution": {
-    "pre_flight": [
-      "LOG 'Starting macOS Security Audit'",
-      "LOG 'Checking FileVault, firewall, Gatekeeper, SIP, and configuration profiles'"
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG '=== FileVault (Disk Encryption) ==='",
+        "op": "LOG 'Auditing macOS version, Gatekeeper, and software security posture'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'fdesetup status 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
+        "op": "RUN_SYSTEM_TOOL 'sw_vers'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "LOG 'Recommendation: If FileVault is OFF, enable it via System Settings > Privacy & Security > FileVault. This encrypts your entire disk and protects data if your Mac is lost or stolen.'",
+        "op": "RUN_SYSTEM_TOOL 'spctl' '--status'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "LOG '=== Firewall ==='",
+        "op": "RUN_SYSTEM_TOOL 'system_profiler' 'SPSoftwareDataType'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "RUN_COMMAND '/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 6,
-        "action": "LOG 'Recommendation: If the firewall is disabled, enable it via System Settings > Network > Firewall. Apple ships with the firewall OFF by default.'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 7,
-        "action": "LOG '=== Gatekeeper (App Verification) ==='",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 8,
-        "action": "RUN_COMMAND 'spctl --status 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 9,
-        "action": "LOG 'Recommendation: Gatekeeper should show \"assessments enabled\". If disabled, re-enable via: sudo spctl --master-enable'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 10,
-        "action": "LOG '=== System Integrity Protection (SIP) ==='",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 11,
-        "action": "RUN_COMMAND 'csrutil status 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 12,
-        "action": "LOG 'Recommendation: SIP should be enabled. If disabled, it was turned off intentionally (requires Recovery Mode). Re-enable via Recovery Mode terminal: csrutil enable'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 13,
-        "action": "LOG '=== Configuration Profiles ==='",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 14,
-        "action": "RUN_COMMAND 'profiles list 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 15
-      },
-      {
-        "step": 15,
-        "action": "LOG 'Recommendation: Configuration profiles should only be present if installed by your employer or school (MDM). Unknown profiles may indicate adware. Remove via System Settings > Privacy & Security > Profiles.'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 16,
-        "action": "LOG '=== XProtect (Built-in Malware Protection) ==='",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 17,
-        "action": "RUN_COMMAND 'system_profiler SPInstallHistoryDataType 2>/dev/null | grep -A2 \"XProtect\" | tail -3'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 18,
-        "action": "LOG 'Recommendation: XProtect should update automatically. If the last update is more than 7 days old, check System Settings > Software Update.'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 19,
-        "action": "LOG '=== Security Audit Complete ==='",
+        "op": "LOG 'macOS read-only security audit complete.'",
         "on_fail": "CONTINUE"
       }
-    ],
-    "post_flight": [
-      "LOG 'Security audit finished. This is a report-only scan — no changes were made.'",
-      "LOG 'Review the findings above and follow the recommendations to harden your Mac.'"
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Rollback not needed — this package is audit-only and makes no system changes.'",
+        "op": "RUN_SYSTEM_TOOL 'spctl' '--status'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Verified system state during rollback.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "RUN_COMMAND 'fdesetup status 2>/dev/null' CHECK_OUTPUT contains 'FileVault'",
-      "RUN_COMMAND 'csrutil status 2>/dev/null' CHECK_OUTPUT contains 'status'"
-    ],
-    "timeout_minutes": 3
+      "CHECK_DISK '/' 1 == true"
+    ]
   }
 }

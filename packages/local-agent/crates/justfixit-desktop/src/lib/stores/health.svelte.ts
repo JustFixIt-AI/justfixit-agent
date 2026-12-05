@@ -24,6 +24,8 @@ export class HealthStore {
   private maxRetries = 10;
 
   start() {
+    this.stop();
+    this.retryCount = 0;
     this.connecting = true;
     this.error = null;
     this.fetch();
@@ -31,7 +33,10 @@ export class HealthStore {
   }
 
   stop() {
-    if (this.interval) clearInterval(this.interval);
+    if (this.interval) {
+      clearInterval(this.interval);
+      this.interval = null;
+    }
   }
 
   private async fetch() {

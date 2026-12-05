@@ -9,7 +9,7 @@
     "platform": [
       "macos"
     ],
-    "category": "hardware",
+    "category": "driver",
     "risk_level": "medium",
     "estimated_time_minutes": 3,
     "requires_reboot": false,
@@ -157,15 +157,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "7ea1df378f6df2e2bfc3c1c3717f728f6258ce72b0ead3517a6d858e09c269fca36b6d3763bbe8ec9453f9204b77e2a4915830ffec6c923d4457c37fc12feb07",
+      "signature": "0a77a8e8d5905563f3006f9823e7125c7d09f5ef90e9bde39e8d8996b90673018da2209ec7434afe3bb579254c0ac0b110f9494cd16b3bfc0b781689164f9308",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "7ea1df378f6df2e2bfc3c1c3717f728f6258ce72b0ead3517a6d858e09c269fca36b6d3763bbe8ec9453f9204b77e2a4915830ffec6c923d4457c37fc12feb07",
+      "signature": "0a77a8e8d5905563f3006f9823e7125c7d09f5ef90e9bde39e8d8996b90673018da2209ec7434afe3bb579254c0ac0b110f9494cd16b3bfc0b781689164f9308",
       "certificate": ""
     },
-    "content_hash": "sha256:9695373eab7e34a51b0cfc37174829c1b81ad173306eaa2f82cc64b25709af73",
+    "content_hash": "sha256:38cda614a706439b9df92a9496dc7035d0c031abc7f224f126c5743c4068e929",
     "signature_format": "ed25519"
   }
 }

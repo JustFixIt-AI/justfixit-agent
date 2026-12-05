@@ -37,7 +37,7 @@ fn current_user_sid_string() -> std::io::Result<String> {
     fn drop(&mut self) {
       if !self.0.is_null() {
         // SAFETY: buffer allocated by Win32 `ConvertSidToStringSidW`.
-        let _ = unsafe { LocalFree(Some(HLOCAL(self.0))) };
+        let _ = unsafe { LocalFree(HLOCAL(self.0)) };
       }
     }
   }
@@ -119,7 +119,7 @@ pub(crate) fn verify_named_pipe_owner(
   impl Drop for LocalFreeGuard {
     fn drop(&mut self) {
       if !self.0.is_null() {
-        let _ = unsafe { LocalFree(Some(HLOCAL(self.0))) };
+        let _ = unsafe { LocalFree(HLOCAL(self.0)) };
       }
     }
   }
@@ -361,14 +361,40 @@ impl AgentIpc {
     #[cfg(windows)]
     let conn = {
       use tokio::net::windows::named_pipe::ClientOptions;
+      const ERROR_PIPE_BUSY: i32 = 231;
       let name = pipe_name(&self.socket_path)?;
       // SECURITY_ANONYMOUS (`0`, with Tokio applying `SECURITY_SQOS_PRESENT`)
       // prevents a rogue pipe squatter from impersonating this process before
-      // `verify_named_pipe_owner` runs.
-      let client = ClientOptions::new()
-        .security_qos_flags(0)
-        .open(&name)
-        .map_err(|e| IpcError::ConnectionFailed(e.to_string()))?;
+      // `verify_named_pipe_owner` runs. Retry briefly on ERROR_PIPE_BUSY while
+      // the agent allocates the next pipe instance under concurrent IPC calls.
+      let mut last_err = None;
+      let mut opened = None;
+      for attempt in 0..5u32 {
+        match ClientOptions::new().security_qos_flags(0).open(&name) {
+          Ok(client) => {
+            opened = Some(client);
+            break;
+          }
+          Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && attempt < 4 => {
+            last_err = Some(e);
+            tokio::time::sleep(std::time::Duration::from_millis(
+              25 * u64::from(attempt + 1),
+            ))
+            .await;
+          }
+          Err(e) => {
+            last_err = Some(e);
+            break;
+          }
+        }
+      }
+      let client = opened.ok_or_else(|| {
+        IpcError::ConnectionFailed(
+          last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "named pipe busy".to_string()),
+        )
+      })?;
       verify_named_pipe_owner(&client)?;
       client
     };
@@ -412,7 +438,7 @@ impl AgentIpc {
     budget: std::time::Duration,
   ) -> Result<Value, IpcError> {
     match self.call_inner(method, params.clone(), budget).await {
-      Ok(v) => {
+      (Ok(v), _) => {
         // Reset backoff on success
         *self.reconnect_delay.lock().await = Self::BACKOFF_INITIAL;
         Ok(v)
@@ -422,7 +448,7 @@ impl AgentIpc {
       // and retrying once is safe even for mutating methods. Skip the retry if
       // the on-disk secret is missing or unchanged so we don't burn a second
       // strike against `MAX_CONSECUTIVE_AUTH_FAILURES`.
-      Err(err @ IpcError::RpcError { code: -32001, .. }) => {
+      (Err(err @ IpcError::RpcError { code: -32001, .. }), _) => {
         let fresh = Self::read_ipc_secret(&self.socket_path);
         let changed = {
           let mut guard = self.ipc_secret.lock().await;
@@ -434,17 +460,19 @@ impl AgentIpc {
           }
         };
         if changed {
-          self.call_inner(method, params, budget).await
+          self.call_inner(method, params, budget).await.0
         } else {
           Err(err)
         }
       }
       // Only transport failures are worth a reconnect. An RPC error is the
       // agent's real answer, and a timeout already spent the whole budget.
-      Err(e) if e.is_transport() => {
+      (Err(e), used_shared) if e.is_transport() => {
         let may_have_been_delivered = matches!(e, IpcError::ReadFailed(_));
         if may_have_been_delivered && MUTATING_METHODS.contains(&method) {
-          self.disconnect().await;
+          if used_shared {
+            self.disconnect().await;
+          }
           return Err(e);
         }
         // Exponential backoff before reconnect attempt
@@ -456,11 +484,16 @@ impl AgentIpc {
         };
         tokio::time::sleep(delay).await;
 
-        self.disconnect().await;
-        self.connect().await?;
-        self.call_inner(method, params, budget).await
+        // Only reset the shared stream if THIS call actually used it; an
+        // ephemeral fallback call failing must never block behind a slow
+        // call's mutex or disconnect the healthy shared stream.
+        if used_shared {
+          self.disconnect().await;
+          self.connect().await?;
+        }
+        self.call_inner(method, params, budget).await.0
       }
-      Err(e) => Err(e),
+      (Err(e), _) => Err(e),
     }
   }
 
@@ -469,7 +502,7 @@ impl AgentIpc {
     method: &str,
     params: Option<Value>,
     budget: std::time::Duration,
-  ) -> Result<Value, IpcError> {
+  ) -> (Result<Value, IpcError>, bool) {
     let id = self.next_id.fetch_add(1, Ordering::Relaxed);
 
     // Inject the IPC shared secret into request params
@@ -500,8 +533,10 @@ impl AgentIpc {
       params,
     };
 
-    let mut payload =
-      serde_json::to_string(&request).map_err(|e| IpcError::SendFailed(e.to_string()))?;
+    let mut payload = match serde_json::to_string(&request) {
+      Ok(s) => s,
+      Err(e) => return (Err(IpcError::SendFailed(e.to_string())), false),
+    };
     payload.push('\n');
 
     // The shared connection is held for the whole round trip. When another
@@ -509,7 +544,9 @@ impl AgentIpc {
     // connection of our own instead of queueing behind it — the agent serves
     // every connection on its own task.
     if let Ok(mut guard) = self.stream.try_lock() {
-      let pair = guard.as_mut().ok_or(IpcError::NotConnected)?;
+      let Some(pair) = guard.as_mut() else {
+        return (Err(IpcError::NotConnected), true);
+      };
       let result = round_trip(pair, &payload, id, method, budget).await;
       if matches!(
         result,
@@ -519,11 +556,17 @@ impl AgentIpc {
         // would otherwise be read as the answer to the next one.
         *guard = None;
       }
-      return result;
+      return (result, true);
     }
 
-    let mut pair = self.open_stream().await?;
-    round_trip(&mut pair, &payload, id, method, budget).await
+    let mut pair = match self.open_stream().await {
+      Ok(p) => p,
+      Err(e) => return (Err(e), false),
+    };
+    (
+      round_trip(&mut pair, &payload, id, method, budget).await,
+      false,
+    )
   }
 }
 

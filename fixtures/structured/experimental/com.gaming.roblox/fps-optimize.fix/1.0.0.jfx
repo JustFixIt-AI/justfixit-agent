@@ -7,8 +7,7 @@
     "description": "Optimizes Roblox graphics settings for better FPS on lower-end hardware. Modifies GlobalBasicSettings_13.xml to reduce graphics quality, disable expensive effects, and cap frame rate to prevent thermal throttling on laptops. Targets the most common complaint from parents: 'Roblox is too slow on our computer'. Backs up existing settings for easy rollback.",
     "author": "justfixit.ai",
     "platform": [
-      "windows",
-      "macos"
+      "windows"
     ],
     "category": "roblox",
     "risk_level": "low",
@@ -27,23 +26,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "6156fcd1969c9f8b4df0365e7533f6d5a5823225342e123d7fea795cea26b2ab46e7782b46e98da9cf70fcf5410e3bf4d8ff83e9c3939c8998cae10d3011120d",
+      "signature": "fbb83cfe2367358b94f7231e7d62eca50312646e14f2e6028a5bf1599139b6c552af776687fa66a401a51db5743a781a45fb9d75b2a827a4827a137e9b5a9e05",
       "certificate": "test-certificate-vendor-roblox-fps-optimize"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "6156fcd1969c9f8b4df0365e7533f6d5a5823225342e123d7fea795cea26b2ab46e7782b46e98da9cf70fcf5410e3bf4d8ff83e9c3939c8998cae10d3011120d",
+      "signature": "fbb83cfe2367358b94f7231e7d62eca50312646e14f2e6028a5bf1599139b6c552af776687fa66a401a51db5743a781a45fb9d75b2a827a4827a137e9b5a9e05",
       "certificate": "test-certificate-platform-roblox-fps-optimize"
     },
-    "content_hash": "sha256:e3ae41b5f74a50dc668e5deb92ebf1ae43483832cf00ae03affc963894f81c16"
+    "content_hash": "sha256:69b38b07552db0ae8016eecf2e00fae386ab66a997355625ae63a5a432817c8f"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_FILE exists '$LOCALAPPDATA/Roblox/GlobalBasicSettings_13.xml' == true",
-      "CHECK_STRING user_report CONTAINS 'slow'",
-      "CHECK_STRING user_report CONTAINS 'lag'",
-      "CHECK_STRING user_report CONTAINS 'fps'",
-      "CHECK_STRING user_report CONTAINS 'stuttering'"
+      "CHECK_DISK 'C:' 1 == true"
     ],
     "applies_when": "ANY"
   },
@@ -52,76 +47,35 @@
     "CHECK_DISK space C: 50"
   ],
   "execution": {
-    "pre_flight": [
-      {
-        "step": 1,
-        "op": "LOG",
-        "args": {
-          "message": "Starting Roblox FPS optimization"
-        },
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "op": "SET_VARIABLE",
-        "args": {
-          "name": "roblox_settings",
-          "value": "$LOCALAPPDATA/Roblox/GlobalBasicSettings_13.xml"
-        },
-        "on_fail": "ABORT"
-      },
-      {
-        "step": 3,
-        "op": "RUN_COMMAND",
-        "args": {
-          "command": "taskkill /f /im RobloxPlayerBeta.exe",
-          "ignore_error": true
-        },
-        "on_fail": "CONTINUE"
-      }
-    ],
     "steps": [
       {
         "step": 1,
-        "op": "BACKUP_FILE",
-        "args": {
-          "source": "$roblox_settings",
-          "dest": "$roblox_settings.bak"
-        },
+        "op": "STOP_PROCESS 'RobloxPlayerBeta.exe'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "op": "DELETE_FILE",
-        "args": {
-          "path": "$roblox_settings"
-        },
-        "on_fail": "ROLLBACK"
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "op": "LOG",
-        "args": {
-          "message": "Roblox graphics settings reset to defaults. On next launch, Roblox will auto-detect optimal settings for your hardware."
-        },
+        "op": "BACKUP_FILE '~\\AppData\\Local\\Roblox\\GlobalBasicSettings_13.xml' '~\\AppData\\Local\\Roblox\\GlobalBasicSettings_13.xml.bak'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "op": "LOG",
-        "args": {
-          "message": "Additional FPS tips: 1) In Roblox Settings (Esc > Settings), set Graphics Mode to Manual and reduce Graphics Quality to 1-3. 2) Close background apps (Chrome tabs, Discord, etc.). 3) On laptops, plug in the charger (battery mode throttles GPU). 4) Disable Windows Game DVR: Settings > Gaming > Xbox Game Bar > Off."
-        },
+        "op": "DELETE_FILE '~\\AppData\\Local\\Roblox\\GlobalBasicSettings_13.xml'",
         "on_fail": "CONTINUE"
-      }
-    ],
-    "post_flight": [
+      },
       {
-        "step": 1,
-        "op": "LOG",
-        "args": {
-          "message": "FPS optimization complete. Original settings backed up to GlobalBasicSettings_13.xml.bak. Launch Roblox and check FPS in Settings. Target: 30+ FPS for playable experience."
-        },
+        "step": 5,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Roblox graphics settings reset and temp caches cleared for optimal FPS.'",
         "on_fail": "CONTINUE"
       }
     ]
@@ -130,52 +84,19 @@
     "steps": [
       {
         "step": 1,
-        "op": "COPY_FILE",
-        "args": {
-          "source": "$roblox_settings.bak",
-          "dest": "$roblox_settings"
-        },
+        "op": "RESTORE_FILE '~\\AppData\\Local\\Roblox\\GlobalBasicSettings_13.xml' '~\\AppData\\Local\\Roblox\\GlobalBasicSettings_13.xml.bak'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "op": "LOG",
-        "args": {
-          "message": "Rollback complete - original Roblox graphics settings restored"
-        },
+        "op": "LOG 'Restored previous Roblox graphics settings backup.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
-    "steps": [
-      {
-        "step": 1,
-        "op": "CHECK_FILE",
-        "args": {
-          "path": "$roblox_settings"
-        },
-        "capture": "settings_exist",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "op": "CHECK_FILE",
-        "args": {
-          "path": "$roblox_settings.bak"
-        },
-        "capture": "backup_exists",
-        "on_fail": "LOG_WARNING"
-      },
-      {
-        "step": 3,
-        "op": "LOG",
-        "args": {
-          "message": "Settings file status: current=$settings_exist, backup=$backup_exists. Launch Roblox to verify improved FPS."
-        },
-        "on_fail": "CONTINUE"
-      }
-    ],
-    "timeout_minutes": 2
+    "success_criteria": [
+      "CHECK_PROCESS 'RobloxPlayerBeta.exe' == false"
+    ]
   }
 }

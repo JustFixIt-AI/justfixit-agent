@@ -24,89 +24,45 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "0595f50272ef9f9f1882aa288d3435f9721511d91493267bf9ce632b93a782ccdbe2f9aa84a7ce22f02f58dcd733cd85310d33ab1d5e399745887f9baab0760d",
+      "signature": "a70b2f41ae0acd083226bc0856fd201ed269b95fd184e31f055be058e3a265ffc19fd8c7d231fbb069f5944cb076ad5afde002c0ffe74a19d87baacdf8bef600",
       "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "0595f50272ef9f9f1882aa288d3435f9721511d91493267bf9ce632b93a782ccdbe2f9aa84a7ce22f02f58dcd733cd85310d33ab1d5e399745887f9baab0760d",
+      "signature": "a70b2f41ae0acd083226bc0856fd201ed269b95fd184e31f055be058e3a265ffc19fd8c7d231fbb069f5944cb076ad5afde002c0ffe74a19d87baacdf8bef600",
       "certificate": ""
     },
-    "content_hash": "sha256:6fa398a0ca851507e0dc86317f6fb3b344639c2284d5992d1f792b6fb708442a"
+    "content_hash": "sha256:c47f9890c7edda63407299f8ca5d359b5cfa929accf4890454c2f9f0127e93cc"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_FILE exists '$GAME_EXE' == true"
+      "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true"
     ],
     "applies_when": "ANY"
   },
   "prerequisites": [
-    "CHECK_FILE exists '$STEAM_ROOT' == true"
+    "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true"
   ],
   "execution": {
-    "pre_flight": [
-      {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Starting: Windows fullscreen optimizations breaking a game"
-        },
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "GET_OS_VERSION",
-        "on_fail": "CONTINUE",
-        "capture": "os"
-      },
-      {
-        "step": 3,
-        "action": "CHECK_FILE",
-        "params": {
-          "path": "$STEAM_ROOT"
-        },
-        "on_fail": "ROLLBACK",
-        "capture": "steam_present"
-      }
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "READ_REGISTRY",
-        "params": {
-          "key": "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers",
-          "value": "$GAME_EXE"
-        },
-        "on_fail": "CONTINUE",
-        "capture": "existing_layers"
+        "op": "LOG 'Checking Windows AppCompatFlags Layers registry key'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "SET_REGISTRY",
-        "params": {
-          "key": "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers",
-          "value": "$GAME_EXE",
-          "data": "~ DISABLEDXMAXIMIZEDWINDOWEDMODE",
-          "type": "REG_SZ"
-        },
-        "on_fail": "ROLLBACK"
+        "op": "CHECK_REGISTRY 'HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "LOG",
-        "params": {
-          "message": "Fullscreen optimisations disabled for this game."
-        },
+        "op": "STOP_PROCESS 'steam.exe'",
         "on_fail": "CONTINUE"
-      }
-    ],
-    "post_flight": [
+      },
       {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Windows fullscreen optimizations breaking a game complete. Start the game from Steam as normal."
-        },
+        "step": 4,
+        "op": "LOG 'Open the game executable Properties > Compatibility > check Disable fullscreen optimizations to apply per-binary override.'",
         "on_fail": "CONTINUE"
       }
     ]
@@ -115,31 +71,14 @@
     "steps": [
       {
         "step": 1,
-        "action": "DELETE_REGISTRY",
-        "params": {
-          "key": "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers",
-          "value": "$GAME_EXE"
-        },
-        "on_fail": "LOG_WARNING"
+        "op": "LOG 'Uncheck Disable fullscreen optimizations in executable Properties > Compatibility to revert.'",
+        "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
-    "steps": [
-      {
-        "step": 1,
-        "action": "CHECK_REGISTRY",
-        "params": {
-          "key": "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers",
-          "value": "$GAME_EXE"
-        },
-        "capture": "layer_set",
-        "on_fail": "LOG_WARNING"
-      }
-    ],
     "success_criteria": [
-      "the game launches without needing special options"
-    ],
-    "timeout_minutes": 3
+      "CHECK_PROCESS 'steam.exe' == false"
+    ]
   }
 }

@@ -6,7 +6,9 @@
 
 use super::SignatureError;
 use std::path::PathBuf;
-use tracing::{debug, instrument};
+#[cfg(feature = "local-ml")]
+use tracing::debug;
+use tracing::instrument;
 
 // ---------------------------------------------------------------------------
 // Trait
@@ -52,6 +54,7 @@ pub trait EmbeddingProvider: Send + Sync {
 /// This model produces 384-dimensional embeddings and requires ~300 MB
 /// of memory. It runs entirely on CPU via ONNX Runtime.
 pub struct FastEmbedProvider {
+  #[cfg(feature = "local-ml")]
   model: fastembed::TextEmbedding,
   cache_dir: PathBuf,
 }
@@ -75,18 +78,29 @@ impl FastEmbedProvider {
   /// loaded (e.g., download failure, corrupt cache, OOM).
   #[instrument(skip_all, fields(cache_dir = %cache_dir.display()))]
   pub fn new(cache_dir: PathBuf) -> Result<Self, SignatureError> {
-    debug!(model = "BGE-small-en-v1.5", "loading embedding model");
+    #[cfg(not(feature = "local-ml"))]
+    {
+      let _ = cache_dir;
+      Err(SignatureError::EmbeddingLoad(
+        "fastembed requires the `local-ml` Cargo feature".into(),
+      ))
+    }
 
-    let options = fastembed::InitOptions::new(fastembed::EmbeddingModel::BGESmallENV15)
-      .with_cache_dir(cache_dir.clone())
-      .with_show_download_progress(true);
+    #[cfg(feature = "local-ml")]
+    {
+      debug!(model = "BGE-small-en-v1.5", "loading embedding model");
 
-    let model = fastembed::TextEmbedding::try_new(options)
-      .map_err(|e| SignatureError::EmbeddingLoad(e.to_string()))?;
+      let options = fastembed::InitOptions::new(fastembed::EmbeddingModel::BGESmallENV15)
+        .with_cache_dir(cache_dir.clone())
+        .with_show_download_progress(true);
 
-    debug!("embedding model loaded successfully");
+      let model = fastembed::TextEmbedding::try_new(options)
+        .map_err(|e| SignatureError::EmbeddingLoad(e.to_string()))?;
 
-    Ok(Self { model, cache_dir })
+      debug!("embedding model loaded successfully");
+
+      Ok(Self { model, cache_dir })
+    }
   }
 
   /// Returns the cache directory where model files are stored.
@@ -98,23 +112,33 @@ impl FastEmbedProvider {
 impl EmbeddingProvider for FastEmbedProvider {
   #[instrument(skip_all, fields(count = texts.len()))]
   fn embed_texts(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, SignatureError> {
-    if texts.is_empty() {
-      return Ok(Vec::new());
+    #[cfg(not(feature = "local-ml"))]
+    {
+      let _ = texts;
+      Err(SignatureError::EmbeddingGenerate(
+        "fastembed requires the `local-ml` Cargo feature".into(),
+      ))
     }
 
-    debug!(count = texts.len(), "generating embeddings");
+    #[cfg(feature = "local-ml")]
+    {
+      if texts.is_empty() {
+        return Ok(Vec::new());
+      }
+      debug!(count = texts.len(), "generating embeddings");
 
-    // fastembed::TextEmbedding::embed takes Vec<S> where S: AsRef<str>
-    let owned: Vec<&str> = texts.to_vec();
-    let embeddings = self.model.embed(owned, None)?;
+      // fastembed::TextEmbedding::embed takes Vec<S> where S: AsRef<str>
+      let owned: Vec<&str> = texts.to_vec();
+      let embeddings = self.model.embed(owned, None)?;
 
-    debug!(
-      count = embeddings.len(),
-      dims = embeddings.first().map_or(0, |e| e.len()),
-      "embeddings generated"
-    );
+      debug!(
+        count = embeddings.len(),
+        dims = embeddings.first().map_or(0, |e| e.len()),
+        "embeddings generated"
+      );
 
-    Ok(embeddings)
+      Ok(embeddings)
+    }
   }
 
   fn dimensions(&self) -> usize {

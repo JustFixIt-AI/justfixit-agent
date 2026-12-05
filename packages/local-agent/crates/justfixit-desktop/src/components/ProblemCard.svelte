@@ -374,6 +374,9 @@
     border-radius: 4px;
     background: rgba(255,255,255,0.08);
     color: rgba(255,255,255,0.5);
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    box-sizing: border-box;
   }
 
   .actions {

@@ -151,15 +151,13 @@ impl SqliteRagProvider {
         let query_embedding = embedder
           .embed(&embed_text)
           .map_err(|e| format!("RAG query embedding failed: {e}"))?;
-        let safe_fts_query = justfixit_rag::fts::build_safe_fts5_query(symptoms);
-        let searcher = HybridSearcher::new(corpus.connection(), true);
+        let cfg = justfixit_rag::FusionConfig {
+          limit,
+          ..justfixit_rag::FusionConfig::default()
+        };
+        let searcher = HybridSearcher::with_config(corpus.connection(), true, cfg);
         let hybrid = searcher
-          .search(
-            &safe_fts_query,
-            Some(&query_embedding),
-            Some(platform),
-            limit,
-          )
+          .search_for_diagnosis(symptoms, Some(&query_embedding), platform)
           .map_err(|e| format!("RAG hybrid search failed: {e}"))?;
         let results: Vec<_> = hybrid.into_iter().map(hybrid_to_search_result).collect();
         // SRCH-04: post-filter hybrid results for arch/os_version.
@@ -261,13 +259,28 @@ impl crate::routing::traits::SymptomMatcher for RagSymptomMatcher {
 
 /// Map a fused hybrid result into the `SearchResult` shape `RagContext` expects.
 ///
-/// `RagContext` ranks by `bm25_rank` (more negative = better). For lexical hits
-/// we keep the real BM25 score; for semantic-only hits we synthesize a negative
-/// rank from the fused RRF score so the vector match still surfaces and scores
-/// confidence. Ordering across the merged list is already established by the
-/// hybrid fuser, so we preserve it by deriving ranks from `fused_score`.
+/// `RagContext` computes `rag_confidence = min(1.0, |best_rank| / 20.0)`.
+/// `justfixit-rag`'s `vec0` table uses sqlite-vec's default L2 Euclidean
+/// distance on unit-normalized vectors: for unit vectors,
+/// `cos_sim = 1 - 0.5 * d^2`. Applying a noise floor at `cos_sim = 0.65`
+/// (`calibrated = ((cos_sim - 0.65) / 0.35).clamp(0.0, 1.0)`) keeps anisotropic
+/// unrelated embeddings (`cos_sim <= 0.65`) at `0.0` (well below the `0.50`
+/// Stage-0 routing threshold) while strong semantic matches (`cos_sim >= 0.92`)
+/// score `>= 0.77`.
 fn hybrid_to_search_result(h: HybridResult) -> SearchResult {
-  let bm25_rank = h.bm25_score.unwrap_or_else(|| -(h.fused_score * 100.0));
+  const COSINE_NOISE_FLOOR: f64 = 0.65;
+  let vec_equiv = h.vec_score.map(|dist| {
+    let d = f64::from(dist);
+    let cos_sim = (1.0 - 0.5 * d * d).clamp(0.0, 1.0);
+    let calibrated = ((cos_sim - COSINE_NOISE_FLOOR) / (1.0 - COSINE_NOISE_FLOOR)).clamp(0.0, 1.0);
+    -(calibrated * 20.0)
+  });
+  let bm25_rank = match (h.bm25_score, vec_equiv) {
+    (Some(b), Some(v)) => b.min(v),
+    (Some(b), None) => b,
+    (None, Some(v)) => v,
+    (None, None) => -(h.fused_score * 100.0),
+  };
   SearchResult {
     doc_type: h.doc_type,
     doc_id: h.doc_id,

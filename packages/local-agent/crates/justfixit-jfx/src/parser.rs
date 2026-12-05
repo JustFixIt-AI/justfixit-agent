@@ -104,6 +104,41 @@ fn tokenize(input: &str) -> Result<Vec<String>, ParseError> {
   Ok(tokens)
 }
 
+/// Re-join already-tokenized arguments for nested expression operations (`IF`, `VERIFY`)
+/// while preserving tokens that contain whitespace, quotes, or are empty so downstream
+/// `tokenize` / `parse_operation` calls do not split paths like `C:\Program Files\...`
+/// or `HKLM\...\Session Manager\Power`.
+///
+/// Single-argument forms such as `VERIFY "DNS resolves correctly"` are returned verbatim
+/// without adding outer quotes. Multi-token expressions fail closed with
+/// `ParseError::MalformedArgs` if any token contains both `'` and `"` (unrepresentable
+/// in `tokenize`'s quote grammar).
+fn join_condition_tokens(operation: &str, args: &[String]) -> Result<String, ParseError> {
+  if let [single] = args {
+    return Ok(single.clone());
+  }
+  let mut parts = Vec::with_capacity(args.len());
+  for tok in args {
+    let needs_quoting = tok.is_empty()
+      || tok
+        .chars()
+        .any(|c| c.is_whitespace() || c == '\'' || c == '"');
+    if !needs_quoting {
+      parts.push(tok.clone());
+    } else if !tok.contains('\'') {
+      parts.push(format!("'{tok}'"));
+    } else if !tok.contains('"') {
+      parts.push(format!("\"{tok}\""));
+    } else {
+      return Err(ParseError::MalformedArgs {
+        operation: operation.into(),
+        reason: "nested expression token cannot contain both single and double quotes".into(),
+      });
+    }
+  }
+  Ok(parts.join(" "))
+}
+
 /// Extract ON_FAIL policy from the end of a token list.
 /// Returns (remaining_tokens, on_fail_policy).
 fn extract_on_fail(tokens: &[String]) -> Result<(&[String], Option<OnFailPolicy>), ParseError> {
@@ -275,22 +310,36 @@ fn build_operation(name: &str, args: &[String]) -> Result<JfxOperation, ParseErr
     }
     "CHECK_DISK" => {
       need(0, 3)?;
-      let path = if args.len() >= 2 {
-        Some(args[1].clone())
-      } else {
-        None
+      // Support:
+      // - `CHECK_DISK` (default drive)
+      // - `CHECK_DISK C:` / `CHECK_DISK /` (1-arg path)
+      // - `CHECK_DISK space C:` (2-arg keyword + path)
+      // - `CHECK_DISK C: 10` (2-arg path + min_gb)
+      // - `CHECK_DISK space C: 10` (3-arg keyword + path + min_gb)
+      let (path, min_gb_str) = match args.len() {
+        0 => (None, None),
+        1 => {
+          if args[0].eq_ignore_ascii_case("space") {
+            (None, None)
+          } else {
+            (Some(args[0].clone()), None)
+          }
+        }
+        2 => {
+          if args[0].eq_ignore_ascii_case("space") {
+            (Some(args[1].clone()), None)
+          } else {
+            (Some(args[0].clone()), Some(args[1].as_str()))
+          }
+        }
+        _ => (Some(args[1].clone()), Some(args[2].as_str())),
       };
-      let min_gb = if args.len() >= 3 {
-        Some(
-          args[2]
-            .parse::<u32>()
-            .map_err(|_| ParseError::MalformedArgs {
-              operation: name.into(),
-              reason: format!("invalid disk size: {}", args[2]),
-            })?,
-        )
-      } else {
-        None
+      let min_gb = match min_gb_str {
+        Some(raw) => Some(raw.parse::<u32>().map_err(|_| ParseError::MalformedArgs {
+          operation: name.into(),
+          reason: format!("invalid disk size: {raw}"),
+        })?),
+        None => None,
       };
       Ok(JfxOperation::CheckDisk { path, min_gb })
     }
@@ -535,6 +584,14 @@ fn build_operation(name: &str, args: &[String]) -> Result<JfxOperation, ParseErr
       need(0, 0)?;
       Ok(JfxOperation::ClearThumbnailCache)
     }
+    "RESET_WINDOWS_UPDATE_CACHE" => {
+      need(0, 0)?;
+      Ok(JfxOperation::ResetWindowsUpdateCache)
+    }
+    "CLEAR_PRINT_QUEUE" => {
+      need(0, 0)?;
+      Ok(JfxOperation::ClearPrintQueue)
+    }
 
     // System
     "REBOOT" => {
@@ -581,7 +638,7 @@ fn build_operation(name: &str, args: &[String]) -> Result<JfxOperation, ParseErr
     "IF" => {
       need(1, 20)?;
       Ok(JfxOperation::If {
-        condition: args.join(" "),
+        condition: join_condition_tokens(name, args)?,
       })
     }
     "END_IF" => {
@@ -605,15 +662,22 @@ fn build_operation(name: &str, args: &[String]) -> Result<JfxOperation, ParseErr
     "VERIFY" => {
       need(1, 20)?;
       Ok(JfxOperation::Verify {
-        criteria: args.join(" "),
+        criteria: join_condition_tokens(name, args)?,
       })
     }
 
-    // Diagnostic (permission)
+    // Diagnostic (permission) — accepts both `CHECK_PERMISSION <path>` and
+    // `CHECK_PERMISSION readable|writable|executable <path>` (matching GBNF/TS).
     "CHECK_PERMISSION" => {
-      need(1, 1)?;
+      need(1, 2)?;
       Ok(JfxOperation::CheckPermission {
-        path: args[0].clone(),
+        path: args
+          .last()
+          .ok_or_else(|| ParseError::MalformedArgs {
+            operation: name.into(),
+            reason: "missing path".into(),
+          })?
+          .clone(),
       })
     }
 
@@ -709,7 +773,7 @@ mod tests {
   #[test]
   fn tokenize_empty() {
     let tokens = tokenize("").unwrap();
-    assert!(tokens.is_empty());
+    assert_eq!(tokens, Vec::<String>::new());
   }
 
   #[test]
@@ -1136,6 +1200,20 @@ mod tests {
   }
 
   #[test]
+  fn parse_reset_windows_update_cache() {
+    let parsed = parse_operation("RESET_WINDOWS_UPDATE_CACHE").unwrap();
+    assert_eq!(parsed.operation, JfxOperation::ResetWindowsUpdateCache);
+    assert!(parse_operation("RESET_WINDOWS_UPDATE_CACHE extra").is_err());
+  }
+
+  #[test]
+  fn parse_clear_print_queue() {
+    let parsed = parse_operation("CLEAR_PRINT_QUEUE").unwrap();
+    assert_eq!(parsed.operation, JfxOperation::ClearPrintQueue);
+    assert!(parse_operation("CLEAR_PRINT_QUEUE extra").is_err());
+  }
+
+  #[test]
   fn parse_reboot() {
     let parsed = parse_operation("REBOOT").unwrap();
     assert_eq!(parsed.operation, JfxOperation::Reboot);
@@ -1485,5 +1563,57 @@ mod tests {
       still_unknown.is_empty(),
       "build_operation returned UnknownOperation for declared ops: {still_unknown:?}"
     );
+  }
+
+  #[test]
+  fn verify_and_if_preserve_whitespace_quoted_paths_for_nested_parsing() {
+    let verify = parse_operation(
+      r"VERIFY CHECK_REGISTRY exists 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power' == true ON_FAIL ROLLBACK",
+    )
+    .expect("VERIFY with space-containing registry path should parse");
+    let JfxOperation::Verify { criteria } = verify.operation else {
+      panic!("expected Verify operation");
+    };
+    let lhs = criteria.split("==").next().expect("comparison lhs").trim();
+    let nested = parse_operation(lhs).expect("nested CHECK_REGISTRY should re-parse cleanly");
+    assert_eq!(
+      nested.operation,
+      JfxOperation::CheckRegistry {
+        path: r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power".into(),
+      }
+    );
+
+    let if_op = parse_operation(r"IF CHECK_FILE exists 'C:\Program Files\My App\app.exe' == true")
+      .expect("IF with space-containing file path should parse");
+    let JfxOperation::If { condition } = if_op.operation else {
+      panic!("expected If operation");
+    };
+    let if_lhs = condition.split("==").next().expect("comparison lhs").trim();
+    let nested_file = parse_operation(if_lhs).expect("nested CHECK_FILE should re-parse cleanly");
+    assert_eq!(
+      nested_file.operation,
+      JfxOperation::CheckFile {
+        path: r"C:\Program Files\My App\app.exe".into(),
+      }
+    );
+  }
+
+  #[test]
+  fn join_condition_tokens_uses_double_quotes_for_single_quote_tokens_and_fails_closed_on_both() {
+    let joined = join_condition_tokens("VERIFY", &["CHECK_FILE".into(), "it's here".into()])
+      .expect("single-quote token should re-quote with double quotes");
+    assert_eq!(joined, "CHECK_FILE \"it's here\"");
+    assert_eq!(
+      tokenize(&joined).expect("re-tokenize double-quoted token"),
+      vec!["CHECK_FILE", "it's here"]
+    );
+
+    let single = join_condition_tokens("VERIFY", &["DNS resolves correctly".into()])
+      .expect("single-token verify text should pass through verbatim");
+    assert_eq!(single, "DNS resolves correctly");
+
+    let err = join_condition_tokens("VERIFY", &["CHECK_FILE".into(), "a'b\"c".into()])
+      .expect_err("multi-token arg with both quote kinds must fail closed");
+    assert!(matches!(err, ParseError::MalformedArgs { .. }));
   }
 }

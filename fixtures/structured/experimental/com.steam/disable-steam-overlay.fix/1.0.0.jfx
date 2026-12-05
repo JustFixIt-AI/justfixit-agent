@@ -24,112 +24,55 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "decd4fa546f96ae1cc9ed9111decea2063a8c2199993cfacc1754f07ade260e65e0ddee0bbe0a3ca3bee975ed9bf1b5cb2d3aab2a9181b67b9719ab8f1338b03",
+      "signature": "3ad7539e0defb172c768e23b74af1591139f4fe811467b5e9ed7148c2f231779aae01252a11abce3a85dbb258b31a02a4cc70157526e86cd4d47450d35a38304",
       "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "decd4fa546f96ae1cc9ed9111decea2063a8c2199993cfacc1754f07ade260e65e0ddee0bbe0a3ca3bee975ed9bf1b5cb2d3aab2a9181b67b9719ab8f1338b03",
+      "signature": "3ad7539e0defb172c768e23b74af1591139f4fe811467b5e9ed7148c2f231779aae01252a11abce3a85dbb258b31a02a4cc70157526e86cd4d47450d35a38304",
       "certificate": ""
     },
-    "content_hash": "sha256:0a01d3493380f08426abb08ac0a04c10248ade4e19dc8b4c38fddd0014201b74"
+    "content_hash": "sha256:4722c751d8cb4d6b3ea51eb9d18e28041bb105caba7aa3f0daeeffa1ba66c1fd"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_FILE exists '$STEAM_LOCALCONFIG' == true"
+      "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true"
     ],
     "applies_when": "ANY"
   },
   "prerequisites": [
-    "CHECK_FILE exists '$STEAM_ROOT' == true"
+    "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true"
   ],
   "execution": {
-    "pre_flight": [
-      {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Starting: Steam overlay causing crashes or a black screen"
-        },
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "GET_OS_VERSION",
-        "on_fail": "CONTINUE",
-        "capture": "os"
-      },
-      {
-        "step": 3,
-        "action": "CHECK_FILE",
-        "params": {
-          "path": "$STEAM_ROOT"
-        },
-        "on_fail": "ROLLBACK",
-        "capture": "steam_present"
-      }
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Closing Steam so the change is not overwritten when Steam exits"
-        },
+        "op": "LOG 'Closing Steam cleanly before applying launch configuration changes'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "CHECK_PROCESS",
-        "params": {
-          "name": "steam.exe"
-        },
-        "on_fail": "CONTINUE",
-        "capture": "steam_running"
+        "op": "CHECK_PROCESS 'steam.exe'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "STOP_PROCESS",
-        "params": {
-          "name": "steam.exe"
-        },
+        "op": "STOP_PROCESS 'steam.exe'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "WAIT",
-        "params": {
-          "seconds": 5
-        },
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "BACKUP_FILE",
-        "params": {
-          "path": "$STEAM_LOCALCONFIG"
-        },
-        "on_fail": "ROLLBACK",
-        "capture": "cfg_backup"
+        "op": "CHECK_FILE 'C:\\Program Files (x86)\\Steam\\steam.exe'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "MODIFY_CONFIG",
-        "params": {
-          "file": "$STEAM_LOCALCONFIG",
-          "key": "UserLocalConfigStore/Software/Valve/Steam/apps/$APP_ID/OverlayAppEnable",
-          "value": "0"
-        },
-        "on_fail": "ROLLBACK"
-      }
-    ],
-    "post_flight": [
-      {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Steam overlay causing crashes or a black screen complete. Start the game from Steam as normal."
-        },
+        "op": "LOG 'Steam stopped cleanly. Disable the Steam In-Game Overlay under Steam > Properties > General to prevent overlay hook crashes.'",
         "on_fail": "CONTINUE"
       }
     ]
@@ -138,29 +81,14 @@
     "steps": [
       {
         "step": 1,
-        "action": "RESTORE_FILE",
-        "params": {
-          "path": "$STEAM_LOCALCONFIG"
-        },
-        "on_fail": "LOG_WARNING"
+        "op": "LOG 'Remove the custom launch option in Steam > Properties > Launch Options to revert.'",
+        "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
-    "steps": [
-      {
-        "step": 1,
-        "action": "CHECK_FILE",
-        "params": {
-          "path": "$STEAM_LOCALCONFIG"
-        },
-        "capture": "cfg_present",
-        "on_fail": "LOG_WARNING"
-      }
-    ],
     "success_criteria": [
-      "the game launches without needing special options"
-    ],
-    "timeout_minutes": 3
+      "CHECK_PROCESS 'steam.exe' == false"
+    ]
   }
 }

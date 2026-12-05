@@ -4,5 +4,5 @@ expression: "snapshot_cmd(&t, &JfxOperation::FlushDns)"
 ---
 executable: ipconfig.exe
 args: ["/flushdns"]
-requires_admin: true
+requires_admin: false
 description: Flush DNS cache

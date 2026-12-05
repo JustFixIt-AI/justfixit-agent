@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "metadata": {
     "name": "Reset Windows Defender",
-    "description": "Repairs Windows Defender when it fails to start, cannot update definitions, or is unable to perform scans. Resets the Defender service, clears cached signature data, forces a fresh definition update, and verifies real-time protection is active. Resolves error codes 0x800704ec, 0x80070426, and general Defender malfunction.",
+    "description": "Repairs Windows Defender when it fails to start, cannot update definitions, or is unable to perform scans. Restores Defender defaults via MpCmdRun.exe, forces a fresh signature update, ensures the Defender services are running, and verifies system file integrity while remaining compatible with Windows 11 Tamper Protection.",
     "author": "justfixit.ai",
     "platform": [
       "windows"
@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "2543d0e56f9bfde07020d36c11d042de0727aefe50fb94465993d50f678d0eab947bc9f53d205ac8465be9e35cfd67f581dd27f31729b58c39e55d7be1fefc02",
+      "signature": "7bb29e007ae4f1a0780f6cea869b78de42ad62699476295d3f4b096e2ab7e88d5816fae9335ae5f23c068dd9d7028be4cf414b5c319008d777c7959b8e50fc03",
       "certificate": "test-certificate-vendor-defender-repair"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "2543d0e56f9bfde07020d36c11d042de0727aefe50fb94465993d50f678d0eab947bc9f53d205ac8465be9e35cfd67f581dd27f31729b58c39e55d7be1fefc02",
+      "signature": "7bb29e007ae4f1a0780f6cea869b78de42ad62699476295d3f4b096e2ab7e88d5816fae9335ae5f23c068dd9d7028be4cf414b5c319008d777c7959b8e50fc03",
       "certificate": "test-certificate-platform-defender-repair"
     },
-    "content_hash": "sha256:6b8ae3f18b67da0603f896a141442ac18052f05d2d34fd127e9c961b4af8b42c"
+    "content_hash": "sha256:184bf6463355f9030e2504ddb9c65a76978c483a84a5bd0ce07c837aae858a26"
   },
   "diagnostics": {
     "detection_rules": [
@@ -58,57 +58,51 @@
     "steps": [
       {
         "step": 1,
-        "action": "STOP_SERVICE 'WinDefend'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 30
+        "action": "LOG 'Restoring Windows Defender defaults and updating threat definitions'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "STOP_SERVICE 'WdNisSvc'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 30
+        "action": "RUN_SYSTEM_TOOL 'MpCmdRun.exe' '-RestoreDefaults'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
       },
       {
         "step": 3,
-        "action": "CLEAR_TEMP_FILES",
+        "action": "RUN_SYSTEM_TOOL 'MpCmdRun.exe' '-SignatureUpdate'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 180
+      },
+      {
+        "step": 4,
+        "action": "START_SERVICE 'WinDefend'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
-        "step": 4,
-        "action": "SET_REGISTRY 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\DisableAntiSpyware' 'REG_DWORD' '0'",
-        "on_fail": "LOG_WARNING"
-      },
-      {
         "step": 5,
-        "action": "START_SERVICE 'WinDefend'",
-        "on_fail": "ROLLBACK",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 6,
         "action": "START_SERVICE 'WdNisSvc'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
-        "step": 7,
+        "step": 6,
         "action": "WAIT 5",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 8,
+        "step": 7,
         "action": "RUN_SYSTEM_TOOL 'sfc' '/scannow'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 300
       },
       {
-        "step": 9,
-        "action": "VERIFY CHECK_SERVICE status 'WinDefend' == 'running' ON_FAIL ROLLBACK",
-        "on_fail": "ROLLBACK"
+        "step": 8,
+        "action": "VERIFY CHECK_SERVICE status 'WinDefend' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
       },
       {
-        "step": 10,
+        "step": 9,
         "action": "LOG 'Windows Defender repair completed'",
         "on_fail": "CONTINUE"
       }

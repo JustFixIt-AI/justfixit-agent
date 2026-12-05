@@ -3,8 +3,8 @@
   "package_id": "com.justfixit.macos.browser.fix-cert-errors",
   "version": "1.0.0",
   "metadata": {
-    "name": "Fix Website Security Certificate Errors",
-    "description": "Websites show 'Your connection is not private' or certificate errors even though the sites are legitimate. The most common cause is your Mac's clock being wrong. This fix enables automatic time sync, forces an NTP update, and clears stale SSL ignore settings.",
+    "name": "Fix Website Security Certificate Errors (Clock & NTP Sync)",
+    "description": "Websites show 'Your connection is not private' or TLS certificate errors when your Mac's clock drifts out of sync. This fix enables automatic network time, configures Apple's NTP server (time.apple.com), triggers an immediate SNTP sync, and flushes DNS.",
     "author": "justfixit.ai",
     "platform": [
       "macos"
@@ -20,26 +20,14 @@
       "security",
       "time",
       "ntp",
+      "sntp",
       "browser",
       "macos"
     ]
   },
-  "signatures": {
-    "vendor": {
-      "signer": "justfixit.ai",
-      "signature": "d8c7e5c5a8c545aec0afb201cd153c1d463e740ab0bee91c227780b7c0f0d8d65c3876d98fa1290d4250ae0d868d1604fb6d806411a99201b5d4644985624604",
-      "certificate": "test-certificate-vendor-cert-errors"
-    },
-    "platform": {
-      "signer": "platform.justfixit.ai",
-      "signature": "d8c7e5c5a8c545aec0afb201cd153c1d463e740ab0bee91c227780b7c0f0d8d65c3876d98fa1290d4250ae0d868d1604fb6d806411a99201b5d4644985624604",
-      "certificate": "test-certificate-platform-cert-errors"
-    },
-    "content_hash": "sha256:30f573f015653aa5abe5d2cddfee5a901709af694b5d4ee8f38de99356c14baf"
-  },
   "diagnostics": {
     "detection_rules": [
-      "RUN_COMMAND 'sudo systemsetup -getusingnetworktime 2>/dev/null | grep -c \"Off\" || echo 0' CHECK_OUTPUT > 0"
+      "CHECK_NETWORK 'time.apple.com' == true"
     ],
     "applies_when": "ANY"
   },
@@ -48,84 +36,127 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting Certificate Error Fix'",
-      "RUN_COMMAND 'echo \"Current time:\" && date'",
-      "RUN_COMMAND 'sudo systemsetup -getusingnetworktime 2>/dev/null'"
-    ],
-    "steps": [
       {
         "step": 1,
-        "action": "LOG 'Phase 1: Enabling automatic date and time'",
+        "op": "LOG 'Checking network reachability and automatic time settings'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'sudo systemsetup -setusingnetworktime on 2>/dev/null && echo \"Network time enabled\"'",
+        "op": "CHECK_NETWORK 'time.apple.com'",
         "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Inspecting current network time configuration'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'systemsetup' '-getusingnetworktime'",
+        "on_fail": "CONTINUE",
         "timeout_seconds": 10
       },
       {
         "step": 3,
-        "action": "LOG 'Phase 2: Setting time server to Apple NTP'",
+        "op": "LOG 'Enabling automatic network date and time'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "RUN_COMMAND 'sudo systemsetup -setnetworktimeserver time.apple.com 2>/dev/null && echo \"Time server set\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
+        "op": "RUN_SYSTEM_TOOL 'systemsetup' '-setusingnetworktime on'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
       },
       {
         "step": 5,
-        "action": "LOG 'Phase 3: Forcing NTP time sync'",
+        "op": "LOG 'Setting NTP server to time.apple.com'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "RUN_COMMAND 'sudo sntp -sS time.apple.com 2>/dev/null && echo \"Time synced\" || echo \"NTP sync attempted\"'",
+        "op": "RUN_SYSTEM_TOOL 'systemsetup' '-setnetworktimeserver time.apple.com'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 7,
-        "action": "LOG 'Phase 4: Clearing Safari SSL certificate ignore settings'",
+        "op": "LOG 'Synchronizing clock via SNTP'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 8,
-        "action": "RUN_COMMAND 'defaults delete com.apple.Safari IgnoreSSLCertificates 2>/dev/null; echo \"SSL settings cleared\"'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
+        "op": "RUN_SYSTEM_TOOL 'sntp' '-sS time.apple.com'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 20
       },
       {
         "step": 9,
-        "action": "LOG 'Certificate error fix complete.'",
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 10,
+        "op": "RUN_SYSTEM_TOOL 'systemsetup' '-getusingnetworktime'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 11,
+        "op": "LOG 'Network time synchronized and DNS cache flushed. Restart your browser to re-check certificates.'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "RUN_COMMAND 'echo \"Time after sync:\" && date'",
-      "LOG 'Time synced and SSL settings cleared. Certificate errors should be resolved. Restart your browser.'"
+      {
+        "step": 1,
+        "op": "CHECK_NETWORK 'time.apple.com'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Clock and NTP sync complete.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Rollback note: Automatic time sync is always correct. No rollback needed.'",
-        "on_fail": "CONTINUE"
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "action": "LOG 'Rollback note: Safari SSL settings were cleared, which is the safe default.'",
+        "op": "LOG 'Rollback complete: automatic network time remains enabled as the safe default.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "RUN_COMMAND 'sudo systemsetup -getusingnetworktime 2>/dev/null' CHECK_OUTPUT contains 'On'"
+      "CHECK_NETWORK 'time.apple.com' == true"
     ],
     "timeout_minutes": 3
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "3a08446363fe61812eed723ea6c9a4c571a5bfee57e0729e83948d9db9e7d459fd3d495ece4f4423a88560f1ac5251a32142745a782ab8a43a5ac1afc1a58b01",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "3a08446363fe61812eed723ea6c9a4c571a5bfee57e0729e83948d9db9e7d459fd3d495ece4f4423a88560f1ac5251a32142745a782ab8a43a5ac1afc1a58b01",
+      "certificate": ""
+    },
+    "content_hash": "sha256:da9c06f79fe673326add3ad54ce12413d34bd8362f5b28cbc465a6898e6a9459",
+    "signature_format": "ed25519"
   }
 }

@@ -53,62 +53,51 @@
     "steps": [
       {
         "step": 1,
-        "op": "STOP_PROCESS 'WinDefend'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 30
+        "op": "LOG 'Restoring Windows Defender defaults and updating threat definitions'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "op": "STOP_PROCESS 'WdNisSvc'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 30
+        "op": "RUN_SYSTEM_TOOL 'MpCmdRun.exe' '-RestoreDefaults'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
       },
       {
         "step": 3,
-        "op": "DELETE_FILE 'C:\\ProgramData\\Microsoft\\Windows Defender\\Scans\\History\\*'",
+        "op": "RUN_SYSTEM_TOOL 'MpCmdRun.exe' '-SignatureUpdate'",
         "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
+        "timeout_seconds": 180
       },
       {
         "step": 4,
-        "op": "DELETE_FILE 'C:\\ProgramData\\Microsoft\\Windows Defender\\Definition Updates\\*'",
+        "op": "START_SERVICE 'WinDefend'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 5,
-        "op": "MODIFY_CONFIG 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\DisableAntiSpyware' 'REG_DWORD' '0'",
-        "on_fail": "LOG_WARNING"
-      },
-      {
-        "step": 6,
-        "op": "RESTART_SERVICE 'WinDefend'",
-        "on_fail": "ROLLBACK",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 7,
-        "op": "RESTART_SERVICE 'WdNisSvc'",
+        "op": "START_SERVICE 'WdNisSvc'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
-        "step": 8,
+        "step": 6,
         "op": "WAIT 5",
         "on_fail": "CONTINUE"
       },
       {
+        "step": 7,
+        "op": "RUN_SYSTEM_TOOL 'sfc' '/scannow'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 300
+      },
+      {
+        "step": 8,
+        "op": "VERIFY CHECK_SERVICE status 'WinDefend' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
         "step": 9,
-        "op": "WAIT 10",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 10,
-        "op": "VERIFY CHECK_SERVICE status 'WinDefend' == 'running' ON_FAIL ROLLBACK",
-        "on_fail": "ROLLBACK"
-      },
-      {
-        "step": 11,
         "op": "LOG 'Windows Defender repair completed'",
         "on_fail": "CONTINUE"
       }
@@ -135,17 +124,17 @@
     "steps": [
       {
         "step": 1,
-        "op": "RESTART_SERVICE 'WinDefend'",
+        "op": "START_SERVICE 'WinDefend'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "op": "RESTART_SERVICE 'WdNisSvc'",
+        "op": "START_SERVICE 'WdNisSvc'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 3,
-        "op": "LOG 'Rollback complete - Defender services restarted'",
+        "op": "LOG 'Rollback complete - Defender services started'",
         "on_fail": "CONTINUE"
       }
     ]
@@ -161,15 +150,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "83a7a17dde6ce68728b9745cb96f8efcfb9112867b3867105c8ef4132e823cdc6121943d35ec7e3d0d7878d258bf356d5f9aef96e6ec219f273c297acdd9c306",
+      "signature": "fdbc5c8922d1a666ea17272586c5c775cfe8e9610f5ec4aa21c2f091be66c314a0e60469085275a61a160fad4c0aa4010fa8c81ec73957d157e52b4df053820a",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "83a7a17dde6ce68728b9745cb96f8efcfb9112867b3867105c8ef4132e823cdc6121943d35ec7e3d0d7878d258bf356d5f9aef96e6ec219f273c297acdd9c306",
+      "signature": "fdbc5c8922d1a666ea17272586c5c775cfe8e9610f5ec4aa21c2f091be66c314a0e60469085275a61a160fad4c0aa4010fa8c81ec73957d157e52b4df053820a",
       "certificate": ""
     },
-    "content_hash": "sha256:b13d6b72cb8e9fd5d93818a955acecd1f88a63d2419eb054e36ac1ab610c52ab",
+    "content_hash": "sha256:4a9cd7f940b80b2ae43c438d2eee9973162ffcfab45863ab11694cab0b24991d",
     "signature_format": "ed25519"
   }
 }

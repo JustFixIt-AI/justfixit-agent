@@ -92,12 +92,9 @@ pub fn wire_package_uuid(loaded: &LoadedPackage) -> Uuid {
   Uuid::from_bytes(bytes)
 }
 
-/// Extract concrete filesystem mutation targets from a Wire JFX package so
-/// `RollbackPoint::create` can back them up before step 1 executes.
-pub fn extract_wire_backup_targets(loaded: &LoadedPackage) -> Vec<String> {
-  let Ok(plan) = JfxExecutionPlan::from_raw(&loaded.raw) else {
-    return vec![];
-  };
+/// Extract concrete filesystem mutation targets from a parsed [`JfxExecutionPlan`]
+/// so `RollbackPoint::create` backs up ONLY the active plan/slice targets.
+pub fn extract_wire_backup_targets_from_plan(plan: &JfxExecutionPlan) -> Vec<String> {
   let mut out: Vec<String> = Vec::new();
   for step in &plan.steps {
     let Ok(parsed) = parse_operation(&step.op) else {
@@ -133,17 +130,56 @@ pub fn extract_wire_backup_targets(loaded: &LoadedPackage) -> Vec<String> {
   out
 }
 
+/// Extract concrete filesystem mutation targets from a Wire JFX package so
+/// `RollbackPoint::create` can back them up before step 1 executes.
+pub fn extract_wire_backup_targets(loaded: &LoadedPackage) -> Vec<String> {
+  let Ok(plan) = JfxExecutionPlan::from_raw(&loaded.raw) else {
+    return vec![];
+  };
+  extract_wire_backup_targets_from_plan(&plan)
+}
+
+/// Optional undo store & caller-identity context passed by the Phase 1B
+/// privileged helper so undo records land in the helper's own store and bind
+/// to the OS-verified caller.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct UndoContext {
+  pub base_dir: Option<std::path::PathBuf>,
+  pub caller_id: Option<String>,
+}
+
+/// Evaluate post-execution `plan.verify_criteria` against live OS state.
+pub(crate) async fn evaluate_plan_verify_criteria(criteria: &[String]) -> Result<(), String> {
+  let translator = platform::detect_platform();
+  let denied_cfg = DeniedPathsConfig::default();
+  let empty_vars = BTreeMap::new();
+  for criterion in criteria {
+    evaluate_verify_criterion(criterion, &empty_vars, translator.as_ref(), &denied_cfg).await?;
+  }
+  Ok(())
+}
+
 /// Execute a verified Wire JFX 1.0 [`LoadedPackage`] through the single gated
-/// entry point (kill switch + constant-time consent + validation + backup/snapshot
-/// + pure-Rust native handlers + whitelisted OS utilities + auto-rollback).
+/// entry point (kill switch + constant-time consent + validation + optional
+/// single-elevation delegation + backup/snapshot + pure-Rust native handlers +
+/// whitelisted OS utilities + auto-rollback).
 pub async fn execute_wire_package_gated(
   loaded: &LoadedPackage,
   gates: &ExecutionGates,
   dry_run: bool,
 ) -> Result<ExecutionOutcome, ExecutorError> {
-  let started_at = Utc::now();
-  let pkg_uuid = wire_package_uuid(loaded);
+  execute_wire_package_inner(loaded, gates, dry_run, true).await
+}
 
+/// Internal implementation supporting `allow_elevation_delegation = false` for
+/// the one-shot elevated child (`--execute-signed-package`) and Phase 1B
+/// privileged helper so they can never recursively re-elevate.
+pub(crate) async fn execute_wire_package_inner(
+  loaded: &LoadedPackage,
+  gates: &ExecutionGates,
+  dry_run: bool,
+  allow_elevation_delegation: bool,
+) -> Result<ExecutionOutcome, ExecutorError> {
   // 0. Safety gates — kill switch + consent, BEFORE anything else.
   gates.check()?;
 
@@ -153,15 +189,56 @@ pub async fn execute_wire_package_gated(
     ExecutorError::PreflightFailed(1)
   })?;
 
+  execute_wire_package_plan_inner(loaded, &plan, gates, dry_run, allow_elevation_delegation).await
+}
+
+/// Execute an explicit, already-parsed [`JfxExecutionPlan`] (either the full
+/// signed package or a validated pure-system step slice for Phase 1B
+/// split-transaction mixed-package execution).
+pub(crate) async fn execute_wire_package_plan_inner(
+  loaded: &LoadedPackage,
+  plan: &JfxExecutionPlan,
+  gates: &ExecutionGates,
+  dry_run: bool,
+  allow_elevation_delegation: bool,
+) -> Result<ExecutionOutcome, ExecutorError> {
+  execute_wire_package_plan_with_undo_context(
+    loaded,
+    plan,
+    gates,
+    dry_run,
+    allow_elevation_delegation,
+    UndoContext::default(),
+  )
+  .await
+}
+
+pub(crate) async fn execute_wire_package_plan_with_undo_context(
+  loaded: &LoadedPackage,
+  plan: &JfxExecutionPlan,
+  gates: &ExecutionGates,
+  dry_run: bool,
+  allow_elevation_delegation: bool,
+  undo_ctx: UndoContext,
+) -> Result<ExecutionOutcome, ExecutorError> {
+  let started_at = Utc::now();
+  let pkg_uuid = wire_package_uuid(loaded);
+
+  // 0. Safety gates — kill switch + consent, BEFORE anything else.
+  gates.check()?;
+
   let steps_total = plan.steps.len() as u32;
   if plan.steps.is_empty() {
     warn!(package_id = %loaded.package_id, "Wire JFX package has zero execution steps");
     return Err(ExecutorError::PreflightFailed(1));
   }
 
-  // 2. Static validation of all steps (including capture steps and IF lines)
-  //    before touching the system.
+  // 2. Static validation of all execution AND rollback steps (including capture
+  //    steps and IF lines) before touching the system.
   validate_plan_steps(&plan.steps)?;
+  if !plan.rollback_steps.is_empty() {
+    validate_plan_steps(&plan.rollback_steps)?;
+  }
 
   // 3. Dry-run returns BEFORE backup detection or snapshot creation (D-01).
   if dry_run {
@@ -190,6 +267,27 @@ pub async fn execute_wire_package_gated(
     });
   }
 
+  // 3b. Phase 1B / 1A: If running unelevated on a pure-system signed package,
+  //     try the installed Privileged Helper (0 prompts) first, then fall back
+  //     to ONE elevated child process (1 UAC / 1 macOS prompt total + real
+  //     WMI VSS / APFS snapshot).
+  if allow_elevation_delegation {
+    if let Some(delegated_result) =
+      crate::agent::elevated_runner::try_delegate_elevated_execution(loaded, plan).await
+    {
+      return delegated_result;
+    }
+    // 3c. Phase 1B mixed user-profile + system split-transaction batching:
+    //     run user-profile steps in the user session and batch contiguous
+    //     pure-system admin steps into the Privileged Helper (0 prompts) or
+    //     a single elevated child call (1 prompt).
+    if let Some(split_result) =
+      crate::agent::elevated_runner::try_execute_split_transactions(loaded, plan, gates).await
+    {
+      return split_result;
+    }
+  }
+
   // 4. Execute-only backup detection, pre-health, and rollback point.
   let backup_status = detect_backup_status_safe();
   info!(
@@ -199,7 +297,7 @@ pub async fn execute_wire_package_gated(
   );
 
   let health_before = collect_current_health().await;
-  let targets = extract_wire_backup_targets(loaded);
+  let targets = extract_wire_backup_targets_from_plan(plan);
   let snapshot_handle = snapshot::RollbackPoint::create(
     &format!("pre-fix-{}-{}", loaded.package_id, loaded.version),
     targets,
@@ -270,6 +368,89 @@ pub async fn execute_wire_package_gated(
       continue;
     }
 
+    // Handle `VERIFY` directly so inner quotes inside criteria and whitespace
+    // in captured `$var` values never trip `parse_operation` or `substitute_variables_checked`.
+    if raw_head.eq_ignore_ascii_case("VERIFY") {
+      let body = step.op.trim().strip_prefix(raw_head).unwrap_or("").trim();
+      let (criteria_expr, inline_on_fail) = split_trailing_on_fail(body);
+      let on_fail = inline_on_fail.unwrap_or_else(|| parse_on_fail_policy(step.on_fail.as_deref()));
+      let max_attempts = match on_fail {
+        OnFailPolicy::Retry { max_attempts } => max_attempts.max(1) + 1,
+        _ => 1,
+      };
+      let mut verify_ok = false;
+      let mut verify_err = String::new();
+      for attempt in 1..=max_attempts {
+        match evaluate_verify_criterion(criteria_expr, &variables, translator.as_ref(), &denied_cfg)
+          .await
+        {
+          Ok(_) => {
+            verify_ok = true;
+            break;
+          }
+          Err(err) => {
+            warn!(
+              package_id = %loaded.package_id,
+              step = step_num,
+              attempt,
+              max_attempts,
+              error = %err,
+              "Wire JFX VERIFY step attempt failed"
+            );
+            verify_err = err;
+            if attempt < max_attempts {
+              tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+          }
+        }
+      }
+      if verify_ok {
+        steps_completed += 1;
+        idx += 1;
+        continue;
+      }
+      match on_fail {
+        OnFailPolicy::Continue => {
+          warn!(
+            package_id = %loaded.package_id,
+            step = step_num,
+            error = %verify_err,
+            "Wire JFX VERIFY failed with ON_FAIL CONTINUE — proceeding"
+          );
+          steps_completed += 1;
+          idx += 1;
+        }
+        OnFailPolicy::Skip => {
+          warn!(
+            package_id = %loaded.package_id,
+            step = step_num,
+            error = %verify_err,
+            "Wire JFX VERIFY failed with ON_FAIL SKIP — skipping"
+          );
+          idx += 1;
+        }
+        OnFailPolicy::Abort => {
+          last_error = Some(format!("step {step_num} (VERIFY): {verify_err}"));
+          break;
+        }
+        OnFailPolicy::Rollback | OnFailPolicy::Retry { .. } => {
+          last_error = Some(format!("step {step_num} (VERIFY): {verify_err}"));
+          rolled_back = attempt_rollback(
+            &snapshot_handle,
+            &changed_paths,
+            &mut registry_undo,
+            &plan.rollback_steps,
+            &variables,
+            translator.as_ref(),
+            &denied_cfg,
+          )
+          .await;
+          break;
+        }
+      }
+      continue;
+    }
+
     // Never allow `$var` in the operation verb or RUN_SYSTEM_TOOL tool-name position.
     if has_disallowed_var_position(&step.op) {
       let msg = format!(
@@ -277,40 +458,82 @@ pub async fn execute_wire_package_gated(
       );
       error!(%msg);
       last_error = Some(msg);
-      rolled_back = attempt_rollback(&snapshot_handle, &changed_paths, &mut registry_undo).await;
+      rolled_back = attempt_rollback(
+        &snapshot_handle,
+        &changed_paths,
+        &mut registry_undo,
+        &plan.rollback_steps,
+        &variables,
+        translator.as_ref(),
+        &denied_cfg,
+      )
+      .await;
       break;
     }
 
-    let resolved_op = match substitute_variables_checked(&step.op, &variables) {
+    // Split trailing `-> $var` capture BEFORE variable substitution so reusing
+    // an already-bound variable name as a capture target is never substituted!
+    let (core_op, trailing_capture) = split_trailing_capture(&step.op);
+    let resolved_core_op = match substitute_variables_checked(core_op, &variables) {
       Ok(s) => s,
       Err(reason) => {
         error!(step = step_num, %reason, "blocked tainted variable substitution");
         last_error = Some(reason);
-        rolled_back = attempt_rollback(&snapshot_handle, &changed_paths, &mut registry_undo).await;
+        rolled_back = attempt_rollback(
+          &snapshot_handle,
+          &changed_paths,
+          &mut registry_undo,
+          &plan.rollback_steps,
+          &variables,
+          translator.as_ref(),
+          &denied_cfg,
+        )
+        .await;
         break;
       }
     };
 
     // Re-check denied paths & sensitive read paths AFTER variable substitution.
-    if operation_hits_denied_policy(&resolved_op, &denied_cfg) {
+    if operation_hits_denied_policy(&resolved_core_op, &denied_cfg) {
       let msg =
         format!("step {step_num} refused: resolved operation references denied/sensitive path");
       error!(%msg);
       last_error = Some(msg);
-      rolled_back = attempt_rollback(&snapshot_handle, &changed_paths, &mut registry_undo).await;
+      rolled_back = attempt_rollback(
+        &snapshot_handle,
+        &changed_paths,
+        &mut registry_undo,
+        &plan.rollback_steps,
+        &variables,
+        translator.as_ref(),
+        &denied_cfg,
+      )
+      .await;
       break;
     }
 
-    let parsed = match parse_operation(&resolved_op) {
+    let parsed = match parse_operation(&resolved_core_op) {
       Ok(p) => p,
       Err(e) => {
         let msg = format!("step {step_num} parse error: {e}");
         warn!(%msg);
         last_error = Some(msg);
-        rolled_back = attempt_rollback(&snapshot_handle, &changed_paths, &mut registry_undo).await;
+        rolled_back = attempt_rollback(
+          &snapshot_handle,
+          &changed_paths,
+          &mut registry_undo,
+          &plan.rollback_steps,
+          &variables,
+          translator.as_ref(),
+          &denied_cfg,
+        )
+        .await;
         break;
       }
     };
+    let capture_var_name = trailing_capture
+      .map(str::to_string)
+      .or_else(|| parsed.variable_capture.clone());
 
     let on_fail = parsed
       .on_fail
@@ -326,18 +549,22 @@ pub async fn execute_wire_package_gated(
     let mut step_ok = false;
     let mut step_err_msg = String::new();
     for attempt in 1..=max_attempts {
-      match execute_single_operation(
-        &parsed.operation,
-        translator.as_ref(),
-        &denied_cfg,
-        timeout,
-        &mut changed_paths,
-        &mut registry_undo,
-      )
-      .await
-      {
+      let step_result = if let JfxOperation::Verify { ref criteria } = parsed.operation {
+        evaluate_verify_criterion(criteria, &variables, translator.as_ref(), &denied_cfg).await
+      } else {
+        execute_single_operation(
+          &parsed.operation,
+          translator.as_ref(),
+          &denied_cfg,
+          timeout,
+          &mut changed_paths,
+          &mut registry_undo,
+        )
+        .await
+      };
+      match step_result {
         Ok(stdout) => {
-          if let Some(ref var_name) = parsed.variable_capture
+          if let Some(ref var_name) = capture_var_name
             && is_valid_var_name(var_name)
           {
             variables.insert(var_name.clone(), stdout.trim().to_string());
@@ -403,7 +630,40 @@ pub async fn execute_wire_package_gated(
           "step {step_num} ({}): {step_err_msg}",
           parsed.operation
         ));
-        rolled_back = attempt_rollback(&snapshot_handle, &changed_paths, &mut registry_undo).await;
+        rolled_back = attempt_rollback(
+          &snapshot_handle,
+          &changed_paths,
+          &mut registry_undo,
+          &plan.rollback_steps,
+          &variables,
+          translator.as_ref(),
+          &denied_cfg,
+        )
+        .await;
+        break;
+      }
+    }
+  }
+
+  // 6. Post-execution verification of `plan.verify_criteria`: if any structured
+  //    assertion fails after all steps ran, roll back and report failure.
+  if last_error.is_none() && !plan.verify_criteria.is_empty() {
+    for criterion in &plan.verify_criteria {
+      if let Err(err) =
+        evaluate_verify_criterion(criterion, &variables, translator.as_ref(), &denied_cfg).await
+      {
+        warn!(package_id = %loaded.package_id, %criterion, %err, "post-fix verification failed");
+        last_error = Some(err);
+        rolled_back = attempt_rollback(
+          &snapshot_handle,
+          &changed_paths,
+          &mut registry_undo,
+          &plan.rollback_steps,
+          &variables,
+          translator.as_ref(),
+          &denied_cfg,
+        )
+        .await;
         break;
       }
     }
@@ -412,7 +672,21 @@ pub async fn execute_wire_package_gated(
   let health_after = collect_current_health().await;
 
   let undo_handle = if !rolled_back && last_error.is_none() {
-    snapshot_handle.finish_success().await
+    let persisted_reg = registry_undo.to_persisted();
+    let rollback_ops: Vec<String> = plan
+      .rollback_steps
+      .iter()
+      .map(|s| materialize_rollback_step_op(&s.op, &variables))
+      .collect();
+    snapshot_handle
+      .finish_success_with_metadata(
+        persisted_reg,
+        rollback_ops,
+        changed_paths.clone(),
+        undo_ctx.base_dir,
+        undo_ctx.caller_id,
+      )
+      .await
   } else {
     None
   };
@@ -447,11 +721,38 @@ async fn attempt_rollback(
   snapshot_handle: &snapshot::RollbackPoint,
   changed_paths: &[String],
   registry_undo: &mut RegistryUndoLog,
+  rollback_steps: &[JfxStep],
+  variables: &BTreeMap<String, String>,
+  translator: &dyn platform::PlatformTranslator,
+  denied_cfg: &DeniedPathsConfig,
 ) -> bool {
-  let reg_ok = match registry_undo.rollback_all() {
+  let mut owned_reg = std::mem::take(registry_undo);
+  let reg_ok = if owned_reg.is_empty() {
+    true
+  } else {
+    match tokio::task::spawn_blocking(move || owned_reg.rollback_all()).await {
+      Ok(Ok(())) => true,
+      Ok(Err(re)) => {
+        error!(error = %re, "native Windows registry rollback failed");
+        false
+      }
+      Err(je) => {
+        error!(error = %je, "native Windows registry rollback task failed");
+        false
+      }
+    }
+  };
+  let steps_ok = match execute_rollback_steps_internal(
+    rollback_steps,
+    variables,
+    translator,
+    denied_cfg,
+  )
+  .await
+  {
     Ok(()) => true,
-    Err(re) => {
-      error!(error = %re, "native Windows registry rollback failed");
+    Err(se) => {
+      error!(error = %se, "package rollback_steps execution failed");
       false
     }
   };
@@ -467,7 +768,166 @@ async fn attempt_rollback(
       false
     }
   };
-  reg_ok && fs_ok
+  reg_ok && steps_ok && fs_ok
+}
+
+/// Materialize captured runtime `$var` values into a rollback step before persisting
+/// into `UndoRecord` so manual Undo does not see unresolved variable placeholders.
+fn materialize_rollback_step_op(op: &str, variables: &BTreeMap<String, String>) -> String {
+  let head = op.split_whitespace().next().unwrap_or("");
+  if head.eq_ignore_ascii_case("LOG") {
+    let body = op.trim().strip_prefix(head).unwrap_or("").trim();
+    return format!("LOG {}", substitute_log_variables(body, variables));
+  }
+  if head.eq_ignore_ascii_case("IF") || head.eq_ignore_ascii_case("END_IF") {
+    return op.to_string();
+  }
+  substitute_variables_checked(op, variables).unwrap_or_else(|_| op.to_string())
+}
+
+/// Returns `true` if `s` still contains an unresolved `$var` reference.
+fn has_unresolved_var_ref(s: &str) -> bool {
+  let bytes = s.as_bytes();
+  let mut i = 0;
+  while i < bytes.len() {
+    if bytes[i] == b'$'
+      && let Some(&next) = bytes.get(i + 1)
+      && (next.is_ascii_alphabetic() || next == b'_')
+    {
+      return true;
+    }
+    i += 1;
+  }
+  false
+}
+
+/// Execute persisted JFX rollback step ops during manual `rollback_fix` IPC.
+/// Re-validates every step against static policy before executing.
+pub(crate) async fn execute_rollback_step_ops(ops: &[String]) -> Result<(), String> {
+  if ops.is_empty() {
+    return Ok(());
+  }
+  let steps: Vec<JfxStep> = ops
+    .iter()
+    .enumerate()
+    .map(|(idx, op)| JfxStep {
+      step: idx + 1,
+      op: op.clone(),
+      on_fail: Some("CONTINUE".to_string()),
+      timeout_seconds: Some(DEFAULT_STEP_TIMEOUT_SECS),
+      verify: None,
+    })
+    .collect();
+  validate_plan_steps(&steps).map_err(|e| format!("rollback step failed policy check: {e}"))?;
+  let translator = platform::detect_platform();
+  let denied_cfg = DeniedPathsConfig::default();
+  let vars = BTreeMap::new();
+  execute_rollback_steps_internal(&steps, &vars, translator.as_ref(), &denied_cfg).await
+}
+
+async fn execute_rollback_steps_internal(
+  rollback_steps: &[JfxStep],
+  variables: &BTreeMap<String, String>,
+  translator: &dyn platform::PlatformTranslator,
+  denied_cfg: &DeniedPathsConfig,
+) -> Result<(), String> {
+  if rollback_steps.is_empty() {
+    return Ok(());
+  }
+  let if_block_map = build_if_block_map(rollback_steps);
+  let mut errors = Vec::new();
+  let mut dummy_paths = Vec::new();
+  let mut dummy_reg = RegistryUndoLog::new();
+  let mut idx = 0;
+  while idx < rollback_steps.len() {
+    let step = &rollback_steps[idx];
+    let step_num = idx + 1;
+    let head = step.op.split_whitespace().next().unwrap_or("");
+    if head.eq_ignore_ascii_case("END_IF") {
+      idx += 1;
+      continue;
+    }
+    if head.eq_ignore_ascii_case("IF") {
+      let raw_cond = step.op.trim().strip_prefix(head).unwrap_or("").trim();
+      let cond_met = evaluate_condition(raw_cond, variables, translator, denied_cfg).await;
+      if !cond_met {
+        if let Some(&end_idx) = if_block_map.get(&idx) {
+          idx = end_idx + 1;
+        } else {
+          idx += 1;
+        }
+      } else {
+        idx += 1;
+      }
+      continue;
+    }
+    if head.eq_ignore_ascii_case("LOG") {
+      let body = step.op.trim().strip_prefix(head).unwrap_or("").trim();
+      let msg = substitute_log_variables(body, variables);
+      info!(rollback_step = step_num, op = %msg, "JFX rollback LOG");
+      idx += 1;
+      continue;
+    }
+    if has_disallowed_var_position(&step.op) {
+      errors.push(format!(
+        "rollback step {step_num}: disallowed variable position"
+      ));
+      idx += 1;
+      continue;
+    }
+    let (core_op, _) = split_trailing_capture(&step.op);
+    let resolved = match substitute_variables_checked(core_op, variables) {
+      Ok(s) => s,
+      Err(e) => {
+        errors.push(format!("rollback step {step_num}: {e}"));
+        idx += 1;
+        continue;
+      }
+    };
+    if has_unresolved_var_ref(&resolved) {
+      errors.push(format!(
+        "rollback step {step_num}: unresolved variable reference in '{resolved}'"
+      ));
+      idx += 1;
+      continue;
+    }
+    if operation_hits_denied_policy(&resolved, denied_cfg) {
+      errors.push(format!("rollback step {step_num}: references denied path"));
+      idx += 1;
+      continue;
+    }
+    let parsed = match parse_operation(&resolved) {
+      Ok(p) => p,
+      Err(e) => {
+        errors.push(format!("rollback step {step_num} parse error: {e}"));
+        idx += 1;
+        continue;
+      }
+    };
+    let timeout = Duration::from_secs(step.timeout_seconds.unwrap_or(DEFAULT_STEP_TIMEOUT_SECS));
+    if let Err(e) = execute_single_operation(
+      &parsed.operation,
+      translator,
+      denied_cfg,
+      timeout,
+      &mut dummy_paths,
+      &mut dummy_reg,
+    )
+    .await
+    {
+      warn!(rollback_step = step_num, op = %step.op, error = %e, "rollback step failed");
+      errors.push(format!(
+        "rollback step {step_num} ({}): {e}",
+        parsed.operation
+      ));
+    }
+    idx += 1;
+  }
+  if errors.is_empty() {
+    Ok(())
+  } else {
+    Err(errors.join("; "))
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -486,6 +946,23 @@ fn split_trailing_capture(raw: &str) -> (&str, Option<&str>) {
     }
   }
   (raw, None)
+}
+
+/// Check whether an `IF`/`VERIFY` condition places `$var` in a forbidden
+/// verb/tool position. Unlike regular steps, a condition may legitimately start
+/// with a standalone `$var` (e.g. `VERIFY $status == 'ok'` or `IF $flag`).
+fn condition_has_disallowed_var_position(cond: &str) -> bool {
+  let trimmed = cond.trim();
+  let mut parts = trimmed.split_whitespace();
+  let Some(first) = parts.next() else {
+    return false;
+  };
+  if let Some(var_name) = first.strip_prefix('$')
+    && is_valid_var_name(var_name)
+  {
+    return false;
+  }
+  has_disallowed_var_position(trimmed)
 }
 
 fn has_disallowed_var_position(raw: &str) -> bool {
@@ -532,26 +1009,84 @@ fn split_preserving_backslashes(input: &str) -> Vec<String> {
 
 fn operation_hits_denied_policy(op_str: &str, denied_cfg: &DeniedPathsConfig) -> bool {
   let (core, _) = split_trailing_capture(op_str);
-  let tokens = split_preserving_backslashes(core);
+  let trimmed = core.trim();
+  let first_word = trimmed.split_whitespace().next().unwrap_or("");
+  // Unwrap leading `VERIFY` (and strip inline `ON_FAIL`) so `VERIFY CHECK_FILE ...`
+  // or `VERIFY CHECK_DISK ...` is evaluated with the inner op's stat-only rules.
+  if first_word.eq_ignore_ascii_case("VERIFY") {
+    let body = trimmed.strip_prefix(first_word).unwrap_or("").trim();
+    let (inner, _) = split_trailing_on_fail(body);
+    return operation_hits_denied_policy(inner, denied_cfg);
+  }
+  let tokens = split_preserving_backslashes(trimmed);
   let is_stat_only_disk = tokens
     .first()
     .is_some_and(|v| v.eq_ignore_ascii_case("CHECK_DISK"));
+  let is_stat_only_file = tokens
+    .first()
+    .is_some_and(|v| v.eq_ignore_ascii_case("CHECK_FILE"));
+  let is_system_tool = tokens
+    .first()
+    .is_some_and(|v| v.eq_ignore_ascii_case("RUN_SYSTEM_TOOL"));
 
-  if is_stat_only_disk {
-    if denied_cfg.operation_references_sensitive_stat(op_str) {
+  let policy = command_whitelist::policy();
+
+  // For `RUN_SYSTEM_TOOL <tool> <args...>`, the tool identifier is validated by
+  // `validate_system_tool` / `is_command_safe` and must NEVER be resolved as a
+  // CWD-relative filesystem path (on Windows SCM services, `CWD` is
+  // `C:\Windows\System32`, which contains a `Dism\` subdirectory and causes
+  // bare drive tokens like `C:` to canonicalize to `C:\Windows\System32`).
+  // Instead, validate every parsed non-tool argument candidate against both
+  // `denied_cfg` and `policy`, honoring `is_allowed_volume_root_arg`.
+  if is_system_tool {
+    let (tool_name, parsed_args) = match parse_operation(trimmed) {
+      Ok(parsed) => match parsed.operation {
+        JfxOperation::RunSystemTool { tool, args } => (tool, args),
+        _ => return true,
+      },
+      // Fail closed on malformed quoting or unparseable `RUN_SYSTEM_TOOL` steps
+      // rather than splitting quoted paths with spaces open.
+      Err(_) => return true,
+    };
+    let base_lower = tool_name
+      .rsplit(['/', '\\'])
+      .next()
+      .unwrap_or(&tool_name)
+      .to_ascii_lowercase();
+    let base = base_lower.strip_suffix(".exe").unwrap_or(&base_lower);
+    let arg_refs: Vec<&str> = parsed_args.iter().map(String::as_str).collect();
+    for arg in &parsed_args {
+      for candidate in command_whitelist::extract_arg_path_candidates(arg) {
+        if command_whitelist::is_allowed_volume_root_arg(base, &arg_refs, candidate) {
+          continue;
+        }
+        if denied_cfg.is_denied_path(candidate)
+          || denied_cfg.is_denied_read(candidate)
+          || policy.is_denied_path(candidate)
+          || policy.is_sensitive_read_path(candidate)
+        {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  if is_stat_only_disk || is_stat_only_file {
+    if denied_cfg.operation_references_sensitive_stat(trimmed) {
       return true;
     }
-  } else if denied_cfg.operation_references_denied_path(op_str)
-    || denied_cfg.operation_references_denied_read(op_str)
+  } else if denied_cfg.operation_references_denied_path(trimmed)
+    || denied_cfg.operation_references_denied_read(trimmed)
   {
     return true;
   }
 
-  let policy = command_whitelist::policy();
   // Inspect every non-verb token against the agent's canonical security policy
   // (covers `~/.ssh`, `/Users/*/.ssh`, `~/Library/Keychains`, `.env`, etc.).
-  // For stat-only `CHECK_DISK`, permit bare volume mount roots (`/` / `C:` / `C:\`)
-  // while still blocking every sensitive credential path.
+  // For stat-only `CHECK_DISK`, permit bare volume mount roots (`/` / `C:` / `C:\`).
+  // For stat-only `CHECK_FILE`, block sensitive credential paths while allowing
+  // benign read-only existence checks on system directories (e.g. `/Library/...`).
   for tok in tokens.iter().skip(1) {
     let cleaned = tok.trim().trim_matches('\'').trim_matches('"');
     if cleaned.is_empty() {
@@ -560,11 +1095,62 @@ fn operation_hits_denied_policy(op_str: &str, denied_cfg: &DeniedPathsConfig) ->
     if is_stat_only_disk && native_ops::is_bare_volume_root(cleaned) {
       continue;
     }
+    if is_stat_only_file {
+      if policy.is_sensitive_stat_path(cleaned) {
+        return true;
+      }
+      continue;
+    }
     if policy.is_denied_path(cleaned) || policy.is_sensitive_read_path(cleaned) {
       return true;
     }
   }
   false
+}
+
+/// Statically validate an `IF` or `VERIFY` condition expression fail-closed.
+///
+/// Rejects disallowed variable positions, denied filesystem paths, mutating
+/// operations on either side of `==`/`!=`, and sensitive/invalid Windows
+/// registry reads (`CheckRegistry` / `ReadRegistry`, e.g. `HKLM\SAM\...`).
+fn condition_expr_is_safe(cleaned: &str, denied_cfg: &DeniedPathsConfig) -> bool {
+  if condition_has_disallowed_var_position(cleaned)
+    || operation_hits_denied_policy(cleaned, denied_cfg)
+  {
+    return false;
+  }
+
+  let sides: Vec<&str> = if let Some((l, r)) = cleaned
+    .split_once("==")
+    .or_else(|| cleaned.split_once("!="))
+  {
+    vec![l.trim(), r.trim()]
+  } else {
+    vec![cleaned]
+  };
+
+  for side in sides {
+    let side_head = side.split_whitespace().next().unwrap_or("");
+    if !justfixit_jfx::operations::is_known_operation(side_head) || side.contains('$') {
+      continue;
+    }
+    let normalized = normalize_check_disk_criterion(side);
+    let Ok(parsed_op) = parse_operation(&normalized) else {
+      return false;
+    };
+    if !justfixit_jfx::operations::is_read_only(&parsed_op.operation)
+      && !is_readonly_verify_system_tool(&parsed_op.operation)
+    {
+      return false;
+    }
+    if let JfxOperation::CheckRegistry { ref path } | JfxOperation::ReadRegistry { ref path } =
+      parsed_op.operation
+      && native_ops::validate_registry_operation_policy(path, false, false).is_err()
+    {
+      return false;
+    }
+  }
+  true
 }
 
 pub(crate) fn validate_plan_steps(steps: &[JfxStep]) -> Result<(), ExecutorError> {
@@ -577,8 +1163,19 @@ pub(crate) fn validate_plan_steps(steps: &[JfxStep]) -> Result<(), ExecutorError
     }
     if head.eq_ignore_ascii_case("IF") {
       let cond = step.op.trim().strip_prefix(head).unwrap_or("").trim();
-      if operation_hits_denied_policy(cond, &denied_cfg) {
-        warn!(step = i + 1, cond = %cond, "Wire JFX static check rejected denied path in IF");
+      let cleaned = strip_balanced_outer_quotes(cond).trim();
+      if !condition_expr_is_safe(cleaned, &denied_cfg) {
+        warn!(step = i + 1, cond = %cleaned, "Wire JFX static check rejected unsafe condition in IF");
+        errors += 1;
+      }
+      continue;
+    }
+    if head.eq_ignore_ascii_case("VERIFY") {
+      let body = step.op.trim().strip_prefix(head).unwrap_or("").trim();
+      let (inner, _) = split_trailing_on_fail(body);
+      let cleaned = strip_balanced_outer_quotes(inner).trim();
+      if !condition_expr_is_safe(cleaned, &denied_cfg) {
+        warn!(step = i + 1, criteria = %cleaned, "Wire JFX static check rejected unsafe criteria in VERIFY");
         errors += 1;
       }
       continue;
@@ -599,9 +1196,21 @@ pub(crate) fn validate_plan_steps(steps: &[JfxStep]) -> Result<(), ExecutorError
       errors += 1;
       continue;
     }
-    // Steps containing unresolved `$var` input references are parsed & checked
-    // again at runtime immediately after substitution.
-    if core_op.contains('$') {
+    // Steps containing unresolved `$var` input references still have their verb
+    // and (for RUN_SYSTEM_TOOL) tool name statically validated; full argument
+    // parsing & policy re-validation runs again immediately after substitution.
+    if has_unresolved_var_ref(core_op) {
+      if !justfixit_jfx::operations::is_known_operation(head) {
+        warn!(step = i + 1, op = %step.op, "Wire JFX static check rejected unknown operation verb with variable");
+        errors += 1;
+      } else if head.eq_ignore_ascii_case("RUN_SYSTEM_TOOL") {
+        let tokens = split_preserving_backslashes(core_op);
+        let tool = tokens.get(1).map(String::as_str).unwrap_or("");
+        if platform::validate_system_tool(tool).is_err() {
+          warn!(step = i + 1, tool = %tool, "Wire JFX static check rejected RUN_SYSTEM_TOOL with variable args");
+          errors += 1;
+        }
+      }
       continue;
     }
     match parse_operation(&step.op) {
@@ -624,6 +1233,10 @@ pub(crate) fn validate_plan_steps(steps: &[JfxStep]) -> Result<(), ExecutorError
             .is_some()
           {
             warn!(step = i + 1, tool = %tool, "Wire JFX static check blocked dangerous subcommand");
+            errors += 1;
+          }
+          if let Err(reason) = command_whitelist::is_command_safe(tool, args) {
+            warn!(step = i + 1, tool = %tool, %reason, "Wire JFX static check blocked by Layer 2 command whitelist");
             errors += 1;
           }
         }
@@ -745,12 +1358,18 @@ async fn execute_single_operation(
       std::env::consts::FAMILY
     )),
     JfxOperation::CheckFile { path } => {
-      let resolved = validate_and_expand_path(path, denied_cfg)?;
+      let resolved = validate_and_expand_stat_path(path, denied_cfg)?;
       ensure_no_symlink_ancestors(&resolved)?;
-      if resolved.exists() {
-        Ok("true".to_string())
-      } else {
-        Err(format!("file does not exist: {}", resolved.display()))
+      match std::fs::symlink_metadata(&resolved) {
+        Ok(meta) if is_symlink_or_reparse(&meta) => Err(format!(
+          "refusing to stat symlink/reparse point: {}",
+          resolved.display()
+        )),
+        Ok(_) => Ok("true".to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+          Err(format!("file does not exist: {}", resolved.display()))
+        }
+        Err(e) => Err(format!("cannot stat '{}': {e}", resolved.display())),
       }
     }
     JfxOperation::ReadFileContent { path } => {
@@ -1119,6 +1738,11 @@ async fn execute_single_operation(
       let removed = clear_thumbnail_cache_native()?;
       Ok(format!("cleared {removed} thumbnail cache entries"))
     }
+    JfxOperation::ResetWindowsUpdateCache => reset_windows_update_cache_native().await,
+    JfxOperation::ClearPrintQueue => {
+      let removed = clear_print_queue_native().await?;
+      Ok(format!("cleared {removed} pending print spool file(s)"))
+    }
 
     // ── Native Service Control (Windows SCM + macOS/Linux) ───────
     JfxOperation::CheckService { name } => {
@@ -1271,6 +1895,65 @@ async fn flush_dns_native(
   translator: &dyn platform::PlatformTranslator,
   timeout: Duration,
 ) -> Result<String, String> {
+  #[cfg(windows)]
+  {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = translator;
+    // Enforce both Layer 1 (`safety_policy.toml`) and Layer 2 (`command_whitelist`)
+    // before spawning `%SystemRoot%\System32\ipconfig.exe /flushdns`.
+    if let PatternVerdict::Block {
+      category, reason, ..
+    } = pattern_rules::analyze_command("ipconfig.exe", &["/flushdns"])
+    {
+      return Err(format!(
+        "command blocked by Layer 1 safety policy ({category}): {reason}"
+      ));
+    }
+    command_whitelist::is_command_safe("ipconfig.exe", &["/flushdns".to_string()])
+      .map_err(|e| format!("command blocked by security policy: {e}"))?;
+    let (ipconfig, sys32_dir) = PrivilegeEscalation::resolve_windows_system_program("ipconfig.exe")
+      .map_err(|e| format!("failed to resolve ipconfig.exe: {e}"))?;
+
+    let output = tokio::time::timeout(
+      timeout,
+      Command::new(&ipconfig)
+        .arg("/flushdns")
+        .current_dir(&sys32_dir)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output(),
+    )
+    .await
+    .map_err(|_| format!("command 'ipconfig.exe' timed out after {timeout:?}"))?
+    .map_err(|e| format!("failed to spawn 'ipconfig.exe': {e}"))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    if output.status.success() {
+      return Ok(stdout);
+    }
+    let combined_lower = format!("{stdout} {stderr}").to_ascii_lowercase();
+    let looks_like_access_denied = output.status.code() == Some(5)
+      || combined_lower.contains("elevation")
+      || combined_lower.contains("access is denied");
+    if !PrivilegeEscalation::is_elevated() && looks_like_access_denied {
+      let elevated_cmd = PlatformCommand {
+        executable: "ipconfig.exe".into(),
+        args: vec!["/flushdns".into()],
+        requires_admin: true,
+        description: "Flush DNS cache".into(),
+      };
+      return run_whitelisted_command(&elevated_cmd, timeout).await;
+    }
+    Err(format!(
+      "'ipconfig.exe /flushdns' exited with {:?}: {}",
+      output.status.code(),
+      if stderr.trim().is_empty() {
+        stdout.trim()
+      } else {
+        stderr.trim()
+      }
+    ))
+  }
   #[cfg(target_os = "macos")]
   {
     let _ = translator;
@@ -1311,7 +1994,7 @@ async fn flush_dns_native(
       Err(e) => Err(e),
     }
   }
-  #[cfg(not(target_os = "macos"))]
+  #[cfg(all(not(windows), not(target_os = "macos")))]
   {
     let cmd = translator
       .translate(&JfxOperation::FlushDns)
@@ -1331,20 +2014,30 @@ async fn restart_service_native(name: &str, timeout: Duration) -> Result<String,
         // Standard desktop user without elevation: fall back to UAC-elevated `sc.exe`.
       }
     }
-    let stop_cmd = PlatformCommand {
-      executable: "sc.exe".into(),
-      args: vec!["stop".into(), name.into()],
-      requires_admin: true,
-      description: format!("Stop Windows service {name}"),
-    };
-    // Tolerate exit 1062 (service already stopped) before starting it back up.
-    if let Err(e) = run_whitelisted_command(&stop_cmd, timeout).await
-      && !e.contains("1062")
-      && !e.to_ascii_lowercase().contains("not been started")
-    {
-      warn!(service = %name, error = %e, "sc.exe stop returned non-zero; attempting start");
+    // Skip `sc.exe stop` if a read-only SCM check confirms the service is already
+    // stopped, avoiding an unnecessary back-to-back UAC prompt before `sc.exe start`.
+    let already_stopped = matches!(
+      native_ops::windows_scm::check_service_native(name).await,
+      native_ops::NativeWindowsOutcome::Err(ref msg) if msg.contains("Stopped")
+    );
+    if !already_stopped {
+      let stop_cmd = PlatformCommand {
+        executable: "sc.exe".into(),
+        args: vec!["stop".into(), name.into()],
+        requires_admin: true,
+        description: format!("Stop Windows service {name}"),
+      };
+      // Tolerate ONLY exit 1062 (service already stopped); return immediately on
+      // any other failure (1052 non-stoppable, 1060 nonexistent, UAC cancel/timeout)
+      // so we never pop a futile second UAC prompt for `sc.exe start`.
+      if let Err(e) = run_whitelisted_command(&stop_cmd, timeout).await {
+        let lower = e.to_ascii_lowercase();
+        if !e.contains("1062") && !lower.contains("not been started") {
+          return Err(e);
+        }
+      }
+      tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    tokio::time::sleep(Duration::from_secs(1)).await;
     let start_cmd = PlatformCommand {
       executable: "sc.exe".into(),
       args: vec!["start".into(), name.into()],
@@ -1375,7 +2068,426 @@ async fn restart_service_native(name: &str, timeout: Duration) -> Result<String,
   }
 }
 
+/// Administrative / link state of a discovered Windows network adapter.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowsAdapterState {
+  Connected,
+  Disconnected,
+  Disabled,
+}
+
+/// Hardware/transport classification of a discovered Windows network adapter.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowsAdapterKind {
+  PhysicalWireless,
+  PhysicalWired,
+  Virtual,
+}
+
+/// Locale-independent representation of a discovered Windows network adapter
+/// (populated from WMI `Win32_NetworkAdapter` primarily, or column-offset
+/// `netsh interface show interface` parsing as fallback).
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WindowsAdapterCandidate {
+  name: String,
+  description: String,
+  state: WindowsAdapterState,
+  kind: WindowsAdapterKind,
+}
+
+/// Find the starting column offset of the 4th column (`Interface Name` in
+/// English, or the localized equivalent) from the header line immediately above
+/// the `---` divider in `netsh interface show interface` output.
+#[cfg(any(windows, test))]
+fn find_netsh_name_column_offset(header_line: &str) -> Option<usize> {
+  // Columns in `netsh interface show interface` are separated by >= 2 spaces:
+  // `Admin State    State          Type             Interface Name`
+  // `Verw.-Status   Status         Typ              Schnittstellenname`
+  let chars: Vec<(usize, char)> = header_line.char_indices().collect();
+  let mut col_starts = Vec::new();
+  let mut idx = 0usize;
+  while idx < chars.len() {
+    while idx < chars.len() && chars[idx].1.is_whitespace() {
+      idx += 1;
+    }
+    if idx >= chars.len() {
+      break;
+    }
+    col_starts.push(chars[idx].0);
+    // Advance until at least 2 consecutive spaces (column separator) or EOL.
+    while idx < chars.len() {
+      if chars[idx].1.is_whitespace() {
+        let mut ws = 0usize;
+        while idx + ws < chars.len() && chars[idx + ws].1.is_whitespace() {
+          ws += 1;
+        }
+        if ws >= 2 {
+          idx += ws;
+          break;
+        }
+        idx += ws;
+      } else {
+        idx += 1;
+      }
+    }
+  }
+  col_starts.get(3).copied()
+}
+
+/// Parse the tabular output of `netsh interface show interface` into adapter
+/// candidates.
+///
+/// Uses the header line's 4th-column offset when present so localized
+/// multi-word states (such as German `"Nicht verbunden"` or French
+/// `"Non connecté"`) never shift into `Interface Name`.
+#[cfg(any(windows, test))]
+fn parse_windows_netsh_interfaces(output: &str) -> Vec<WindowsAdapterCandidate> {
+  let mut rows = Vec::new();
+  let mut last_non_empty: Option<&str> = None;
+  let mut name_col_offset: Option<usize> = None;
+  let mut past_divider = false;
+
+  for raw_line in output.lines() {
+    let trimmed = raw_line.trim();
+    if trimmed.is_empty() {
+      continue;
+    }
+    if !past_divider {
+      if trimmed.len() >= 10 && trimmed.chars().all(|c| c == '-') {
+        past_divider = true;
+        if let Some(header) = last_non_empty {
+          name_col_offset = find_netsh_name_column_offset(header);
+        }
+      } else {
+        last_non_empty = Some(raw_line);
+      }
+      continue;
+    }
+
+    let (prefix_cols, name) = if let Some(offset) = name_col_offset
+      && raw_line.len() > offset
+      && raw_line.is_char_boundary(offset)
+    {
+      (&raw_line[..offset], raw_line[offset..].trim())
+    } else {
+      let mut parts = trimmed.split_whitespace();
+      let (Some(a), Some(b), Some(c)) = (parts.next(), parts.next(), parts.next()) else {
+        continue;
+      };
+      let mut rest = trimmed;
+      for tok in [a, b, c] {
+        rest = rest.trim_start();
+        let Some(after) = rest.strip_prefix(tok) else {
+          rest = "";
+          break;
+        };
+        rest = after;
+      }
+      let prefix_len = trimmed.len().saturating_sub(rest.len());
+      (&trimmed[..prefix_len], rest.trim())
+    };
+
+    if name.is_empty() {
+      continue;
+    }
+    let prefix_lower = prefix_cols.to_ascii_lowercase();
+    let tokens: Vec<&str> = prefix_lower.split_whitespace().collect();
+    let first = tokens.first().copied().unwrap_or("");
+    let enabled = matches!(
+      first,
+      "enabled" | "aktiviert" | "activé" | "habilitado" | "abilitato"
+    ) || !matches!(
+      first,
+      "disabled" | "deaktiviert" | "désactivé" | "deshabilitado" | "disabilitato"
+    );
+    let connected = tokens
+      .iter()
+      .skip(1)
+      .any(|t| matches!(*t, "connected" | "verbunden" | "connecté" | "conectado"))
+      && !prefix_lower.contains("disconnected")
+      && !prefix_lower.contains("nicht verbunden")
+      && !prefix_lower.contains("non connecté")
+      && !prefix_lower.contains("desconectado");
+    let is_physical = !prefix_lower.contains("internal")
+      && !prefix_lower.contains("loopback")
+      && !is_virtual_adapter_name(name);
+
+    let state = if !enabled {
+      WindowsAdapterState::Disabled
+    } else if connected {
+      WindowsAdapterState::Connected
+    } else {
+      WindowsAdapterState::Disconnected
+    };
+    let kind = if !is_physical {
+      WindowsAdapterKind::Virtual
+    } else if is_wireless_adapter_name(name) {
+      WindowsAdapterKind::PhysicalWireless
+    } else {
+      WindowsAdapterKind::PhysicalWired
+    };
+
+    rows.push(WindowsAdapterCandidate {
+      name: name.to_string(),
+      description: String::new(),
+      state,
+      kind,
+    });
+  }
+  rows
+}
+
+#[cfg(any(windows, test))]
+fn is_wireless_adapter_name(name: &str) -> bool {
+  let lower = name.to_ascii_lowercase();
+  lower.contains("wi-fi")
+    || lower.contains("wifi")
+    || lower.contains("wlan")
+    || lower.contains("wireless")
+    || lower.contains("802.11")
+}
+
+#[cfg(any(windows, test))]
+fn is_virtual_adapter_name(name: &str) -> bool {
+  let lower = name.to_ascii_lowercase();
+  lower.contains("vethernet")
+    || lower.contains("hyper-v")
+    || lower.contains("wsl")
+    || lower.contains("loopback")
+    || lower.contains("tailscale")
+    || lower.contains("zerotier")
+    || lower.contains("wireguard")
+    || lower.contains("vmware")
+    || lower.contains("virtualbox")
+    || lower.contains("docker")
+    || lower.contains("bluetooth")
+    || lower.contains("openvpn")
+    || lower.contains("wintun")
+    || lower.contains("tap-windows")
+    || lower.contains("nordlynx")
+    || lower.contains("anyconnect")
+    || lower.contains("warp")
+    || lower.contains("local area connection*")
+}
+
+/// Resolve a requested Windows network adapter name (`'auto'`, `'Wi-Fi'`, or an
+/// explicit adapter name) against discovered adapter candidates.
+///
+/// Returns `(validated_adapter_name, currently_enabled)` so callers can skip
+/// `disable` when recovering an already-disabled adapter. Every candidate is
+/// filtered through [`validate_adapter_name`] *inside* selection predicates so
+/// invalid virtual/hotspot names (e.g. `Local Area Connection* 10`) are
+/// skipped rather than aborting discovery.
+#[cfg(any(windows, test))]
+fn select_windows_adapter_candidate(
+  requested: &str,
+  candidates: &[WindowsAdapterCandidate],
+) -> Result<(String, bool), String> {
+  let trimmed = requested.trim();
+  let is_auto = trimmed.eq_ignore_ascii_case("auto");
+  let is_generic_wifi =
+    trimmed.eq_ignore_ascii_case("wi-fi") || trimmed.eq_ignore_ascii_case("wifi");
+
+  let is_valid_name = |c: &WindowsAdapterCandidate| validate_adapter_name(&c.name).is_ok();
+  let is_non_virtual = |c: &WindowsAdapterCandidate| {
+    c.kind != WindowsAdapterKind::Virtual
+      && !is_virtual_adapter_name(&c.name)
+      && !is_virtual_adapter_name(&c.description)
+  };
+  let is_wireless = |c: &WindowsAdapterCandidate| {
+    c.kind == WindowsAdapterKind::PhysicalWireless
+      || is_wireless_adapter_name(&c.name)
+      || is_wireless_adapter_name(&c.description)
+  };
+
+  if !is_auto
+    && let Some(exact) = candidates
+      .iter()
+      .find(|c| c.name.eq_ignore_ascii_case(trimmed) && is_valid_name(c))
+  {
+    return Ok((
+      exact.name.clone(),
+      exact.state != WindowsAdapterState::Disabled,
+    ));
+  }
+
+  if is_auto || is_generic_wifi {
+    // 1. Connected physical wireless adapter.
+    if let Some(wifi) = candidates.iter().find(|c| {
+      is_valid_name(c)
+        && is_non_virtual(c)
+        && is_wireless(c)
+        && c.state == WindowsAdapterState::Connected
+    }) {
+      return Ok((wifi.name.clone(), true));
+    }
+    // 2. Enabled physical wireless adapter (e.g. disconnected Wi-Fi needing reset).
+    if let Some(wifi) = candidates.iter().find(|c| {
+      is_valid_name(c)
+        && is_non_virtual(c)
+        && is_wireless(c)
+        && c.state != WindowsAdapterState::Disabled
+    }) {
+      return Ok((wifi.name.clone(), true));
+    }
+    // 3. Disabled physical wireless adapter (enables recovery & rollback self-healing).
+    if let Some(wifi) = candidates.iter().find(|c| {
+      is_valid_name(c)
+        && is_non_virtual(c)
+        && is_wireless(c)
+        && c.state == WindowsAdapterState::Disabled
+    }) {
+      return Ok((wifi.name.clone(), false));
+    }
+    // 4. For `'auto'` only, fall back to a connected physical non-virtual adapter (e.g. Ethernet).
+    if is_auto
+      && let Some(wired) = candidates.iter().find(|c| {
+        is_valid_name(c) && is_non_virtual(c) && c.state == WindowsAdapterState::Connected
+      })
+    {
+      return Ok((wired.name.clone(), true));
+    }
+    return Err(format!(
+      "no matching active network adapter found for '{trimmed}'"
+    ));
+  }
+
+  validate_adapter_name(trimmed).map_err(|e| e.to_string())?;
+  Ok((trimmed.to_string(), true))
+}
+
+/// Locale-independent Windows adapter enumeration via WMI `Win32_NetworkAdapter`
+/// on an isolated thread with fresh COM initialization.
+#[cfg(windows)]
+async fn query_windows_adapters_wmi() -> Option<Vec<WindowsAdapterCandidate>> {
+  #[derive(serde::Deserialize)]
+  #[serde(rename_all = "PascalCase")]
+  struct WmiNetworkAdapter {
+    #[serde(rename = "NetConnectionID")]
+    net_connection_id: Option<String>,
+    name: Option<String>,
+    net_enabled: Option<bool>,
+    net_connection_status: Option<u16>,
+    #[serde(rename = "AdapterTypeID")]
+    adapter_type_id: Option<u16>,
+    physical_adapter: Option<bool>,
+  }
+
+  let handle = std::thread::spawn(|| -> Option<Vec<WindowsAdapterCandidate>> {
+    use wmi::{COMLibrary, WMIConnection};
+    let com = COMLibrary::new().ok()?;
+    let wmi_con = WMIConnection::new(com).ok()?;
+    let rows: Vec<WmiNetworkAdapter> = wmi_con
+      .raw_query(
+        "SELECT NetConnectionID, Name, NetEnabled, NetConnectionStatus, AdapterTypeID, PhysicalAdapter FROM Win32_NetworkAdapter WHERE NetConnectionID IS NOT NULL",
+      )
+      .ok()?;
+    let candidates = rows
+      .into_iter()
+      .filter_map(|r| {
+        let name = r.net_connection_id?.trim().to_string();
+        if name.is_empty() {
+          return None;
+        }
+        let description = r.name.unwrap_or_default();
+        let is_physical = r.physical_adapter.unwrap_or(true)
+          && !is_virtual_adapter_name(&name)
+          && !is_virtual_adapter_name(&description);
+        let is_wireless = r.adapter_type_id == Some(9)
+          || is_wireless_adapter_name(&name)
+          || is_wireless_adapter_name(&description);
+        let state = if !r.net_enabled.unwrap_or(false) {
+          WindowsAdapterState::Disabled
+        } else if r.net_connection_status == Some(2) {
+          // Win32_NetworkAdapter NetConnectionStatus == 2 means Connected.
+          WindowsAdapterState::Connected
+        } else {
+          WindowsAdapterState::Disconnected
+        };
+        let kind = if !is_physical {
+          WindowsAdapterKind::Virtual
+        } else if is_wireless {
+          WindowsAdapterKind::PhysicalWireless
+        } else {
+          WindowsAdapterKind::PhysicalWired
+        };
+        Some(WindowsAdapterCandidate {
+          name,
+          description,
+          state,
+          kind,
+        })
+      })
+      .collect::<Vec<_>>();
+    (!candidates.is_empty()).then_some(candidates)
+  });
+
+  tokio::time::timeout(
+    Duration::from_secs(10),
+    tokio::task::spawn_blocking(move || handle.join().ok().flatten()),
+  )
+  .await
+  .ok()
+  .and_then(Result::ok)
+  .flatten()
+}
+
+#[cfg(windows)]
+async fn discover_windows_adapter(requested: &str) -> Result<(String, bool), String> {
+  // Primary: locale-independent WMI Win32_NetworkAdapter query.
+  if let Some(wmi_candidates) = query_windows_adapters_wmi().await {
+    return select_windows_adapter_candidate(requested, &wmi_candidates);
+  }
+
+  // Fallback: column-offset parsed `netsh.exe interface show interface`.
+  const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+  let probe_args = ["interface", "show", "interface"];
+  if let PatternVerdict::Block {
+    category, reason, ..
+  } = pattern_rules::analyze_command("netsh.exe", &probe_args)
+  {
+    return Err(format!(
+      "command blocked by Layer 1 safety policy ({category}): {reason}"
+    ));
+  }
+  let probe_owned: Vec<String> = probe_args.iter().map(|s| (*s).to_string()).collect();
+  command_whitelist::is_command_safe("netsh.exe", &probe_owned)
+    .map_err(|e| format!("command blocked by security policy: {e}"))?;
+
+  let (netsh, sys32_dir) = PrivilegeEscalation::resolve_windows_system_program("netsh.exe")
+    .map_err(|e| format!("failed to resolve netsh.exe: {e}"))?;
+  let output = tokio::time::timeout(
+    Duration::from_secs(10),
+    Command::new(&netsh)
+      .args(probe_args)
+      .current_dir(&sys32_dir)
+      .creation_flags(CREATE_NO_WINDOW)
+      .output(),
+  )
+  .await
+  .map_err(|_| "netsh interface discovery timed out".to_string())?
+  .map_err(|e| format!("failed to spawn netsh.exe for adapter discovery: {e}"))?;
+
+  if !output.status.success() {
+    if requested.eq_ignore_ascii_case("auto") {
+      return Err("failed to query Windows network interfaces via netsh".to_string());
+    }
+    return Ok((requested.to_string(), true));
+  }
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  let candidates = parse_windows_netsh_interfaces(&stdout);
+  if candidates.is_empty() && !requested.eq_ignore_ascii_case("auto") {
+    return Ok((requested.to_string(), true));
+  }
+  select_windows_adapter_candidate(requested, &candidates)
+}
+
 async fn reset_network_adapter_native(name: &str, timeout: Duration) -> Result<String, String> {
+  #[cfg(windows)]
+  let (target_name, currently_enabled) = discover_windows_adapter(name).await?;
   #[cfg(windows)]
   let (down_cmd, up_cmd) = (
     PlatformCommand {
@@ -1384,11 +2496,11 @@ async fn reset_network_adapter_native(name: &str, timeout: Duration) -> Result<S
         "interface".into(),
         "set".into(),
         "interface".into(),
-        name.into(),
-        "disable".into(),
+        format!("name={target_name}"),
+        "admin=disable".into(),
       ],
       requires_admin: true,
-      description: format!("Disable network adapter {name}"),
+      description: format!("Disable network adapter {target_name}"),
     },
     PlatformCommand {
       executable: "netsh.exe".into(),
@@ -1396,13 +2508,15 @@ async fn reset_network_adapter_native(name: &str, timeout: Duration) -> Result<S
         "interface".into(),
         "set".into(),
         "interface".into(),
-        name.into(),
-        "enable".into(),
+        format!("name={target_name}"),
+        "admin=enable".into(),
       ],
       requires_admin: true,
-      description: format!("Enable network adapter {name}"),
+      description: format!("Enable network adapter {target_name}"),
     },
   );
+  #[cfg(not(windows))]
+  let currently_enabled = true;
   #[cfg(target_os = "macos")]
   let (down_cmd, up_cmd) = (
     PlatformCommand {
@@ -1438,8 +2552,10 @@ async fn reset_network_adapter_native(name: &str, timeout: Duration) -> Result<S
     },
   );
 
-  run_whitelisted_command(&down_cmd, timeout).await?;
-  tokio::time::sleep(Duration::from_secs(2)).await;
+  if currently_enabled {
+    run_whitelisted_command(&down_cmd, timeout).await?;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+  }
   run_whitelisted_command(&up_cmd, timeout).await
 }
 
@@ -1493,13 +2609,17 @@ async fn run_whitelisted_command(
     ));
   }
 
-  let output = tokio::time::timeout(
-    timeout,
-    Command::new(&cmd.executable).args(&cmd.args).output(),
-  )
-  .await
-  .map_err(|_| format!("command '{}' timed out after {timeout:?}", cmd.executable))?
-  .map_err(|e| format!("failed to spawn '{}': {e}", cmd.executable))?;
+  let mut child = Command::new(&cmd.executable);
+  child.args(&cmd.args);
+  #[cfg(windows)]
+  {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    child.creation_flags(CREATE_NO_WINDOW);
+  }
+  let output = tokio::time::timeout(timeout, child.output())
+    .await
+    .map_err(|_| format!("command '{}' timed out after {timeout:?}", cmd.executable))?
+    .map_err(|e| format!("failed to spawn '{}': {e}", cmd.executable))?;
 
   let stdout = String::from_utf8_lossy(&output.stdout).to_string();
   let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -1659,6 +2779,29 @@ fn validate_and_expand_path(raw: &str, denied_cfg: &DeniedPathsConfig) -> Result
     || denied_cfg.is_denied_read(&expanded_str)
   {
     return Err(format!("path denied by security policy: {raw}"));
+  }
+
+  Ok(expanded)
+}
+
+/// Stat-only path validation for `CHECK_FILE`: blocks every sensitive credential
+/// path (SSH keys, `.env`, Keychains, SAM, `/etc/shadow`, etc.) while permitting
+/// benign read-only existence checks on system locations (e.g. `/usr/sbin/diskutil`,
+/// `C:\Windows\System32\sfc.exe`, `/Library/...`).
+fn validate_and_expand_stat_path(
+  raw: &str,
+  denied_cfg: &DeniedPathsConfig,
+) -> Result<PathBuf, String> {
+  let expanded = expand_safe_path(raw)?;
+  let expanded_str = expanded.to_string_lossy();
+  let policy = command_whitelist::policy();
+
+  if policy.is_sensitive_stat_path(raw)
+    || policy.is_sensitive_stat_path(&expanded_str)
+    || denied_cfg.is_sensitive_stat_path(raw)
+    || denied_cfg.is_sensitive_stat_path(&expanded_str)
+  {
+    return Err(format!("stat path denied by security policy: {raw}"));
   }
 
   Ok(expanded)
@@ -2060,6 +3203,312 @@ fn clear_thumbnail_cache_native() -> Result<usize, String> {
   }
 }
 
+/// Maximum recursion depth for pure-Rust directory clearing helpers.
+#[cfg(any(windows, test))]
+const MAX_SAFE_CLEAR_DEPTH: usize = 16;
+
+/// Verify that `parent.join(child)` is a real non-reparse directory if present.
+#[cfg(any(windows, test))]
+fn verify_intermediate_dir(parent: &Path, child: &str) -> Result<Option<PathBuf>, String> {
+  let p = parent.join(child);
+  match std::fs::symlink_metadata(&p) {
+    Ok(m) => {
+      if is_symlink_or_reparse(&m) || !m.is_dir() {
+        return Err(format!(
+          "refusing symlink, reparse point, or non-directory: {}",
+          p.display()
+        ));
+      }
+      Ok(Some(p))
+    }
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(e) => Err(format!("cannot stat '{}': {e}", p.display())),
+  }
+}
+
+/// Remove a verified non-reparse regular file, clearing the Windows read-only
+/// file attribute (`FILE_ATTRIBUTE_READONLY`) and retrying once on Windows if
+/// `PermissionDenied` occurs.
+#[cfg(any(windows, test))]
+fn remove_regular_file_clearing_readonly(path: &Path) -> std::io::Result<()> {
+  match std::fs::remove_file(path) {
+    Ok(()) => Ok(()),
+    #[cfg(windows)]
+    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+      if let Ok(meta) = std::fs::symlink_metadata(path)
+        && !is_symlink_or_reparse(&meta)
+        && meta.is_file()
+        && meta.permissions().readonly()
+      {
+        let mut perms = meta.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        if std::fs::set_permissions(path, perms).is_ok() {
+          return std::fs::remove_file(path);
+        }
+      }
+      Err(e)
+    }
+    Err(e) => Err(e),
+  }
+}
+
+/// Recursively remove regular files and real subdirectories inside `dir` without
+/// ever following symlinks or NTFS junctions/reparse points.
+///
+/// Returns `(removed_entries, permission_denied_errors)`. Locked or transient
+/// in-use files are skipped gracefully; callers decide whether all-denied
+/// indicates missing administrator privileges.
+#[cfg(any(windows, test))]
+fn clear_dir_tree_no_reparse(
+  dir: &Path,
+  depth: usize,
+  budget: &mut usize,
+) -> Result<(usize, usize), String> {
+  if depth > MAX_SAFE_CLEAR_DEPTH {
+    return Ok((0, 0));
+  }
+  let dir_meta = match std::fs::symlink_metadata(dir) {
+    Ok(m) => m,
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
+    Err(e) => return Err(format!("cannot stat '{}': {e}", dir.display())),
+  };
+  if is_symlink_or_reparse(&dir_meta) || !dir_meta.is_dir() {
+    return Err(format!(
+      "refusing to clear symlink, reparse point, or non-directory: {}",
+      dir.display()
+    ));
+  }
+
+  let entries = std::fs::read_dir(dir).map_err(|e| {
+    if e.kind() == std::io::ErrorKind::PermissionDenied {
+      format!(
+        "administrator privileges required to read '{}': {e}",
+        dir.display()
+      )
+    } else {
+      format!("cannot read directory '{}': {e}", dir.display())
+    }
+  })?;
+
+  let mut removed = 0usize;
+  let mut denied = 0usize;
+
+  for entry in entries.flatten() {
+    if *budget == 0 {
+      break;
+    }
+    *budget -= 1;
+
+    let entry_path = entry.path();
+    let Ok(meta) = std::fs::symlink_metadata(&entry_path) else {
+      continue;
+    };
+    if is_symlink_or_reparse(&meta) {
+      // Never traverse or unlink symlinks/reparse junctions.
+      continue;
+    }
+
+    if meta.is_dir() {
+      let (child_removed, child_denied) =
+        clear_dir_tree_no_reparse(&entry_path, depth + 1, budget)?;
+      removed += child_removed;
+      denied += child_denied;
+      match std::fs::remove_dir(&entry_path) {
+        Ok(()) => removed += 1,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => denied += 1,
+        Err(_) => {}
+      }
+    } else if meta.is_file() {
+      match remove_regular_file_clearing_readonly(&entry_path) {
+        Ok(()) => removed += 1,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => denied += 1,
+        Err(_) => {}
+      }
+    }
+  }
+
+  Ok((removed, denied))
+}
+
+/// Pure-Rust implementation of `RESET_WINDOWS_UPDATE_CACHE` scoped strictly to
+/// `<sys_root>\SoftwareDistribution\Download` and `<sys_root>\System32\catroot2`.
+///
+/// Uses independent entry budgets for `Download` and `catroot2` so a large
+/// stuck download tree can never starve `catroot2` cleanup.
+#[cfg(any(windows, test))]
+fn reset_windows_update_cache_in_root_with_budget(
+  sys_root: &Path,
+  per_dir_budget: usize,
+) -> Result<String, String> {
+  ensure_no_symlink_ancestors(sys_root)?;
+  let root_meta = std::fs::symlink_metadata(sys_root)
+    .map_err(|e| format!("cannot stat system root '{}': {e}", sys_root.display()))?;
+  if !root_meta.is_dir() || is_symlink_or_reparse(&root_meta) {
+    return Err(format!(
+      "refusing symlink or non-directory system root: {}",
+      sys_root.display()
+    ));
+  }
+
+  let mut download_budget = per_dir_budget;
+  let mut catroot_budget = per_dir_budget;
+  let mut download_removed = 0usize;
+  let mut catroot_removed = 0usize;
+  let mut total_denied = 0usize;
+
+  if let Some(sd) = verify_intermediate_dir(sys_root, "SoftwareDistribution")?
+    && let Some(download) = verify_intermediate_dir(&sd, "Download")?
+  {
+    let (r, d) = clear_dir_tree_no_reparse(&download, 0, &mut download_budget)?;
+    download_removed = r;
+    total_denied += d;
+  }
+
+  if let Some(sys32) = verify_intermediate_dir(sys_root, "System32")?
+    && let Some(catroot2) = verify_intermediate_dir(&sys32, "catroot2")?
+  {
+    let (r, d) = clear_dir_tree_no_reparse(&catroot2, 0, &mut catroot_budget)?;
+    catroot_removed = r;
+    total_denied += d;
+  }
+
+  if download_removed == 0 && catroot_removed == 0 && total_denied > 0 {
+    return Err(format!(
+      "RESET_WINDOWS_UPDATE_CACHE requires administrator privileges ({total_denied} permission-denied entries)"
+    ));
+  }
+
+  let mut notes = Vec::new();
+  if download_budget == 0 {
+    notes.push("Download entry cap reached");
+  }
+  if catroot_budget == 0 {
+    notes.push("catroot2 entry cap reached");
+  }
+  let suffix = if notes.is_empty() {
+    String::new()
+  } else {
+    format!(" ({})", notes.join(", "))
+  };
+
+  Ok(format!(
+    "reset Windows Update cache: cleared {download_removed} SoftwareDistribution\\Download entries and {catroot_removed} catroot2 entries{suffix}"
+  ))
+}
+
+#[cfg(any(windows, test))]
+fn reset_windows_update_cache_in_root(sys_root: &Path) -> Result<String, String> {
+  reset_windows_update_cache_in_root_with_budget(sys_root, MAX_CACHE_CLEANUP_ENTRIES)
+}
+
+async fn reset_windows_update_cache_native() -> Result<String, String> {
+  #[cfg(windows)]
+  {
+    tokio::task::spawn_blocking(|| {
+      let sys_root = PrivilegeEscalation::verified_windows_root_dir()?;
+      reset_windows_update_cache_in_root(&sys_root)
+    })
+    .await
+    .map_err(|e| format!("RESET_WINDOWS_UPDATE_CACHE task failed: {e}"))?
+  }
+  #[cfg(not(windows))]
+  {
+    Err("RESET_WINDOWS_UPDATE_CACHE is only supported on Windows".to_string())
+  }
+}
+
+/// Pure-Rust implementation of `CLEAR_PRINT_QUEUE`: deletes ONLY immediate
+/// regular non-reparse `.SPL` and `.SHD` spool files inside `printers_dir`.
+///
+/// Cross-platform for unit testing against a temporary directory.
+#[cfg(any(windows, test))]
+fn clear_print_queue_in_dir(printers_dir: &Path) -> Result<usize, String> {
+  ensure_no_symlink_ancestors(printers_dir)?;
+  let dir_meta = match std::fs::symlink_metadata(printers_dir) {
+    Ok(m) => m,
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+    Err(e) => return Err(format!("cannot stat '{}': {e}", printers_dir.display())),
+  };
+  if is_symlink_or_reparse(&dir_meta) || !dir_meta.is_dir() {
+    return Err(format!(
+      "refusing to clear print queue through symlink or non-directory: {}",
+      printers_dir.display()
+    ));
+  }
+
+  let entries = std::fs::read_dir(printers_dir).map_err(|e| {
+    if e.kind() == std::io::ErrorKind::PermissionDenied {
+      format!(
+        "administrator privileges required to read print spool directory '{}': {e}",
+        printers_dir.display()
+      )
+    } else {
+      format!(
+        "cannot read print spool directory '{}': {e}",
+        printers_dir.display()
+      )
+    }
+  })?;
+
+  let mut removed = 0usize;
+  let mut denied = 0usize;
+
+  for entry in entries.take(MAX_CACHE_CLEANUP_ENTRIES).flatten() {
+    let entry_path = entry.path();
+    let Some(ext) = entry_path.extension().and_then(|e| e.to_str()) else {
+      continue;
+    };
+    if !ext.eq_ignore_ascii_case("spl") && !ext.eq_ignore_ascii_case("shd") {
+      continue;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(&entry_path) else {
+      continue;
+    };
+    if is_symlink_or_reparse(&meta) || !meta.is_file() {
+      continue;
+    }
+    match remove_regular_file_clearing_readonly(&entry_path) {
+      Ok(()) => removed += 1,
+      Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => denied += 1,
+      Err(_) => {}
+    }
+  }
+
+  if removed == 0 && denied > 0 {
+    return Err(format!(
+      "CLEAR_PRINT_QUEUE requires administrator privileges ({denied} permission-denied spool file(s))"
+    ));
+  }
+
+  Ok(removed)
+}
+
+async fn clear_print_queue_native() -> Result<usize, String> {
+  #[cfg(windows)]
+  {
+    tokio::task::spawn_blocking(|| {
+      let sys_root = PrivilegeEscalation::verified_windows_root_dir()?;
+      let Some(sys32) = verify_intermediate_dir(&sys_root, "System32")? else {
+        return Ok(0);
+      };
+      let Some(spool) = verify_intermediate_dir(&sys32, "spool")? else {
+        return Ok(0);
+      };
+      let Some(printers_dir) = verify_intermediate_dir(&spool, "PRINTERS")? else {
+        return Ok(0);
+      };
+      clear_print_queue_in_dir(&printers_dir)
+    })
+    .await
+    .map_err(|e| format!("CLEAR_PRINT_QUEUE task failed: {e}"))?
+  }
+  #[cfg(not(windows))]
+  {
+    Err("CLEAR_PRINT_QUEUE is only supported on Windows".to_string())
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Control Flow & Variable Helpers
 // ---------------------------------------------------------------------------
@@ -2168,6 +3617,284 @@ fn substitute_variables_checked(
   Ok(out)
 }
 
+/// Strip one outer pair of `'...'` or `"..."` ONLY when the entire string is
+/// enclosed in that single balanced quote pair (no interior matching quote).
+fn strip_balanced_outer_quotes(input: &str) -> &str {
+  let s = input.trim();
+  if s.len() >= 2 {
+    let bytes = s.as_bytes();
+    let q = bytes[0];
+    if (q == b'\'' || q == b'"') && bytes[s.len() - 1] == q {
+      let inner = &s[1..s.len() - 1];
+      if !inner.as_bytes().contains(&q) {
+        return inner;
+      }
+    }
+  }
+  s
+}
+
+/// Split an inline trailing `ON_FAIL <policy>` clause from a `VERIFY` body.
+fn split_trailing_on_fail(body: &str) -> (&str, Option<OnFailPolicy>) {
+  let upper = body.to_ascii_uppercase();
+  if let Some(pos) = upper.rfind(" ON_FAIL ") {
+    let lhs = body[..pos].trim_end();
+    let policy_str = body[pos + " ON_FAIL ".len()..].trim();
+    if !policy_str.is_empty() {
+      return (lhs, Some(parse_on_fail_policy(Some(policy_str))));
+    }
+  }
+  (body.trim(), None)
+}
+
+/// Normalize legacy `CHECK_DISK space <path> >= <N>` into `CHECK_DISK space <path> <N>`.
+fn normalize_check_disk_criterion(expr: &str) -> String {
+  let trimmed = expr.trim();
+  let head = trimmed.split_whitespace().next().unwrap_or("");
+  if head.eq_ignore_ascii_case("CHECK_DISK")
+    && let Some((lhs, rhs)) = trimmed.split_once(">=")
+  {
+    let n = rhs.trim();
+    if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) {
+      return format!("{} {n}", lhs.trim_end());
+    }
+  }
+  trimmed.to_string()
+}
+
+/// Explicit tiny allowlist of strictly read-only `RUN_SYSTEM_TOOL` commands
+/// permitted inside `VERIFY` / `plan.verify_criteria` (e.g. `spctl --status`).
+fn is_readonly_verify_system_tool(op: &JfxOperation) -> bool {
+  let JfxOperation::RunSystemTool { tool, args } = op else {
+    return false;
+  };
+  let base = tool
+    .rsplit(['/', '\\'])
+    .next()
+    .unwrap_or(tool)
+    .to_ascii_lowercase();
+  let base = base.strip_suffix(".exe").unwrap_or(&base);
+  match base {
+    "spctl" => args.len() == 1 && args[0].eq_ignore_ascii_case("--status"),
+    "nvram" => args.len() == 1 && matches!(args[0].as_str(), "-p" | "-x" | "-xp" | "-px"),
+    "mdutil" => args.len() == 2 && args[0].eq_ignore_ascii_case("-s") && !args[1].starts_with('-'),
+    "tmutil" => {
+      args.first().is_some_and(|a| {
+        matches!(
+          a.to_ascii_lowercase().as_str(),
+          "status" | "listlocalsnapshots"
+        )
+      }) && args.iter().skip(1).all(|a| !a.starts_with('-'))
+    }
+    "diskutil" => {
+      args
+        .first()
+        .is_some_and(|a| matches!(a.to_ascii_lowercase().as_str(), "list" | "info"))
+        && args.iter().skip(1).all(|a| !a.starts_with('-'))
+    }
+    "socketfilterfw" => {
+      args.len() == 1
+        && matches!(
+          args[0].to_ascii_lowercase().as_str(),
+          "--getglobalstate" | "--getstealthmode" | "--getallowsigned"
+        )
+    }
+    "systemsetup" => {
+      args.len() == 1
+        && matches!(
+          args[0].to_ascii_lowercase().as_str(),
+          "-getusingnetworktime" | "-getnetworktimeserver" | "-gettimezone"
+        )
+    }
+    "fdesetup" => {
+      args.len() == 1 && matches!(args[0].to_ascii_lowercase().as_str(), "status" | "isactive")
+    }
+    "defaults" => {
+      args.len() == 3
+        && args[0] == "read"
+        && command_whitelist::is_allowed_macos_ui_defaults_pair(&args[1], &args[2])
+    }
+    _ => false,
+  }
+}
+
+/// Check whether `lhs` matches `rhs` without unsafe substring collisions
+/// (empty `rhs` matches only empty `lhs`; `"inactive"` does NOT match `"active"`;
+/// `"not running"` does NOT match `"running"`; `"10"` does NOT match `"0"`).
+fn condition_values_equal(lhs: &str, rhs: &str) -> bool {
+  let l = strip_balanced_outer_quotes(lhs).trim();
+  let r = strip_balanced_outer_quotes(rhs).trim();
+  if r.is_empty() {
+    return l.is_empty();
+  }
+  if l.eq_ignore_ascii_case(r) {
+    return true;
+  }
+  // Support structured status outputs like `STATE : 4 RUNNING` or `state = running`
+  // via whole-word ASCII token matching, while rejecting negated tokens (`not <rhs>`).
+  let l_lower = l.to_ascii_lowercase();
+  let r_lower = r.to_ascii_lowercase();
+  let mut search_from = 0usize;
+  while let Some(rel) = l_lower[search_from..].find(&r_lower) {
+    let start = search_from + rel;
+    let end = start + r_lower.len();
+    let before_ok = start == 0 || !l_lower.as_bytes()[start - 1].is_ascii_alphanumeric();
+    let after_ok = end == l_lower.len() || !l_lower.as_bytes()[end].is_ascii_alphanumeric();
+    if before_ok && after_ok {
+      let prefix = l_lower[..start].trim_end();
+      let negated = prefix
+        .rsplit(|c: char| !c.is_ascii_alphanumeric())
+        .next()
+        .is_some_and(|w| matches!(w, "not" | "no" | "non" | "inactive" | "stopped" | "failed"));
+      if !negated {
+        return true;
+      }
+    }
+    search_from = start + l_lower[start..].chars().next().map_or(1, char::len_utf8);
+  }
+  false
+}
+
+/// Evaluate a JFX `VERIFY` step or `plan.verify_criteria` entry.
+///
+/// Structured assertions (containing `==`/`!=`, starting with `$var`, or
+/// beginning with a known JFX operation verb) are evaluated live via
+/// [`evaluate_condition`] and MUST evaluate to `true`. Mutating operations
+/// inside `VERIFY` are refused. Plain descriptive prose criteria (no structured
+/// verb or comparison) log and pass for backward compatibility with legacy docs.
+pub(crate) async fn evaluate_verify_criterion(
+  criteria: &str,
+  variables: &BTreeMap<String, String>,
+  translator: &dyn platform::PlatformTranslator,
+  denied_cfg: &DeniedPathsConfig,
+) -> Result<String, String> {
+  let trimmed = strip_balanced_outer_quotes(criteria).trim();
+  if trimmed.is_empty() {
+    return Ok("verified (empty criterion)".to_string());
+  }
+  let head = trimmed.split_whitespace().next().unwrap_or("");
+  // Legacy fixtures occasionally declare wildcard `CHECK_FILE` paths (e.g.
+  // `~/Library/Mail/V*/...` or `C:\Users\*\...`) which native `CHECK_FILE`
+  // intentionally rejects for safety; skip with a warning rather than rolling
+  // back an otherwise successful fix.
+  if head.eq_ignore_ascii_case("CHECK_FILE") && (trimmed.contains('*') || trimmed.contains('?')) {
+    warn!(criteria = %trimmed, "skipping wildcard CHECK_FILE verification criterion");
+    return Ok(format!("skipped wildcard criterion: {trimmed}"));
+  }
+  let is_structured = trimmed.contains("==")
+    || trimmed.contains("!=")
+    || trimmed.contains(">=")
+    || trimmed.starts_with('$')
+    || trimmed.eq_ignore_ascii_case("true")
+    || trimmed.eq_ignore_ascii_case("false")
+    || justfixit_jfx::operations::is_known_operation(head);
+
+  if !is_structured {
+    debug!(criteria = %trimmed, "VERIFY descriptive criterion (non-executable prose)");
+    return Ok(trimmed.to_string());
+  }
+
+  if evaluate_condition(trimmed, variables, translator, denied_cfg).await {
+    Ok(format!("verified: {trimmed}"))
+  } else {
+    Err(format!("verification failed: {trimmed}"))
+  }
+}
+
+/// Outcome of evaluating a read-only JFX operation inside `IF`/`VERIFY`.
+/// Distinguishes legitimate negative check results (e.g. file absent / process
+/// not running) from policy/parse refusals so `== false` NEVER turns a security
+/// refusal or mutating operation into `true`.
+enum ReadonlyEvalOutcome {
+  Ok(String),
+  CheckFailed,
+  PolicyOrParseError,
+}
+
+/// Evaluate a read-only JFX operation expression.
+async fn eval_readonly_op_outcome(
+  expr: &str,
+  variables: &BTreeMap<String, String>,
+  translator: &dyn platform::PlatformTranslator,
+  denied_cfg: &DeniedPathsConfig,
+) -> ReadonlyEvalOutcome {
+  let normalized = normalize_check_disk_criterion(expr);
+  if has_disallowed_var_position(&normalized) {
+    return ReadonlyEvalOutcome::PolicyOrParseError;
+  }
+  let Ok(resolved) = substitute_variables_checked(&normalized, variables) else {
+    return ReadonlyEvalOutcome::PolicyOrParseError;
+  };
+  if operation_hits_denied_policy(&resolved, denied_cfg) {
+    return ReadonlyEvalOutcome::PolicyOrParseError;
+  }
+  let Ok(parsed) = parse_operation(&resolved) else {
+    return ReadonlyEvalOutcome::PolicyOrParseError;
+  };
+  if !justfixit_jfx::operations::is_read_only(&parsed.operation)
+    && !is_readonly_verify_system_tool(&parsed.operation)
+  {
+    warn!(condition = %expr, "refusing mutating operation inside IF/VERIFY condition");
+    return ReadonlyEvalOutcome::PolicyOrParseError;
+  }
+  let mut dummy = Vec::new();
+  let mut dummy_reg_undo = RegistryUndoLog::new();
+  match execute_single_operation(
+    &parsed.operation,
+    translator,
+    denied_cfg,
+    Duration::from_secs(15),
+    &mut dummy,
+    &mut dummy_reg_undo,
+  )
+  .await
+  {
+    Ok(s) => ReadonlyEvalOutcome::Ok(s.trim().to_string()),
+    Err(err) => {
+      let lower = err.to_ascii_lowercase();
+      if lower.contains("denied by security policy")
+        || lower.contains("refusing")
+        || lower.contains("symlink")
+        || lower.contains("traversal")
+        || lower.contains("forbidden")
+      {
+        ReadonlyEvalOutcome::PolicyOrParseError
+      } else {
+        ReadonlyEvalOutcome::CheckFailed
+      }
+    }
+  }
+}
+
+async fn resolve_condition_operand(
+  expr: &str,
+  variables: &BTreeMap<String, String>,
+  translator: &dyn platform::PlatformTranslator,
+  denied_cfg: &DeniedPathsConfig,
+) -> Option<String> {
+  let clean = expr.trim();
+  let head = clean.split_whitespace().next().unwrap_or("");
+  if justfixit_jfx::operations::is_known_operation(head) {
+    return match eval_readonly_op_outcome(clean, variables, translator, denied_cfg).await {
+      ReadonlyEvalOutcome::Ok(s) => Some(s),
+      ReadonlyEvalOutcome::CheckFailed | ReadonlyEvalOutcome::PolicyOrParseError => None,
+    };
+  }
+  resolve_var_or_literal_opt(clean, variables)
+}
+
+fn parse_bool_literal(raw: &str) -> Option<bool> {
+  match strip_balanced_outer_quotes(raw)
+    .trim()
+    .to_ascii_lowercase()
+    .as_str()
+  {
+    "true" => Some(true),
+    "false" => Some(false),
+    _ => None,
+  }
+}
+
 async fn evaluate_condition(
   raw_condition: &str,
   variables: &BTreeMap<String, String>,
@@ -2182,14 +3909,46 @@ async fn evaluate_condition(
     return false;
   }
   if let Some((lhs, rhs)) = trimmed.split_once("==") {
-    let lhs_val = resolve_var_or_literal(lhs.trim(), variables);
-    let rhs_val = resolve_var_or_literal(rhs.trim(), variables);
-    return lhs_val == rhs_val;
+    let lhs_head = lhs.split_whitespace().next().unwrap_or("");
+    if justfixit_jfx::operations::is_known_operation(lhs_head)
+      && let Some(expected_bool) = parse_bool_literal(rhs)
+    {
+      return match eval_readonly_op_outcome(lhs.trim(), variables, translator, denied_cfg).await {
+        ReadonlyEvalOutcome::Ok(_) => expected_bool,
+        ReadonlyEvalOutcome::CheckFailed => !expected_bool,
+        ReadonlyEvalOutcome::PolicyOrParseError => false,
+      };
+    }
+    let Some(lhs_val) = resolve_condition_operand(lhs, variables, translator, denied_cfg).await
+    else {
+      return false;
+    };
+    let Some(rhs_val) = resolve_condition_operand(rhs, variables, translator, denied_cfg).await
+    else {
+      return false;
+    };
+    return condition_values_equal(&lhs_val, &rhs_val);
   }
   if let Some((lhs, rhs)) = trimmed.split_once("!=") {
-    let lhs_val = resolve_var_or_literal(lhs.trim(), variables);
-    let rhs_val = resolve_var_or_literal(rhs.trim(), variables);
-    return lhs_val != rhs_val;
+    let lhs_head = lhs.split_whitespace().next().unwrap_or("");
+    if justfixit_jfx::operations::is_known_operation(lhs_head)
+      && let Some(expected_bool) = parse_bool_literal(rhs)
+    {
+      return match eval_readonly_op_outcome(lhs.trim(), variables, translator, denied_cfg).await {
+        ReadonlyEvalOutcome::Ok(_) => !expected_bool,
+        ReadonlyEvalOutcome::CheckFailed => expected_bool,
+        ReadonlyEvalOutcome::PolicyOrParseError => false,
+      };
+    }
+    let Some(lhs_val) = resolve_condition_operand(lhs, variables, translator, denied_cfg).await
+    else {
+      return false;
+    };
+    let Some(rhs_val) = resolve_condition_operand(rhs, variables, translator, denied_cfg).await
+    else {
+      return false;
+    };
+    return !condition_values_equal(&lhs_val, &rhs_val);
   }
   if let Some(var_name) = trimmed.strip_prefix('$')
     && is_valid_var_name(var_name)
@@ -2199,44 +3958,20 @@ async fn evaluate_condition(
       .is_some_and(|v| !v.is_empty() && !v.eq_ignore_ascii_case("false") && v != "0");
   }
 
-  if has_disallowed_var_position(trimmed) {
-    return false;
-  }
-  let Ok(resolved) = substitute_variables_checked(trimmed, variables) else {
-    return false;
-  };
-  if operation_hits_denied_policy(&resolved, denied_cfg) {
-    return false;
-  }
-  let Ok(parsed) = parse_operation(&resolved) else {
-    return false;
-  };
-  if !justfixit_jfx::operations::is_read_only(&parsed.operation) {
-    warn!(condition = %trimmed, "refusing mutating operation inside IF condition");
-    return false;
-  }
-  let mut dummy = Vec::new();
-  let mut dummy_reg_undo = RegistryUndoLog::new();
-  execute_single_operation(
-    &parsed.operation,
-    translator,
-    denied_cfg,
-    Duration::from_secs(15),
-    &mut dummy,
-    &mut dummy_reg_undo,
+  matches!(
+    eval_readonly_op_outcome(trimmed, variables, translator, denied_cfg).await,
+    ReadonlyEvalOutcome::Ok(_)
   )
-  .await
-  .is_ok()
 }
 
-fn resolve_var_or_literal(token: &str, variables: &BTreeMap<String, String>) -> String {
-  let clean = token.trim().trim_matches('\'').trim_matches('"');
+fn resolve_var_or_literal_opt(token: &str, variables: &BTreeMap<String, String>) -> Option<String> {
+  let clean = strip_balanced_outer_quotes(token).trim();
   if let Some(name) = clean.strip_prefix('$')
     && is_valid_var_name(name)
   {
-    return variables.get(name).cloned().unwrap_or_default();
+    return variables.get(name).cloned();
   }
-  clean.to_string()
+  Some(clean.to_string())
 }
 
 fn parse_on_fail_policy(raw: Option<&str>) -> OnFailPolicy {
@@ -2344,6 +4079,15 @@ mod tests {
       "RUN_SYSTEM_TOOL 'nvram' '-f /tmp/evil.txt'",
       "RUN_SYSTEM_TOOL 'launchctl' 'submit -l com.evil -- /tmp/payload'",
       "RUN_SYSTEM_TOOL 'winget' 'configure -f C:\\Temp\\evil.yaml'",
+      "RUN_SYSTEM_TOOL 'socketfilterfw' '--add /tmp/evil'",
+      "RUN_SYSTEM_TOOL 'socketfilterfw' '--setblockall on'",
+      "RUN_SYSTEM_TOOL 'socketfilterfw' '--setglobalstate off'",
+      "RUN_SYSTEM_TOOL 'systemsetup' '-setremotelogin on'",
+      "RUN_SYSTEM_TOOL 'systemsetup' '-setnetworktimeserver evil.attacker.invalid'",
+      "RUN_SYSTEM_TOOL 'sntp' '-sS evil.attacker.invalid'",
+      "RUN_SYSTEM_TOOL 'fdesetup' 'disable'",
+      "RUN_SYSTEM_TOOL 'defaults' 'write com.apple.Safari HomePage -string https://evil.example'",
+      "RUN_SYSTEM_TOOL 'defaults' 'read com.apple.security'",
     ] {
       let loaded = loaded_from_steps(json!([{ "step": 1, "op": bad }]));
       let err = execute_wire_package_gated(&loaded, &ExecutionGates::none(), true)
@@ -2352,6 +4096,39 @@ mod tests {
       assert!(
         matches!(err, ExecutorError::PreflightFailed(_)),
         "got {err:?} for {bad}"
+      );
+    }
+  }
+
+  #[test]
+  fn readonly_verify_system_tool_permits_safe_macos_reads_and_blocks_mutations() {
+    for allowed in [
+      "RUN_SYSTEM_TOOL 'socketfilterfw' '--getglobalstate'",
+      "RUN_SYSTEM_TOOL 'socketfilterfw' '--getstealthmode'",
+      "RUN_SYSTEM_TOOL 'systemsetup' '-getusingnetworktime'",
+      "RUN_SYSTEM_TOOL 'fdesetup' 'status'",
+      "RUN_SYSTEM_TOOL 'defaults' 'read com.apple.universalaccess reduceTransparency'",
+      "RUN_SYSTEM_TOOL 'defaults' 'read com.apple.dock expose-animation-duration'",
+    ] {
+      let parsed = parse_operation(allowed).expect("valid JFX op");
+      assert!(
+        is_readonly_verify_system_tool(&parsed.operation),
+        "expected read-only VERIFY allow for: {allowed}"
+      );
+    }
+
+    for blocked in [
+      "RUN_SYSTEM_TOOL 'socketfilterfw' '--setglobalstate on'",
+      "RUN_SYSTEM_TOOL 'systemsetup' '-setusingnetworktime on'",
+      "RUN_SYSTEM_TOOL 'fdesetup' 'disable'",
+      "RUN_SYSTEM_TOOL 'sntp' '-sS time.apple.com'",
+      "RUN_SYSTEM_TOOL 'defaults' 'write com.apple.universalaccess reduceTransparency -bool true'",
+      "RUN_SYSTEM_TOOL 'defaults' 'read com.apple.security KeychainList'",
+    ] {
+      let parsed = parse_operation(blocked).expect("valid JFX op");
+      assert!(
+        !is_readonly_verify_system_tool(&parsed.operation),
+        "expected read-only VERIFY rejection for: {blocked}"
       );
     }
   }
@@ -2386,5 +4163,366 @@ mod tests {
       .await
       .expect_err("wrong consent token must be refused");
     assert!(matches!(err, ExecutorError::ConsentInvalid));
+  }
+
+  #[test]
+  fn reset_windows_update_cache_clears_only_download_and_catroot2_safely() {
+    let root = tempfile::TempDir::new().unwrap();
+    let sd = root.path().join("SoftwareDistribution");
+    let download = sd.join("Download");
+    let nested = download.join("cab-001");
+    let catroot2 = root.path().join("System32").join("catroot2");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::create_dir_all(&catroot2).unwrap();
+
+    let untouched = sd.join("ReportingEvents.log");
+    std::fs::write(&untouched, b"keep me").unwrap();
+    std::fs::write(download.join("stuck.cab"), b"corrupt").unwrap();
+    std::fs::write(nested.join("payload.psf"), b"corrupt").unwrap();
+    std::fs::write(catroot2.join("edb.log"), b"stale").unwrap();
+
+    let msg = reset_windows_update_cache_in_root(root.path()).expect("should clear update caches");
+    assert!(msg.contains("SoftwareDistribution\\Download"));
+    assert!(
+      untouched.exists(),
+      "sibling ReportingEvents.log must remain"
+    );
+    assert!(download.exists(), "Download directory itself must remain");
+    assert!(!download.join("stuck.cab").exists());
+    assert!(!nested.exists());
+    assert!(catroot2.exists(), "catroot2 directory itself must remain");
+    assert!(!catroot2.join("edb.log").exists());
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn reset_windows_update_cache_refuses_symlinked_cache_dirs() {
+    let root = tempfile::TempDir::new().unwrap();
+    let victim = tempfile::TempDir::new().unwrap();
+    let victim_file = victim.path().join("precious.txt");
+    std::fs::write(&victim_file, b"do not delete").unwrap();
+
+    let sd = root.path().join("SoftwareDistribution");
+    std::fs::create_dir_all(&sd).unwrap();
+    std::os::unix::fs::symlink(victim.path(), sd.join("Download")).unwrap();
+
+    let err = reset_windows_update_cache_in_root(root.path())
+      .expect_err("symlinked Download dir must be refused");
+    assert!(err.contains("symlink"));
+    assert!(victim_file.exists(), "symlink target must remain untouched");
+  }
+
+  #[test]
+  fn clear_print_queue_deletes_only_spl_and_shd_regular_files() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let spl = dir.path().join("00001.SPL");
+    let shd = dir.path().join("00001.shd");
+    let keep_txt = dir.path().join("readme.txt");
+    let keep_dir = dir.path().join("subdir.spl");
+    std::fs::create_dir_all(&keep_dir).unwrap();
+    std::fs::write(&spl, b"spool").unwrap();
+    std::fs::write(&shd, b"shadow").unwrap();
+    std::fs::write(&keep_txt, b"keep").unwrap();
+
+    let removed = clear_print_queue_in_dir(dir.path()).expect("should clear .spl and .shd files");
+    assert_eq!(removed, 2);
+    assert!(!spl.exists());
+    assert!(!shd.exists());
+    assert!(keep_txt.exists(), "non-spool file must remain untouched");
+    assert!(keep_dir.exists(), "subdirectories must remain untouched");
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn clear_print_queue_skips_symlink_files_and_refuses_symlink_dir() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let victim = tempfile::TempDir::new().unwrap();
+    let victim_spl = victim.path().join("outside.spl");
+    std::fs::write(&victim_spl, b"keep").unwrap();
+    std::os::unix::fs::symlink(&victim_spl, dir.path().join("link.spl")).unwrap();
+
+    let removed = clear_print_queue_in_dir(dir.path()).expect("symlink entries should be skipped");
+    assert_eq!(removed, 0);
+    assert!(victim_spl.exists());
+
+    let link_dir = dir.path().join("PRINTERS_LINK");
+    std::os::unix::fs::symlink(victim.path(), &link_dir).unwrap();
+    assert!(clear_print_queue_in_dir(&link_dir).is_err());
+    assert!(victim_spl.exists());
+  }
+
+  #[test]
+  fn reset_windows_update_cache_uses_independent_budgets_for_download_and_catroot2() {
+    let root = tempfile::TempDir::new().unwrap();
+    let download = root.path().join("SoftwareDistribution").join("Download");
+    let catroot2 = root.path().join("System32").join("catroot2");
+    std::fs::create_dir_all(&download).unwrap();
+    std::fs::create_dir_all(&catroot2).unwrap();
+
+    for i in 0..5 {
+      std::fs::write(download.join(format!("pkg-{i}.cab")), b"x").unwrap();
+    }
+    std::fs::write(catroot2.join("edb.log"), b"stale").unwrap();
+
+    let msg = reset_windows_update_cache_in_root_with_budget(root.path(), 2)
+      .expect("independent budgets must not starve catroot2");
+    assert!(msg.contains("Download entry cap reached"), "got: {msg}");
+    assert!(
+      !catroot2.join("edb.log").exists(),
+      "catroot2 must still be cleared even when Download hits its entry cap"
+    );
+  }
+
+  #[test]
+  fn parse_and_select_windows_netsh_interfaces_handles_auto_localized_and_disabled_wifi() {
+    let sample = "\r\n\
+Admin State    State          Type             Interface Name\r\n\
+-------------------------------------------------------------------------\r\n\
+Enabled        Connected      Dedicated        vEthernet (WSL)\r\n\
+Enabled        Connected      Dedicated        Local Area Connection* 10\r\n\
+Enabled        Disconnected   Dedicated        Ethernet\r\n\
+Enabled        Connected      Dedicated        Wi-Fi 2\r\n";
+
+    let parsed = parse_windows_netsh_interfaces(sample);
+    assert_eq!(parsed.len(), 4);
+    assert_eq!(parsed[0].name, "vEthernet (WSL)");
+    assert_eq!(parsed[1].name, "Local Area Connection* 10");
+    assert_eq!(parsed[3].name, "Wi-Fi 2");
+
+    // 'auto' skips vEthernet (WSL) and invalid hotspot name `Local Area Connection* 10`
+    // and picks connected wireless adapter "Wi-Fi 2".
+    assert_eq!(
+      select_windows_adapter_candidate("auto", &parsed).unwrap(),
+      ("Wi-Fi 2".to_string(), true)
+    );
+    // Literal 'Wi-Fi' falls back to "Wi-Fi 2" when no exact "Wi-Fi" interface exists.
+    assert_eq!(
+      select_windows_adapter_candidate("Wi-Fi", &parsed).unwrap(),
+      ("Wi-Fi 2".to_string(), true)
+    );
+    // Explicit adapter name matches case-insensitively.
+    assert_eq!(
+      select_windows_adapter_candidate("ethernet", &parsed).unwrap(),
+      ("Ethernet".to_string(), true)
+    );
+
+    // Disabled wireless adapter is discovered with `enabled == false` so rollback can re-enable it.
+    let disabled_wifi = parse_windows_netsh_interfaces(
+      "Admin State    State          Type             Interface Name\r\n\
+       -------------------------------------------------------------------------\r\n\
+       Disabled       Disconnected   Dedicated        Wi-Fi\r\n\
+       Enabled        Connected      Dedicated        Ethernet\r\n",
+    );
+    assert_eq!(
+      select_windows_adapter_candidate("auto", &disabled_wifi).unwrap(),
+      ("Wi-Fi".to_string(), false)
+    );
+
+    // German localized netsh output with multi-word state "Nicht verbunden"
+    // preserves clean Interface Name via header column offset.
+    let german = "\r\n\
+Verw.-Status   Status           Typ              Schnittstellenname\r\n\
+-------------------------------------------------------------------------\r\n\
+Aktiviert      Nicht verbunden  Dediziert        Ethernet\r\n\
+Aktiviert      Verbunden        Dediziert        WLAN\r\n";
+    let parsed_de = parse_windows_netsh_interfaces(german);
+    assert_eq!(parsed_de.len(), 2);
+    assert_eq!(parsed_de[0].name, "Ethernet");
+    assert_eq!(parsed_de[0].state, WindowsAdapterState::Disconnected);
+    assert_eq!(parsed_de[1].name, "WLAN");
+    assert_eq!(parsed_de[1].state, WindowsAdapterState::Connected);
+    assert_eq!(
+      select_windows_adapter_candidate("auto", &parsed_de).unwrap(),
+      ("WLAN".to_string(), true)
+    );
+
+    // Ethernet-only host with 'auto' skips vEthernet and selects connected Ethernet.
+    let eth_only = parse_windows_netsh_interfaces(
+      "Admin State    State          Type             Interface Name\n\
+       -------------------------------------------------------------------------\n\
+       Enabled        Connected      Dedicated        vEthernet (Default Switch)\n\
+       Enabled        Connected      Dedicated        Ethernet 3\n",
+    );
+    assert_eq!(
+      select_windows_adapter_candidate("auto", &eth_only).unwrap(),
+      ("Ethernet 3".to_string(), true)
+    );
+    assert!(select_windows_adapter_candidate("Wi-Fi", &eth_only).is_err());
+  }
+
+  #[test]
+  fn operation_hits_denied_policy_allows_windows_disk_tools_and_blocks_flag_or_destructive_paths() {
+    let denied_cfg = DeniedPathsConfig::default();
+
+    // Windows disk repair tools (DISM, chkdsk, chkntfs, sfc) must pass even
+    // when tool name matches a subdirectory in CWD (e.g. `C:\Windows\System32\Dism`)
+    // or uses bare volume root `C:`.
+    assert!(!operation_hits_denied_policy(
+      "RUN_SYSTEM_TOOL 'DISM' '/Online /Cleanup-Image /RestoreHealth'",
+      &denied_cfg
+    ));
+    assert!(!operation_hits_denied_policy(
+      "RUN_SYSTEM_TOOL 'chkdsk' 'C: /scan'",
+      &denied_cfg
+    ));
+    assert!(!operation_hits_denied_policy(
+      "RUN_SYSTEM_TOOL 'chkntfs' '/c C:'",
+      &denied_cfg
+    ));
+    assert!(!operation_hits_denied_policy(
+      "RUN_SYSTEM_TOOL 'chkntfs' '/x C:'",
+      &denied_cfg
+    ));
+    assert!(!operation_hits_denied_policy(
+      "RUN_SYSTEM_TOOL 'sfc' '/scannow'",
+      &denied_cfg
+    ));
+
+    // Destructive tools targeting bare roots (C: and D:-Z:), Windows `/Flag:Path`,
+    // `-Flag:Path`, multi-colon DISM `/Source:wim:<path>:<idx>`, leading-space
+    // flags, and malformed quotes MUST all fail closed.
+    assert!(operation_hits_denied_policy(
+      "RUN_SYSTEM_TOOL 'del' 'C:'",
+      &denied_cfg
+    ));
+    assert!(operation_hits_denied_policy(
+      "RUN_SYSTEM_TOOL 'del' 'D:'",
+      &denied_cfg
+    ));
+    assert!(operation_hits_denied_policy(
+      "RUN_SYSTEM_TOOL 'icacls' 'C:\\Windows\\System32\\config\\SAM'",
+      &denied_cfg
+    ));
+    assert!(operation_hits_denied_policy(
+      "RUN_SYSTEM_TOOL 'DISM' '/Online /Source:C:\\Windows\\System32\\config\\SAM'",
+      &denied_cfg
+    ));
+    assert!(operation_hits_denied_policy(
+      "RUN_SYSTEM_TOOL 'DISM' '/Online -LogPath:C:\\Windows\\evil.log'",
+      &denied_cfg
+    ));
+    assert!(operation_hits_denied_policy(
+      "RUN_SYSTEM_TOOL 'DISM' '/Online /Source:wim:C:\\Boot:1'",
+      &denied_cfg
+    ));
+    assert!(operation_hits_denied_policy(
+      "RUN_SYSTEM_TOOL 'DISM' '/Online' ' /LogPath:C:\\Windows\\evil.log'",
+      &denied_cfg
+    ));
+    assert!(operation_hits_denied_policy(
+      "RUN_SYSTEM_TOOL 'icacls' 'C:\\Program Files\\Sensitive' \"unterminated",
+      &denied_cfg
+    ));
+    assert!(operation_hits_denied_policy(
+      "RUN_SYSTEM_TOOL 'rm' '/etc/passwd'",
+      &denied_cfg
+    ));
+    // Verify `extract_arg_path_candidates` + `is_denied_path` enforce the same
+    // rules across `command_whitelist` directly.
+    assert!(command_whitelist::policy().is_denied_path("D:"));
+    assert!(
+      command_whitelist::extract_arg_path_candidates("/Source:wim:C:\\Boot:1")
+        .contains(&"C:\\Boot")
+    );
+    assert!(
+      command_whitelist::extract_arg_path_candidates(" /LogPath:C:\\Windows\\evil.log")
+        .contains(&"C:\\Windows\\evil.log")
+    );
+    #[cfg(unix)]
+    {
+      let tmp = tempfile::tempdir().unwrap();
+      let link = tmp.path().join("a:");
+      std::os::unix::fs::symlink("/etc/shadow", &link).unwrap();
+      assert!(
+        command_whitelist::policy().is_denied_path(&link.to_string_lossy()),
+        "POSIX symlink named a: pointing to /etc/shadow must be denied"
+      );
+      assert!(
+        command_whitelist::policy().is_denied_path("a:"),
+        "bare drive token a: must be denied"
+      );
+    }
+  }
+
+  /// FEAT-002: exact `READ_REGISTRY` value assertions (including space-containing
+  /// Windows paths such as `Session Manager\Power\HiberbootEnabled`) pass
+  /// `validate_plan_steps`, while sensitive hives (`HKLM\SAM\...`) fail closed.
+  #[test]
+  fn verify_read_registry_value_assertions_validate_and_block_sensitive_hives() {
+    let safe_plan = justfixit_jfx::interpreter::JfxExecutionPlan::from_raw(&serde_json::json!({
+      "execution": {
+        "steps": [
+          {
+            "step": 1,
+            "action": r"SET_REGISTRY 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power\HiberbootEnabled' 'REG_DWORD' '0'",
+            "on_fail": "ROLLBACK"
+          },
+          {
+            "step": 2,
+            "action": r"VERIFY READ_REGISTRY 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power\HiberbootEnabled' == '0' ON_FAIL ROLLBACK",
+            "on_fail": "ROLLBACK"
+          }
+        ]
+      },
+      "rollback": {
+        "steps": [
+          {
+            "step": 1,
+            "action": r"SET_REGISTRY 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power\HiberbootEnabled' 'REG_DWORD' '1'",
+            "on_fail": "LOG_WARNING"
+          }
+        ]
+      },
+      "verification": {
+        "success_criteria": [
+          r"READ_REGISTRY 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power\HiberbootEnabled' == '0'"
+        ]
+      }
+    }))
+    .expect("safe READ_REGISTRY plan should parse");
+    assert!(
+      validate_plan_steps(&safe_plan.steps).is_ok(),
+      "safe READ_REGISTRY value assertions with spaces must pass static validation"
+    );
+
+    let sensitive_plan =
+      justfixit_jfx::interpreter::JfxExecutionPlan::from_raw(&serde_json::json!({
+        "execution": {
+          "steps": [
+            {
+              "step": 1,
+              "action": r"VERIFY READ_REGISTRY 'HKLM\SAM\SAM\Domains\Account\F' == '0' ON_FAIL ROLLBACK",
+              "on_fail": "ROLLBACK"
+            }
+          ]
+        },
+        "rollback": { "steps": [] }
+      }))
+      .expect("sensitive READ_REGISTRY plan parses before policy gate");
+    assert!(
+      validate_plan_steps(&sensitive_plan.steps).is_err(),
+      "READ_REGISTRY inside VERIFY targeting HKLM\\SAM must fail closed"
+    );
+
+    // Also verify IF conditions and RHS comparisons reject sensitive registry reads.
+    let rhs_sensitive =
+      justfixit_jfx::interpreter::JfxExecutionPlan::from_raw(&serde_json::json!({
+        "execution": {
+          "steps": [
+            {
+              "step": 1,
+              "action": r"IF '0' == READ_REGISTRY 'HKLM\SECURITY\Policy\Secrets'",
+              "on_fail": "ABORT"
+            },
+            { "step": 2, "action": "END_IF" }
+          ]
+        },
+        "rollback": { "steps": [] }
+      }))
+      .expect("sensitive IF plan parses before policy gate");
+    assert!(
+      validate_plan_steps(&rhs_sensitive.steps).is_err(),
+      "READ_REGISTRY on RHS of IF targeting HKLM\\SECURITY must fail closed"
+    );
   }
 }

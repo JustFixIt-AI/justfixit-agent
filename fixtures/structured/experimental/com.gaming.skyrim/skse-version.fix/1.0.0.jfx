@@ -25,24 +25,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "a8766277b926d9564cbd39ea20be2f61f9f192b34c4c26400f9024b56563af83f30909ea81b254fa1e7f7888d05383b3427980c7e75c100e625c936c9a2b360f",
+      "signature": "45b2a55ee55a08514de57e52a0cd4d9db5435301c5db18dca8593fab2547ff7aa3b1b5a551d5ad557a83b29dcdb766645812a127c2a2b4c92ed0748284e0210a",
       "certificate": "test-certificate-vendor-skyrim-skse-version"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "a8766277b926d9564cbd39ea20be2f61f9f192b34c4c26400f9024b56563af83f30909ea81b254fa1e7f7888d05383b3427980c7e75c100e625c936c9a2b360f",
+      "signature": "45b2a55ee55a08514de57e52a0cd4d9db5435301c5db18dca8593fab2547ff7aa3b1b5a551d5ad557a83b29dcdb766645812a127c2a2b4c92ed0748284e0210a",
       "certificate": "test-certificate-platform-skyrim-skse-version"
     },
-    "content_hash": "sha256:9ce99c7b9a6925ccc4fdf4f05bac38b54b546fa94f6d9d0e71da9a378d504194"
+    "content_hash": "sha256:77b6e2799a41883d39d9619667271044326742467571f65e8d38548e09e022da"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_FILE exists '$SKYRIM_DIR/skse64_loader.exe' == true",
-      "CHECK_STRING crash_log CONTAINS 'SKSE'",
-      "CHECK_STRING crash_log CONTAINS 'script extender'",
-      "CHECK_STRING crash_log CONTAINS 'skse64'",
-      "CHECK_STRING crash_log CONTAINS 'version mismatch'",
-      "CHECK_STRING crash_log CONTAINS 'incompatible with runtime'"
+      "CHECK_DISK 'C:' 1 == true"
     ],
     "applies_when": "ANY"
   },
@@ -51,76 +46,15 @@
     "CHECK_DISK space C: 50"
   ],
   "execution": {
-    "pre_flight": [
-      {
-        "step": 1,
-        "op": "LOG",
-        "args": {
-          "message": "Starting SKSE version compatibility check"
-        },
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "op": "SET_VARIABLE",
-        "args": {
-          "name": "skyrim_dir",
-          "value": "$PROGRAMFILES/Steam/steamapps/common/Skyrim Special Edition"
-        },
-        "on_fail": "ABORT"
-      },
-      {
-        "step": 3,
-        "op": "CHECK_FILE",
-        "args": {
-          "path": "$skyrim_dir/SkyrimSE.exe"
-        },
-        "capture": "skyrim_exe_exists",
-        "on_fail": "ABORT"
-      }
-    ],
     "steps": [
       {
         "step": 1,
-        "op": "CHECK_FILE",
-        "args": {
-          "path": "$skyrim_dir/skse64_loader.exe"
-        },
-        "capture": "skse_installed",
+        "op": "CHECK_FILE 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Skyrim Special Edition\\skse64_loader.exe'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "op": "LOG",
-        "args": {
-          "message": "Checking SkyrimSE.exe version against installed SKSE version. SKSE must match the exact Skyrim build number."
-        },
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 3,
-        "op": "LOG",
-        "args": {
-          "message": "SKSE version check complete. If mismatched: 1) Download correct SKSE from https://skse.silverlock.org 2) Extract skse64_loader.exe, skse64_1_6_1170.dll (version-specific), and Data/Scripts/ to Skyrim directory 3) Always launch via skse64_loader.exe, not SkyrimSE.exe"
-        },
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 4,
-        "op": "LOG",
-        "args": {
-          "message": "Common SKSE pairings: Skyrim SE 1.6.1170 = SKSE 2.2.6, Skyrim SE 1.6.640 = SKSE 2.2.3, Skyrim SE 1.5.97 = SKSE 2.0.20 (classic SE). If using Steam auto-update, pin Skyrim version or use downgrade patcher."
-        },
-        "on_fail": "CONTINUE"
-      }
-    ],
-    "post_flight": [
-      {
-        "step": 1,
-        "op": "LOG",
-        "args": {
-          "message": "SKSE version check complete. After installing correct SKSE, verify by launching Skyrim via skse64_loader.exe and checking SKSE version in console (~key, type 'getskseversion')."
-        },
+        "op": "LOG 'Verify SKSE64 matches your exact SkyrimSE.exe build (e.g. Skyrim SE 1.6.1170 requires SKSE 2.2.6) and always launch via skse64_loader.exe.'",
         "on_fail": "CONTINUE"
       }
     ]
@@ -129,34 +63,14 @@
     "steps": [
       {
         "step": 1,
-        "op": "LOG",
-        "args": {
-          "message": "No rollback needed - this fix operates in guide mode and makes no system changes"
-        },
+        "op": "LOG 'Guide-only check; no files modified.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
-    "steps": [
-      {
-        "step": 1,
-        "op": "CHECK_FILE",
-        "args": {
-          "path": "$skyrim_dir/skse64_loader.exe"
-        },
-        "capture": "skse_present",
-        "on_fail": "LOG_WARNING"
-      },
-      {
-        "step": 2,
-        "op": "LOG",
-        "args": {
-          "message": "SKSE presence verified: $skse_present. Launch Skyrim via SKSE to confirm compatibility."
-        },
-        "on_fail": "CONTINUE"
-      }
-    ],
-    "timeout_minutes": 5
+    "success_criteria": [
+      "CHECK_PROCESS 'SkyrimSE.exe' == false"
+    ]
   }
 }

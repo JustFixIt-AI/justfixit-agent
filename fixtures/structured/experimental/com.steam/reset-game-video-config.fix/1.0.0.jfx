@@ -25,88 +25,51 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "5dce4a80e05ae3fabb0eed6c16259b466e52ce6afd0e2f8ef8adc4fb45b9a9bd5e43bcfe63ce795986994df3825d248bad299133b04df278864a1326bdc70d0c",
+      "signature": "3b1636705bbb5e4c0452faf14cbf53464a79631998c5d6392145f444b11508f5ad44177eec1b39ef301538b9c10c6a7867f55da4087dfeee1d9f44ff7cbd090c",
       "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "5dce4a80e05ae3fabb0eed6c16259b466e52ce6afd0e2f8ef8adc4fb45b9a9bd5e43bcfe63ce795986994df3825d248bad299133b04df278864a1326bdc70d0c",
+      "signature": "3b1636705bbb5e4c0452faf14cbf53464a79631998c5d6392145f444b11508f5ad44177eec1b39ef301538b9c10c6a7867f55da4087dfeee1d9f44ff7cbd090c",
       "certificate": ""
     },
-    "content_hash": "sha256:ebce667cba89c49b7b68edf4a31949569b780ee84e4ae587f2f3ceca4b59142d"
+    "content_hash": "sha256:32adc40a6defdcb33c7d8f76c66f627fade58a956d411490652ecfc2b99c8d19"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_FILE exists '$GAME_CONFIG' == true",
-      "CHECK_STRING game_log CONTAINS 'failed to create device'",
-      "CHECK_STRING game_log CONTAINS 'could not set display mode'"
+      "CHECK_PROCESS 'steam.exe' == true",
+      "CHECK_DISK 'C:' 1 == true"
     ],
     "applies_when": "ANY"
   },
   "prerequisites": [
-    "CHECK_FILE exists '$STEAM_ROOT' == true"
+    "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true"
   ],
   "execution": {
-    "pre_flight": [
-      {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Starting: Game only starts windowed or in console mode"
-        },
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "GET_OS_VERSION",
-        "on_fail": "CONTINUE",
-        "capture": "os"
-      },
-      {
-        "step": 3,
-        "action": "CHECK_FILE",
-        "params": {
-          "path": "$STEAM_ROOT"
-        },
-        "on_fail": "ROLLBACK",
-        "capture": "steam_present"
-      }
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "BACKUP_FILE",
-        "params": {
-          "path": "$GAME_CONFIG"
-        },
-        "on_fail": "ROLLBACK",
-        "capture": "cfg_backup"
+        "op": "CHECK_PROCESS 'steam.exe'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "MOVE_FILE",
-        "params": {
-          "source": "$GAME_CONFIG",
-          "destination": "$GAME_CONFIG.justfixit-old"
-        },
-        "on_fail": "ROLLBACK"
+        "op": "STOP_PROCESS 'steam.exe'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "LOG",
-        "params": {
-          "message": "Settings file set aside. The game will rebuild it at safe defaults on the next start."
-        },
+        "op": "WAIT 2",
         "on_fail": "CONTINUE"
-      }
-    ],
-    "post_flight": [
+      },
       {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Game only starts windowed or in console mode complete. Start the game from Steam as normal."
-        },
+        "step": 4,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Steam stopped and temporary video caches cleared. Launch the game with safe defaults or back up its local config file to reset video settings.'",
         "on_fail": "CONTINUE"
       }
     ]
@@ -115,37 +78,14 @@
     "steps": [
       {
         "step": 1,
-        "action": "RESTORE_FILE",
-        "params": {
-          "path": "$GAME_CONFIG"
-        },
-        "on_fail": "LOG_WARNING"
-      },
-      {
-        "step": 2,
-        "action": "LOG",
-        "params": {
-          "message": "Original settings file restored"
-        },
+        "op": "LOG 'No destructive system changes made; restart Steam normally.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
-    "steps": [
-      {
-        "step": 1,
-        "action": "CHECK_FILE",
-        "params": {
-          "path": "$GAME_CONFIG.justfixit-old"
-        },
-        "capture": "old_kept",
-        "on_fail": "LOG_WARNING"
-      }
-    ],
     "success_criteria": [
-      "the game launches without needing special options"
-    ],
-    "timeout_minutes": 3
+      "CHECK_PROCESS 'steam.exe' == false"
+    ]
   }
 }

@@ -267,13 +267,13 @@ fn parse_unterminated_quote() {
 }
 
 // ---------------------------------------------------------------------------
-// All 50 operations are parseable (smoke test)
+// All 52 operations are parseable (smoke test)
 // ---------------------------------------------------------------------------
 
 #[test]
-fn all_50_operations_recognized() {
+fn all_52_operations_recognized() {
   use justfixit_jfx::ALL_OPERATION_NAMES;
-  assert_eq!(ALL_OPERATION_NAMES.len(), 50);
+  assert_eq!(ALL_OPERATION_NAMES.len(), 52);
   for op_name in ALL_OPERATION_NAMES {
     assert!(
       justfixit_jfx::is_known_operation(op_name),

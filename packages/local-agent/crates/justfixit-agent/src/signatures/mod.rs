@@ -56,12 +56,14 @@ pub enum SignatureError {
   Serialization(String),
 }
 
+#[cfg(feature = "local-ml")]
 impl From<fastembed::Error> for SignatureError {
   fn from(err: fastembed::Error) -> Self {
     Self::EmbeddingGenerate(err.to_string())
   }
 }
 
+#[cfg(feature = "local-ml")]
 impl From<lancedb::Error> for SignatureError {
   fn from(err: lancedb::Error) -> Self {
     // Classify lance errors into our categories based on context.
@@ -78,6 +80,7 @@ impl From<serde_json::Error> for SignatureError {
   }
 }
 
+#[cfg(feature = "local-ml")]
 impl From<arrow_schema::ArrowError> for SignatureError {
   fn from(err: arrow_schema::ArrowError) -> Self {
     Self::DatabaseInsert(format!("arrow error: {}", err))

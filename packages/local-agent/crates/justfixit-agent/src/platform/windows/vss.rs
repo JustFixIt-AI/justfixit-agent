@@ -33,6 +33,9 @@ fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
   false
 }
 
+/// Win32 `CREATE_NO_WINDOW` flag to avoid flashing console windows on VSS CLI probes.
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Resolve `%SystemRoot%\System32\vssadmin.exe` instead of relying on `PATH` (#192).
 pub(super) fn vssadmin_path() -> std::path::PathBuf {
   let root =
@@ -42,33 +45,297 @@ pub(super) fn vssadmin_path() -> std::path::PathBuf {
     .join("vssadmin.exe")
 }
 
+/// Create a Volume Shadow Copy via native COM WMI `Win32_ShadowCopy::Create`.
+///
+/// Required on Windows 10/11 client SKUs (Home/Pro/Enterprise client), where
+/// `vssadmin.exe create shadow` is unsupported (`Invalid command`, exit code 2).
+/// Works identically on Windows Server and returns `(shadow_id, device_object)`
+/// directly from WMI (locale-independent, no extra subprocess).
+#[allow(unsafe_code)]
+fn create_vss_snapshot_wmi_blocking(volume: &str) -> Result<(String, String), PlatformError> {
+  use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+  use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    CoSetProxyBlanket, CoUninitialize, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL,
+    RPC_C_IMP_LEVEL_IMPERSONATE,
+  };
+  use windows::Win32::System::Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE};
+  use windows::Win32::System::Wmi::{
+    IWbemClassObject, IWbemLocator, IWbemServices, WBEM_FLAG_CONNECT_USE_MAX_WAIT,
+    WBEM_GENERIC_FLAG_TYPE, WbemLocator,
+  };
+  use windows::core::{BSTR, PCWSTR, VARIANT, w};
+
+  struct ComGuard(bool);
+  impl Drop for ComGuard {
+    fn drop(&mut self) {
+      if self.0 {
+        // SAFETY: paired with a successful `CoInitializeEx` on this same thread.
+        unsafe { CoUninitialize() };
+      }
+    }
+  }
+
+  let volume_root = format!("{volume}\\");
+
+  // SAFETY: COM apartment initialization for this blocking worker thread.
+  let init_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+  let should_uninit = if init_hr.is_ok() {
+    true
+  } else if init_hr == RPC_E_CHANGED_MODE {
+    false
+  } else {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "COM initialization for WMI VSS failed: {init_hr}"
+    )));
+  };
+  let _com_guard = ComGuard(should_uninit);
+
+  // SAFETY: COM is initialized on this thread; `WbemLocator` is a standard in-proc server.
+  let locator: IWbemLocator = unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER) }
+    .map_err(|e| {
+      PlatformError::SnapshotFailed(format!("CoCreateInstance(WbemLocator) failed: {e}"))
+    })?;
+
+  let namespace = BSTR::from(r"ROOT\CIMV2");
+  let empty = BSTR::new();
+  // SAFETY: valid `IWbemLocator` and BSTR arguments; `WBEM_FLAG_CONNECT_USE_MAX_WAIT`
+  // bounds connection wait if `Winmgmt` is wedged.
+  let services: IWbemServices = unsafe {
+    locator.ConnectServer(
+      &namespace,
+      &empty,
+      &empty,
+      &empty,
+      WBEM_FLAG_CONNECT_USE_MAX_WAIT.0,
+      &empty,
+      None,
+    )
+  }
+  .map_err(|e| PlatformError::SnapshotFailed(format!("WMI ConnectServer failed: {e}")))?;
+
+  // SAFETY: sets impersonation level on the WMI proxy so VSS calls carry the elevated token.
+  unsafe {
+    CoSetProxyBlanket(
+      &services,
+      RPC_C_AUTHN_WINNT,
+      RPC_C_AUTHZ_NONE,
+      PCWSTR::null(),
+      RPC_C_AUTHN_LEVEL_CALL,
+      RPC_C_IMP_LEVEL_IMPERSONATE,
+      None,
+      EOAC_NONE,
+    )
+  }
+  .map_err(|e| PlatformError::SnapshotFailed(format!("WMI CoSetProxyBlanket failed: {e}")))?;
+
+  let class_name = BSTR::from("Win32_ShadowCopy");
+  let mut class_obj: Option<IWbemClassObject> = None;
+  // SAFETY: valid `IWbemServices` proxy and output pointer.
+  unsafe {
+    services.GetObject(
+      &class_name,
+      WBEM_GENERIC_FLAG_TYPE(0),
+      None,
+      Some(&mut class_obj),
+      None,
+    )
+  }
+  .map_err(|e| {
+    PlatformError::SnapshotFailed(format!("WMI GetObject(Win32_ShadowCopy) failed: {e}"))
+  })?;
+  let class_obj = class_obj.ok_or_else(|| {
+    PlatformError::SnapshotFailed("WMI Win32_ShadowCopy class object unavailable".into())
+  })?;
+
+  let mut in_sig: Option<IWbemClassObject> = None;
+  // SAFETY: `w!("Create")` is a NUL-terminated UTF-16 literal; `in_sig` is a valid out pointer.
+  unsafe { class_obj.GetMethod(w!("Create"), 0, &mut in_sig, std::ptr::null_mut()) }
+    .map_err(|e| PlatformError::SnapshotFailed(format!("WMI GetMethod(Create) failed: {e}")))?;
+  let in_sig = in_sig.ok_or_else(|| {
+    PlatformError::SnapshotFailed("WMI Win32_ShadowCopy::Create input signature missing".into())
+  })?;
+
+  // SAFETY: valid `IWbemClassObject` method signature.
+  let in_params = unsafe { in_sig.SpawnInstance(0) }
+    .map_err(|e| PlatformError::SnapshotFailed(format!("WMI SpawnInstance failed: {e}")))?;
+
+  let vol_var = VARIANT::from(volume_root.as_str());
+  let ctx_var = VARIANT::from("ClientAccessible");
+  // SAFETY: valid `VARIANT` pointers for the duration of `Put`.
+  unsafe { in_params.Put(w!("Volume"), 0, &vol_var, 0) }
+    .map_err(|e| PlatformError::SnapshotFailed(format!("WMI Put(Volume) failed: {e}")))?;
+  unsafe { in_params.Put(w!("Context"), 0, &ctx_var, 0) }
+    .map_err(|e| PlatformError::SnapshotFailed(format!("WMI Put(Context) failed: {e}")))?;
+
+  let method_name = BSTR::from("Create");
+  let mut out_params: Option<IWbemClassObject> = None;
+  // SAFETY: executes static `Win32_ShadowCopy::Create` with validated input parameters.
+  unsafe {
+    services.ExecMethod(
+      &class_name,
+      &method_name,
+      WBEM_GENERIC_FLAG_TYPE(0),
+      None,
+      &in_params,
+      Some(&mut out_params),
+      None,
+    )
+  }
+  .map_err(|e| {
+    PlatformError::SnapshotFailed(format!(
+      "WMI ExecMethod(Win32_ShadowCopy::Create) failed: {e}"
+    ))
+  })?;
+  let out_params = out_params.ok_or_else(|| {
+    PlatformError::SnapshotFailed("WMI Win32_ShadowCopy::Create returned no output object".into())
+  })?;
+
+  let mut ret_var = VARIANT::default();
+  // SAFETY: valid out `VARIANT` pointer.
+  unsafe { out_params.Get(w!("ReturnValue"), 0, &mut ret_var, None, None) }
+    .map_err(|e| PlatformError::SnapshotFailed(format!("WMI Get(ReturnValue) failed: {e}")))?;
+  if ret_var.is_empty() {
+    return Err(PlatformError::SnapshotFailed(
+      "WMI Win32_ShadowCopy::Create returned empty ReturnValue".into(),
+    ));
+  }
+  let ret_code = u32::try_from(&ret_var)
+    .or_else(|_| i32::try_from(&ret_var).map(i32::cast_unsigned))
+    .unwrap_or(u32::MAX);
+  if ret_code != 0 {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "WMI Win32_ShadowCopy::Create failed with return code {ret_code}"
+    )));
+  }
+
+  let mut id_var = VARIANT::default();
+  // SAFETY: valid out `VARIANT` pointer.
+  unsafe { out_params.Get(w!("ShadowID"), 0, &mut id_var, None, None) }
+    .map_err(|e| PlatformError::SnapshotFailed(format!("WMI Get(ShadowID) failed: {e}")))?;
+  let shadow_id = BSTR::try_from(&id_var)
+    .map(|b| b.to_string())
+    .map_err(|e| PlatformError::SnapshotFailed(format!("WMI ShadowID not a string: {e}")))?;
+  if !vss_rollback::is_valid_shadow_id(&shadow_id) {
+    return Err(PlatformError::SnapshotFailed(format!(
+      "WMI returned malformed VSS shadow copy ID: {shadow_id}"
+    )));
+  }
+
+  // Query `DeviceObject` directly from WMI using the validated `{GUID}` object
+  // path (locale-independent, avoiding reliance on English `vssadmin` labels).
+  let mut device_object = String::new();
+  let instance_path = BSTR::from(format!(r#"Win32_ShadowCopy.ID="{shadow_id}""#));
+  let mut shadow_obj: Option<IWbemClassObject> = None;
+  // SAFETY: `shadow_id` was validated strictly by `is_valid_shadow_id` (`{hex-guid}`).
+  if unsafe {
+    services.GetObject(
+      &instance_path,
+      WBEM_GENERIC_FLAG_TYPE(0),
+      None,
+      Some(&mut shadow_obj),
+      None,
+    )
+  }
+  .is_ok()
+    && let Some(obj) = shadow_obj
+  {
+    let mut dev_var = VARIANT::default();
+    if unsafe { obj.Get(w!("DeviceObject"), 0, &mut dev_var, None, None) }.is_ok()
+      && let Ok(dev_bstr) = BSTR::try_from(&dev_var)
+    {
+      let candidate = dev_bstr.to_string();
+      if vss_rollback::is_valid_vss_device_object(&candidate) {
+        device_object = candidate;
+      }
+    }
+  }
+
+  Ok((shadow_id, device_object))
+}
+
 /// Create a VSS shadow copy for the given volume (e.g., "C:").
 ///
-/// Runs `vssadmin.exe create shadow /for=<volume>` and parses the output to
-/// extract the shadow copy ID and device object path.
+/// Fails fast when not running elevated (standard desktop users fall back to
+/// per-file backups without spawning failing VSS processes). When elevated,
+/// creates the shadow copy natively via COM WMI `Win32_ShadowCopy::Create`
+/// (works on both Windows 10/11 client SKUs and Windows Server) and resolves
+/// its device object directly from WMI (falling back to `vssadmin list shadows`
+/// if needed, and to `vssadmin create shadow` only if WMI is unavailable on
+/// Server Core).
 pub async fn create_vss_snapshot(volume: &str) -> Result<VssSnapshot, PlatformError> {
   if !vss_rollback::is_valid_vss_volume(volume) {
     return Err(PlatformError::SnapshotFailed(format!(
       "invalid Windows volume identifier: {volume}"
     )));
   }
-  info!(volume = %volume, "creating VSS shadow copy");
-
-  let output = tokio::process::Command::new(vssadmin_path())
-    .args(["create", "shadow", &format!("/for={volume}")])
-    .output()
-    .await
-    .map_err(|e| PlatformError::SnapshotFailed(format!("vssadmin create failed: {e}")))?;
-
-  if !output.status.success() {
-    return Err(PlatformError::SnapshotFailed(format!(
-      "vssadmin create shadow failed: {}",
-      crate::platform::command_failure_detail(output.status.code(), &output.stdout, &output.stderr)
-    )));
+  if !crate::fix::privilege::PrivilegeEscalation::is_elevated() {
+    return Err(PlatformError::SnapshotFailed(
+      "VSS shadow copy requires administrator privileges".into(),
+    ));
   }
+  info!(volume = %volume, "creating VSS shadow copy via WMI");
 
-  let stdout = String::from_utf8_lossy(&output.stdout);
-  parse_vss_create_output(&stdout, volume)
+  let vol_owned = volume.to_string();
+  let wmi_res = tokio::time::timeout(
+    std::time::Duration::from_secs(60),
+    tokio::task::spawn_blocking(move || create_vss_snapshot_wmi_blocking(&vol_owned)),
+  )
+  .await
+  .map_err(|_| {
+    PlatformError::SnapshotFailed("WMI Win32_ShadowCopy::Create timed out after 60s".into())
+  })?
+  .map_err(|e| PlatformError::SnapshotFailed(format!("WMI VSS task failed: {e}")))?;
+
+  match wmi_res {
+    Ok((shadow_id, wmi_device_object)) => {
+      if let Ok(snaps) = list_vss_snapshots().await
+        && let Some(mut found) = snaps
+          .into_iter()
+          .find(|s| s.shadow_copy_id.eq_ignore_ascii_case(&shadow_id))
+      {
+        if found.originating_volume.is_empty() {
+          found.originating_volume = volume.to_string();
+        }
+        if found.device_object.is_empty() && !wmi_device_object.is_empty() {
+          found.device_object = wmi_device_object;
+        }
+        return Ok(found);
+      }
+      Ok(VssSnapshot {
+        shadow_copy_id: shadow_id,
+        shadow_copy_volume: wmi_device_object.clone(),
+        originating_volume: volume.to_string(),
+        creation_time: None,
+        device_object: wmi_device_object,
+      })
+    }
+    Err(wmi_err) => {
+      warn!(error = %wmi_err, "WMI Win32_ShadowCopy::Create failed; attempting vssadmin fallback");
+      let mut cmd = tokio::process::Command::new(vssadmin_path());
+      cmd
+        .args(["create", "shadow", &format!("/for={volume}")])
+        .creation_flags(CREATE_NO_WINDOW);
+      let output = cmd
+        .output()
+        .await
+        .map_err(|e| PlatformError::SnapshotFailed(format!("vssadmin create failed: {e}")))?;
+
+      if !output.status.success() {
+        return Err(PlatformError::SnapshotFailed(format!(
+          "{wmi_err}; vssadmin fallback failed: {}",
+          crate::platform::command_failure_detail(
+            output.status.code(),
+            &output.stdout,
+            &output.stderr
+          )
+        )));
+      }
+
+      let stdout = String::from_utf8_lossy(&output.stdout);
+      parse_vss_create_output(&stdout, volume)
+    }
+  }
 }
 
 /// Roll back files from a VSS shadow copy to their original locations using
@@ -106,12 +373,34 @@ pub async fn rollback_vss_snapshot(
   };
 
   let mut validated_pairs: Vec<(String, String, String)> = Vec::with_capacity(target_paths.len());
+  let sec_policy = crate::security::command_whitelist::policy();
   for path in target_paths {
     let rel = vss_rollback::validate_vss_restore_path(path)?;
+    if sec_policy.is_denied_path(path) {
+      return Err(PlatformError::SnapshotFailed(format!(
+        "VSS rollback refused denied path: {path}"
+      )));
+    }
     validated_pairs.push((device_prefix.clone(), rel, path.clone()));
   }
 
   let errors = tokio::task::spawn_blocking(move || {
+    // Verify the shadow copy volume root itself is still mounted/accessible
+    // before attempting any file restores.
+    match std::fs::symlink_metadata(&device_prefix) {
+      Ok(meta) if meta.file_type().is_dir() => {}
+      Ok(_) => {
+        return vec![format!(
+          "VSS shadow copy volume '{device_prefix}' is not a directory"
+        )];
+      }
+      Err(e) => {
+        return vec![format!(
+          "VSS shadow copy volume '{device_prefix}' is no longer accessible: {e}"
+        )];
+      }
+    }
+
     let mut errs = Vec::new();
     for (dev_prefix, rel, dest_path) in validated_pairs {
       let shadow_path = format!("{dev_prefix}{rel}");
@@ -141,6 +430,10 @@ pub async fn rollback_vss_snapshot(
 /// Copy a single regular file from a validated VSS shadow device path back to
 /// its live path without following symlinks or reparse points on any ancestor
 /// or leaf component of either the shadow source or destination (#192).
+///
+/// Fails closed if the path is absent from the shadow copy (never infers
+/// "newly created" from `NotFound`, because Windows `FilesNotToSnapshot`
+/// exclusions or cross-volume paths can also be absent from a shadow copy).
 fn copy_from_shadow_native(
   device_prefix: &str,
   rel_path: &str,
@@ -243,6 +536,7 @@ pub async fn delete_vss_snapshot(shadow_id: &str) -> Result<(), PlatformError> {
       &format!("/shadow={shadow_id}"),
       "/quiet",
     ])
+    .creation_flags(CREATE_NO_WINDOW)
     .output()
     .await
     .map_err(|e| PlatformError::SnapshotFailed(format!("vssadmin delete failed: {e}")))?;
@@ -261,6 +555,7 @@ pub async fn delete_vss_snapshot(shadow_id: &str) -> Result<(), PlatformError> {
 pub async fn list_vss_snapshots() -> Result<Vec<VssSnapshot>, PlatformError> {
   let output = tokio::process::Command::new(vssadmin_path())
     .args(["list", "shadows"])
+    .creation_flags(CREATE_NO_WINDOW)
     .output()
     .await
     .map_err(|e| PlatformError::SnapshotFailed(format!("vssadmin list failed: {e}")))?;

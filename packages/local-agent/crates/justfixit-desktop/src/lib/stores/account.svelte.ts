@@ -8,6 +8,13 @@ export class AccountStore {
   loading = $state(true);
   error = $state(false);
 
+  clear() {
+    this.email = "";
+    this.displayName = "";
+    this.photoUrl = null;
+    this.error = false;
+  }
+
   async load() {
     this.loading = true;
     this.error = false;
@@ -19,6 +26,10 @@ export class AccountStore {
         this.email = (r.email as string) ?? "";
         this.displayName = (r.display_name as string) ?? "";
         this.photoUrl = (r.photo_url as string | null) ?? null;
+      } else {
+        this.email = "";
+        this.displayName = "";
+        this.photoUrl = null;
       }
       this.deviceName = ((await invoke("get_device_name")) as string) ?? "";
     } catch {

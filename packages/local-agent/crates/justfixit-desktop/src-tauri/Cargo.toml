@@ -73,3 +73,7 @@ windows = { workspace = true }
 [features]
 default = ["keychain"]
 keychain = ["dep:keyring"]
+# Explicit non-promotable QA build feature allowing `JUSTFIXIT_MANIFEST_URL`
+# ONLY for signed `https://updates.justfixit.ai/releases/*-test/manifest.json`
+# staging feeds (full SHA-256 + Ed25519 verification remains mandatory).
+qa-staging-feed = []

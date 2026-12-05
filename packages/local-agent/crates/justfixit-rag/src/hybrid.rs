@@ -99,9 +99,12 @@ impl<'a> HybridSearcher<'a> {
       fts.search(&sq)?
     };
 
+    // Oversample vector candidates (4x) before post-filtering by platform so
+    // multi-OS corpora do not starve recall for the target platform.
+    let vec_limit = limit.saturating_mul(4);
     let vec_results = if self.vec_available {
       if let Some(emb) = query_embedding {
-        vec::search_similar_all(self.conn, emb, limit * 2)?
+        vec::search_similar_all(self.conn, emb, vec_limit)?
       } else {
         Vec::new()
       }
@@ -109,8 +112,12 @@ impl<'a> HybridSearcher<'a> {
       Vec::new()
     };
 
-    let mut fused = self.fuse_results(&bm25_results, &vec_results, limit);
+    let mut fused = self.fuse_results(&bm25_results, &vec_results, vec_limit);
     self.enrich_vec_only_metadata(&mut fused);
+    if let Some(target_platform) = platform {
+      fused.retain(|r| platform_matches(r, target_platform));
+    }
+    fused.truncate(limit);
     Ok(fused)
   }
 
@@ -143,13 +150,50 @@ impl<'a> HybridSearcher<'a> {
     if symptoms.is_empty() {
       return Ok(Vec::new());
     }
-    let query_text = crate::fts::build_safe_fts5_query(symptoms);
-    self.search(
-      &query_text,
-      query_embedding,
-      Some(platform),
-      self.config.limit,
-    )
+    let strict_query = crate::fts::build_safe_fts5_query(symptoms);
+    let fts = FtsSearcher::new(self.conn);
+    let mut bm25_results = if strict_query.is_empty() {
+      Vec::new()
+    } else {
+      fts.search(&SearchQuery {
+        query: strict_query,
+        doc_types: None,
+        platform: Some(platform.to_string()),
+        arch: None,
+        os_version: None,
+        limit: self.config.limit * 2,
+      })?
+    };
+    if bm25_results.is_empty() {
+      let relaxed_query = crate::fts::build_relaxed_fts5_query(symptoms);
+      if !relaxed_query.is_empty() {
+        bm25_results = fts.search(&SearchQuery {
+          query: relaxed_query,
+          doc_types: None,
+          platform: Some(platform.to_string()),
+          arch: None,
+          os_version: None,
+          limit: self.config.limit * 2,
+        })?;
+      }
+    }
+
+    let vec_limit = self.config.limit.saturating_mul(4);
+    let vec_results = if self.vec_available {
+      if let Some(emb) = query_embedding {
+        vec::search_similar_all(self.conn, emb, vec_limit)?
+      } else {
+        Vec::new()
+      }
+    } else {
+      Vec::new()
+    };
+
+    let mut fused = self.fuse_results(&bm25_results, &vec_results, vec_limit);
+    self.enrich_vec_only_metadata(&mut fused);
+    fused.retain(|r| platform_matches(r, platform));
+    fused.truncate(self.config.limit);
+    Ok(fused)
   }
 
   fn fuse_results(
@@ -235,6 +279,23 @@ impl<'a> HybridSearcher<'a> {
     results.truncate(limit);
     results
   }
+}
+
+/// Filter vector-only hits by platform so macOS packages never leak into
+/// Windows queries (or vice versa) after metadata backfill.
+fn platform_matches(result: &HybridResult, target_platform: &str) -> bool {
+  if !matches!(result.doc_type, DocType::Fix | DocType::Signature) {
+    return true;
+  }
+  let doc_plat = result
+    .metadata
+    .get("platform")
+    .and_then(|v| v.as_str())
+    .unwrap_or("");
+  doc_plat.is_empty()
+    || doc_plat.eq_ignore_ascii_case("all")
+    || doc_plat.eq_ignore_ascii_case("cross-platform")
+    || doc_plat.eq_ignore_ascii_case(target_platform)
 }
 
 /// Read a single FTS document row by its `id` column and return

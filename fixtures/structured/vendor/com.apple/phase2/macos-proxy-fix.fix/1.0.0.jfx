@@ -25,19 +25,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "dc83d66f2f261bb51ec26edc8ee8a03d08c380b9cc90ac13baf26ae506bdf25fa1758ec24264afabdc9be706c6c86e7c58eb9b7a8860f5e134357d1b67480408",
+      "signature": "9f11b16dd8b1872b5dae029103d2e0debaebe89da745e44112ecef143a7a97db0526421ebf2c456cf559c0dcc4f1066a949cae24cb9d667f3784344a838d1403",
       "certificate": "test-certificate-vendor-proxy-fix"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "dc83d66f2f261bb51ec26edc8ee8a03d08c380b9cc90ac13baf26ae506bdf25fa1758ec24264afabdc9be706c6c86e7c58eb9b7a8860f5e134357d1b67480408",
+      "signature": "9f11b16dd8b1872b5dae029103d2e0debaebe89da745e44112ecef143a7a97db0526421ebf2c456cf559c0dcc4f1066a949cae24cb9d667f3784344a838d1403",
       "certificate": "test-certificate-platform-proxy-fix"
     },
-    "content_hash": "sha256:69b0324073113b704586236925f90474ef2eeba96f3fd530815b23b502051916"
+    "content_hash": "sha256:06f0ea9d3e1b6f1a608983ef45ff9099e01acc74f48f525e61113d507b303070"
   },
   "diagnostics": {
     "detection_rules": [
-      "RUN_COMMAND 'scutil --proxy 2>/dev/null | grep -E \"HTTPEnable|HTTPSEnable|SOCKSEnable\" | grep -c 1 || echo 0' CHECK_OUTPUT > 0"
+      "CHECK_NETWORK == true"
     ],
     "applies_when": "ANY"
   },
@@ -45,95 +45,56 @@
     "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
   ],
   "execution": {
-    "pre_flight": [
-      "LOG 'Starting Proxy Fix'",
-      "RUN_COMMAND 'echo \"Current proxy settings:\" && scutil --proxy 2>/dev/null | grep -E \"HTTP|HTTPS|SOCKS|Auto\"'"
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Phase 1: Identifying active network service'",
+        "op": "LOG 'Disabling stuck Wi-Fi HTTP/HTTPS proxy settings and flushing DNS'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'SERVICE=$(networksetup -listallnetworkservices 2>/dev/null | grep -E \"Wi-Fi|Ethernet\" | head -1); echo \"Active service: $SERVICE\"'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 3,
-        "action": "LOG 'Phase 2: Disabling HTTP proxy'",
+        "op": "RUN_SYSTEM_TOOL 'networksetup' '-getwebproxy Wi-Fi'",
         "on_fail": "CONTINUE"
       },
       {
+        "step": 3,
+        "op": "RUN_SYSTEM_TOOL 'networksetup' '-setwebproxystate Wi-Fi off'",
+        "on_fail": "ROLLBACK"
+      },
+      {
         "step": 4,
-        "action": "RUN_COMMAND 'SERVICE=$(networksetup -listallnetworkservices 2>/dev/null | grep -E \"Wi-Fi|Ethernet\" | head -1); networksetup -setwebproxystate \"$SERVICE\" off 2>/dev/null && echo \"HTTP proxy disabled\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
+        "op": "RUN_SYSTEM_TOOL 'networksetup' '-setsecurewebproxystate Wi-Fi off'",
+        "on_fail": "ROLLBACK"
       },
       {
         "step": 5,
-        "action": "LOG 'Phase 3: Disabling HTTPS proxy'",
+        "op": "FLUSH_DNS",
         "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "RUN_COMMAND 'SERVICE=$(networksetup -listallnetworkservices 2>/dev/null | grep -E \"Wi-Fi|Ethernet\" | head -1); networksetup -setsecurewebproxystate \"$SERVICE\" off 2>/dev/null && echo \"HTTPS proxy disabled\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
+        "op": "CHECK_DNS 'apple.com'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 7,
-        "action": "LOG 'Phase 4: Disabling auto proxy'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 8,
-        "action": "RUN_COMMAND 'SERVICE=$(networksetup -listallnetworkservices 2>/dev/null | grep -E \"Wi-Fi|Ethernet\" | head -1); networksetup -setautoproxystate \"$SERVICE\" off 2>/dev/null && echo \"Auto proxy disabled\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 9,
-        "action": "LOG 'Phase 5: Disabling SOCKS proxy'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 10,
-        "action": "RUN_COMMAND 'SERVICE=$(networksetup -listallnetworkservices 2>/dev/null | grep -E \"Wi-Fi|Ethernet\" | head -1); networksetup -setsocksfirewallproxystate \"$SERVICE\" off 2>/dev/null && echo \"SOCKS proxy disabled\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 11,
-        "action": "LOG 'All proxy settings disabled. Direct internet access restored.'",
+        "op": "LOG 'Disabled stuck Wi-Fi web proxies and verified DNS.'",
         "on_fail": "CONTINUE"
       }
-    ],
-    "post_flight": [
-      "RUN_COMMAND 'echo \"Proxy settings after:\" && scutil --proxy 2>/dev/null | grep -E \"HTTP|HTTPS|SOCKS|Auto\"'",
-      "LOG 'Proxy fix complete. If you need a proxy for corporate access, reconfigure it in System Settings > Network.'"
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Rollback note: Re-configure proxy settings via System Settings > Network > Wi-Fi > Proxies if needed.'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "LOG 'Rollback note: Corporate users may need to re-enter proxy host and port from their IT department.'",
-        "on_fail": "CONTINUE"
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "RUN_COMMAND 'scutil --proxy 2>/dev/null | grep -E \"HTTPEnable|HTTPSEnable|SOCKSEnable\" | grep -c 1 || echo 0' CHECK_OUTPUT < 1"
-    ],
-    "timeout_minutes": 3
+      "CHECK_DNS 'apple.com' == true"
+    ]
   }
 }

@@ -17,6 +17,75 @@ impl AgentProcess {
     }
   }
 
+  /// True when `meta` describes a symlink or Windows reparse point (junction/symlink).
+  fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+      return true;
+    }
+    #[cfg(windows)]
+    {
+      use std::os::windows::fs::MetadataExt;
+      const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+      if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return true;
+      }
+    }
+    false
+  }
+
+  /// Resolve the agent binary to execute at `start()` time.
+  ///
+  /// In release builds (or when `self.binary_path` does not exist yet in debug
+  /// builds), prefers a bootstrap-installed regular, non-symlink/non-reparse
+  /// binary under `<base>/bin/<agent_file>` (verifying `<base>/bin` is also not
+  /// a symlink/reparse point). In debug builds where `self.binary_path` already
+  /// exists (e.g. `target/debug/justfixit-agent`), keeps the local dev binary.
+  pub(crate) fn resolve_launch_binary(&self) -> PathBuf {
+    Self::resolve_launch_binary_for(
+      self.socket_path.parent(),
+      &self.binary_path,
+      !cfg!(debug_assertions),
+    )
+  }
+
+  pub(crate) fn resolve_launch_binary_for(
+    base_dir: Option<&Path>,
+    fallback: &Path,
+    prefer_installed: bool,
+  ) -> PathBuf {
+    if !prefer_installed && fallback.is_file() {
+      return fallback.to_path_buf();
+    }
+    if let Some(base_dir) = base_dir {
+      let bin_dir = base_dir.join("bin");
+      if let Ok(dir_meta) = std::fs::symlink_metadata(&bin_dir) {
+        if dir_meta.file_type().is_dir() && !Self::is_symlink_or_reparse(&dir_meta) {
+          let installed = bin_dir.join(crate::bootstrap::agent_file_name());
+          if let Ok(meta) = std::fs::symlink_metadata(&installed) {
+            if meta.file_type().is_file() && !Self::is_symlink_or_reparse(&meta) {
+              // BUG-018 version floor: never let an older (or unknown-version)
+              // installed agent replace a different, existing bundled binary.
+              if installed != fallback
+                && fallback.is_file()
+                && !crate::bootstrap::installed_agent_meets_version_floor(
+                  &installed,
+                  crate::bootstrap::bundled_agent_version(),
+                )
+              {
+                log::warn!(
+                  "installed agent is older than the bundled agent (or its version is unknown); launching bundled agent"
+                );
+                return fallback.to_path_buf();
+              }
+              return installed;
+            }
+          }
+        }
+      }
+    }
+    fallback.to_path_buf()
+  }
+
   /// Whether *something* is alive and actually accepting connections on
   /// `path`, checked by connecting to it rather than trusting a stored PID
   /// or mere file existence.
@@ -181,7 +250,11 @@ impl AgentProcess {
     };
 
     let (stdout, stderr) = crate::logging::agent_output_stdio(&crate::logging::log_dir());
-    let mut cmd = Command::new(&self.binary_path);
+    // Re-resolve ~/.justfixit/bin/<agent> dynamically at launch time so a binary
+    // downloaded during bootstrap on first run is never shadowed by an older
+    // bundled helper resolved before bootstrap ran.
+    let launch_binary = self.resolve_launch_binary();
+    let mut cmd = Command::new(&launch_binary);
     cmd
       .arg("--ipc")
       .arg(&self.socket_path)
@@ -190,6 +263,12 @@ impl AgentProcess {
       .stdout(stdout)
       .stderr(stderr)
       .kill_on_drop(true);
+    // Prevent a black console window from flashing when spawning the agent on Windows.
+    #[cfg(windows)]
+    {
+      const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+      cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     // Never propagate a runtime trust-anchor override into a release agent child (#189).
     #[cfg(not(debug_assertions))]
     {
@@ -211,7 +290,7 @@ impl AgentProcess {
     // Checked immediately before `spawn()` to minimize TOCTOU window.
     #[cfg(not(debug_assertions))]
     {
-      crate::bootstrap::verify_installed_agent_binary(&self.binary_path)?;
+      crate::bootstrap::verify_installed_agent_binary(&launch_binary)?;
     }
 
     let child = cmd
@@ -458,6 +537,51 @@ mod tests {
       !socket_path.exists(),
       "stop() should remove a genuinely stale socket file"
     );
+  }
+
+  #[test]
+  fn resolve_launch_binary_prefers_installed_bin_over_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket_path = dir.path().join("agent.sock");
+    let fallback = dir.path().join("bundled-fallback-agent");
+    std::fs::write(&fallback, b"#!/bin/sh\n").unwrap();
+    let proc = AgentProcess::new(fallback.clone(), socket_path);
+
+    // Before bootstrap installs bin/<agent>, falls back to constructor path.
+    assert_eq!(
+      AgentProcess::resolve_launch_binary_for(Some(dir.path()), &fallback, true),
+      fallback
+    );
+
+    // Once bootstrap writes <base>/bin/<agent>, release resolution switches to it.
+    let bin_dir = dir.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let installed = bin_dir.join(crate::bootstrap::agent_file_name());
+    std::fs::write(&installed, b"#!/bin/sh\n").unwrap();
+    // BUG-018: without a recorded version the installed agent does not meet the
+    // floor, so the existing bundled fallback is kept.
+    assert_eq!(
+      AgentProcess::resolve_launch_binary_for(Some(dir.path()), &fallback, true),
+      fallback
+    );
+    let version_path = crate::bootstrap::agent_version_path(&installed);
+    std::fs::write(&version_path, b"0.0.1").unwrap();
+    assert_eq!(
+      AgentProcess::resolve_launch_binary_for(Some(dir.path()), &fallback, true),
+      fallback
+    );
+    std::fs::write(
+      &version_path,
+      crate::bootstrap::bundled_agent_version().as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+      AgentProcess::resolve_launch_binary_for(Some(dir.path()), &fallback, true),
+      installed
+    );
+
+    // In debug builds (`prefer_installed = false`), an existing dev binary is preserved.
+    assert_eq!(proc.resolve_launch_binary(), fallback);
   }
 }
 

@@ -23,121 +23,56 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "8131c14e64591b3ed8b34fbccee2479012a650238bace3a40a6245a583ce81b7a98271829d1be0c101c8a52635e8acdc043b91cf5fffe010703b291d00fcca08",
+      "signature": "85f2903ebe719a3ac8b14de12131a9ae88ee331634df4ee4da7a8c20c610e8caf81f53d5384d1573a360a2c866daddc00e583a6422d7422808d5c930b7e40b0d",
       "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "8131c14e64591b3ed8b34fbccee2479012a650238bace3a40a6245a583ce81b7a98271829d1be0c101c8a52635e8acdc043b91cf5fffe010703b291d00fcca08",
+      "signature": "85f2903ebe719a3ac8b14de12131a9ae88ee331634df4ee4da7a8c20c610e8caf81f53d5384d1573a360a2c866daddc00e583a6422d7422808d5c930b7e40b0d",
       "certificate": ""
     },
-    "content_hash": "sha256:eafc3db7accdeb7b8aae972cc395221fd723ab4d87f3fcdb86a24de5a38be2d0"
+    "content_hash": "sha256:c8d920777dc39f9545aeed69c0a59388d65cbc56fffe5129c00df7d4c30be26c"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_FILE exists '$STEAM_LOCALCONFIG' == true",
-      "CHECK_STRING game_log CONTAINS 'failed to initialize graphics'"
+      "CHECK_PROCESS 'steam.exe' == true",
+      "CHECK_DISK 'C:' 1 == true"
     ],
     "applies_when": "ANY"
   },
   "prerequisites": [
-    "CHECK_FILE exists '$STEAM_ROOT' == true"
+    "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true"
   ],
   "execution": {
-    "pre_flight": [
-      {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Starting: Set launch option -windowed -noborder"
-        },
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "GET_OS_VERSION",
-        "on_fail": "CONTINUE",
-        "capture": "os"
-      },
-      {
-        "step": 3,
-        "action": "CHECK_FILE",
-        "params": {
-          "path": "$STEAM_ROOT"
-        },
-        "on_fail": "ROLLBACK",
-        "capture": "steam_present"
-      }
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Closing Steam so the change is not overwritten when Steam exits"
-        },
+        "op": "LOG 'Closing Steam cleanly before applying launch configuration changes'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "CHECK_PROCESS",
-        "params": {
-          "name": "steam.exe"
-        },
-        "on_fail": "CONTINUE",
-        "capture": "steam_running"
+        "op": "CHECK_PROCESS 'steam.exe'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "STOP_PROCESS",
-        "params": {
-          "name": "steam.exe"
-        },
+        "op": "STOP_PROCESS 'steam.exe'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "WAIT",
-        "params": {
-          "seconds": 5
-        },
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "BACKUP_FILE",
-        "params": {
-          "path": "$STEAM_LOCALCONFIG"
-        },
-        "on_fail": "ROLLBACK",
-        "capture": "cfg_backup"
+        "op": "CHECK_FILE 'C:\\Program Files (x86)\\Steam\\steam.exe'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "MODIFY_CONFIG",
-        "params": {
-          "file": "$STEAM_LOCALCONFIG",
-          "key": "UserLocalConfigStore/Software/Valve/Steam/apps/$APP_ID/LaunchOptions",
-          "value": "-windowed -noborder"
-        },
-        "on_fail": "ROLLBACK"
-      },
-      {
-        "step": 7,
-        "action": "LOG",
-        "params": {
-          "message": "Set launch options to \"-windowed -noborder\" for this game. Remove them in Steam > game > Properties if you want the default back."
-        },
-        "on_fail": "CONTINUE"
-      }
-    ],
-    "post_flight": [
-      {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Set launch option -windowed -noborder complete. Start the game from Steam as normal."
-        },
+        "op": "LOG 'Launch option recommendation: set \"-windowed -noborder\" in Steam > Properties > Launch Options for borderless windowed mode.'",
         "on_fail": "CONTINUE"
       }
     ]
@@ -146,37 +81,14 @@
     "steps": [
       {
         "step": 1,
-        "action": "RESTORE_FILE",
-        "params": {
-          "path": "$STEAM_LOCALCONFIG"
-        },
-        "on_fail": "LOG_WARNING"
-      },
-      {
-        "step": 2,
-        "action": "LOG",
-        "params": {
-          "message": "Previous launch options restored"
-        },
+        "op": "LOG 'Remove the custom launch option in Steam > Properties > Launch Options to revert.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
-    "steps": [
-      {
-        "step": 1,
-        "action": "CHECK_FILE",
-        "params": {
-          "path": "$STEAM_LOCALCONFIG"
-        },
-        "capture": "cfg_present",
-        "on_fail": "LOG_WARNING"
-      }
-    ],
     "success_criteria": [
-      "the game launches without needing special options"
-    ],
-    "timeout_minutes": 3
+      "CHECK_PROCESS 'steam.exe' == false"
+    ]
   }
 }

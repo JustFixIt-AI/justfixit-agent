@@ -319,6 +319,12 @@ impl PlatformTranslator for LinuxTranslator {
         requires_admin: false,
         description: "Clear thumbnail cache".into(),
       }),
+      JfxOperation::ResetWindowsUpdateCache => Err(TranslateError::UnsupportedOperation(
+        "RESET_WINDOWS_UPDATE_CACHE is Windows-only".into(),
+      )),
+      JfxOperation::ClearPrintQueue => Err(TranslateError::UnsupportedOperation(
+        "CLEAR_PRINT_QUEUE is Windows-only".into(),
+      )),
 
       // ── System ──
       JfxOperation::Reboot => Ok(PlatformCommand {

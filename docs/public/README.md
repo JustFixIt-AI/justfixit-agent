@@ -10,13 +10,14 @@ unverified). Windows and native installers still need release evidence. See
 
 | I want to… | Start here |
 | --- | --- |
-| Understand launch requirements and who pays | [Running and costs](RUNNING_AND_COSTS.md) |
-| Install an approved release | [Installation](INSTALL.md) |
-| Build agent, jfx or mcp from source | [Build from source](SETUP.md) |
-| See which keys I might need (none to build) | [Keys and credentials](#keys-and-credentials-you-may-need-to-create) |
+| Install the client or run the local full stack | [Installation](INSTALL.md) |
+| Generate, validate, and submit a JFX package | [Develop a JFX](DEVELOP_JFX.md) |
+| Self-host Cloud CE, BYO catalog & SDKs | [Self-hosting](SELF_HOSTING.md) |
+| Build agent, jfx, mcp, or cloud-ce from source | [Build from source](SETUP.md) |
 | Understand the preview and repair boundary | [User guide](USER_GUIDE.md) |
-| Write and test a JFX package | [Develop a JFX](DEVELOP_JFX.md) |
-| Report a bug or contribute code/docs/an agent | [Contributing](CONTRIBUTING.md) |
+| Understand launch requirements and who pays | [Running and costs](RUNNING_AND_COSTS.md) |
+| See which keys I might need (none to build) | [Keys and credentials](#keys-and-credentials-you-may-need-to-create) |
+| Report a bug or contribute code/docs/fixes | [Contributing](CONTRIBUTING.md) |
 | See release status, CI and what's verified | [Release status](RELEASE_STATUS.md) |
 
 ## Release status
@@ -82,7 +83,7 @@ What that means for you:
 
 ## Build it yourself
 
-The agent, jfx and mcp components are intended to compile on macOS, Linux and
+The agent, jfx, mcp, and cloud-ce components are intended to compile on macOS, Linux and
 Windows with public toolchains only. Verified so far: the exact SETUP.md commands on macOS arm64 (TS packages,
 `justfixit-jfx` tests, agent build + lib tests, unsigned desktop debug build), and the
 TS packages plus `justfixit-jfx` tests on Linux x86_64; the rest is documented but unverified. These are historical results, not fresh checks of every source

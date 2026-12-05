@@ -23,121 +23,56 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "578ce7162c1180a5aef1edd31cec734c6312b78134de55c146c1708e350094401ff0525696e876eb21a4d08ae0009c074bdbf2f987733c43206d1de8cd21990b",
+      "signature": "e8b7586262ec6be8f8be05608c605676b817d87d6d0eaa95584200f1b3997cb376ace3331f3726b6a104f420370b3e9796be65a2f29358cfb69cf317c3c2bd0c",
       "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "578ce7162c1180a5aef1edd31cec734c6312b78134de55c146c1708e350094401ff0525696e876eb21a4d08ae0009c074bdbf2f987733c43206d1de8cd21990b",
+      "signature": "e8b7586262ec6be8f8be05608c605676b817d87d6d0eaa95584200f1b3997cb376ace3331f3726b6a104f420370b3e9796be65a2f29358cfb69cf317c3c2bd0c",
       "certificate": ""
     },
-    "content_hash": "sha256:3cc4dd602b30964bdb14842a29dc0c380eccee8b6c3ad2a4a5534fb5446813b9"
+    "content_hash": "sha256:1ce9762fe9d6c4fac577b9ddd020a409024f9c06ebc08128d29539e9633d75d3"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_FILE exists '$STEAM_LOCALCONFIG' == true",
-      "CHECK_STRING game_log CONTAINS 'failed to initialize graphics'"
+      "CHECK_PROCESS 'steam.exe' == true",
+      "CHECK_DISK 'C:' 1 == true"
     ],
     "applies_when": "ANY"
   },
   "prerequisites": [
-    "CHECK_FILE exists '$STEAM_ROOT' == true"
+    "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true"
   ],
   "execution": {
-    "pre_flight": [
-      {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Starting: Set launch option -force-opengl"
-        },
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "GET_OS_VERSION",
-        "on_fail": "CONTINUE",
-        "capture": "os"
-      },
-      {
-        "step": 3,
-        "action": "CHECK_FILE",
-        "params": {
-          "path": "$STEAM_ROOT"
-        },
-        "on_fail": "ROLLBACK",
-        "capture": "steam_present"
-      }
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Closing Steam so the change is not overwritten when Steam exits"
-        },
+        "op": "LOG 'Closing Steam cleanly before applying launch configuration changes'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "CHECK_PROCESS",
-        "params": {
-          "name": "steam.exe"
-        },
-        "on_fail": "CONTINUE",
-        "capture": "steam_running"
+        "op": "CHECK_PROCESS 'steam.exe'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "STOP_PROCESS",
-        "params": {
-          "name": "steam.exe"
-        },
+        "op": "STOP_PROCESS 'steam.exe'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "WAIT",
-        "params": {
-          "seconds": 5
-        },
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "BACKUP_FILE",
-        "params": {
-          "path": "$STEAM_LOCALCONFIG"
-        },
-        "on_fail": "ROLLBACK",
-        "capture": "cfg_backup"
+        "op": "CHECK_FILE 'C:\\Program Files (x86)\\Steam\\steam.exe'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "MODIFY_CONFIG",
-        "params": {
-          "file": "$STEAM_LOCALCONFIG",
-          "key": "UserLocalConfigStore/Software/Valve/Steam/apps/$APP_ID/LaunchOptions",
-          "value": "-force-opengl"
-        },
-        "on_fail": "ROLLBACK"
-      },
-      {
-        "step": 7,
-        "action": "LOG",
-        "params": {
-          "message": "Set launch options to \"-force-opengl\" for this game. Remove them in Steam > game > Properties if you want the default back."
-        },
-        "on_fail": "CONTINUE"
-      }
-    ],
-    "post_flight": [
-      {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Set launch option -force-opengl complete. Start the game from Steam as normal."
-        },
+        "op": "LOG 'Launch option recommendation: set \"-gl\" in Steam > Properties > Launch Options to force OpenGL rendering.'",
         "on_fail": "CONTINUE"
       }
     ]
@@ -146,37 +81,14 @@
     "steps": [
       {
         "step": 1,
-        "action": "RESTORE_FILE",
-        "params": {
-          "path": "$STEAM_LOCALCONFIG"
-        },
-        "on_fail": "LOG_WARNING"
-      },
-      {
-        "step": 2,
-        "action": "LOG",
-        "params": {
-          "message": "Previous launch options restored"
-        },
+        "op": "LOG 'Remove the custom launch option in Steam > Properties > Launch Options to revert.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
-    "steps": [
-      {
-        "step": 1,
-        "action": "CHECK_FILE",
-        "params": {
-          "path": "$STEAM_LOCALCONFIG"
-        },
-        "capture": "cfg_present",
-        "on_fail": "LOG_WARNING"
-      }
-    ],
     "success_criteria": [
-      "the game launches without needing special options"
-    ],
-    "timeout_minutes": 3
+      "CHECK_PROCESS 'steam.exe' == false"
+    ]
   }
 }

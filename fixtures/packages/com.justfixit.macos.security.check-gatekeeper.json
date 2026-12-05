@@ -25,7 +25,7 @@
   },
   "diagnostics": {
     "detection_rules": [
-      "RUN_SYSTEM_TOOL 'spctl' '--status'"
+      "CHECK_PROCESS running 'syspolicyd' == true"
     ],
     "applies_when": "ANY"
   },
@@ -102,29 +102,34 @@
     "steps": [
       {
         "step": 1,
-        "op": "LOG 'Gatekeeper enable failed. No changes were made to your system security settings.'",
+        "op": "RUN_SYSTEM_TOOL 'spctl' '--master-enable'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete - Gatekeeper verified enabled.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "RUN_SYSTEM_TOOL 'spctl' '--status'"
+      "CHECK_PROCESS running 'syspolicyd' == true"
     ],
     "timeout_minutes": 2
   },
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "53b81ac4cdfac0ad1198eaab85e47770dfb91367d0cfa1ec26114a2d3ca21d8cade4c6bad3196b2fab8e993f80dd8c9894b0548dba1e081231f3b987d984600e",
+      "signature": "6f0b1d350eaeca80724dcd58dd6c3d467199b611f544f3736fe3af442ea59ebb53efe9e7c066903cbb022aece5432bc02523dead0e9ca6e12f9bf146b4079d0f",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "53b81ac4cdfac0ad1198eaab85e47770dfb91367d0cfa1ec26114a2d3ca21d8cade4c6bad3196b2fab8e993f80dd8c9894b0548dba1e081231f3b987d984600e",
+      "signature": "6f0b1d350eaeca80724dcd58dd6c3d467199b611f544f3736fe3af442ea59ebb53efe9e7c066903cbb022aece5432bc02523dead0e9ca6e12f9bf146b4079d0f",
       "certificate": ""
     },
-    "content_hash": "sha256:d45366e6ce461ab8ca100099354344e6d34352f3169f90880bab6e13776d5b02",
+    "content_hash": "sha256:49ced0250eacd6a7a4981e13cef41a902f4b6f973adcc57203ec29b68e8571b5",
     "signature_format": "ed25519"
   }
 }

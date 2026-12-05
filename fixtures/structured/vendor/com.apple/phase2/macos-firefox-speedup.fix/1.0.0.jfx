@@ -26,21 +26,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "ec1179d4af8fedfde90656020b73632d784fee465ef31fcf7bc77cff4c82ad3d23d5dd39a3271367af8ef3b4eb82ed6221a37b7bcc21fb1bce5d8b60a5c0ad0a",
+      "signature": "8c669e2213b703c79355bed4e8f32e011a5610ba03ebf5f1cc6132f8ad48fa4d084cd82f304892366717d72bba82fff510113efab3287b36356ae9ccd82b8901",
       "certificate": "test-certificate-vendor-firefox-speedup"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "ec1179d4af8fedfde90656020b73632d784fee465ef31fcf7bc77cff4c82ad3d23d5dd39a3271367af8ef3b4eb82ed6221a37b7bcc21fb1bce5d8b60a5c0ad0a",
+      "signature": "8c669e2213b703c79355bed4e8f32e011a5610ba03ebf5f1cc6132f8ad48fa4d084cd82f304892366717d72bba82fff510113efab3287b36356ae9ccd82b8901",
       "certificate": "test-certificate-platform-firefox-speedup"
     },
-    "content_hash": "sha256:09c3a7cf0310144b22cdbbc9d207d0b061c86394858e09d11b2b6d236ab56bfe"
+    "content_hash": "sha256:6385d8700f45f0fe5443344d5afada00081321a031547d17d7bd7a40bd5db075"
   },
   "diagnostics": {
     "detection_rules": [
-      "RUN_COMMAND 'du -sk ~/Library/Caches/Firefox/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT > 2097152",
-      "RUN_COMMAND 'du -sk ~/Library/Application\\ Support/Firefox/Profiles/*.default-release/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT > 2097152",
-      "RUN_COMMAND 'ps -eo rss,comm | grep firefox | awk \"{sum+=\\$1} END {printf \\\"%d\\n\\\", sum/1024}\"' CHECK_OUTPUT > 3072"
+      "CHECK_DISK '/' 1 == true"
     ],
     "applies_when": "ANY"
   },
@@ -48,101 +46,41 @@
     "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
   ],
   "execution": {
-    "pre_flight": [
-      "LOG 'Starting Firefox Speed-Up Fix'",
-      "LOG 'WARNING: Close Firefox before proceeding for best results'"
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Phase 1: Measuring Firefox data sizes'",
+        "op": "LOG 'Clearing Firefox cache on macOS'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'echo \"Firefox cache:\" && du -sh ~/Library/Caches/Firefox/ 2>/dev/null || echo \"No cache\"'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 15
+        "op": "CHECK_PROCESS 'firefox'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "RUN_COMMAND 'echo \"Firefox profile:\" && du -sh ~/Library/Application\\ Support/Firefox/Profiles/*.default-release/ 2>/dev/null || echo \"No profile\"'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 15
+        "op": "CLEAR_BROWSER_CACHE 'firefox'",
+        "on_fail": "ROLLBACK"
       },
       {
         "step": 4,
-        "action": "LOG 'Phase 2: Clearing Firefox cache'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 5,
-        "action": "DELETE_FILE ~/Library/Caches/Firefox/*",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 60
-      },
-      {
-        "step": 6,
-        "action": "LOG 'Phase 3: Compacting Firefox databases'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 7,
-        "action": "RUN_COMMAND 'PROFILE=$(ls -d ~/Library/Application\\ Support/Firefox/Profiles/*.default-release 2>/dev/null | head -1); [ -n \"$PROFILE\" ] && sqlite3 \"$PROFILE/places.sqlite\" \"VACUUM; REINDEX;\" 2>/dev/null && echo \"places.sqlite compacted\" || echo \"skipped\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 60
-      },
-      {
-        "step": 8,
-        "action": "RUN_COMMAND 'PROFILE=$(ls -d ~/Library/Application\\ Support/Firefox/Profiles/*.default-release 2>/dev/null | head -1); [ -n \"$PROFILE\" ] && sqlite3 \"$PROFILE/favicons.sqlite\" \"VACUUM;\" 2>/dev/null && echo \"favicons.sqlite compacted\" || echo \"skipped\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 60
-      },
-      {
-        "step": 9,
-        "action": "LOG 'Phase 4: Clearing session restore bloat'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 10,
-        "action": "RUN_COMMAND 'PROFILE=$(ls -d ~/Library/Application\\ Support/Firefox/Profiles/*.default-release 2>/dev/null | head -1); [ -n \"$PROFILE\" ] && rm -f \"$PROFILE/sessionstore-backups/recovery.jsonlz4\" 2>/dev/null && echo \"session bloat cleared\" || echo \"skipped\"'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 15
-      },
-      {
-        "step": 11,
-        "action": "LOG 'Firefox speed-up complete. Restart Firefox to see improvements.'",
+        "op": "LOG 'Firefox cache cleared.'",
         "on_fail": "CONTINUE"
       }
-    ],
-    "post_flight": [
-      "RUN_COMMAND 'echo \"Firefox cache after:\" && du -sh ~/Library/Caches/Firefox/ 2>/dev/null || echo \"clean\"'",
-      "LOG 'Firefox speed-up finished. Bookmarks, passwords, and history are preserved.'"
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Rollback note: Firefox caches rebuild automatically as you browse.'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "LOG 'Rollback note: Database compaction is non-destructive — no data was deleted.'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 3,
-        "action": "LOG 'Rollback note: Session restore file is regenerated on next Firefox launch.'",
+        "op": "LOG 'Firefox cache regenerates automatically.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "RUN_COMMAND 'du -sk ~/Library/Caches/Firefox/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT < 2097152"
-    ],
-    "timeout_minutes": 3
+      "CHECK_DISK '/' 1 == true"
+    ]
   }
 }

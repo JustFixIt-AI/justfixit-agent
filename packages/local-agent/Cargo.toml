@@ -68,6 +68,13 @@ debug = true
 [profile.dev.package."*"]
 opt-level = 2
 
+# Fast compile profile for PR CI and rapid local iteration (skips -O2 on 700+ deps)
+[profile.dev-fast]
+inherits = "dev"
+
+[profile.dev-fast.package."*"]
+opt-level = 0
+
 # ─── Workspace dependencies ─────────────────────────────────────
 [workspace.dependencies]
 # Serialization
@@ -165,12 +172,17 @@ wasmtime-wasi = { version = "44.0.2" }
 wmi = "0.14"
 windows-service = "0.7"
 windows = { version = "0.58", features = [
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_EventLog",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_System_Pipes",
     "Win32_System_Registry",
+    "Win32_System_Rpc",
     "Win32_System_Threading",
+    "Win32_System_Wmi",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

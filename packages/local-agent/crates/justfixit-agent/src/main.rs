@@ -104,8 +104,22 @@ enum CliMode {
   /// Run as a Windows SCM-managed service (--service).
   /// On non-Windows, falls back to Daemon with a warning.
   Service,
-  /// Execute a single JFX package from a file and exit.
+  /// Run ONLY the signed-package-only privileged helper IPC server
+  /// (`--helper-service`, used by macOS LaunchDaemon / Linux systemd / standalone).
+  HelperService,
+  /// Register the Windows `JustFixItAgent` service (`--install-service`).
+  InstallService,
+  /// Stop and remove the Windows `JustFixItAgent` service (`--uninstall-service`).
+  UninstallService,
+  /// Execute a single JFX package from a file and exit (dev/debug only).
   FixFile { path: PathBuf, dry_run: bool },
+  /// Release-safe one-shot elevated execution of an Ed25519-signed JFX package.
+  ExecuteSignedPackage {
+    pkg_path: PathBuf,
+    expected_content_hash: String,
+    result_out: PathBuf,
+    steps: Option<Vec<usize>>,
+  },
 }
 
 /// Parse args from an explicit slice — the testable core.
@@ -114,6 +128,10 @@ enum CliMode {
 fn parse_args_from(args: &[String]) -> Result<CliArgs, String> {
   #[cfg_attr(not(any(debug_assertions, test, feature = "dev")), allow(unused_mut))]
   let mut fix_file: Option<PathBuf> = None;
+  let mut signed_pkg: Option<PathBuf> = None;
+  let mut expected_content_hash: Option<String> = None;
+  let mut result_out: Option<PathBuf> = None;
+  let mut steps_csv: Option<String> = None;
   let mut dry_run = false;
   let mut debug = false;
   let mut ipc: Option<PathBuf> = None;
@@ -127,6 +145,15 @@ fn parse_args_from(args: &[String]) -> Result<CliArgs, String> {
       }
       "--service" => {
         explicit_mode = Some(CliMode::Service);
+      }
+      "--helper-service" => {
+        explicit_mode = Some(CliMode::HelperService);
+      }
+      "--install-service" => {
+        explicit_mode = Some(CliMode::InstallService);
+      }
+      "--uninstall-service" => {
+        explicit_mode = Some(CliMode::UninstallService);
       }
       "--fix-file" => {
         #[cfg(not(any(debug_assertions, test, feature = "dev")))]
@@ -143,6 +170,34 @@ fn parse_args_from(args: &[String]) -> Result<CliArgs, String> {
           }
           fix_file = Some(PathBuf::from(&args[i]));
         }
+      }
+      "--execute-signed-package" => {
+        i += 1;
+        if i >= args.len() {
+          return Err("--execute-signed-package requires a path argument".into());
+        }
+        signed_pkg = Some(PathBuf::from(&args[i]));
+      }
+      "--expected-content-hash" => {
+        i += 1;
+        if i >= args.len() {
+          return Err("--expected-content-hash requires a sha256:<hex> argument".into());
+        }
+        expected_content_hash = Some(args[i].clone());
+      }
+      "--result-out" => {
+        i += 1;
+        if i >= args.len() {
+          return Err("--result-out requires a path argument".into());
+        }
+        result_out = Some(PathBuf::from(&args[i]));
+      }
+      "--steps" => {
+        i += 1;
+        if i >= args.len() {
+          return Err("--steps requires a comma-separated 1-based step list".into());
+        }
+        steps_csv = Some(args[i].clone());
       }
       "--dry-run" => {
         dry_run = true;
@@ -168,14 +223,46 @@ fn parse_args_from(args: &[String]) -> Result<CliArgs, String> {
     i += 1;
   }
 
-  // --fix-file takes precedence over any mode flag
-  let mode = match fix_file {
-    Some(path) => CliMode::FixFile { path, dry_run },
-    None => {
-      if dry_run {
-        return Err("--dry-run requires --fix-file".into());
+  let mode = match (signed_pkg, expected_content_hash, result_out) {
+    (Some(pkg_path), Some(expected_hash), Some(out_path)) => {
+      if fix_file.is_some() || dry_run || explicit_mode.is_some() || ipc.is_some() {
+        return Err(
+          "--execute-signed-package cannot be combined with --fix-file, --dry-run, --daemon, --service, --helper-service, or --ipc"
+            .into(),
+        );
       }
-      explicit_mode.unwrap_or(CliMode::Daemon)
+      let steps = match steps_csv {
+        Some(ref raw) => {
+          Some(justfixit_agent::fix::privilege::PrivilegeEscalation::parse_steps_csv(raw)?)
+        }
+        None => None,
+      };
+      CliMode::ExecuteSignedPackage {
+        pkg_path,
+        expected_content_hash: expected_hash,
+        result_out: out_path,
+        steps,
+      }
+    }
+    (None, None, None) => {
+      if steps_csv.is_some() {
+        return Err("--steps requires --execute-signed-package".into());
+      }
+      match fix_file {
+        Some(path) => CliMode::FixFile { path, dry_run },
+        None => {
+          if dry_run {
+            return Err("--dry-run requires --fix-file".into());
+          }
+          explicit_mode.unwrap_or(CliMode::Daemon)
+        }
+      }
+    }
+    _ => {
+      return Err(
+        "--execute-signed-package, --expected-content-hash, and --result-out must be supplied together"
+          .into(),
+      );
     }
   };
 
@@ -194,11 +281,57 @@ async fn main() -> ExitCode {
     Err(e) => {
       eprintln!("error: {}", e);
       eprintln!(
-        "usage: justfixit-agent [--daemon] [--service] [--debug] [--ipc [socket_path]] [--fix-file <path> [--dry-run]]"
+        "usage: justfixit-agent [--daemon] [--service] [--helper-service] [--install-service] [--uninstall-service] [--debug] [--ipc [socket_path]] [--fix-file <path> [--dry-run]] [--execute-signed-package <path> --expected-content-hash <sha256:hex> --result-out <path> [--steps <csv>]]"
       );
       return ExitCode::from(2);
     }
   };
+
+  // Phase 1A/1B privileged modes: bypass user-home file logging so elevated
+  // root/admin processes never create root-owned `~/.justfixit/logs` inside a
+  // standard user's home directory. Log to stderr only.
+  match cli.mode {
+    CliMode::ExecuteSignedPackage {
+      ref pkg_path,
+      ref expected_content_hash,
+      ref result_out,
+      ref steps,
+    } => {
+      let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .try_init();
+      return run_execute_signed_package(
+        pkg_path,
+        expected_content_hash,
+        result_out,
+        steps.as_deref(),
+      )
+      .await;
+    }
+    CliMode::HelperService => {
+      let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .try_init();
+      return run_helper_service_mode().await;
+    }
+    CliMode::InstallService => {
+      let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .try_init();
+      return run_install_service_mode();
+    }
+    CliMode::UninstallService => {
+      let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .try_init();
+      return run_uninstall_service_mode();
+    }
+    _ => {}
+  }
 
   // Initialize Sentry before logging so the tracing layer can forward errors.
   // The guard must be held for the lifetime of the program.
@@ -260,7 +393,24 @@ async fn main() -> ExitCode {
   let exit_code = match cli.mode {
     CliMode::Daemon => run_daemon().await,
     CliMode::Service => run_service_mode().await,
+    CliMode::HelperService => run_helper_service_mode().await,
+    CliMode::InstallService => run_install_service_mode(),
+    CliMode::UninstallService => run_uninstall_service_mode(),
     CliMode::FixFile { path, dry_run } => run_fix_file(&path, dry_run).await,
+    CliMode::ExecuteSignedPackage {
+      pkg_path,
+      expected_content_hash,
+      result_out,
+      steps,
+    } => {
+      run_execute_signed_package(
+        &pkg_path,
+        &expected_content_hash,
+        &result_out,
+        steps.as_deref(),
+      )
+      .await
+    }
   };
 
   // Signal IPC shutdown
@@ -377,6 +527,117 @@ async fn run_fix_file(_path: &std::path::Path, _dry_run: bool) -> ExitCode {
   ExitCode::FAILURE
 }
 
+/// Phase 1B standalone privileged helper service (`--helper-service`).
+/// Serves ONLY Ed25519-signed JFX execution and helper-owned rollback handles.
+async fn run_helper_service_mode() -> ExitCode {
+  let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+  let sig_tx = shutdown_tx.clone();
+  let signal_task = tokio::spawn(async move {
+    #[cfg(unix)]
+    {
+      match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(mut sigterm) => {
+          tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = sigterm.recv() => {}
+          }
+        }
+        Err(_) => {
+          let _ = tokio::signal::ctrl_c().await;
+        }
+      }
+    }
+    #[cfg(not(unix))]
+    {
+      let _ = tokio::signal::ctrl_c().await;
+    }
+    let _ = sig_tx.send(true);
+  });
+
+  let res = agent::helper_ipc::run_system_helper_server(shutdown_rx).await;
+  signal_task.abort();
+  match res {
+    Ok(()) => ExitCode::SUCCESS,
+    Err(e) => {
+      error!(error = %e, "privileged helper service exited with error");
+      eprintln!("error: {e}");
+      ExitCode::FAILURE
+    }
+  }
+}
+
+fn run_install_service_mode() -> ExitCode {
+  #[cfg(windows)]
+  {
+    match justfixit_agent::platform::windows::service::install_service() {
+      Ok(()) => ExitCode::SUCCESS,
+      Err(e) => {
+        error!(error = %e, "failed to install Windows service");
+        eprintln!("error: {e}");
+        ExitCode::FAILURE
+      }
+    }
+  }
+  #[cfg(not(windows))]
+  {
+    eprintln!(
+      "error: --install-service is Windows-only; use launchd-install.sh / LaunchDaemon on macOS"
+    );
+    ExitCode::from(2)
+  }
+}
+
+fn run_uninstall_service_mode() -> ExitCode {
+  #[cfg(windows)]
+  {
+    match justfixit_agent::platform::windows::service::uninstall_service() {
+      Ok(()) => ExitCode::SUCCESS,
+      Err(e) => {
+        error!(error = %e, "failed to uninstall Windows service");
+        eprintln!("error: {e}");
+        ExitCode::FAILURE
+      }
+    }
+  }
+  #[cfg(not(windows))]
+  {
+    eprintln!("error: --uninstall-service is Windows-only");
+    ExitCode::from(2)
+  }
+}
+
+/// Release-safe one-shot elevated entrypoint (`--execute-signed-package`).
+/// Re-verifies Ed25519 signature, expected content_hash, split-privilege safety,
+/// and kill switch inside the elevated process.
+async fn run_execute_signed_package(
+  pkg_path: &std::path::Path,
+  expected_content_hash: &str,
+  result_out: &std::path::Path,
+  steps: Option<&[usize]>,
+) -> ExitCode {
+  match agent::elevated_runner::execute_signed_package_file_with_steps(
+    pkg_path,
+    expected_content_hash,
+    result_out,
+    steps,
+  )
+  .await
+  {
+    Ok(outcome) => {
+      if outcome.status == justfixit_agent::ExecutionStatus::Success {
+        ExitCode::SUCCESS
+      } else {
+        ExitCode::FAILURE
+      }
+    }
+    Err(e) => {
+      error!(error = %e, "one-shot elevated signed-package execution failed");
+      eprintln!("error: {e}");
+      ExitCode::FAILURE
+    }
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -425,5 +686,105 @@ mod tests {
     let args = vec![sv("--daemon"), sv("--fix-file"), sv("/tmp/test.jfx")];
     let cli = parse_args_from(&args).expect("parse failed");
     assert!(matches!(cli.mode, CliMode::FixFile { .. }));
+  }
+
+  #[test]
+  fn execute_signed_package_parses_pair_and_rejects_partial_or_conflicting_flags() {
+    let valid_hash = format!("sha256:{}", "a".repeat(64));
+    let ok = parse_args_from(&[
+      sv("--execute-signed-package"),
+      sv("/tmp/run/package.jfx"),
+      sv("--expected-content-hash"),
+      valid_hash.clone(),
+      sv("--result-out"),
+      sv("/tmp/run/result.json"),
+    ])
+    .expect("valid signed-package triple");
+    assert_eq!(
+      ok.mode,
+      CliMode::ExecuteSignedPackage {
+        pkg_path: PathBuf::from("/tmp/run/package.jfx"),
+        expected_content_hash: valid_hash.clone(),
+        result_out: PathBuf::from("/tmp/run/result.json"),
+        steps: None,
+      }
+    );
+
+    let ok_steps = parse_args_from(&[
+      sv("--execute-signed-package"),
+      sv("/tmp/run/package.jfx"),
+      sv("--expected-content-hash"),
+      valid_hash.clone(),
+      sv("--result-out"),
+      sv("/tmp/run/result.json"),
+      sv("--steps"),
+      sv("2,3,5"),
+    ])
+    .expect("valid signed-package with --steps");
+    assert_eq!(
+      ok_steps.mode,
+      CliMode::ExecuteSignedPackage {
+        pkg_path: PathBuf::from("/tmp/run/package.jfx"),
+        expected_content_hash: valid_hash.clone(),
+        result_out: PathBuf::from("/tmp/run/result.json"),
+        steps: Some(vec![2, 3, 5]),
+      }
+    );
+
+    assert_eq!(
+      parse_args_from(&[sv("--helper-service")])
+        .expect("--helper-service should parse")
+        .mode,
+      CliMode::HelperService
+    );
+    assert_eq!(
+      parse_args_from(&[sv("--install-service")])
+        .expect("--install-service should parse")
+        .mode,
+      CliMode::InstallService
+    );
+    assert_eq!(
+      parse_args_from(&[sv("--uninstall-service")])
+        .expect("--uninstall-service should parse")
+        .mode,
+      CliMode::UninstallService
+    );
+    assert!(parse_args_from(&[sv("--steps"), sv("1,2")]).is_err());
+
+    assert!(parse_args_from(&[sv("--execute-signed-package"), sv("/tmp/a.jfx")]).is_err());
+    assert!(
+      parse_args_from(&[
+        sv("--execute-signed-package"),
+        sv("/tmp/a.jfx"),
+        sv("--result-out"),
+        sv("/tmp/out.json"),
+      ])
+      .is_err()
+    );
+    assert!(parse_args_from(&[sv("--result-out"), sv("/tmp/out.json")]).is_err());
+    assert!(
+      parse_args_from(&[
+        sv("--execute-signed-package"),
+        sv("/tmp/a.jfx"),
+        sv("--expected-content-hash"),
+        valid_hash.clone(),
+        sv("--result-out"),
+        sv("/tmp/out.json"),
+        sv("--daemon"),
+      ])
+      .is_err()
+    );
+    assert!(
+      parse_args_from(&[
+        sv("--execute-signed-package"),
+        sv("/tmp/a.jfx"),
+        sv("--expected-content-hash"),
+        valid_hash,
+        sv("--result-out"),
+        sv("/tmp/out.json"),
+        sv("--dry-run"),
+      ])
+      .is_err()
+    );
   }
 }

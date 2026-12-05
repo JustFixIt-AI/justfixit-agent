@@ -1,12 +1,19 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, type Snippet } from "svelte";
   import * as Sentry from "@sentry/svelte";
+
+  let { children }: { children?: Snippet } = $props();
 
   let hasError = $state(false);
   let errorMessage = $state("");
 
   onMount(() => {
     const handler = (event: ErrorEvent) => {
+      // Benign layout observer notification emitted by Chromium/WebKit during
+      // window resize; must never replace the entire UI with a crash screen.
+      if (event.message?.includes("ResizeObserver loop")) {
+        return;
+      }
       hasError = true;
       errorMessage = event.message || "An unexpected error occurred";
       reportToSentry(event.error);
@@ -54,7 +61,7 @@
     </div>
   </div>
 {:else}
-  <slot />
+  {@render children?.()}
 {/if}
 
 <style>

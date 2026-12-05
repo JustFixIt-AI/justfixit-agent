@@ -890,7 +890,7 @@ impl RepairLoop {
     }
 
     let action = match exec_result {
-      Ok(outcome) => {
+      Ok(outcome) if outcome.status == crate::ExecutionStatus::Success => {
         info!(
             status = ?outcome.status,
             health_before = outcome.health_before.value(),
@@ -909,6 +909,32 @@ impl RepairLoop {
 
         RepairAction::FixApplied {
           outcome,
+          decision: decision.clone(),
+        }
+      }
+      Ok(outcome) => {
+        let err_msg = outcome
+          .error
+          .clone()
+          .unwrap_or_else(|| format!("fix execution ended with status {:?}", outcome.status));
+        warn!(
+          status = ?outcome.status,
+          rolled_back = outcome.rolled_back,
+          error = %err_msg,
+          "fix execution did not succeed"
+        );
+
+        {
+          let mut failures = self.consecutive_failures.write().await;
+          *failures += 1;
+        }
+        {
+          let mut s = self.state.write().await;
+          s.consecutive_failures += 1;
+        }
+
+        RepairAction::FixFailed {
+          error: err_msg,
           decision: decision.clone(),
         }
       }

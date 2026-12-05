@@ -9,7 +9,7 @@
     "platform": [
       "macos"
     ],
-    "category": "hardware",
+    "category": "driver",
     "risk_level": "low",
     "estimated_time_minutes": 1,
     "requires_reboot": false,
@@ -53,17 +53,17 @@
       },
       {
         "step": 2,
-        "op": "CHECK_PROCESS running 'coreaudiod' == true",
+        "op": "CHECK_PROCESS running 'coreaudiod'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 3,
-        "op": "LOG 'Restarting Core Audio daemon via launchctl'",
+        "op": "LOG 'Restarting Core Audio daemon (com.apple.audio.coreaudiod)'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "op": "RUN_SYSTEM_TOOL 'launchctl' 'kickstart -k system/com.apple.audio.coreaudiod'",
+        "op": "RESTART_SERVICE 'com.apple.audio.coreaudiod'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 30
       },
@@ -100,7 +100,7 @@
     "steps": [
       {
         "step": 1,
-        "op": "RUN_SYSTEM_TOOL 'launchctl' 'kickstart -k system/com.apple.audio.coreaudiod'",
+        "op": "RESTART_SERVICE 'com.apple.audio.coreaudiod'",
         "on_fail": "LOG_WARNING"
       },
       {
@@ -124,15 +124,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "043a7ed20ff881ee249e0b1f5653a32bdcab169d93b0483ea5006ff3c5791b1ad3549ce9b0a33c2613d6e867d77872b839c34414e0b2a1e4f00b9bcc54b2180c",
+      "signature": "30d6a88e201d8c10c9aab466a72bedc947f9366edd82fe45bed6c14fd63c53f250533d682f36b10fcee5d39022be06834160342c4429e6b1ab0fc89d822f9509",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "043a7ed20ff881ee249e0b1f5653a32bdcab169d93b0483ea5006ff3c5791b1ad3549ce9b0a33c2613d6e867d77872b839c34414e0b2a1e4f00b9bcc54b2180c",
+      "signature": "30d6a88e201d8c10c9aab466a72bedc947f9366edd82fe45bed6c14fd63c53f250533d682f36b10fcee5d39022be06834160342c4429e6b1ab0fc89d822f9509",
       "certificate": ""
     },
-    "content_hash": "sha256:176fd10e2730ad869a60b5cc8d9de67cbd41b0131a75cdcf8f27a5ea7a054341",
+    "content_hash": "sha256:6ce676a71306443c564187e4e0a384cd2aaa19c08953f7287876721c82080869",
     "signature_format": "ed25519"
   }
 }

@@ -3,41 +3,29 @@
   "package_id": "com.justfixit.macos.security.enable-filevault",
   "version": "1.0.0",
   "metadata": {
-    "name": "Enable Disk Encryption (FileVault)",
-    "description": "Your Mac's hard drive is not encrypted. If your Mac is lost or stolen, anyone could read your files. This fix checks FileVault status and provides instructions to enable it. FileVault encrypts your entire disk with AES-256 — only your password can unlock it.",
+    "name": "Audit FileVault Disk Encryption Status",
+    "description": "Report-only audit of macOS FileVault AES-256 disk encryption status (via fdesetup status) and root APFS volume metadata (via diskutil info /). Enabling FileVault requires interactive user password and recovery-key confirmation in System Settings, so this package makes no disk changes and reports guided instructions.",
     "author": "justfixit.ai",
     "platform": [
       "macos"
     ],
     "category": "security",
-    "risk_level": "medium",
-    "estimated_time_minutes": 5,
-    "requires_reboot": true,
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
     "tags": [
       "filevault",
       "encryption",
       "security",
       "disk",
       "privacy",
+      "audit",
       "macos"
     ]
   },
-  "signatures": {
-    "vendor": {
-      "signer": "justfixit.ai",
-      "signature": "fa1c8e8b152a9481d45d87b62242bc1e76757bb2cfcc2ed875c02bd5a102f21d2784cbcaa9b92f539daf9bf8ea1fab5f4883dcb66f5a4a3c7b440ea44117fd07",
-      "certificate": "test-certificate-vendor-filevault-enable"
-    },
-    "platform": {
-      "signer": "platform.justfixit.ai",
-      "signature": "fa1c8e8b152a9481d45d87b62242bc1e76757bb2cfcc2ed875c02bd5a102f21d2784cbcaa9b92f539daf9bf8ea1fab5f4883dcb66f5a4a3c7b440ea44117fd07",
-      "certificate": "test-certificate-platform-filevault-enable"
-    },
-    "content_hash": "sha256:3d337135e22c7024da0c73dfd756498618926ce049f1dc0a834659e8287b272d"
-  },
   "diagnostics": {
     "detection_rules": [
-      "RUN_COMMAND 'fdesetup status 2>/dev/null | grep -c Off || echo 0' CHECK_OUTPUT > 0"
+      "CHECK_DISK '/' 1 == true"
     ],
     "applies_when": "ANY"
   },
@@ -46,75 +34,81 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting FileVault Check'",
-      "RUN_COMMAND 'fdesetup status 2>/dev/null'"
+      {
+        "step": 1,
+        "op": "LOG 'Starting read-only FileVault disk encryption audit'",
+        "on_fail": "CONTINUE"
+      }
     ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG '=== FileVault Disk Encryption Status ==='",
+        "op": "LOG 'Checking FileVault status via fdesetup'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'fdesetup status 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
+        "op": "RUN_SYSTEM_TOOL 'fdesetup' 'status'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
       },
       {
         "step": 3,
-        "action": "LOG 'FileVault encrypts your entire disk with AES-256 encryption.'",
+        "op": "LOG 'Inspecting root volume filesystem metadata'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "LOG 'If FileVault is OFF, enable it via: System Settings > Privacy & Security > FileVault > Turn On'",
-        "on_fail": "CONTINUE"
+        "op": "RUN_SYSTEM_TOOL 'diskutil' 'info /'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
       },
       {
         "step": 5,
-        "action": "LOG 'IMPORTANT: Save your recovery key somewhere safe. Without it and your password, your data is unrecoverable.'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 6,
-        "action": "LOG 'Encryption happens in the background over 2-8 hours. You can use your Mac normally during encryption.'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 7,
-        "action": "RUN_COMMAND 'echo \"Disk type:\" && diskutil info / 2>/dev/null | grep \"Type (Bundle)\" || echo \"unknown\"'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 8,
-        "action": "LOG 'FileVault check complete.'",
+        "op": "LOG 'If FileVault is Off, enable it in: System Settings > Privacy & Security > FileVault > Turn On, and store your recovery key safely.'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "LOG 'This is a report-only scan. FileVault must be enabled via System Settings with your password.'"
+      {
+        "step": 1,
+        "op": "LOG 'FileVault audit complete (report-only; no system settings modified).'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Rollback not needed — this package is report-only and makes no changes.'",
-        "on_fail": "CONTINUE"
+        "op": "RUN_SYSTEM_TOOL 'fdesetup' 'status'",
+        "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "action": "LOG 'To disable FileVault after enabling: System Settings > Privacy & Security > FileVault > Turn Off'",
+        "op": "LOG 'Rollback complete: FileVault audit is read-only and made no changes.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "RUN_COMMAND 'fdesetup status 2>/dev/null' CHECK_OUTPUT contains 'FileVault'"
+      "CHECK_DISK '/' 1 == true"
     ],
     "timeout_minutes": 3
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "d0ce303d4a68c50c77a0452f3f6f84f63cb6f253cfafd149b9a7b639e8e14f89a498530581ea295f122a11630dd98c4ca69dc4c08785c78afde07c3bb9ca810d",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "d0ce303d4a68c50c77a0452f3f6f84f63cb6f253cfafd149b9a7b639e8e14f89a498530581ea295f122a11630dd98c4ca69dc4c08785c78afde07c3bb9ca810d",
+      "certificate": ""
+    },
+    "content_hash": "sha256:46d613c20d75d709a0e09289c2b5220d89063b33a831240f75421cd1a5f70f54",
+    "signature_format": "ed25519"
   }
 }

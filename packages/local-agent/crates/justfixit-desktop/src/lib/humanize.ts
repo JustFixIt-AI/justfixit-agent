@@ -129,7 +129,16 @@ export function humanizeSnapshotError(error: string): string {
 export function humanizeFixError(error: unknown): string | null {
   if (error === null || error === undefined) return null;
   const message = typeof error === "string" ? error : String(error);
-  if (/consent token|RPC error -32602|invalid or expired/i.test(message)) {
+  // Check explicit safety/security refusals BEFORE consent-token expiry so
+  // `-32602` security blocks (KillSwitchEngaged, SignatureRejected, NoTrustedKey)
+  // are never masked as transient timeouts.
+  if (/kill.?switch|service temporarily unavailable/i.test(message)) {
+    return "Automatic fixes are temporarily paused for safety. Nothing was changed.";
+  }
+  if (/signature|tamper|no.?trusted.?(?:public.?)?key|untrusted.?key|checksum|sha-?256/i.test(message)) {
+    return "We couldn't verify this fix package's security signature, so it was blocked. Nothing was changed.";
+  }
+  if (/consent token|invalid or expired/i.test(message)) {
     return "That took a bit too long — please try again.";
   }
   if (/not signed in|AUTH_MISSING|Missing Authorization|401 Unauthorized/i.test(message)) {

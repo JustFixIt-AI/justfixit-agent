@@ -286,6 +286,13 @@ const WINDOWS_ONLY_COMMANDS: &[&str] = &[
   "dism",
   "bcdedit",
   "chkdsk",
+  "chkntfs",
+  "mpcmdrun",
+  "mpcmdrun.exe",
+  "officeclicktorun",
+  "officeclicktorun.exe",
+  "reset_windows_update_cache",
+  "clear_print_queue",
   "powershell",
   "cmd",
   "msiexec",
@@ -355,8 +362,13 @@ fn check_platform_commands(
     let action = step_action_string(step);
     let action_lower = action.to_lowercase();
 
-    // Extract command tokens from the action
+    // Extract command tokens from the action; skip prose-only `LOG` steps so
+    // English words like "defaults" or "open" in status messages do not trip
+    // platform CLI checks.
     let tokens: Vec<&str> = action_lower.split_whitespace().collect();
+    if tokens.first().copied() == Some("log") {
+      continue;
+    }
 
     for token in &tokens {
       // Strip quotes

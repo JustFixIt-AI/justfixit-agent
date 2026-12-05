@@ -81,27 +81,16 @@
       },
       {
         "step": 7,
-        "op": "LOG 'Resetting NVRAM power-related settings'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 8,
-        "op": "RUN_SYSTEM_TOOL 'nvram' '-d SystemAudioVolume'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 15
-      },
-      {
-        "step": 9,
         "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 10,
+        "step": 8,
         "op": "VERIFY CHECK_PROCESS running 'kernel_task' == true ON_FAIL LOG_WARNING",
         "on_fail": "LOG_WARNING"
       },
       {
-        "step": 11,
+        "step": 9,
         "op": "LOG 'SMC reset completed. A restart is required to apply changes.'",
         "on_fail": "CONTINUE"
       }
@@ -147,15 +136,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "1b24cd2a1b9ea7f17b59f7064513578a4167ab8908210cd36bab0019201933de39bfbd7fe8d7a48311e5cad3d341aaef44eb9380b3f70b75d7ee83957f3f2409",
+      "signature": "e72ed3906b8ae83f5011dff90ff7921ce50a7e73fc9ed44aa127111672664f3e958726175aed74a412f3e62e75d522c79d74596ae9ee5ec8f0bbcc1ee2c9b10c",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "1b24cd2a1b9ea7f17b59f7064513578a4167ab8908210cd36bab0019201933de39bfbd7fe8d7a48311e5cad3d341aaef44eb9380b3f70b75d7ee83957f3f2409",
+      "signature": "e72ed3906b8ae83f5011dff90ff7921ce50a7e73fc9ed44aa127111672664f3e958726175aed74a412f3e62e75d522c79d74596ae9ee5ec8f0bbcc1ee2c9b10c",
       "certificate": ""
     },
-    "content_hash": "sha256:e659d63e480e7b41db0e864439aa1fa5172c771e550ba8aa171cff8edbcaddc4",
+    "content_hash": "sha256:772c098ad5bf34b271894f0e1f7201c7ec5a89c166d5c62d32a847cbba92e17c",
     "signature_format": "ed25519"
   }
 }

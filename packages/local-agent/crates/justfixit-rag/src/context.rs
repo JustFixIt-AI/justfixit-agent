@@ -111,24 +111,20 @@ impl RagContext {
     Some((pkg.to_string(), top.snippet.clone()))
   }
 
-  /// Compute a confidence score from BM25 ranks.
+  /// Compute a confidence score from the top-ranked result's BM25 / calibrated
+  /// vector score so lower-ranked non-Fix docs (e.g. an unrelated `Outcome` or
+  /// `Research` doc at rank #3) cannot inflate Stage-0 confidence for `results[0]`.
   ///
   /// FTS5 BM25 ranks are negative (more negative = better match).
-  /// We normalize the best rank into a 0.0-1.0 range using a sigmoid-like
-  /// function: confidence = min(1.0, |best_rank| / 20.0).
+  /// We normalize the top rank into a 0.0-1.0 range:
+  /// `confidence = min(1.0, |top_rank| / 20.0)`.
   fn compute_confidence(results: &[SearchResult]) -> f32 {
-    if results.is_empty() {
+    let Some(top) = results.first() else {
       return 0.0;
-    }
+    };
 
-    let best_rank = results
-      .iter()
-      .map(|r| r.bm25_rank)
-      .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
-      .unwrap_or(0.0);
-
-    // best_rank is negative; more negative = better
-    let magnitude = best_rank.abs();
+    // bm25_rank is negative; more negative = better
+    let magnitude = top.bm25_rank.abs();
     #[allow(clippy::cast_possible_truncation)]
     {
       (magnitude / 20.0).min(1.0) as f32

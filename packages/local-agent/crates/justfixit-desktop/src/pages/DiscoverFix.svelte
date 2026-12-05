@@ -558,10 +558,11 @@
   }
   .df-done-sub {
     font-size: 13px;
-    color: rgba(255,255,255,0.45);
+    color: rgba(255,255,255,0.65);
     text-align: center;
-    max-width: 280px;
-    word-break: break-all;
+    max-width: 340px;
+    line-height: 1.5;
+    overflow-wrap: break-word;
   }
   .df-done-btn {
     padding: 14px 48px;

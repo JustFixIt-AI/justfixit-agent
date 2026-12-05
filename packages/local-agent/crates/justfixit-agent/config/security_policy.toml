@@ -108,7 +108,8 @@ filenames = [
 allowed = [
   "sc", "net", "reg", "sfc", "dism", "chkdsk", "chkntfs", "ipconfig", "netsh",
   "taskkill", "tasklist", "systeminfo", "shutdown", "vssadmin", "wmic",
-  "cleanmgr", "winget", "wsreset", "msiexec", "ping", "nslookup", "tracert", "pathping",
+  "cleanmgr", "winget", "wsreset", "msiexec", "mpcmdrun", "officeclicktorun",
+  "ping", "nslookup", "tracert", "pathping",
   "echo", "type", "del", "copy", "move", "mkdir", "rmdir",
   "attrib", "icacls", "takeown",
 ]
@@ -120,11 +121,12 @@ allowed = [
   "softwareupdate", "spctl", "purge", "nvram", "pmset", "pgrep", "ping",
   "dig", "cat", "sw_vers", "system_profiler", "sleep", "echo",
   "test", "df", "shutdown", "cancel", "lpadmin", "lpstat",
+  "socketfilterfw", "systemsetup", "sntp", "fdesetup", "defaults",
 ]
 
 [linux]
 allowed = [
-  "systemctl", "kill", "killall", "rm", "cp", "mv", "mkdir", "chmod",
+  "systemctl", "journalctl", "kill", "killall", "rm", "cp", "mv", "mkdir", "chmod",
   "apt", "apt-get", "dnf", "yum", "ip", "ping", "dig", "cat",
   "uname", "lsb_release", "sleep", "echo", "test", "df",
   "shutdown", "reboot", "pgrep", "dpkg",

@@ -281,8 +281,15 @@ impl DeniedPathsConfig {
   /// hives under `.../system32/config/{sam,system,security}` on any drive/UNC).
   fn is_credential_system_path(normalized: &str) -> bool {
     if path_matches(normalized, "/etc/shadow")
+      || path_matches(normalized, "/private/etc/shadow")
       || path_matches(normalized, "/etc/sudoers")
+      || path_matches(normalized, "/private/etc/sudoers")
       || path_matches(normalized, "/etc/sudoers.d")
+      || path_matches(normalized, "/private/etc/sudoers.d")
+      || path_matches(normalized, "/etc/master.passwd")
+      || path_matches(normalized, "/private/etc/master.passwd")
+      || path_matches(normalized, "/var/db/dslocal")
+      || path_matches(normalized, "/private/var/db/dslocal")
     {
       return true;
     }
@@ -302,6 +309,36 @@ impl DeniedPathsConfig {
     false
   }
 
+  /// Check if a single path references credential/secret read patterns
+  /// (`denied_read_paths`, sensitive extensions/filenames, or credential system
+  /// files) without flagging generic mount/OS roots like `/`, `/usr`, or
+  /// `C:\Windows\System32\sfc.exe`.
+  /// Enforces relative `..` rooted-traversal and symlink resolution checks.
+  /// Used strictly for stat-only checks (`CHECK_DISK`, `CHECK_FILE`).
+  pub fn is_sensitive_stat_path(&self, token: &str) -> bool {
+    let normalized = normalize_path(token);
+    if self.check_read_deny_patterns(&normalized) || Self::is_credential_system_path(&normalized) {
+      return true;
+    }
+    // Mirror is_denied_path's rooted_traversal check for relative `../../etc/shadow`.
+    if !normalized.starts_with('/') && token.contains("..") {
+      let rooted = format!("/{normalized}");
+      if self.check_read_deny_patterns(&rooted) || Self::is_credential_system_path(&rooted) {
+        return true;
+      }
+    }
+    if let Some(resolved) = resolve_symlinks_if_exists(token) {
+      let resolved_norm = normalize_path(&resolved);
+      if resolved_norm != normalized
+        && (self.check_read_deny_patterns(&resolved_norm)
+          || Self::is_credential_system_path(&resolved_norm))
+      {
+        return true;
+      }
+    }
+    false
+  }
+
   /// Check if an operation references credential/secret read patterns
   /// (`denied_read_paths`, sensitive extensions/filenames, or credential system
   /// files) without flagging generic mount/OS roots like `/` or `C:\Windows`.
@@ -309,26 +346,8 @@ impl DeniedPathsConfig {
   /// Used strictly for stat-only checks (`CHECK_DISK`, `CHECK_FILE`).
   pub fn operation_references_sensitive_stat(&self, operation: &str) -> bool {
     for token in extract_path_tokens(operation) {
-      let normalized = normalize_path(&token);
-      if self.check_read_deny_patterns(&normalized) || Self::is_credential_system_path(&normalized)
-      {
+      if self.is_sensitive_stat_path(&token) {
         return true;
-      }
-      // Mirror is_denied_path's rooted_traversal check for relative `../../etc/shadow`.
-      if !normalized.starts_with('/') && token.contains("..") {
-        let rooted = format!("/{normalized}");
-        if self.check_read_deny_patterns(&rooted) || Self::is_credential_system_path(&rooted) {
-          return true;
-        }
-      }
-      if let Some(resolved) = resolve_symlinks_if_exists(&token) {
-        let resolved_norm = normalize_path(&resolved);
-        if resolved_norm != normalized
-          && (self.check_read_deny_patterns(&resolved_norm)
-            || Self::is_credential_system_path(&resolved_norm))
-        {
-          return true;
-        }
       }
     }
     false
@@ -925,7 +944,7 @@ mod tests {
   #[test]
   fn jfx_security_toml_loads_defaults_on_empty() {
     let config = DeniedPathsConfig::from_toml("").unwrap();
-    assert!(!config.denied_paths.is_empty());
+    assert_ne!(config.denied_paths, Vec::<String>::new());
   }
 
   #[test]

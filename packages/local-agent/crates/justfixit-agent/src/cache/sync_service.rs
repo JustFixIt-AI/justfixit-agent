@@ -147,8 +147,16 @@ impl SyncService {
     let mut cache = PackageCache::new(&self.cache_base_dir)?;
     let mut sync = CatalogSync::new(&self.catalog_url, &cache_dir);
 
-    // 1. Check for updates (ETag-conditional). None → nothing changed/offline.
+    // 1. Check for updates (ETag-conditional). Even when nothing changed on the
+    //    CDN (HTTP 304) or we are offline, rebuild a missing/empty jfx-index.db
+    //    from already-cached packages so certified-fix discovery never stays blind.
     if sync.check_for_updates().await?.is_none() {
+      let index_empty = std::fs::metadata(&self.index_path)
+        .map(|m| m.len() == 0)
+        .unwrap_or(true);
+      if index_empty {
+        self.reindex(&cache_dir)?;
+      }
       return Ok(SyncReport::default());
     }
 
@@ -848,6 +856,63 @@ mod tests {
       service
         .verify_signature("com.generic.dns-cache.flush", "2.0.0", &pkg_bytes)
         .is_err()
+    );
+  }
+
+  #[tokio::test]
+  async fn sync_304_rebuilds_deleted_index_from_cached_packages() {
+    let key = SigningKey::generate(&mut OsRng);
+    let pk = hex(&key.verifying_key().to_bytes());
+    let pkg_body = signed_package(&key).into_bytes();
+    let state = mock_state(&pkg_body, true);
+    let base = spawn_conditional_server(Arc::clone(&state)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let index_path = dir.path().join("jfx-index.db");
+    let service = SyncService::new(dir.path(), &index_path, &base, Some(pk));
+
+    // Initial sync caches the package, builds the index, and saves the ETag.
+    let r1 = service.sync_and_reindex().await.unwrap();
+    assert_eq!(r1.packages_added, vec!["com.generic.dns-cache.flush"]);
+    assert!(index_path.exists());
+
+    // Delete jfx-index.db while keeping the cached .jfx + ETag intact.
+    std::fs::remove_file(&index_path).unwrap();
+    assert!(!index_path.exists());
+
+    // Second sync gets HTTP 304 Not Modified on catalog.json, yet MUST still
+    // rebuild jfx-index.db from the local package cache.
+    let r2 = service.sync_and_reindex().await.unwrap();
+    assert!(r2.packages_added.is_empty());
+    assert!(
+      index_path.exists(),
+      "deleted jfx-index.db must be rebuilt on HTTP 304"
+    );
+    use justfixit_rag::CorpusBuilder;
+    use justfixit_rag::fts::{FtsSearcher, SearchQuery};
+    use justfixit_rag::types::DocType;
+    let corpus = CorpusBuilder::open(&index_path).unwrap();
+    let searcher = FtsSearcher::new(corpus.connection());
+    let results = searcher
+      .search(&SearchQuery {
+        query: "DNS flush".into(),
+        doc_types: Some(vec![DocType::Signature]),
+        platform: None,
+        arch: None,
+        os_version: None,
+        limit: 5,
+      })
+      .unwrap();
+    assert!(
+      results.iter().any(|r| {
+        r.metadata.get("fix_package_id").and_then(|v| v.as_str())
+          == Some("com.generic.dns-cache.flush")
+      }),
+      "rebuilt index must contain cached packages; got {results:?}"
+    );
+    assert_eq!(
+      state.lock().unwrap().catalog_gets,
+      1,
+      "catalog should not have been re-downloaded (HTTP 304)"
     );
   }
 }

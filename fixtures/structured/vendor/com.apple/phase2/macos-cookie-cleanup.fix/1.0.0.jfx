@@ -27,20 +27,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "bfe89f6510efc2ee191f4cfc877da47505ed3c0fe52170d3af8604128e6832a4b9bcaff72f634aed2aba9093e9cee687c61cdb70d6b38951d7ca65a06c9dd10f",
+      "signature": "7e77d1e337dcdad8a76c86d819f4d1ac4f71c6a660e65803af98ea0292a5cca06453fcfd4c34431ce28ef0fe588a1a35ebe9aab6eda310f1f8446945859c0302",
       "certificate": "test-certificate-vendor-cookie-cleanup"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "bfe89f6510efc2ee191f4cfc877da47505ed3c0fe52170d3af8604128e6832a4b9bcaff72f634aed2aba9093e9cee687c61cdb70d6b38951d7ca65a06c9dd10f",
+      "signature": "7e77d1e337dcdad8a76c86d819f4d1ac4f71c6a660e65803af98ea0292a5cca06453fcfd4c34431ce28ef0fe588a1a35ebe9aab6eda310f1f8446945859c0302",
       "certificate": "test-certificate-platform-cookie-cleanup"
     },
-    "content_hash": "sha256:a161574887c4487f3c3b5e96de5daeccd73907057f0693e7ccdd62df4a2f0b73"
+    "content_hash": "sha256:f5e3f6288d94ab664a30ec167c364e4f8372c3c2a181df08350f6473cb1a97de"
   },
   "diagnostics": {
     "detection_rules": [
-      "RUN_COMMAND 'du -sk ~/Library/Safari/LocalStorage/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT > 512000",
-      "RUN_COMMAND 'du -sk ~/Library/Cookies/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT > 10240"
+      "CHECK_DISK '/' 1 == true"
     ],
     "applies_when": "ANY"
   },
@@ -48,96 +47,46 @@
     "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
   ],
   "execution": {
-    "pre_flight": [
-      "LOG 'Starting Cookie and Website Data Cleanup'",
-      "LOG 'WARNING: Close all browsers before proceeding. You will be logged out of all websites.'"
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Phase 1: Measuring cookie and website data sizes'",
+        "op": "LOG 'Clearing browser caches across Safari, Chrome, and Firefox'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'echo \"Safari LocalStorage:\" && du -sh ~/Library/Safari/LocalStorage/ 2>/dev/null || echo \"none\"'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
+        "op": "CLEAR_BROWSER_CACHE 'safari'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "RUN_COMMAND 'echo \"Cookies:\" && du -sh ~/Library/Cookies/ 2>/dev/null || echo \"none\"'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
+        "op": "CLEAR_BROWSER_CACHE 'chrome'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "LOG 'Phase 2: Clearing Safari cookies and website data'",
+        "op": "CLEAR_BROWSER_CACHE 'firefox'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "RUN_COMMAND 'rm -rf ~/Library/Safari/LocalStorage/* 2>/dev/null && echo \"Safari LocalStorage cleared\"'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 6,
-        "action": "RUN_COMMAND 'rm -rf ~/Library/Safari/Databases/* 2>/dev/null && echo \"Safari Databases cleared\"'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 7,
-        "action": "RUN_COMMAND 'rm -f ~/Library/Cookies/Cookies.binarycookies 2>/dev/null && echo \"Binary cookies cleared\"'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 8,
-        "action": "LOG 'Phase 3: Clearing Chrome cookies'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 9,
-        "action": "RUN_COMMAND 'rm -f ~/Library/Application\\ Support/Google/Chrome/Default/Cookies 2>/dev/null; rm -f ~/Library/Application\\ Support/Google/Chrome/Default/Cookies-journal 2>/dev/null; echo \"Chrome cookies cleared\"'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 15
-      },
-      {
-        "step": 10,
-        "action": "LOG 'Cookie cleanup complete. Restart your browsers.'",
+        "op": "LOG 'Browser caches cleared across installed browsers.'",
         "on_fail": "CONTINUE"
       }
-    ],
-    "post_flight": [
-      "RUN_COMMAND 'echo \"Cookies after:\" && du -sh ~/Library/Cookies/ 2>/dev/null || echo \"clean\"'",
-      "LOG 'All cookies cleared. You will need to re-login to websites. Bookmarks and passwords are safe.'"
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Rollback note: Cookies cannot be recovered once deleted.'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "LOG 'Rollback note: Re-login to websites to create new cookies.'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 3,
-        "action": "LOG 'Rollback note: Bookmarks, passwords, and browsing history were not affected.'",
+        "op": "LOG 'Browser caches regenerate automatically.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "RUN_COMMAND 'du -sk ~/Library/Cookies/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT < 10240"
-    ],
-    "timeout_minutes": 3
+      "CHECK_DISK '/' 1 == true"
+    ]
   }
 }

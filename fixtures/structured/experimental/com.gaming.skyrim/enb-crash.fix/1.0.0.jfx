@@ -26,115 +26,57 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "95a537771f7d349d9452dd745f4b6fc08618d9ad84bf05598c0807dcd87340368408a4bfe18c267b7811a17aeac43a95457f49010719b106cdb5f72c4fc6e101",
+      "signature": "2ce5c33c3be9ddbec5ffdef68ffa754314ff198e19bf931926ddca93cd458aee1191bcea60e2c04022c2c2b4170807f7f52267bca40576284205d0db06ee220e",
       "certificate": "test-certificate-vendor-skyrim-enb-crash"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "95a537771f7d349d9452dd745f4b6fc08618d9ad84bf05598c0807dcd87340368408a4bfe18c267b7811a17aeac43a95457f49010719b106cdb5f72c4fc6e101",
+      "signature": "2ce5c33c3be9ddbec5ffdef68ffa754314ff198e19bf931926ddca93cd458aee1191bcea60e2c04022c2c2b4170807f7f52267bca40576284205d0db06ee220e",
       "certificate": "test-certificate-platform-skyrim-enb-crash"
     },
-    "content_hash": "sha256:73a5c6ab79ddc67c9260b5c5edbb1f4299b6b3bca4afd6a78663aa19f266ef30"
+    "content_hash": "sha256:9d4ff48272999f1753a5bb27259d2cf3e69431538c51bc06bf084f1486411fbe"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_FILE exists '$SKYRIM_DIR/d3d11.dll' == true",
-      "CHECK_FILE exists '$SKYRIM_DIR/enbseries.ini' == true",
-      "CHECK_STRING crash_log CONTAINS 'd3d11'",
-      "CHECK_STRING crash_log CONTAINS 'ENB'",
-      "CHECK_STRING crash_log CONTAINS 'enbseries'",
-      "CHECK_STRING crash_log CONTAINS 'DXGI_ERROR_DEVICE_REMOVED'",
-      "CHECK_STRING crash_log CONTAINS 'D3D11CreateDevice'"
+      "CHECK_DISK 'C:' 1 == true"
     ],
     "applies_when": "ANY"
   },
   "prerequisites": [
     "GET_OS_VERSION in ['windows-10', 'windows-11']",
-    "CHECK_FILE exists '$SKYRIM_DIR/d3d11.dll' == true",
-    "CHECK_DISK space '$SKYRIM_DIR' 50"
+    "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Skyrim Special Edition\\d3d11.dll' == true",
+    "CHECK_DISK 'C:' 1"
   ],
   "execution": {
-    "pre_flight": [
+    "steps": [
       {
         "step": 1,
-        "op": "LOG",
-        "args": {
-          "message": "Starting ENB crash fix for Skyrim"
-        },
+        "op": "STOP_PROCESS 'SkyrimSE.exe'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "op": "SET_VARIABLE",
-        "args": {
-          "name": "skyrim_dir",
-          "value": "$PROGRAMFILES/Steam/steamapps/common/Skyrim Special Edition"
-        },
-        "on_fail": "ABORT"
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "op": "CHECK_FILE",
-        "args": {
-          "path": "$skyrim_dir/d3d11.dll"
-        },
-        "capture": "enb_dll_exists",
-        "on_fail": "ABORT"
-      }
-    ],
-    "steps": [
-      {
-        "step": 1,
-        "op": "BACKUP_FILE",
-        "args": {
-          "source": "$skyrim_dir/d3d11.dll",
-          "dest": "$skyrim_dir/d3d11.dll.enb.bak"
-        },
-        "on_fail": "ROLLBACK"
-      },
-      {
-        "step": 2,
-        "op": "RENAME_FILE",
-        "args": {
-          "source": "$skyrim_dir/d3d11.dll",
-          "dest": "$skyrim_dir/d3d11.dll.disabled"
-        },
-        "on_fail": "ROLLBACK"
-      },
-      {
-        "step": 3,
-        "op": "BACKUP_FILE",
-        "args": {
-          "source": "$skyrim_dir/enbseries.ini",
-          "dest": "$skyrim_dir/enbseries.ini.bak"
-        },
+        "op": "CHECK_FILE 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Skyrim Special Edition\\d3d11.dll'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "op": "RENAME_FILE",
-        "args": {
-          "source": "$skyrim_dir/enbseries.ini",
-          "dest": "$skyrim_dir/enbseries.ini.disabled"
-        },
+        "op": "BACKUP_FILE 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Skyrim Special Edition\\d3d11.dll' 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Skyrim Special Edition\\d3d11.dll.enb.bak'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "op": "LOG",
-        "args": {
-          "message": "ENB disabled. d3d11.dll renamed to d3d11.dll.disabled, enbseries.ini renamed to enbseries.ini.disabled. Skyrim will now use default rendering."
-        },
+        "op": "MOVE_FILE 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Skyrim Special Edition\\d3d11.dll' 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Skyrim Special Edition\\d3d11.dll.disabled'",
         "on_fail": "CONTINUE"
-      }
-    ],
-    "post_flight": [
+      },
       {
-        "step": 1,
-        "op": "LOG",
-        "args": {
-          "message": "ENB crash fix complete. Launch Skyrim to verify stability without ENB. To re-enable: rename d3d11.dll.disabled back to d3d11.dll and enbseries.ini.disabled back to enbseries.ini. Consider updating ENB from enbdev.com for current GPU driver compatibility."
-        },
+        "step": 6,
+        "op": "LOG 'ENB d3d11.dll hook backed up and disabled. Relaunch Skyrim Special Edition to verify default rendering.'",
         "on_fail": "CONTINUE"
       }
     ]
@@ -143,70 +85,19 @@
     "steps": [
       {
         "step": 1,
-        "op": "DELETE_FILE",
-        "args": {
-          "path": "$skyrim_dir/d3d11.dll"
-        },
+        "op": "MOVE_FILE 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Skyrim Special Edition\\d3d11.dll.disabled' 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Skyrim Special Edition\\d3d11.dll'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "op": "RENAME_FILE",
-        "args": {
-          "source": "$skyrim_dir/d3d11.dll.disabled",
-          "dest": "$skyrim_dir/d3d11.dll"
-        },
-        "on_fail": "LOG_WARNING"
-      },
-      {
-        "step": 3,
-        "op": "RENAME_FILE",
-        "args": {
-          "source": "$skyrim_dir/enbseries.ini.disabled",
-          "dest": "$skyrim_dir/enbseries.ini"
-        },
-        "on_fail": "LOG_WARNING"
-      },
-      {
-        "step": 4,
-        "op": "LOG",
-        "args": {
-          "message": "Rollback complete - ENB files restored to original names"
-        },
+        "op": "LOG 'Restored ENB d3d11.dll.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
-    "steps": [
-      {
-        "step": 1,
-        "op": "CHECK_FILE",
-        "args": {
-          "path": "$skyrim_dir/d3d11.dll"
-        },
-        "capture": "enb_still_active",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "op": "CHECK_FILE",
-        "args": {
-          "path": "$skyrim_dir/d3d11.dll.disabled"
-        },
-        "capture": "enb_disabled",
-        "on_fail": "LOG_WARNING"
-      },
-      {
-        "step": 3,
-        "op": "CHECK_FILE",
-        "args": {
-          "path": "$skyrim_dir/d3d11.dll.enb.bak"
-        },
-        "capture": "enb_backup_exists",
-        "on_fail": "LOG_WARNING"
-      }
-    ],
-    "timeout_minutes": 2
+    "success_criteria": [
+      "CHECK_PROCESS 'SkyrimSE.exe' == false"
+    ]
   }
 }

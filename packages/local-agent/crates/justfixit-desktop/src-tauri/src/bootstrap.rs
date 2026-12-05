@@ -94,6 +94,17 @@ pub enum BootstrapError {
   Http(#[from] reqwest::Error),
 }
 
+/// URL/redirect trust boundary for a bootstrap component download (ADR-017).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DownloadTrustPolicy {
+  /// Strictly first-party (`justfixit.ai` / `*.justfixit.ai`), used for catalogs.
+  FirstPartyOnly,
+  /// First-party OR scoped `github.com/JustFixIt-AI/.../releases/download/...`
+  /// with redirects limited to official GitHub release-asset CDNs, used for
+  /// signed binary/model artifacts.
+  SignedArtifact,
+}
+
 pub struct BootstrapManager {
   status_tx: watch::Sender<BootstrapStatus>,
 }
@@ -164,6 +175,21 @@ impl BootstrapManager {
   }
 
   pub async fn run(&self) -> Result<Manifest, BootstrapError> {
+    let res = self.run_inner().await;
+    if let Err(ref err) = res {
+      // Ensure every early `?` failure (e.g., offline first-launch manifest fetch
+      // or filesystem error) emits `stage: "error"` + `error: Some(...)` so
+      // Bootstrap.svelte shows an error card with Retry instead of spinning at 10%.
+      if self.status_tx.borrow().stage != "error" {
+        self.update_error(&format!(
+          "Couldn't finish starting up: {err}. Check your connection and try again."
+        ));
+      }
+    }
+    res
+  }
+
+  async fn run_inner(&self) -> Result<Manifest, BootstrapError> {
     self.update_status("checking", 0.0, "Detecting platform...");
 
     let platform_key = platform::detect_platform();
@@ -194,7 +220,7 @@ impl BootstrapManager {
     }
 
     if manifest.features.kill_switch {
-      self.update_status("error", 0.0, "Service temporarily unavailable");
+      self.update_error_final("Service temporarily unavailable");
       return Err(BootstrapError::Download(
         "Kill switch is active — service unavailable".into(),
       ));
@@ -253,6 +279,7 @@ impl BootstrapManager {
           &platform_download.sha256,
           &platform_download.ed25519_sig,
           MAX_AGENT_BYTES,
+          DownloadTrustPolicy::SignedArtifact,
           "downloading_agent",
           "Downloading engine...",
           0.2,
@@ -261,6 +288,13 @@ impl BootstrapManager {
         .await?;
     } else if is_dev_mode {
       self.update_status("checking", 0.5, "Dev mode — skipping agent download");
+    }
+
+    // BUG-018: record the manifest version of the verified agent so launch-time
+    // resolution can refuse to prefer an older installed agent over a newer
+    // bundled helper (version floor).
+    if !is_dev_mode {
+      write_sidecar_version(&agent_path, &agent.version)?;
     }
 
     // Model download is opt-in from the UI — just report availability
@@ -294,6 +328,7 @@ impl BootstrapManager {
           &catalog.sha256,
           &catalog.ed25519_sig,
           MAX_CATALOG_BYTES,
+          DownloadTrustPolicy::FirstPartyOnly,
           "downloading_catalog",
           "Updating fix catalog...",
           0.8,
@@ -328,13 +363,22 @@ impl BootstrapManager {
     expected_sha256: &str,
     expected_sig: &str,
     max_bytes: u64,
+    trust_policy: DownloadTrustPolicy,
     stage: &str,
     message: &str,
     progress_floor: f64,
     progress_ceiling: f64,
   ) -> Result<(), BootstrapError> {
-    manifest::validate_trusted_https_url(url).map_err(BootstrapError::Download)?;
-    let client = manifest::build_hardened_client(300)?;
+    let client = match trust_policy {
+      DownloadTrustPolicy::FirstPartyOnly => {
+        manifest::validate_trusted_https_url(url).map_err(BootstrapError::Download)?;
+        manifest::build_hardened_client(300)?
+      }
+      DownloadTrustPolicy::SignedArtifact => {
+        manifest::validate_trusted_artifact_download_url(url).map_err(BootstrapError::Download)?;
+        manifest::build_hardened_artifact_client(300)?
+      }
+    };
     let mut last_err = None;
 
     for attempt in 0..3u32 {
@@ -624,6 +668,42 @@ pub fn agent_signature_path(binary_path: &Path) -> PathBuf {
   let mut os = binary_path.as_os_str().to_os_string();
   os.push(".sig");
   PathBuf::from(os)
+}
+
+/// Sidecar version path for a verified on-disk agent binary (`<binary>.version`).
+pub fn agent_version_path(binary_path: &Path) -> PathBuf {
+  let mut os = binary_path.as_os_str().to_os_string();
+  os.push(".version");
+  PathBuf::from(os)
+}
+
+/// Atomically persist the manifest version alongside a verified agent binary.
+fn write_sidecar_version(artifact_path: &Path, version: &str) -> std::io::Result<()> {
+  let version_path = agent_version_path(artifact_path);
+  let parent = version_path
+    .parent()
+    .ok_or_else(|| std::io::Error::other("invalid sidecar version path"))?;
+  write_atomic_text(parent, &version_path, version.trim())
+}
+
+/// Version of the agent helper bundled inside the desktop app. The helper is
+/// built and released in lockstep with the desktop shell, so it shares
+/// `CARGO_PKG_VERSION`.
+pub fn bundled_agent_version() -> &'static str {
+  env!("CARGO_PKG_VERSION")
+}
+
+/// Version floor (BUG-018): true only when the bootstrap-installed agent at
+/// `binary_path` has a recorded `<binary>.version` that is >= `floor`. A missing,
+/// unreadable or empty version counts as unknown and fails the floor, so an
+/// older (still validly signed) agent in `~/.justfixit/bin` never shadows a
+/// newer bundled helper.
+pub fn installed_agent_meets_version_floor(binary_path: &Path, floor: &str) -> bool {
+  read_regular_file_bounded(&agent_version_path(binary_path), 64)
+    .and_then(|bytes| String::from_utf8(bytes).ok())
+    .map(|v| v.trim().to_string())
+    .filter(|v| !v.is_empty())
+    .is_some_and(|v| version_satisfies(&v, floor))
 }
 
 /// Atomically persist the hex Ed25519 signature alongside a verified artifact.

@@ -56,51 +56,45 @@
       },
       {
         "step": 2,
-        "op": "DELETE_FILE '%TEMP%\\*'",
+        "op": "CLEAR_TEMP_FILES",
         "on_fail": "CONTINUE",
         "timeout_seconds": 60
       },
       {
         "step": 3,
-        "op": "DELETE_FILE 'C:\\Windows\\Prefetch\\*'",
+        "op": "DISABLE_SERVICE 'SysMain'",
         "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
+        "timeout_seconds": 15
       },
       {
         "step": 4,
-        "op": "MODIFY_CONFIG 'disable_autostart' 'SysMain'",
+        "op": "DISABLE_SERVICE 'DiagTrack'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 5,
-        "op": "MODIFY_CONFIG 'disable_autostart' 'DiagTrack'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 15
-      },
-      {
-        "step": 6,
-        "op": "MODIFY_CONFIG 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\VerboseStatus' 'REG_DWORD' '1'",
+        "op": "SET_REGISTRY 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' 'VerboseStatus' '1'",
         "on_fail": "LOG_WARNING"
       },
       {
-        "step": 7,
+        "step": 6,
         "op": "RUN_SYSTEM_TOOL 'sfc' '/scannow'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 600
       },
       {
+        "step": 7,
+        "op": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters' 'EnablePrefetcher' '3'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
         "step": 8,
-        "op": "MODIFY_CONFIG 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\\EnablePrefetcher' 'REG_DWORD' '3'",
+        "op": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters' 'EnableSuperfetch' '3'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 9,
-        "op": "MODIFY_CONFIG 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\\EnableSuperfetch' 'REG_DWORD' '3'",
-        "on_fail": "LOG_WARNING"
-      },
-      {
-        "step": 10,
         "op": "LOG 'Boot optimization completed. Reboot to see improvements.'",
         "on_fail": "CONTINUE"
       }
@@ -117,22 +111,32 @@
     "steps": [
       {
         "step": 1,
-        "op": "MODIFY_CONFIG 'enable_autostart' 'SysMain'",
+        "op": "ENABLE_SERVICE 'SysMain'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "op": "MODIFY_CONFIG 'enable_autostart' 'DiagTrack'",
+        "op": "ENABLE_SERVICE 'DiagTrack'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 3,
-        "op": "MODIFY_CONFIG 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\VerboseStatus' 'DELETE'",
+        "op": "SET_REGISTRY 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' 'VerboseStatus' '0'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 4,
-        "op": "LOG 'Rollback complete - services re-enabled'",
+        "op": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters' 'EnablePrefetcher' '3'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 5,
+        "op": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters' 'EnableSuperfetch' '3'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Rollback complete - services and registry defaults restored'",
         "on_fail": "CONTINUE"
       }
     ]
@@ -147,15 +151,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "cd3ba90886f22a305eff4eef9b578a758e5f1cd89e6746017d0b7790d74ac00ac84405c0f006ea086dc278e562bc512bdef59ab38dd0f98aaecd8f29df38a309",
+      "signature": "2da76b87b70aa0003ca1914e8bacb01e927504e381457723a7154f1a44241e0350caee4e78d348474ad562a04fdd954d21833d658984faadc7bbb834ea49070a",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "cd3ba90886f22a305eff4eef9b578a758e5f1cd89e6746017d0b7790d74ac00ac84405c0f006ea086dc278e562bc512bdef59ab38dd0f98aaecd8f29df38a309",
+      "signature": "2da76b87b70aa0003ca1914e8bacb01e927504e381457723a7154f1a44241e0350caee4e78d348474ad562a04fdd954d21833d658984faadc7bbb834ea49070a",
       "certificate": ""
     },
-    "content_hash": "sha256:14018356498b724abf0583195338d9406ebea85e5b9f24a501da318d64bf0d3f",
+    "content_hash": "sha256:5258f5b3b8b47b7d6495a30ef639b2f78e996b0ad8d831b32a1caa74f901a4c0",
     "signature_format": "ed25519"
   }
 }

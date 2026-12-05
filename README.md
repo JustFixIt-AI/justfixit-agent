@@ -6,7 +6,7 @@ fix, checks the result and rolls back if needed — plus the Tauri 2 desktop
 app (Svelte 5 UI) that people actually click.
 
 > **Status: source preview.** This repository is a curated snapshot of the
-> JustFixIt source, exported from source commit `0da213fca6c6`. Repository
+> JustFixIt source, exported from source commit `7566fd562d39`. Repository
 > history is not published. There is no public installer built from this
 > repository yet, and the hosted JustFixIt API is not open to community users
 > yet. See [docs/public/RELEASE_STATUS.md](docs/public/RELEASE_STATUS.md).
@@ -49,14 +49,19 @@ machine, match a **cryptographically signed JFX fix package** first (only
 falling back to AI if no certified JFX package matches), preview the plan for
 explicit consent, back up/snapshot, execute **pure-Rust native actions** (never
 arbitrary shell commands), verify the outcome, and roll back automatically if
-anything fails. Three public GitHub repositories plus a hosted service:
+anything fails. Four public Apache-2.0 GitHub repositories plus an optional managed cloud service:
 
 | Piece | Repository | What it does |
 | --- | --- | --- |
 | Local agent and desktop app (this repo) | [`JustFixIt-AI/justfixit-agent`](https://github.com/JustFixIt-AI/justfixit-agent) | Scans, diagnoses, verifies Ed25519 signatures, backs up, executes pure-Rust native actions (Win32 `winreg`/SCM, files, caches, process/net/disk), verifies, rolls back. Desktop UI & Minecraft tooling. |
 | JFX toolkit | [`JustFixIt-AI/justfixit-jfx`](https://github.com/JustFixIt-AI/justfixit-jfx) | TypeScript authoring tools for JFX packages: schema, validator, `--dry-run`, signing helpers. |
 | MCP server | [`JustFixIt-AI/justfixit-mcp`](https://github.com/JustFixIt-AI/justfixit-mcp) | Exposes JustFixIt to AI assistants over the Model Context Protocol. |
-| Hosted Repair API, update/catalog servers | not open source | The maintainers' services at `api.justfixit.ai`, `updates.justfixit.ai`, `justfixit.ai/downloads`. |
+| Self-hostable Cloud CE & SDKs | [`JustFixIt-AI/justfixit-cloud-ce`](https://github.com/JustFixIt-AI/justfixit-cloud-ce) | Single-tenant Apache-2.0 `/api/v1/*` server (Docker & BYO-GCP Free Tier), BYO Ed25519 signing tools, and JS/TS & Python SDKs. |
+| Managed Repair API & Console | not open source | Optional commercial cloud (`api.justfixit.ai`, `console.justfixit.ai`, `justfixit.ai/downloads`). |
+
+![JustFixIt.AI Open-Core Ecosystem Architecture](docs/public/images/justfixit-ecosystem-architecture.jpg)
+
+![JustFixIt.AI Zero-Shell Fix Execution and Safety Lifecycle](docs/public/images/justfixit-zero-shell-lifecycle.jpg)
 
 A fix is a **JFX package**: JSON that lists steps from a fixed vocabulary of 50
 typed operations, plus detection rules, rollback and verification. Official
@@ -65,17 +70,24 @@ refuses to cache or run any package it cannot verify.
 
 ## How to download and use
 
-- **Prebuilt installers (coming at launch):** Signed Windows (`.exe` / `.msi`)
-  and macOS (`.dmg`) installers will be published on **GitHub Releases**.
-- **From source today (safe preview & tests):**
-  ```bash
-  git clone https://github.com/JustFixIt-AI/justfixit-agent.git
-  cd justfixit-agent/packages/local-agent
-  cargo test -p justfixit-jfx --locked
-  ```
+| Path | Best for | Steps |
+| --- | --- | --- |
+| **Prebuilt Desktop Installer** *(coming at launch)* | End users on Windows 10/11 & macOS | Download signed `.msi`/`.exe` or `.dmg` from [GitHub Releases](https://github.com/JustFixIt-AI/justfixit-agent/releases), verify SHA-256 + signature, and run your first safe scan + preview. See [docs/public/INSTALL.md](docs/public/INSTALL.md). |
+| **Build from Source Today** | Developers, security reviewers, fork maintainers | Clone this repo, install OS prerequisites ([Requirements per OS](#requirements-per-os)), and build/test `justfixit-jfx`, `justfixit-agent`, and the unsigned Tauri 2 desktop app. |
+| **Self-Hosted Full Stack** | Homelab / BYO-Cloud / offline fleets | Pair `justfixit-agent` with [`JustFixIt-AI/justfixit-cloud-ce`](https://github.com/JustFixIt-AI/justfixit-cloud-ce) (Docker Compose + local Ollama + BYO Ed25519 catalog). |
+
+Safe offline test from source (zero changes to your machine):
+
+```bash
+git clone https://github.com/JustFixIt-AI/justfixit-agent.git
+cd justfixit-agent/packages/local-agent
+cargo test -p justfixit-jfx --locked
+```
+
 - **Offline / BYOK ready:** Local certified JFX catalog lookup works offline;
   optional AI fallback supports local Ollama / GGUF or your own provider key.
-  See [Quick start](#quick-start) and [Build and test](#build-and-test) below.
+  See [Quick start](#quick-start), [Build and test](#build-and-test), and
+  [docs/public/INSTALL.md](docs/public/INSTALL.md).
 
 ## How you can help
 

@@ -166,7 +166,10 @@ pattern = '(?i)Set-MpPreference\s+-DisableRealtimeMonitoring\s+\$true'
 category = "security_disablement"
 name = "disable_antivirus_registry"
 reason = "Registry edit to disable antivirus protection"
+# Fail-closed on any DisableAntiSpyware / DisableAntiVirus reference, with a
+# strictly anchored exception ONLY for exact Defender re-enable remediation (/d 0 or /d 0x0).
 pattern = '(?i)(DisableAntiSpyware|DisableAntiVirus)'
+except = '(?i)^(?:[a-z]:\\windows\\system32\\)?reg(?:\.exe)?\s+add\s+"?(?:HKLM|HKEY_LOCAL_MACHINE)\\SOFTWARE\\Policies\\Microsoft\\Windows Defender"?\s+/v\s+(?:DisableAntiSpyware|DisableAntiVirus)\s+(?:/t\s+REG_DWORD\s+)?/d\s+(?:0|0x0+)(?:\s+/f)?$'
 
 [[pattern_rules.rules]]
 category = "security_disablement"

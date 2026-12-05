@@ -1,7 +1,7 @@
 //! Tracks the last time the local `justfixit-agent` daemon was confirmed
-//! alive, so `auth.rs` can avoid forcing a sign-in just because a token
-//! refresh hit a transient network error while the agent (and therefore the
-//! user's machine) is known-good.
+//! alive (diagnostics only). It is NOT used to extend the offline sign-in
+//! grace: that window is measured from the last server-confirmed auth in
+//! `auth.rs` (BUG-017).
 //!
 //! Reuses the existing liveness signal: the desktop UI already polls the
 //! agent's `health` IPC method every 5s while the Dashboard is mounted
@@ -13,7 +13,9 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const GRACE_PERIOD_DAYS: u64 = 30;
+/// Offline auth grace window, reused by `auth.rs` (measured from the last
+/// server-confirmed auth, not from agent liveness).
+pub(crate) const GRACE_PERIOD_DAYS: u64 = 30;
 
 fn last_seen_path() -> Option<PathBuf> {
   dirs::home_dir().map(|h| h.join(".justfixit").join("agent_last_seen"))
@@ -37,22 +39,13 @@ pub fn record_agent_liveness() {
   let _ = crate::logging::write_private_atomic(&path, now_secs().to_string().as_bytes());
 }
 
-/// True if the agent has been confirmed alive within the grace period.
-pub fn agent_liveness_within_grace_period() -> bool {
-  let Some(path) = last_seen_path() else {
-    return false;
-  };
-  let Ok(content) = crate::logging::read_private_string(&path, 64) else {
-    return false;
-  };
-  let Ok(last_seen) = content.trim().parse::<u64>() else {
-    return false;
-  };
-  liveness_still_valid(last_seen, now_secs(), GRACE_PERIOD_DAYS)
-}
+// NOTE (BUG-017): `agent_last_seen` is no longer an auth signal. It is
+// rewritten on every local health ping and is user-writable, so it must never
+// extend the offline sign-in grace. `auth.rs` measures grace from the token's
+// `last_auth_confirmed_at` instead.
 
 /// Pure time-window check, split out so it's testable without touching disk.
-fn liveness_still_valid(last_seen_secs: u64, now_secs: u64, grace_days: u64) -> bool {
+pub(crate) fn liveness_still_valid(last_seen_secs: u64, now_secs: u64, grace_days: u64) -> bool {
   let grace_secs = grace_days.saturating_mul(24 * 60 * 60);
   now_secs.saturating_sub(last_seen_secs) <= grace_secs
 }

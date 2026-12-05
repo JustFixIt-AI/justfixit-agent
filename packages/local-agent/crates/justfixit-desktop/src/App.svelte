@@ -5,6 +5,7 @@
   import { diagnosis } from "$lib/stores/diagnosis.svelte";
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { listen } from "@tauri-apps/api/event";
   import * as Sentry from "@sentry/svelte";
   import ErrorBoundary from "./components/ErrorBoundary.svelte";
   import Bootstrap from "./pages/Bootstrap.svelte";
@@ -69,8 +70,10 @@
     "bootstrap"
   );
 
+  const TRAY_SCAN_BLOCKED_PAGES = new Set(["bootstrap", "onboarding", "signin", "age-gate"]);
+
   onMount(() => {
-    setTimeout(() => { minTimePassed = true; }, MIN_STARTUP_MS);
+    const minTimer = setTimeout(() => { minTimePassed = true; }, MIN_STARTUP_MS);
     consent.init();
     auth.init();
     kidmode.init();
@@ -79,6 +82,32 @@
     // reloads the webview once and then reports a blank window to Sentry
     // (src-tauri/src/webview_guard.rs).
     invoke("frontend_ready").catch(() => { /* not running inside Tauri */ });
+
+    let disposed = false;
+    let unlistenTrayScan: (() => void) | null = null;
+    listen("tray:scan-now", () => {
+      if (
+        !TRAY_SCAN_BLOCKED_PAGES.has(page) &&
+        diagnosis.state !== "executing" &&
+        diagnosis.state !== "diagnosing"
+      ) {
+        goToDiagnosis();
+      }
+    })
+      .then((unlisten) => {
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenTrayScan = unlisten;
+        }
+      })
+      .catch(() => { /* not running inside Tauri */ });
+
+    return () => {
+      disposed = true;
+      clearTimeout(minTimer);
+      unlistenTrayScan?.();
+    };
   });
 
   $effect(() => {
@@ -103,16 +132,18 @@
       minTimePassed &&
       !bootstrap.showModelOptIn &&
       !bootstrap.modelDownloading &&
+      !bootstrap.error &&
       page === "bootstrap" &&
       !transitioning &&
-      !consent.loading
+      !consent.loading &&
+      !auth.loading
     ) {
       transitioning = true;
       setTimeout(() => { fadeOut = true; }, 200);
       setTimeout(() => {
         if (consent.isFirstRun || consent.needsReConsent) {
           page = "onboarding";
-        } else if (!auth.isAuthenticated && !auth.skipped && !auth.loading) {
+        } else if (!auth.isAuthenticated && !auth.skipped) {
           page = "signin";
         } else if (lastPageRestored && RESTORABLE_PAGES.has(lastPageRestored)) {
           page = lastPageRestored as typeof page;

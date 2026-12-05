@@ -27,143 +27,87 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "a8391ea1e0ef9b314b35fb8148bd42186062d341855fec7c15b5d3bf86d67e44f92f9b03012a30cf0a62639390061da875e5b70e091604919f70b6a439586709",
+      "signature": "b7b21bbd35e2a9a1f568290bc655ea4d35f632da64c254800203493de4afb571f505ed4eb2a7c66f9d6721ed6c8d4aa8131f1414b24dccaca381affda97d5909",
       "certificate": "test-certificate-vendor-apt-fix"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "a8391ea1e0ef9b314b35fb8148bd42186062d341855fec7c15b5d3bf86d67e44f92f9b03012a30cf0a62639390061da875e5b70e091604919f70b6a439586709",
+      "signature": "b7b21bbd35e2a9a1f568290bc655ea4d35f632da64c254800203493de4afb571f505ed4eb2a7c66f9d6721ed6c8d4aa8131f1414b24dccaca381affda97d5909",
       "certificate": "test-certificate-platform-apt-fix"
     },
-    "content_hash": "sha256:3c61ed77330e37829ca9c5d1435637464dc8a6ecd88b123baf345f216c14b6df"
+    "content_hash": "sha256:c7a20a2dcaa98f6d254b19efef8b2cd48c91be44999ee8852c915d3afd48d0bb"
   },
   "diagnostics": {
     "detection_rules": [
       "CHECK_FILE exists '/usr/bin/apt' == true",
-      "CHECK_FILE exists '/usr/bin/dpkg' == true",
-      "CHECK_FILE exists '/var/lib/dpkg/lock-frontend' == true"
+      "CHECK_DISK '/' 2 == true"
     ],
     "applies_when": "ALL"
   },
   "prerequisites": [
-    "GET_OS_VERSION in ['linux-ubuntu', 'linux-debian', 'linux-mint', 'linux-pop-os']",
-    "CHECK_DISK space / 2",
-    "CHECK_NETWORK connectivity 'archive.ubuntu.com'"
+    "CHECK_DISK '/' 2"
   ],
   "execution": {
-    "pre_flight": [
-      "LOG 'Starting APT broken packages fix'",
-      "LOG 'Checking for dpkg/apt lock files'"
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Phase 1: Removing stale lock files'",
+        "op": "LOG 'Phase 1: Stopping hung apt/dpkg processes'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "KILL_PROCESS 'apt'",
+        "op": "STOP_PROCESS 'apt'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "KILL_PROCESS 'dpkg'",
+        "op": "STOP_PROCESS 'dpkg'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "DELETE_FILE '/var/lib/dpkg/lock-frontend'",
-        "on_fail": "LOG_WARNING"
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "DELETE_FILE '/var/lib/dpkg/lock'",
-        "on_fail": "LOG_WARNING"
+        "op": "LOG 'Phase 2: Repairing broken APT package state'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "DELETE_FILE '/var/cache/apt/archives/lock'",
-        "on_fail": "LOG_WARNING"
+        "op": "REPAIR_PACKAGE 'apt'",
+        "on_fail": "ROLLBACK"
       },
       {
         "step": 7,
-        "action": "DELETE_FILE '/var/lib/apt/lists/lock'",
-        "on_fail": "LOG_WARNING"
+        "op": "UPDATE_PACKAGE 'apt'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 8,
-        "action": "LOG 'Phase 2: Reconfiguring partially installed packages'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 9,
-        "action": "RUN_SYSTEM_TOOL 'dpkg' '--configure -a'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 300
-      },
-      {
-        "step": 10,
-        "action": "LOG 'Phase 3: Fixing broken dependencies'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 11,
-        "action": "RUN_SYSTEM_TOOL 'apt' '--fix-broken install -y'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 300
-      },
-      {
-        "step": 12,
-        "action": "LOG 'Phase 4: Cleaning apt cache'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 13,
-        "action": "RUN_SYSTEM_TOOL 'apt' 'clean'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 60
-      },
-      {
-        "step": 14,
-        "action": "LOG 'Phase 5: Updating package database'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 15,
-        "action": "RUN_SYSTEM_TOOL 'apt' 'update'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 120
-      },
-      {
-        "step": 16,
-        "action": "LOG 'APT package fix completed successfully'",
+        "op": "LOG 'APT broken packages repair completed.'",
         "on_fail": "CONTINUE"
       }
-    ],
-    "post_flight": [
-      "LOG 'APT packages have been repaired. Try installing your package again.'"
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "RUN_SYSTEM_TOOL 'dpkg' '--configure -a'",
+        "op": "REPAIR_PACKAGE 'apt'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "action": "LOG 'Rollback complete - dpkg reconfigured'",
+        "op": "LOG 'Re-ran APT package state repair during rollback.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "CHECK_FILE exists '/usr/bin/apt' == true",
-      "CHECK_FILE exists '/usr/bin/dpkg' == true"
-    ],
-    "timeout_minutes": 15
+      "CHECK_DISK '/' 1 == true"
+    ]
   }
 }

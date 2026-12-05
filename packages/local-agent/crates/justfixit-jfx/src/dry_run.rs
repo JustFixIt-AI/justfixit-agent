@@ -121,7 +121,9 @@ const fn classify_operation_risk(op: &JfxOperation) -> DryRunRiskLevel {
     | JfxOperation::ModifyConfig { .. }
     | JfxOperation::SetPermission { .. }
     | JfxOperation::ResetNetworkAdapter { .. }
-    | JfxOperation::SetDnsServer { .. } => DryRunRiskLevel::Medium,
+    | JfxOperation::SetDnsServer { .. }
+    | JfxOperation::ResetWindowsUpdateCache
+    | JfxOperation::ClearPrintQueue => DryRunRiskLevel::Medium,
 
     // Software, registry, system tools — high risk
     JfxOperation::InstallPackage { .. }
@@ -144,7 +146,7 @@ const fn estimated_seconds_for_op(op: &JfxOperation) -> u32 {
     JfxOperation::InstallPackage { .. }
     | JfxOperation::UpdatePackage { .. }
     | JfxOperation::RepairPackage { .. } => 120,
-    JfxOperation::ResetNetworkAdapter { .. } => 10,
+    JfxOperation::ResetNetworkAdapter { .. } | JfxOperation::ResetWindowsUpdateCache => 10,
     JfxOperation::ClearBrowserCache { .. }
     | JfxOperation::ClearTempFiles
     | JfxOperation::ClearThumbnailCache => 3,
@@ -245,6 +247,12 @@ fn describe_operation(op: &JfxOperation) -> String {
     JfxOperation::ClearBrowserCache { browser } => format!("Clear browser cache for '{browser}'"),
     JfxOperation::ClearTempFiles => "Clear temporary files".to_string(),
     JfxOperation::ClearThumbnailCache => "Clear thumbnail cache".to_string(),
+    JfxOperation::ResetWindowsUpdateCache => {
+      "Reset Windows Update cache (SoftwareDistribution\\Download and catroot2)".to_string()
+    }
+    JfxOperation::ClearPrintQueue => {
+      "Clear pending print jobs from Windows Print Spooler queue".to_string()
+    }
     JfxOperation::Reboot => "Reboot the system".to_string(),
     JfxOperation::RunSystemTool { tool, args } => {
       format!("Run system tool '{tool}' with args: {}", args.join(" "))
@@ -302,6 +310,8 @@ const fn operation_name(op: &JfxOperation) -> &'static str {
     JfxOperation::ClearBrowserCache { .. } => "CLEAR_BROWSER_CACHE",
     JfxOperation::ClearTempFiles => "CLEAR_TEMP_FILES",
     JfxOperation::ClearThumbnailCache => "CLEAR_THUMBNAIL_CACHE",
+    JfxOperation::ResetWindowsUpdateCache => "RESET_WINDOWS_UPDATE_CACHE",
+    JfxOperation::ClearPrintQueue => "CLEAR_PRINT_QUEUE",
     JfxOperation::Reboot => "REBOOT",
     JfxOperation::RunSystemTool { .. } => "RUN_SYSTEM_TOOL",
     JfxOperation::If { .. } => "IF",
@@ -513,6 +523,8 @@ fn parse_action_to_operation(action: &str) -> Result<JfxOperation, String> {
     }),
     "CLEAR_TEMP_FILES" => Ok(JfxOperation::ClearTempFiles),
     "CLEAR_THUMBNAIL_CACHE" => Ok(JfxOperation::ClearThumbnailCache),
+    "RESET_WINDOWS_UPDATE_CACHE" => Ok(JfxOperation::ResetWindowsUpdateCache),
+    "CLEAR_PRINT_QUEUE" => Ok(JfxOperation::ClearPrintQueue),
     "REBOOT" => Ok(JfxOperation::Reboot),
     "RUN_SYSTEM_TOOL" => Ok(JfxOperation::RunSystemTool {
       tool: parts.get(1).unwrap_or(&"").to_string(),
@@ -570,21 +582,25 @@ pub fn dry_run_with_translator(
     let desc = describe_operation(&op);
     let op_name = operation_name(&op).to_string();
 
-    let cmd_preview = match translator.translate(&op) {
+    let (cmd_preview, translated_requires_admin) = match translator.translate(&op) {
       Ok(cmd) => {
         if cmd.requires_admin {
           any_admin = true;
         }
-        Some(format!("{} {}", cmd.executable, cmd.args.join(" ")))
+        (
+          Some(format!("{} {}", cmd.executable, cmd.args.join(" "))),
+          cmd.requires_admin,
+        )
       }
-      Err(TranslateError::UnsupportedOperation(_)) => None,
+      Err(TranslateError::UnsupportedOperation(_)) => (None, false),
       Err(e) => {
         validation_errors.push(format!("Step {}: translate error — {e}", raw.step));
-        None
+        (None, false)
       }
     };
 
-    let requires_admin = cmd_preview.as_ref().is_some_and(|c| c.contains("sudo"))
+    let requires_admin = translated_requires_admin
+      || cmd_preview.as_ref().is_some_and(|c| c.contains("sudo"))
       || matches!(
         op,
         JfxOperation::RestartService { .. }
@@ -595,6 +611,9 @@ pub fn dry_run_with_translator(
           | JfxOperation::DeleteRegistry { .. }
           | JfxOperation::InstallPackage { .. }
           | JfxOperation::UninstallPackage { .. }
+          | JfxOperation::ResetWindowsUpdateCache
+          | JfxOperation::ClearPrintQueue
+          | JfxOperation::RunSystemTool { .. }
       );
 
     if requires_admin {
@@ -742,7 +761,7 @@ mod tests {
       make_package(r#"[{"step": 1, "action": "EXPLODE_COMPUTER now", "on_fail": "ABORT"}]"#);
     let result = dry_run_package(&pkg);
     assert!(!result.valid);
-    assert!(!result.validation_errors.is_empty());
+    assert_ne!(result.validation_errors, Vec::<String>::new());
     assert!(result.validation_errors[0].contains("unknown operation"));
   }
 

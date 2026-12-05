@@ -1,0 +1,268 @@
+#!/bin/bash
+# macOS .pkg postinstall script for the JustFixIt Privileged Helper LaunchDaemon
+# (`ai.justfixit.helper`).
+#
+# Responsibility:
+#   Installs the root-owned helper binary, LaunchDaemon plist, log directory,
+#   and Unix socket runtime directory with strict permissions matching
+#   `packages/local-agent/resources/ai.justfixit.helper.plist` and
+#   `packages/local-agent/crates/justfixit-agent/src/agent/helper_ipc/unix_transport.rs`,
+#   then enables and bootstraps `system/ai.justfixit.helper` via `launchctl`.
+#
+# Apple Installer positional arguments (all optional when staged-root overrides are used):
+#   $1 — Path to the .pkg being installed
+#   $2 — Destination location (typically `/Applications/JustFixIt.app`)
+#   $3 — Target volume mount point (typically `/`)
+#
+# Test-only staging overrides (STRICTLY REFUSED when targeting real `/`):
+#   JFX_PKG_ROOT              — Isolated absolute non-root staging directory (no `.` or `..`).
+#   JFX_HELPER_BIN_SRC        — Source helper binary path (test staging only).
+#   JFX_HELPER_PLIST_SRC      — Source LaunchDaemon plist path (test staging only).
+#   JFX_LAUNCHCTL_BIN         — Stub `launchctl` binary path (test staging only).
+#   JFX_ALLOW_NON_ROOT_TEST=1 — Skips `chown` when targeting a non-root `JFX_PKG_ROOT`.
+#
+# Exit codes:
+#   0 — Helper installed and bootstrapped cleanly.
+#   1 — Validation, permission, symlink, or launchctl failure (fail-closed).
+
+set -euo pipefail
+umask 022
+
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+
+readonly LABEL="ai.justfixit.helper"
+readonly BIN_MODE="0555"
+readonly PLIST_MODE="0644"
+readonly DIR_MODE="0755"
+readonly EXPECTED_PROGRAM_PATH="/Library/PrivilegedHelperTools/${LABEL}"
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+DST_LOCATION="${2:-/Applications/JustFixIt.app}"
+PKG_ROOT="${JFX_PKG_ROOT:-${3:-/}}"
+ALLOW_NON_ROOT_TEST="${JFX_ALLOW_NON_ROOT_TEST:-0}"
+ROOT_PREFIX=""
+DO_CHOWN=1
+LAUNCHCTL_BIN="/bin/launchctl"
+
+# Script-level staging temp path cleaned on EXIT (macOS Bash 3.2 does NOT run
+# function `RETURN` traps when `set -e` aborts execution).
+ACTIVE_STAGE_TMP=""
+cleanup_on_exit() {
+  if [[ -n "${ACTIVE_STAGE_TMP:-}" ]]; then
+    rm -f "$ACTIVE_STAGE_TMP" || true
+  fi
+}
+trap cleanup_on_exit EXIT
+
+die() {
+  echo "justfixit-postinstall: ERROR: $*" >&2
+  exit 1
+}
+
+# Reject relative roots and `.` / `..` path segments fail-closed so `/./` or `/.`
+# cannot bypass real-root (`/`) guards.
+validate_root() {
+  local root="$1"
+  [[ "$root" == /* ]] || die "JFX_PKG_ROOT must be an absolute path: $root"
+  case "/$root/" in
+    *"/../"*|*"/./"*) die "JFX_PKG_ROOT must not contain '.' or '..' segments: $root" ;;
+  esac
+}
+
+# Normalize root so `/` becomes empty prefix (avoiding `//Library/...`).
+normalize_root_prefix() {
+  local root="$1"
+  while [[ "$root" != "/" && "$root" == */ ]]; do
+    root="${root%/}"
+  done
+  if [[ "$root" == "/" ]]; then
+    printf '%s' ""
+  else
+    printf '%s' "$root"
+  fi
+}
+
+# Reject symlinks at `path` or any existing ancestor under `ROOT_PREFIX` so an
+# unprivileged pre-created symlink cannot redirect root-owned writes or chmod/chown.
+refuse_symlink_path() {
+  local path="$1"
+  local cur="$path"
+  while [[ -n "$cur" && "$cur" != "/" && "$cur" != "$ROOT_PREFIX" ]]; do
+    if [[ -L "$cur" ]]; then
+      die "refusing symlink component at '$cur'"
+    fi
+    cur="$(dirname "$cur")"
+  done
+}
+
+# On real macOS, `/var` is a standard OS symlink to `private/var` (matching
+# `elevated_runner/pinned_io.rs::normalize_macos_firmlinks`). Normalize ONLY
+# that exact `private/var` target to `${ROOT_PREFIX}/private/var/run/justfixit`
+# so real macOS installs work while hostile `var -> <other>` symlinks still fail closed.
+resolve_run_dir() {
+  local var_path="${ROOT_PREFIX}/var"
+  local private_var="${ROOT_PREFIX}/private/var"
+  if [[ -L "$var_path" ]]; then
+    local target
+    target="$(readlink "$var_path")"
+    if [[ "$target" == "private/var" && -d "$private_var" && ! -L "$private_var" ]]; then
+      printf '%s' "${private_var}/run/justfixit"
+      return 0
+    fi
+  fi
+  printf '%s' "${var_path}/run/justfixit"
+}
+
+# Ensure a target directory exists, is a real directory (not a symlink), and has
+# strict owner/mode (`root:wheel`, `0755`).
+ensure_secure_dir() {
+  local dir="$1"
+  refuse_symlink_path "$dir"
+  if [[ -e "$dir" && ! -d "$dir" ]]; then
+    die "expected directory at '$dir', found non-directory"
+  fi
+  mkdir -p "$dir"
+  refuse_symlink_path "$dir"
+  chmod "$DIR_MODE" "$dir"
+  if [[ "$DO_CHOWN" -eq 1 ]]; then
+    chown root:wheel "$dir"
+  fi
+}
+
+# Atomically install a regular file into a verified non-symlink directory so
+# replacing an existing read-only (`0555`) helper binary succeeds cleanly on upgrade.
+atomic_install_file() {
+  local src="$1"
+  local dst="$2"
+  local mode="$3"
+  local parent
+  parent="$(dirname "$dst")"
+
+  refuse_symlink_path "$dst"
+  if [[ -e "$dst" && -d "$dst" ]]; then
+    die "refusing to overwrite directory at '$dst'"
+  fi
+
+  ACTIVE_STAGE_TMP="$(mktemp "${parent}/.justfixit-stage.XXXXXX")"
+  cp -f "$src" "$ACTIVE_STAGE_TMP"
+  chmod "$mode" "$ACTIVE_STAGE_TMP"
+  if [[ "$DO_CHOWN" -eq 1 ]]; then
+    chown root:wheel "$ACTIVE_STAGE_TMP"
+  fi
+  mv -f "$ACTIVE_STAGE_TMP" "$dst"
+  ACTIVE_STAGE_TMP=""
+}
+
+validate_source_binary() {
+  local bin="$1"
+  [[ -n "$bin" ]] || die "helper binary source path is empty"
+  [[ ! -L "$bin" ]] || die "refusing symlinked source helper binary: $bin"
+  [[ -f "$bin" ]] || die "helper binary source not found: $bin"
+  [[ -s "$bin" ]] || die "helper binary source is empty: $bin"
+}
+
+validate_source_plist() {
+  local plist="$1"
+  [[ -n "$plist" ]] || die "LaunchDaemon plist source path is empty"
+  [[ ! -L "$plist" ]] || die "refusing symlinked source plist: $plist"
+  [[ -f "$plist" ]] || die "LaunchDaemon plist source not found: $plist"
+  [[ -s "$plist" ]] || die "LaunchDaemon plist source is empty: $plist"
+
+  if [[ -x "/usr/bin/plutil" ]]; then
+    /usr/bin/plutil -lint "$plist" >/dev/null || die "plist failed plutil -lint: $plist"
+  fi
+  grep -Fq "<string>${LABEL}</string>" "$plist" \
+    || die "plist missing expected Label '${LABEL}': $plist"
+  grep -Fq "<string>${EXPECTED_PROGRAM_PATH}</string>" "$plist" \
+    || die "plist missing expected ProgramArguments path '${EXPECTED_PROGRAM_PATH}': $plist"
+}
+
+main() {
+  validate_root "$PKG_ROOT"
+  ROOT_PREFIX="$(normalize_root_prefix "$PKG_ROOT")"
+
+  # Real `/` installs ALWAYS require root (uid 0) and REFUSE caller env-var
+  # overrides so `sudo -E` or a hostile environment cannot hijack `launchctl`
+  # or substitute the helper binary/plist.
+  if [[ -z "$ROOT_PREFIX" ]]; then
+    if [[ -n "${JFX_LAUNCHCTL_BIN:-}" || -n "${JFX_HELPER_BIN_SRC:-}" || -n "${JFX_HELPER_PLIST_SRC:-}" ]]; then
+      die "environment overrides are forbidden when targeting real '/'"
+    fi
+    [[ "$(id -u)" -eq 0 ]] || die "postinstall must run as root (uid 0)"
+    DO_CHOWN=1
+    LAUNCHCTL_BIN="/bin/launchctl"
+  else
+    if [[ "$(id -u)" -eq 0 ]]; then
+      DO_CHOWN=1
+    elif [[ "$ALLOW_NON_ROOT_TEST" == "1" ]]; then
+      DO_CHOWN=0
+    else
+      die "postinstall must run as root (uid 0)"
+    fi
+    LAUNCHCTL_BIN="${JFX_LAUNCHCTL_BIN:-/bin/launchctl}"
+  fi
+
+  local bin_src=""
+  if [[ -n "$ROOT_PREFIX" && -n "${JFX_HELPER_BIN_SRC:-}" ]]; then
+    bin_src="$JFX_HELPER_BIN_SRC"
+  elif [[ -f "${DST_LOCATION}/Contents/MacOS/justfixit-agent" ]]; then
+    bin_src="${DST_LOCATION}/Contents/MacOS/justfixit-agent"
+  else
+    bin_src="${SCRIPT_DIR}/../justfixit-agent"
+  fi
+
+  local plist_src=""
+  if [[ -n "$ROOT_PREFIX" && -n "${JFX_HELPER_PLIST_SRC:-}" ]]; then
+    plist_src="$JFX_HELPER_PLIST_SRC"
+  elif [[ -f "${DST_LOCATION}/Contents/Resources/${LABEL}.plist" ]]; then
+    plist_src="${DST_LOCATION}/Contents/Resources/${LABEL}.plist"
+  else
+    plist_src="${SCRIPT_DIR}/../${LABEL}.plist"
+  fi
+
+  validate_source_binary "$bin_src"
+  validate_source_plist "$plist_src"
+  [[ -x "$LAUNCHCTL_BIN" ]] || die "launchctl binary not executable: $LAUNCHCTL_BIN"
+
+  local helper_dir="${ROOT_PREFIX}/Library/PrivilegedHelperTools"
+  local daemon_dir="${ROOT_PREFIX}/Library/LaunchDaemons"
+  local log_dir="${ROOT_PREFIX}/Library/Logs/JustFixIt"
+  local run_dir
+  run_dir="$(resolve_run_dir)"
+  local helper_dst="${helper_dir}/${LABEL}"
+  local plist_dst="${daemon_dir}/${LABEL}.plist"
+  local sock_path="${run_dir}/helper.sock"
+
+  # Pre-flight symlink validation BEFORE stopping any currently running helper
+  # so a validation failure never leaves a previously healthy daemon stopped.
+  refuse_symlink_path "$helper_dst"
+  refuse_symlink_path "$plist_dst"
+  refuse_symlink_path "$log_dir"
+  refuse_symlink_path "$sock_path"
+
+  # Unload any previously running instance before swapping binary/plist so
+  # upgrades never leave a stale process serving the old binary.
+  "$LAUNCHCTL_BIN" bootout "system/${LABEL}" >/dev/null 2>&1 || true
+
+  ensure_secure_dir "$helper_dir"
+  ensure_secure_dir "$daemon_dir"
+  ensure_secure_dir "$log_dir"
+  ensure_secure_dir "$run_dir"
+
+  # Remove any stale socket left behind by an unclean prior stop (refusing symlinks).
+  if [[ -L "$sock_path" ]]; then
+    die "refusing symlink at helper socket path '$sock_path'"
+  fi
+  if [[ -S "$sock_path" || -f "$sock_path" ]]; then
+    rm -f "$sock_path"
+  fi
+
+  atomic_install_file "$bin_src" "$helper_dst" "$BIN_MODE"
+  atomic_install_file "$plist_src" "$plist_dst" "$PLIST_MODE"
+
+  "$LAUNCHCTL_BIN" enable "system/${LABEL}" >/dev/null 2>&1 || true
+  "$LAUNCHCTL_BIN" bootstrap system "$plist_dst" \
+    || die "launchctl bootstrap failed for $plist_dst"
+}
+
+main "$@"

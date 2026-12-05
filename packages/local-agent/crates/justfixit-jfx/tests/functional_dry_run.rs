@@ -98,7 +98,7 @@ fn dry_run_step_has_description() {
   );
 
   let result = dry_run_with_translator(&pkg, &MacosTranslator);
-  assert!(!result.plan[0].description.is_empty());
+  assert_ne!(result.plan[0].description, "");
 }
 
 #[test]

@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "metadata": {
     "name": "Reset Windows Update Components",
-    "description": "Resets all Windows Update components by stopping update-related services (BITS, wuauserv, cryptsvc, msiserver), clearing the SoftwareDistribution and catroot2 caches, re-registering critical DLLs, and restarting all services. This resolves stuck updates, error codes 0x80070002, 0x80070003, 0x80240034, and other Windows Update failures.",
+    "description": "Resets Windows Update components by stopping update-related services (BITS, wuauserv, cryptsvc, msiserver), clearing the SoftwareDistribution\\Download and System32\\catroot2 caches natively, repairing the component store via DISM, resetting Winsock, and restarting all services. This resolves stuck updates, error codes 0x80070002, 0x80070003, 0x80240034, and other Windows Update failures.",
     "author": "justfixit.ai",
     "platform": [
       "windows"
@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "244b058ea4648cc64c2143b527c19f6d000cf24353abe5bad55d3f1db3cbdf768391bf4e3f5ce99a3907f140ca9df63cffdea2e7485f4376fc82e042cc6ab506",
+      "signature": "0fbd51b4788346522327c33fe14208fdfd4e2832cc9cd0bee732d155a806555712317fab9db53eb4471869071dca4b07ca98bb7021e6920867e67cfc7ef6f101",
       "certificate": "test-certificate-vendor-wu-reset"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "244b058ea4648cc64c2143b527c19f6d000cf24353abe5bad55d3f1db3cbdf768391bf4e3f5ce99a3907f140ca9df63cffdea2e7485f4376fc82e042cc6ab506",
+      "signature": "0fbd51b4788346522327c33fe14208fdfd4e2832cc9cd0bee732d155a806555712317fab9db53eb4471869071dca4b07ca98bb7021e6920867e67cfc7ef6f101",
       "certificate": "test-certificate-platform-wu-reset"
     },
-    "content_hash": "sha256:a37ccf0075a811640e906f4591f852e1c4813369a70e32707f63f08190386b77"
+    "content_hash": "sha256:7baff8d569806c22bc76f759327a4c8e94a8928c847f6091f71cbd541437cad1"
   },
   "diagnostics": {
     "detection_rules": [
@@ -87,8 +87,8 @@
       },
       {
         "step": 6,
-        "action": "CLEAR_TEMP_FILES",
-        "on_fail": "CONTINUE",
+        "action": "RESET_WINDOWS_UPDATE_CACHE",
+        "on_fail": "ROLLBACK",
         "timeout_seconds": 120
       },
       {

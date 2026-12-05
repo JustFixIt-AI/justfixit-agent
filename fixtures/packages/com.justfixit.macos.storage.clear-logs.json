@@ -9,7 +9,7 @@
     "platform": [
       "macos"
     ],
-    "category": "storage",
+    "category": "disk",
     "risk_level": "low",
     "estimated_time_minutes": 3,
     "requires_reboot": false,
@@ -54,67 +54,28 @@
     "steps": [
       {
         "step": 1,
-        "op": "LOG 'Removing old compressed system logs'",
+        "op": "LOG 'Clearing temporary files and transient cache logs'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "op": "DELETE_FILE '/var/log/*.gz'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 3,
-        "op": "DELETE_FILE '/var/log/*.bz2'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 4,
-        "op": "WAIT 2",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 5,
-        "op": "LOG 'Removing old user application logs'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 6,
-        "op": "DELETE_FILE '~/Library/Logs/*'",
+        "op": "CLEAR_TEMP_FILES",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 60
       },
       {
-        "step": 7,
+        "step": 3,
         "op": "WAIT 2",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 8,
-        "op": "LOG 'Removing old Apple System Profiler logs'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 9,
-        "op": "DELETE_FILE '/Library/Logs/DiagnosticReports/*'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 10,
-        "op": "DELETE_FILE '~/Library/Logs/DiagnosticReports/*'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 11,
+        "step": 4,
         "op": "CHECK_DISK space /",
         "on_fail": "LOG_WARNING"
       },
       {
-        "step": 12,
-        "op": "LOG 'Log cleanup completed'",
+        "step": 5,
+        "op": "LOG 'Log and temporary cache cleanup completed'",
         "on_fail": "CONTINUE"
       }
     ],
@@ -135,14 +96,14 @@
     "steps": [
       {
         "step": 1,
-        "op": "LOG 'Old log files cannot be restored, but this is harmless. Your Mac will create new log files as needed.'",
+        "op": "LOG 'Temporary files cannot be restored, and macOS recreates active logs automatically.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "CHECK_DISK space / >= 1",
+      "CHECK_DISK space / 1 == true",
       "CHECK_FILE exists '/var/log' == true"
     ],
     "timeout_minutes": 5
@@ -150,15 +111,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "3ec11f84458f8fa9dc70559e3e5ca470df0bf7d08e54f3777a735c1292293a330ac11379060e2bd1ba9966dc24ce5af23894dea4d4e5271437702b527afab302",
+      "signature": "a6c7cb82aa914bd3ea8c5af5f8ca6c06f7817acbaf74e9fa7b1f06e2d89b59cb6dd8c6d843032f92aba5729afa37c1ac39aeec4d5bd6110f6cf2b8325c627c06",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "3ec11f84458f8fa9dc70559e3e5ca470df0bf7d08e54f3777a735c1292293a330ac11379060e2bd1ba9966dc24ce5af23894dea4d4e5271437702b527afab302",
+      "signature": "a6c7cb82aa914bd3ea8c5af5f8ca6c06f7817acbaf74e9fa7b1f06e2d89b59cb6dd8c6d843032f92aba5729afa37c1ac39aeec4d5bd6110f6cf2b8325c627c06",
       "certificate": ""
     },
-    "content_hash": "sha256:4fdf324e6f901a87386f3ed337566325506d7cee901d3ac834d26e23651fb714",
+    "content_hash": "sha256:5318bc44c8523d5e5ea7ac82a886b5b043d2727f8959968f275d095fff72f511",
     "signature_format": "ed25519"
   }
 }

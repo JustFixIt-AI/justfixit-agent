@@ -116,6 +116,33 @@ test("Fix All does not reuse a stale proposal when a later proposal fails", asyn
   assert.deepEqual(calls, ["propose:a", "approve:a", "propose:b"]);
 });
 
+test("Fix All stops before remaining items when aborted via signal", async () => {
+  const controller = new AbortController();
+  const { d, calls } = driver([problem("a"), problem("b"), problem("c")], []);
+  const origApprove = d.approveAndExecute;
+  d.approveAndExecute = async (id) => {
+    await origApprove(id);
+    if (id === "a") controller.abort();
+  };
+  await runFixAll(d, { signal: controller.signal });
+  assert.deepEqual(calls, ["propose:a", "approve:a"]);
+  assert.equal(d.problems.find((p) => p.id === "a").fixed, true);
+  assert.equal(d.problems.find((p) => p.id === "b").fixed, undefined);
+});
+
+test("Fix All stops between propose and approve if aborted while proposing", async () => {
+  const controller = new AbortController();
+  const { d, calls } = driver([problem("a"), problem("b")], []);
+  const origPropose = d.proposeFix;
+  d.proposeFix = async (id) => {
+    await origPropose(id);
+    controller.abort();
+  };
+  await runFixAll(d, { signal: controller.signal });
+  assert.deepEqual(calls, ["propose:a"]);
+  assert.equal(d.problems.find((p) => p.id === "a").fixed, undefined);
+});
+
 test("verification maps the new field and the older boolean", () => {
   assert.equal(verificationOf({ verification: "passed" }), "passed");
   assert.equal(verificationOf({ verification: "pending" }), "pending");

@@ -388,7 +388,9 @@ fn remove_created_paths_confined(
   (removed, failures)
 }
 
-/// Server-side record tying an undo handle to a backup session.
+/// Server-side record tying an undo handle to a backup session, persisted
+/// Windows registry undo entries, authoritative changed filesystem paths,
+/// caller identity, and/or validated package rollback steps.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UndoRecord {
   pub handle: String,
@@ -397,6 +399,24 @@ pub struct UndoRecord {
   pub session_sha256: String,
   /// Platform snapshot ID, when one was taken for this apply.
   pub system_snapshot: Option<String>,
+  /// Persisted native Windows registry undo entries captured during execution.
+  #[serde(default)]
+  pub registry_undo: Vec<crate::agent::native_ops::PersistedRegistryUndoEntry>,
+  /// Validated JFX rollback step ops declared by the package.
+  #[serde(default)]
+  pub rollback_steps: Vec<String>,
+  /// Authoritative filesystem paths mutated during execution (recorded by the
+  /// executor itself — never caller-supplied during rollback).
+  #[serde(default)]
+  pub changed_paths: Vec<String>,
+  /// OS-verified caller identity that initiated the fix (`uid:<n>` on Unix,
+  /// `sid:<S-...>` on Windows) so multi-user hosts prevent cross-user rollback.
+  #[serde(default)]
+  pub caller_id: Option<String>,
+  /// Ordered child undo handles for split-transaction mixed user+system fixes.
+  /// When non-empty, manual Undo unwinds every child handle in reverse order.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub child_handles: Vec<String>,
 }
 
 fn record_path(base_dir: &Path, handle: &str) -> PathBuf {
@@ -517,19 +537,76 @@ pub fn register(
   backup: &FileBackup,
   system_snapshot: Option<&str>,
 ) -> Result<String, String> {
-  let fs = NativeFileSystem;
-  // Hash the exact serialized bytes we wrote — never re-read from the
-  // user-writable backup directory (eliminates write-then-hash TOCTOU) (#192).
-  let (session_path, session_bytes) = backup.save_session_bytes(&fs)?;
-  let session_sha256 = format!("{:x}", Sha256::digest(&session_bytes));
-  let name = Path::new(backup.backup_dir())
-    .file_name()
-    .map(|n| n.to_string_lossy().into_owned())
-    .unwrap_or_default();
-  let file_handle = format!("{FILE_BACKUP_HANDLE_PREFIX}{name}");
+  register_with_extras(
+    base_dir,
+    Some(backup),
+    system_snapshot,
+    Vec::new(),
+    Vec::new(),
+  )
+}
+
+/// Register an undo record backed by an optional file backup plus optional
+/// persisted Windows registry undo entries and/or JFX package rollback steps.
+pub fn register_with_extras(
+  base_dir: &Path,
+  backup: Option<&FileBackup>,
+  system_snapshot: Option<&str>,
+  registry_undo: Vec<crate::agent::native_ops::PersistedRegistryUndoEntry>,
+  rollback_steps: Vec<String>,
+) -> Result<String, String> {
+  register_with_metadata(
+    base_dir,
+    backup,
+    system_snapshot,
+    registry_undo,
+    rollback_steps,
+    Vec::new(),
+    None,
+  )
+}
+
+/// Register an undo record with authoritative executor-recorded `changed_paths`
+/// and OS-verified `caller_id` (used by Phase 1B privileged helper).
+pub fn register_with_metadata(
+  base_dir: &Path,
+  backup: Option<&FileBackup>,
+  system_snapshot: Option<&str>,
+  registry_undo: Vec<crate::agent::native_ops::PersistedRegistryUndoEntry>,
+  rollback_steps: Vec<String>,
+  changed_paths: Vec<String>,
+  caller_id: Option<String>,
+) -> Result<String, String> {
+  let (instance_root, session_path, session_sha256, file_handle) = if let Some(backup) = backup {
+    let fs = NativeFileSystem;
+    // Hash the exact serialized bytes we wrote — never re-read from the
+    // user-writable backup directory (eliminates write-then-hash TOCTOU) (#192).
+    let (session_path, session_bytes) = backup.save_session_bytes(&fs)?;
+    let session_sha256 = format!("{:x}", Sha256::digest(&session_bytes));
+    let name = Path::new(backup.backup_dir())
+      .file_name()
+      .map(|n| n.to_string_lossy().into_owned())
+      .unwrap_or_default();
+    (
+      backup.instance_root().to_string(),
+      session_path,
+      session_sha256,
+      format!("{FILE_BACKUP_HANDLE_PREFIX}{name}"),
+    )
+  } else {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    (
+      String::new(),
+      String::new(),
+      String::new(),
+      format!("{FILE_BACKUP_HANDLE_PREFIX}actions-{}", &suffix[..12]),
+    )
+  };
   // Never overwrite another apply's record (issue #8). A handle is taken when
-  // a record for it points at a different session.
-  let taken = |h: &str| lookup(base_dir, h).is_some_and(|r| r.session_path != session_path);
+  // a record for it points at a different session (or another actions-only record).
+  let taken = |h: &str| {
+    lookup(base_dir, h).is_some_and(|r| session_path.is_empty() || r.session_path != session_path)
+  };
   let mut handle = match system_snapshot {
     Some(id) if !taken(id) => id.to_string(),
     Some(id) => {
@@ -550,16 +627,79 @@ pub fn register(
   }
   let record = UndoRecord {
     handle: handle.clone(),
-    instance_root: backup.instance_root().to_string(),
+    instance_root,
     session_sha256,
     session_path,
     system_snapshot: system_snapshot.map(String::from),
+    registry_undo,
+    rollback_steps,
+    changed_paths,
+    caller_id,
+    child_handles: Vec::new(),
   };
   let path = record_path(base_dir, &handle);
   let json = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
   write_private_file(&path, &json)?;
   info!(handle = %handle, session = %record.session_path, "undo record registered");
   Ok(handle)
+}
+
+/// Register a composite undo record chaining multiple split-transaction segment
+/// handles (e.g. user-local + `sys:` system handles) so a single manual Undo
+/// reverts EVERY completed segment in reverse order instead of dropping user handles.
+pub fn register_composite(
+  base_dir: &Path,
+  child_handles: Vec<String>,
+  changed_paths: Vec<String>,
+) -> Result<String, String> {
+  if child_handles.is_empty() {
+    return Err("composite undo record requires at least one child handle".into());
+  }
+  let suffix = uuid::Uuid::new_v4().simple().to_string();
+  let handle = format!("{FILE_BACKUP_HANDLE_PREFIX}split-{}", &suffix[..12]);
+  let record = UndoRecord {
+    handle: handle.clone(),
+    instance_root: String::new(),
+    session_sha256: String::new(),
+    session_path: String::new(),
+    system_snapshot: None,
+    registry_undo: Vec::new(),
+    rollback_steps: Vec::new(),
+    changed_paths,
+    caller_id: None,
+    child_handles,
+  };
+  let path = record_path(base_dir, &handle);
+  let json = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
+  write_private_file(&path, &json)?;
+  info!(handle = %handle, segments = record.child_handles.len(), "composite undo record registered");
+  Ok(handle)
+}
+
+/// Remove a consumed undo record file after all its child handles have been undone.
+pub fn remove_record(base_dir: &Path, handle: &str) {
+  let _ = std::fs::remove_file(record_path(base_dir, handle));
+}
+
+/// Update a composite undo record on disk to retain only the child handles that
+/// have NOT yet been undone (used when a multi-segment rollback partially fails
+/// so retrying Undo only replays the remaining failed segments).
+pub fn update_composite_children(
+  base_dir: &Path,
+  handle: &str,
+  remaining_children: Vec<String>,
+) -> Result<(), String> {
+  if remaining_children.is_empty() {
+    remove_record(base_dir, handle);
+    return Ok(());
+  }
+  let Some(mut record) = lookup(base_dir, handle) else {
+    return Err(format!("composite undo record {handle} not found"));
+  };
+  record.child_handles = remaining_children;
+  let path = record_path(base_dir, handle);
+  let json = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
+  write_private_file(&path, &json)
 }
 
 /// Look up the undo record for a handle, if this agent registered one.
@@ -596,6 +736,7 @@ pub fn load_backup(record: &UndoRecord) -> Result<FileBackup, String> {
 pub enum UndoMethod {
   SystemSnapshot,
   FileBackup(FileRestoreReport),
+  ActionsOnly,
 }
 
 /// Result of [`manual_undo`].
@@ -604,19 +745,16 @@ pub struct UndoReport {
   pub method: UndoMethod,
   /// Why the system snapshot wasn't used, when the file backup was.
   pub snapshot_error: Option<String>,
+  /// Number of persisted Windows registry undo entries reverted.
+  pub registry_reverted: usize,
+  /// Package-declared rollback steps for the IPC layer to execute.
+  pub rollback_steps: Vec<String>,
 }
 
 /// Manual Undo core, with the system-snapshot rollback injected so tests can
 /// make it fail.
 ///
-/// - A handle with no undo record (not a Minecraft fix): system snapshot
-///   only, exactly as before.
-/// - A record with a system snapshot and `use_system_snapshot`: try the
-///   snapshot; on failure fall back to the file backup.
-/// - Otherwise: the file backup.
-///
-/// A successful file-backup Undo removes the record so the same handle can't
-/// restore over newer changes a second time. The session itself stays.
+/// Delegates to [`manual_undo_with_steps`] with a no-op rollback-step runner.
 pub async fn manual_undo<F, Fut>(
   base_dir: &Path,
   handle: &str,
@@ -627,23 +765,78 @@ where
   F: FnOnce() -> Fut,
   Fut: std::future::Future<Output = Result<(), String>>,
 {
+  manual_undo_with_steps(
+    base_dir,
+    handle,
+    use_system_snapshot,
+    snapshot_rollback,
+    |_| async { Ok(()) },
+  )
+  .await
+}
+
+/// Transactional Manual Undo core executing:
+/// 1. Pre-validation of BOTH the SHA-256-pinned file backup AND persisted
+///    Windows registry undo entries BEFORE mutating system state.
+/// 2. System snapshot / file-backup restore AND Windows registry rollback
+///    (inside `spawn_blocking`, without abandoning file restore if registry
+///    rollback fails) AND package-declared `rollback_steps`.
+/// 3. Deletion of the undo record ONLY after all phases succeed.
+pub async fn manual_undo_with_steps<F, Fut, S, SFut>(
+  base_dir: &Path,
+  handle: &str,
+  use_system_snapshot: bool,
+  snapshot_rollback: F,
+  run_rollback_steps: S,
+) -> Result<UndoReport, String>
+where
+  F: FnOnce() -> Fut,
+  Fut: std::future::Future<Output = Result<(), String>>,
+  S: FnOnce(Vec<String>) -> SFut,
+  SFut: std::future::Future<Output = Result<(), String>>,
+{
   let Some(record) = lookup(base_dir, handle) else {
     return snapshot_rollback().await.map(|()| UndoReport {
       method: UndoMethod::SystemSnapshot,
       snapshot_error: None,
+      registry_reverted: 0,
+      rollback_steps: Vec::new(),
     });
   };
 
+  // Phase 1: Validate BOTH backup integrity and registry undo entries BEFORE
+  // mutating anything on disk or in the Windows registry.
+  let mut reg_log_opt = if !record.registry_undo.is_empty() {
+    Some(crate::agent::native_ops::RegistryUndoLog::from_persisted(
+      &record.registry_undo,
+    )?)
+  } else {
+    None
+  };
+  let preloaded_backup = if !record.session_path.is_empty() {
+    let rec_clone = record.clone();
+    Some(
+      tokio::task::spawn_blocking(move || load_backup(&rec_clone))
+        .await
+        .map_err(|e| format!("backup load task failed: {e}"))??,
+    )
+  } else {
+    None
+  };
+
+  let registry_reverted = record.registry_undo.len();
+  let rollback_steps = record.rollback_steps.clone();
+  let mut errors: Vec<String> = Vec::new();
+
+  // Phase 2a: Restore files via system snapshot or preloaded file backup.
   let mut snapshot_error = None;
+  let mut method_opt: Option<UndoMethod> = None;
+
   if record.system_snapshot.is_some() {
     if use_system_snapshot {
       match snapshot_rollback().await {
         Ok(()) => {
-          let _ = std::fs::remove_file(record_path(base_dir, handle));
-          return Ok(UndoReport {
-            method: UndoMethod::SystemSnapshot,
-            snapshot_error: None,
-          });
+          method_opt = Some(UndoMethod::SystemSnapshot);
         }
         Err(e) => {
           warn!(handle = %handle, error = %e, "system snapshot undo failed; falling back to the file backup");
@@ -658,20 +851,62 @@ where
     }
   }
 
-  let backup = load_backup(&record)?;
-  let report = tokio::task::spawn_blocking(move || restore_and_clean(&backup))
-    .await
-    .map_err(|e| format!("restore task failed: {e}"))??;
+  if method_opt.is_none() {
+    if let Some(backup) = preloaded_backup {
+      match tokio::task::spawn_blocking(move || restore_and_clean(&backup)).await {
+        Ok(Ok(report)) => {
+          info!(
+            handle = %handle,
+            files_restored = report.files_restored,
+            artifacts_removed = report.artifacts_removed,
+            registry_reverted,
+            "manual undo restored the instance from its file backup"
+          );
+          method_opt = Some(UndoMethod::FileBackup(report));
+        }
+        Ok(Err(e)) => errors.push(format!("file restore failed: {e}")),
+        Err(e) => errors.push(format!("restore task failed: {e}")),
+      }
+    } else if record.system_snapshot.is_some() && snapshot_error.is_some() {
+      // System snapshot failed (or disabled) and there is no file backup fallback.
+      errors.push(format!(
+        "system snapshot restore failed with no file backup fallback: {}",
+        snapshot_error.as_deref().unwrap_or("unknown")
+      ));
+    } else {
+      method_opt = Some(UndoMethod::ActionsOnly);
+    }
+  }
+
+  // Phase 2b: Replay persisted Windows registry undo entries inside spawn_blocking
+  // (never abandoning file restore even if registry rollback fails).
+  if let Some(mut reg_log) = reg_log_opt.take() {
+    match tokio::task::spawn_blocking(move || reg_log.rollback_all()).await {
+      Ok(Ok(())) => {}
+      Ok(Err(e)) => errors.push(format!("registry rollback failed: {e}")),
+      Err(e) => errors.push(format!("registry rollback task failed: {e}")),
+    }
+  }
+
+  // Phase 2c: Execute persisted package rollback steps BEFORE deleting undo record.
+  if !rollback_steps.is_empty()
+    && let Err(e) = run_rollback_steps(rollback_steps.clone()).await
+  {
+    errors.push(format!("rollback steps failed: {e}"));
+  }
+
+  if !errors.is_empty() {
+    return Err(errors.join("; "));
+  }
+
+  // Phase 3: Consume the undo record ONLY after every phase succeeded.
   let _ = std::fs::remove_file(record_path(base_dir, handle));
-  info!(
-    handle = %handle,
-    files_restored = report.files_restored,
-    artifacts_removed = report.artifacts_removed,
-    "manual undo restored the instance from its file backup"
-  );
+
   Ok(UndoReport {
-    method: UndoMethod::FileBackup(report),
+    method: method_opt.unwrap_or(UndoMethod::ActionsOnly),
     snapshot_error,
+    registry_reverted,
+    rollback_steps,
   })
 }
 
@@ -1323,6 +1558,11 @@ mod tests {
       session_sha256: sha256_file(&legacy_session).unwrap(),
       session_path: legacy_session,
       system_snapshot: None,
+      registry_undo: Vec::new(),
+      rollback_steps: Vec::new(),
+      changed_paths: Vec::new(),
+      caller_id: None,
+      child_handles: Vec::new(),
     };
     let path = record_path(base.path(), &handle);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1376,5 +1616,40 @@ mod tests {
       & 0o777;
     assert_eq!(rec_mode, 0o600);
     assert_eq!(dir_mode, 0o700);
+  }
+
+  #[test]
+  fn register_composite_persists_child_handles_and_remove_record_cleans_up() {
+    let base = tempfile::TempDir::new().unwrap();
+    let (_a, ba) = named_instance(1);
+    let (_b, bb) = named_instance(2);
+    let child1 = register(base.path(), &ba, None).unwrap();
+    let child2 = register(base.path(), &bb, None).unwrap();
+
+    let composite = register_composite(
+      base.path(),
+      vec![child1.clone(), child2.clone()],
+      vec![
+        "/tmp/a".to_string(),
+        "registry:HKCU\\Software\\Test".to_string(),
+      ],
+    )
+    .unwrap();
+
+    let loaded = lookup(base.path(), &composite).expect("composite record must be loadable");
+    assert_eq!(loaded.child_handles, vec![child1.clone(), child2.clone()]);
+    assert_eq!(loaded.changed_paths.len(), 2);
+
+    // Partial failure pruning retains only remaining failed handles.
+    update_composite_children(base.path(), &composite, vec![child1.clone()]).unwrap();
+    let pruned = lookup(base.path(), &composite).expect("pruned composite record must exist");
+    assert_eq!(pruned.child_handles, vec![child1]);
+
+    // Updating with empty remaining children removes the composite record.
+    update_composite_children(base.path(), &composite, Vec::new()).unwrap();
+    assert!(
+      lookup(base.path(), &composite).is_none(),
+      "update_composite_children(empty) must delete composite undo record"
+    );
   }
 }

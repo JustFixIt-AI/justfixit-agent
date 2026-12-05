@@ -105,9 +105,15 @@ export interface FixAllDriver {
   approveAndExecute(id: string): Promise<void>;
 }
 
-export async function runFixAll(driver: FixAllDriver): Promise<void> {
+export async function runFixAll(
+  driver: FixAllDriver,
+  options?: { signal?: AbortSignal },
+): Promise<void> {
+  const signal = options?.signal;
   for (const { id } of fixAllCandidates(driver.problems)) {
+    if (signal?.aborted) break;
     await driver.proposeFix(id);
+    if (signal?.aborted) break;
     const current = driver.problems.find((p) => p.id === id);
     if (driver.proposal && current && isActionable(current)) {
       await driver.approveAndExecute(id);

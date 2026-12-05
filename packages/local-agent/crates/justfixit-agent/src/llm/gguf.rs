@@ -11,22 +11,33 @@
 //!   - All inference runs inside `tokio::task::spawn_blocking()`
 //!   - SHA-256 verification at load time guards against "Mind the Gap" attacks
 
-use super::{
-  CompletionRequest, CompletionResponse, InferenceSource, LlmError, LlmProvider, MessageRole,
-};
+#[cfg(feature = "local-ml")]
+use super::InferenceSource;
+use super::{CompletionRequest, CompletionResponse, LlmError, LlmProvider, MessageRole};
+#[cfg(feature = "local-ml")]
 use llama_cpp_2::context::params::LlamaContextParams;
+#[cfg(feature = "local-ml")]
 use llama_cpp_2::llama_backend::LlamaBackend;
+#[cfg(feature = "local-ml")]
 use llama_cpp_2::llama_batch::LlamaBatch;
+#[cfg(feature = "local-ml")]
 use llama_cpp_2::model::params::LlamaModelParams;
+#[cfg(feature = "local-ml")]
 use llama_cpp_2::model::{AddBos, LlamaModel};
+#[cfg(feature = "local-ml")]
 use llama_cpp_2::sampling::LlamaSampler;
+#[cfg(feature = "local-ml")]
 use llama_cpp_2::token::LlamaToken;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+#[cfg(feature = "local-ml")]
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(feature = "local-ml")]
+use std::sync::{Arc, OnceLock};
+#[cfg(feature = "local-ml")]
 use std::time::Instant;
 #[cfg(any(debug_assertions, test))]
 use tracing::warn;
@@ -37,8 +48,10 @@ use tracing::{debug, info};
 // ---------------------------------------------------------------------------
 
 /// Process-global llama.cpp backend. Initialized once, never dropped.
+#[cfg(feature = "local-ml")]
 static BACKEND: OnceLock<LlamaBackend> = OnceLock::new();
 
+#[cfg(feature = "local-ml")]
 fn get_backend() -> Result<&'static LlamaBackend, LlmError> {
   // OnceLock::get_or_try_init is unstable, so use get_or_init with a panic fallback.
   // LlamaBackend::init only fails in pathological environments (no allocator, etc.).
@@ -64,6 +77,7 @@ pub struct GgufProvider {
   /// Directory containing GGUF model files.
   models_dir: PathBuf,
   /// Currently loaded model (None if no model loaded).
+  #[cfg(feature = "local-ml")]
   model: Mutex<Option<Arc<LlamaModel>>>,
   /// Name of the currently loaded model file.
   loaded_model_name: Mutex<Option<String>>,
@@ -90,6 +104,7 @@ impl GgufProvider {
   pub fn new(models_dir: PathBuf, context_size: u32, gpu_layers: i32) -> Self {
     Self {
       models_dir,
+      #[cfg(feature = "local-ml")]
       model: Mutex::new(None),
       loaded_model_name: Mutex::new(None),
       loaded_memory_bytes: AtomicU64::new(0),
@@ -200,9 +215,9 @@ impl GgufProvider {
     Ok(())
   }
 
-  /// Check if the models directory exists and is accessible.
+  /// Check if the models directory exists and embedded GGUF inference is compiled in.
   pub fn is_available_sync(&self) -> bool {
-    self.models_dir.is_dir()
+    cfg!(feature = "local-ml") && self.models_dir.is_dir()
   }
 
   /// Resolve and validate a model tag (config key or filename) to a full GGUF path (#197).
@@ -292,6 +307,7 @@ impl GgufProvider {
   }
 
   /// Build a prompt string from completion request messages.
+  #[cfg(any(feature = "local-ml", test))]
   fn build_prompt(request: &CompletionRequest) -> String {
     let mut prompt = String::new();
 
@@ -383,53 +399,64 @@ impl LlmProvider for GgufProvider {
           "loading GGUF model"
       );
 
-      let gpu_layers = self.gpu_layers;
-      let path_clone = model_path.clone();
+      #[cfg(not(feature = "local-ml"))]
+      {
+        let _ = (file_size, model_path);
+        Err(LlmError::LoadFailed(
+          "embedded GGUF inference requires the `local-ml` Cargo feature".into(),
+        ))
+      }
 
-      // LlamaModel::load_from_file is blocking — run in spawn_blocking
-      let model = tokio::task::spawn_blocking(move || -> Result<LlamaModel, LlmError> {
-        let backend = get_backend()?;
+      #[cfg(feature = "local-ml")]
+      {
+        let gpu_layers = self.gpu_layers;
+        let path_clone = model_path.clone();
 
-        let mut model_params = LlamaModelParams::default();
-        model_params = model_params.with_n_gpu_layers(if gpu_layers < 0 {
-          u32::MAX
-        } else {
-          gpu_layers as u32
-        });
+        // LlamaModel::load_from_file is blocking — run in spawn_blocking
+        let model = tokio::task::spawn_blocking(move || -> Result<LlamaModel, LlmError> {
+          let backend = get_backend()?;
 
-        // Windows >4GB workaround: disable mmap
-        #[cfg(target_os = "windows")]
-        {
-          if file_size > 4 * 1024 * 1024 * 1024 {
-            model_params = model_params.with_use_mmap(false);
+          let mut model_params = LlamaModelParams::default();
+          model_params = model_params.with_n_gpu_layers(if gpu_layers < 0 {
+            u32::MAX
+          } else {
+            gpu_layers as u32
+          });
+
+          // Windows >4GB workaround: disable mmap
+          #[cfg(target_os = "windows")]
+          {
+            if file_size > 4 * 1024 * 1024 * 1024 {
+              model_params = model_params.with_use_mmap(false);
+            }
           }
+
+          LlamaModel::load_from_file(backend, &path_clone, &model_params)
+            .map_err(|e| LlmError::LoadFailed(format!("model load failed: {}", e)))
+        })
+        .await
+        .map_err(|e| LlmError::LoadFailed(format!("spawn_blocking panicked: {}", e)))??;
+
+        // Update state
+        let model_arc = Arc::new(model);
+        {
+          let mut m = self.model.lock().expect("lock poisoned");
+          *m = Some(model_arc);
         }
+        {
+          let mut name = self.loaded_model_name.lock().expect("lock poisoned");
+          *name = Some(tag.clone());
+        }
+        self.loaded_memory_bytes.store(file_size, Ordering::Release);
+        self.is_loaded.store(true, Ordering::Release);
 
-        LlamaModel::load_from_file(backend, &path_clone, &model_params)
-          .map_err(|e| LlmError::LoadFailed(format!("model load failed: {}", e)))
-      })
-      .await
-      .map_err(|e| LlmError::LoadFailed(format!("spawn_blocking panicked: {}", e)))??;
-
-      // Update state
-      let model_arc = Arc::new(model);
-      {
-        let mut m = self.model.lock().expect("lock poisoned");
-        *m = Some(model_arc);
+        info!(
+            model = %tag,
+            size_mb = file_size / 1_048_576,
+            "GGUF model loaded"
+        );
+        Ok(())
       }
-      {
-        let mut name = self.loaded_model_name.lock().expect("lock poisoned");
-        *name = Some(tag.clone());
-      }
-      self.loaded_memory_bytes.store(file_size, Ordering::Release);
-      self.is_loaded.store(true, Ordering::Release);
-
-      info!(
-          model = %tag,
-          size_mb = file_size / 1_048_576,
-          "GGUF model loaded"
-      );
-      Ok(())
     })
   }
 
@@ -447,6 +474,7 @@ impl LlmProvider for GgufProvider {
       }
 
       // Drop the model to free memory
+      #[cfg(feature = "local-ml")]
       {
         let mut m = self.model.lock().expect("lock poisoned");
         *m = None;
@@ -469,138 +497,150 @@ impl LlmProvider for GgufProvider {
   ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<CompletionResponse, LlmError>> + Send + '_>,
   > {
-    let model_arc = {
-      let m = self.model.lock().expect("lock poisoned");
-      m.clone()
-    };
-    let model_name = {
-      let n = self.loaded_model_name.lock().expect("lock poisoned");
-      n.clone().unwrap_or_default()
-    };
-    let req = request.clone();
-    let ctx_size = self.context_size;
+    #[cfg(not(feature = "local-ml"))]
+    {
+      let _ = request;
+      Box::pin(async { Err(LlmError::NotLoaded("no GGUF model loaded".into())) })
+    }
 
-    Box::pin(async move {
-      let model = model_arc.ok_or_else(|| LlmError::NotLoaded("no GGUF model loaded".into()))?;
+    #[cfg(feature = "local-ml")]
+    {
+      let model_arc = {
+        let m = self.model.lock().expect("lock poisoned");
+        m.clone()
+      };
+      let model_name = {
+        let n = self.loaded_model_name.lock().expect("lock poisoned");
+        n.clone().unwrap_or_default()
+      };
+      let req = request.clone();
+      let ctx_size = self.context_size;
 
-      let max_tokens = req.max_tokens;
-      let temperature = req.temperature;
-      let grammar = req.grammar.clone();
-      let grammar_root = req.grammar_root.clone();
-      let prompt = Self::build_prompt(&req);
-      let name = model_name.clone();
+      Box::pin(async move {
+        let model = model_arc.ok_or_else(|| LlmError::NotLoaded("no GGUF model loaded".into()))?;
 
-      // All llama.cpp inference must run in spawn_blocking (LlamaContext is !Send)
-      let start = Instant::now();
-      let result = tokio::task::spawn_blocking(move || -> Result<(String, u32, u32), LlmError> {
-        let backend = get_backend()?;
+        let max_tokens = req.max_tokens;
+        let temperature = req.temperature;
+        let grammar = req.grammar.clone();
+        let grammar_root = req.grammar_root.clone();
+        let prompt = Self::build_prompt(&req);
+        let name = model_name.clone();
 
-        // Create context
-        let ctx_params = LlamaContextParams::default()
-          .with_n_ctx(NonZeroU32::new(ctx_size))
-          .with_n_batch(512);
+        // All llama.cpp inference must run in spawn_blocking (LlamaContext is !Send)
+        let start = Instant::now();
+        let result =
+          tokio::task::spawn_blocking(move || -> Result<(String, u32, u32), LlmError> {
+            let backend = get_backend()?;
 
-        let mut ctx = model
-          .new_context(backend, ctx_params)
-          .map_err(|e| LlmError::InferenceFailed(format!("context creation failed: {}", e)))?;
+            // Create context
+            let ctx_params = LlamaContextParams::default()
+              .with_n_ctx(NonZeroU32::new(ctx_size))
+              .with_n_batch(512);
 
-        // Tokenize prompt
-        let tokens = model
-          .str_to_token(&prompt, AddBos::Always)
-          .map_err(|e| LlmError::InferenceFailed(format!("tokenization failed: {}", e)))?;
+            let mut ctx = model
+              .new_context(backend, ctx_params)
+              .map_err(|e| LlmError::InferenceFailed(format!("context creation failed: {}", e)))?;
 
-        let prompt_tokens = tokens.len() as u32;
+            // Tokenize prompt
+            let tokens = model
+              .str_to_token(&prompt, AddBos::Always)
+              .map_err(|e| LlmError::InferenceFailed(format!("tokenization failed: {}", e)))?;
 
-        // Decode prompt tokens in a batch
-        let mut batch = LlamaBatch::new(ctx_size as usize, 1);
-        for (i, &token) in tokens.iter().enumerate() {
-          let is_last = i == tokens.len() - 1;
-          batch
-            .add(token, i as i32, &[0], is_last)
-            .map_err(|e| LlmError::InferenceFailed(format!("batch add failed: {}", e)))?;
-        }
+            let prompt_tokens = tokens.len() as u32;
 
-        ctx
-          .decode(&mut batch)
-          .map_err(|e| LlmError::InferenceFailed(format!("prompt decode failed: {}", e)))?;
+            // Decode prompt tokens in a batch
+            let mut batch = LlamaBatch::new(ctx_size as usize, 1);
+            for (i, &token) in tokens.iter().enumerate() {
+              let is_last = i == tokens.len() - 1;
+              batch
+                .add(token, i as i32, &[0], is_last)
+                .map_err(|e| LlmError::InferenceFailed(format!("batch add failed: {}", e)))?;
+            }
 
-        // Set up sampler (with optional grammar constraint)
-        let mut sampler = if let Some(ref grammar_str) = grammar {
-          let root = grammar_root.as_deref().unwrap_or("root");
-          let grammar_sampler = LlamaSampler::grammar(&model, grammar_str, root)
-            .map_err(|e| LlmError::InferenceFailed(format!("grammar creation failed: {}", e)))?;
-          LlamaSampler::chain_simple(vec![
-            grammar_sampler,
-            LlamaSampler::temp(temperature),
-            LlamaSampler::dist(42),
-          ])
-        } else {
-          LlamaSampler::chain_simple([
-            LlamaSampler::temp(temperature),
-            LlamaSampler::dist(42), // seed for reproducibility
-          ])
-        };
+            ctx
+              .decode(&mut batch)
+              .map_err(|e| LlmError::InferenceFailed(format!("prompt decode failed: {}", e)))?;
 
-        // Generate tokens
-        let mut output_tokens: Vec<LlamaToken> = Vec::new();
+            // Set up sampler (with optional grammar constraint)
+            let mut sampler = if let Some(ref grammar_str) = grammar {
+              let root = grammar_root.as_deref().unwrap_or("root");
+              let grammar_sampler =
+                LlamaSampler::grammar(&model, grammar_str, root).map_err(|e| {
+                  LlmError::InferenceFailed(format!("grammar creation failed: {}", e))
+                })?;
+              LlamaSampler::chain_simple(vec![
+                grammar_sampler,
+                LlamaSampler::temp(temperature),
+                LlamaSampler::dist(42),
+              ])
+            } else {
+              LlamaSampler::chain_simple([
+                LlamaSampler::temp(temperature),
+                LlamaSampler::dist(42), // seed for reproducibility
+              ])
+            };
 
-        for (n_decoded, _) in (tokens.len() as i32..).zip(0..max_tokens) {
-          let token = sampler.sample(&ctx, -1);
+            // Generate tokens
+            let mut output_tokens: Vec<LlamaToken> = Vec::new();
 
-          // Check for EOS
-          if model.is_eog_token(token) {
-            break;
-          }
+            for (n_decoded, _) in (tokens.len() as i32..).zip(0..max_tokens) {
+              let token = sampler.sample(&ctx, -1);
 
-          output_tokens.push(token);
+              // Check for EOS
+              if model.is_eog_token(token) {
+                break;
+              }
 
-          // Decode next token
-          batch.clear();
-          batch
-            .add(token, n_decoded, &[0], true)
-            .map_err(|e| LlmError::InferenceFailed(format!("batch add failed: {}", e)))?;
+              output_tokens.push(token);
 
-          ctx
-            .decode(&mut batch)
-            .map_err(|e| LlmError::InferenceFailed(format!("decode failed: {}", e)))?;
-        }
+              // Decode next token
+              batch.clear();
+              batch
+                .add(token, n_decoded, &[0], true)
+                .map_err(|e| LlmError::InferenceFailed(format!("batch add failed: {}", e)))?;
 
-        // Detokenize output
-        let mut output_bytes: Vec<u8> = Vec::with_capacity(output_tokens.len() * 4);
-        for token in &output_tokens {
-          let piece = model
-            .token_to_piece_bytes(*token, 32, false, None)
-            .or_else(|_| model.token_to_piece_bytes(*token, 256, false, None))
-            .map_err(|e| LlmError::InferenceFailed(format!("detokenize failed: {}", e)))?;
-          output_bytes.extend_from_slice(&piece);
-        }
-        let output = String::from_utf8_lossy(&output_bytes).to_string();
+              ctx
+                .decode(&mut batch)
+                .map_err(|e| LlmError::InferenceFailed(format!("decode failed: {}", e)))?;
+            }
 
-        Ok((output, prompt_tokens, output_tokens.len() as u32))
-      })
-      .await
-      .map_err(|e| LlmError::InferenceFailed(format!("spawn_blocking panicked: {}", e)))??;
+            // Detokenize output
+            let mut output_bytes: Vec<u8> = Vec::with_capacity(output_tokens.len() * 4);
+            for token in &output_tokens {
+              let piece = model
+                .token_to_piece_bytes(*token, 32, false, None)
+                .or_else(|_| model.token_to_piece_bytes(*token, 256, false, None))
+                .map_err(|e| LlmError::InferenceFailed(format!("detokenize failed: {}", e)))?;
+              output_bytes.extend_from_slice(&piece);
+            }
+            let output = String::from_utf8_lossy(&output_bytes).to_string();
 
-      let (content, prompt_tokens, completion_tokens) = result;
-      let duration_ms = start.elapsed().as_millis() as u64;
+            Ok((output, prompt_tokens, output_tokens.len() as u32))
+          })
+          .await
+          .map_err(|e| LlmError::InferenceFailed(format!("spawn_blocking panicked: {}", e)))??;
 
-      debug!(
-          model = %name,
+        let (content, prompt_tokens, completion_tokens) = result;
+        let duration_ms = start.elapsed().as_millis() as u64;
+
+        debug!(
+            model = %name,
+            prompt_tokens,
+            completion_tokens,
+            duration_ms,
+            "GGUF inference complete"
+        );
+
+        Ok(CompletionResponse {
+          content,
           prompt_tokens,
           completion_tokens,
           duration_ms,
-          "GGUF inference complete"
-      );
-
-      Ok(CompletionResponse {
-        content,
-        prompt_tokens,
-        completion_tokens,
-        duration_ms,
-        model_name: name,
-        source: InferenceSource::Local,
+          model_name: name,
+          source: InferenceSource::Local,
+        })
       })
-    })
+    }
   }
 
   fn memory_bytes(&self) -> u64 {
@@ -656,7 +696,7 @@ mod tests {
   fn is_available_with_real_dir() {
     let dir = tempfile::tempdir().unwrap();
     let provider = GgufProvider::new(dir.path().to_path_buf(), 4096, -1);
-    assert!(provider.is_available_sync());
+    assert_eq!(provider.is_available_sync(), cfg!(feature = "local-ml"));
   }
 
   #[tokio::test]
@@ -816,6 +856,7 @@ mod tests {
     assert!(req.grammar_root.is_none());
   }
 
+  #[cfg(feature = "local-ml")]
   #[test]
   fn backend_initializes() {
     // Verify the llama.cpp backend can be initialized
@@ -970,6 +1011,12 @@ mod tests {
           "should fail at model load, not integrity: {}",
           msg
         );
+        #[cfg(not(feature = "local-ml"))]
+        assert!(
+          msg.contains("local-ml"),
+          "without local-ml feature, should fail at feature gate after integrity check: {}",
+          msg
+        );
       }
       other => panic!("expected LoadFailed from model parse, got: {:?}", other),
     }
@@ -1029,6 +1076,12 @@ mod tests {
         assert!(
           !msg.contains("integrity"),
           "should not be an integrity error: {}",
+          msg
+        );
+        #[cfg(not(feature = "local-ml"))]
+        assert!(
+          msg.contains("local-ml"),
+          "without local-ml feature, should fail at feature gate: {}",
           msg
         );
       }

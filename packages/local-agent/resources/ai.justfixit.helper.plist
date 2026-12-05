@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  JustFixIt macOS Privileged Helper LaunchDaemon (Phase 1B)
+
+  Install prerequisites (performed by root-elevated .pkg postinstall / SMJobBless):
+    1. Binary: /Library/PrivilegedHelperTools/ai.justfixit.helper (root:wheel, 0555)
+    2. Plist:  /Library/LaunchDaemons/ai.justfixit.helper.plist (root:wheel, 0644)
+    3. Logs:   /Library/Logs/JustFixIt (root:wheel, 0755)
+
+  Serves ONLY Ed25519-signed JFX execution and helper-owned rollback handles over
+  /var/run/justfixit/helper.sock — zero arbitrary shell execution.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>ai.justfixit.helper</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Library/PrivilegedHelperTools/ai.justfixit.helper</string>
+    <string>--helper-service</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>/Library/Logs/JustFixIt/helper.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>/Library/Logs/JustFixIt/helper.err</string>
+
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>

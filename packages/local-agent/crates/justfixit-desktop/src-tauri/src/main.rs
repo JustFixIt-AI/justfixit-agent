@@ -510,6 +510,7 @@ fn main() {
     status_rx,
     manager: Arc::new(manager),
     manifest: Arc::new(Mutex::new(None)),
+    in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
   };
 
   let base_home = dirs::home_dir()
@@ -524,28 +525,12 @@ fn main() {
   // agent is downloaded successfully and then never found.
   let agent_file = bootstrap::agent_file_name();
 
-  // In debug builds, use the locally-compiled agent binary
-  let binary_path = if cfg!(debug_assertions) {
-    // Find the workspace target directory (up from src-tauri/)
-    let workspace_target = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-      .join("../../target/debug")
-      .join(agent_file);
-    if workspace_target.exists() {
-      println!(
-        "[desktop] Using dev agent binary: {}",
-        workspace_target.display()
-      );
-      workspace_target
-    } else {
-      println!(
-        "[desktop] Dev agent binary not found at {}, falling back to ~/.justfixit/bin/",
-        workspace_target.display()
-      );
-      justfixit_dir.join("bin").join(agent_file)
-    }
-  } else {
-    justfixit_dir.join("bin").join(agent_file)
-  };
+  // In debug builds, use the locally-compiled agent binary.
+  // In release builds on macOS, prefer a bundled helper inside
+  // `JustFixIt.app/Contents/Helpers/justfixit-agent` (when present as a regular
+  // non-symlink binary) so macOS TCC Full Disk Access granted to `JustFixIt.app`
+  // is inherited cleanly without requiring a separate TCC grant for `~/.justfixit/bin`.
+  let binary_path = resolve_agent_binary_path(&justfixit_dir, agent_file);
 
   let agent_state = AgentState {
     ipc: AgentIpc::new(socket_path.clone()),
@@ -738,4 +723,265 @@ fn main() {
         _ => {}
       }
     });
+}
+
+/// Resolve the `justfixit-agent` binary path.
+///
+/// - **Debug builds:** prefer the workspace `target/debug` binary when present.
+/// - **Release builds:** prefer a bootstrap-managed binary in
+///   `~/.justfixit/bin/<agent>` when already installed so manifest-pinned updates
+///   are never shadowed by an older bundled copy. When absent, fall back to a
+///   signed bundled helper (`<App>.app/Contents/Helpers/justfixit-agent` on
+///   macOS for TCC Full Disk Access inheritance, or `<exe_dir>/justfixit-agent.exe`
+///   on Windows/Linux) ONLY when both the binary and its `<binary>.sig` sidecar
+///   are regular non-symlink/non-reparse files under a non-symlink bundle subtree.
+fn resolve_agent_binary_path(
+  justfixit_dir: &std::path::Path,
+  agent_file: &str,
+) -> std::path::PathBuf {
+  if cfg!(debug_assertions) {
+    let workspace_target = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+      .join("../../target/debug")
+      .join(agent_file);
+    if workspace_target.exists() {
+      println!(
+        "[desktop] Using dev agent binary: {}",
+        workspace_target.display()
+      );
+      return workspace_target;
+    }
+    println!(
+      "[desktop] Dev agent binary not found at {}, falling back to ~/.justfixit/bin/",
+      workspace_target.display()
+    );
+    return justfixit_dir.join("bin").join(agent_file);
+  }
+
+  let exe = std::env::current_exe().ok();
+  resolve_release_agent_binary_path(justfixit_dir, agent_file, exe.as_deref())
+}
+
+fn resolve_release_agent_binary_path(
+  justfixit_dir: &std::path::Path,
+  agent_file: &str,
+  desktop_exe: Option<&std::path::Path>,
+) -> std::path::PathBuf {
+  let installed = justfixit_dir.join("bin").join(agent_file);
+  let bundled = desktop_exe.and_then(|exe| bundled_helper_candidate(exe, agent_file));
+
+  if installed.exists() {
+    // BUG-018 version floor: an installed agent only wins over the bundled
+    // helper when its recorded version is >= the bundled (shell) version.
+    match bundled {
+      Some(bundled)
+        if !bootstrap::installed_agent_meets_version_floor(
+          &installed,
+          bootstrap::bundled_agent_version(),
+        ) =>
+      {
+        log::warn!(
+          "[desktop] Installed agent is older than the bundled helper (or its version is unknown); using bundled helper: {}",
+          bundled.display()
+        );
+        return bundled;
+      }
+      _ => return installed,
+    }
+  }
+
+  if let Some(bundled) = bundled {
+    log::info!(
+      "[desktop] Using bundled helper binary: {}",
+      bundled.display()
+    );
+    return bundled;
+  }
+
+  installed
+}
+
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+  if meta.file_type().is_symlink() {
+    return true;
+  }
+  #[cfg(windows)]
+  {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+      return true;
+    }
+  }
+  false
+}
+
+fn is_regular_non_reparse_file(path: &std::path::Path) -> bool {
+  match std::fs::symlink_metadata(path) {
+    Ok(meta) => meta.file_type().is_file() && !is_symlink_or_reparse(&meta),
+    Err(_) => false,
+  }
+}
+
+fn is_non_reparse_dir(path: &std::path::Path) -> bool {
+  match std::fs::symlink_metadata(path) {
+    Ok(meta) => meta.file_type().is_dir() && !is_symlink_or_reparse(&meta),
+    Err(_) => false,
+  }
+}
+
+/// Locate a regular, non-symlink, non-reparse bundled helper binary AND its
+/// mandatory `<binary>.sig` sidecar adjacent to the desktop executable
+/// (`../Helpers/<agent>` inside a macOS `.app` bundle, or sibling
+/// `<exe_dir>/<agent>` on Windows/Linux).
+fn bundled_helper_candidate(
+  desktop_exe: &std::path::Path,
+  agent_file: &str,
+) -> Option<std::path::PathBuf> {
+  let exe_dir = desktop_exe.parent()?;
+  if !is_non_reparse_dir(exe_dir) {
+    return None;
+  }
+  let (helper_dir, expected_canonical_dir) = if cfg!(target_os = "macos") {
+    let contents_dir = exe_dir.parent()?;
+    if !is_non_reparse_dir(contents_dir) {
+      return None;
+    }
+    let helpers = contents_dir.join("Helpers");
+    if !is_non_reparse_dir(&helpers) {
+      return None;
+    }
+    let expected = std::fs::canonicalize(contents_dir).ok()?.join("Helpers");
+    (helpers, expected)
+  } else {
+    let expected = std::fs::canonicalize(exe_dir).ok()?;
+    (exe_dir.to_path_buf(), expected)
+  };
+
+  let candidate = helper_dir.join(agent_file);
+  if !is_regular_non_reparse_file(&candidate) {
+    return None;
+  }
+
+  let mut sig_os = candidate.as_os_str().to_os_string();
+  sig_os.push(".sig");
+  let sig_path = std::path::PathBuf::from(sig_os);
+  if !is_regular_non_reparse_file(&sig_path) {
+    return None;
+  }
+
+  // Ensure neither the helper directory nor files escaped the bundle subtree.
+  let canon_candidate = std::fs::canonicalize(&candidate).ok()?;
+  let canon_sig = std::fs::canonicalize(&sig_path).ok()?;
+  if canon_candidate.parent()? != expected_canonical_dir
+    || canon_sig.parent()? != expected_canonical_dir
+  {
+    return None;
+  }
+
+  Some(candidate)
+}
+
+#[cfg(test)]
+mod helper_path_tests {
+  use super::*;
+
+  #[test]
+  fn bundled_helper_candidate_requires_sig_and_rejects_symlinks_and_shadowing() {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(target_os = "macos")]
+    let (desktop_exe, helper_path, helpers_dir) = {
+      let macos_dir = dir.path().join("JustFixIt.app/Contents/MacOS");
+      let helpers_dir = dir.path().join("JustFixIt.app/Contents/Helpers");
+      std::fs::create_dir_all(&macos_dir).unwrap();
+      std::fs::create_dir_all(&helpers_dir).unwrap();
+      (
+        macos_dir.join("justfixit-desktop"),
+        helpers_dir.join("justfixit-agent"),
+        helpers_dir,
+      )
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (desktop_exe, helper_path, _helpers_dir) = (
+      dir.path().join("justfixit-desktop.exe"),
+      dir.path().join("justfixit-agent.exe"),
+      dir.path().to_path_buf(),
+    );
+
+    let agent_name = helper_path.file_name().unwrap().to_str().unwrap();
+    let sig_path = std::path::PathBuf::from(format!("{}.sig", helper_path.display()));
+    assert_eq!(bundled_helper_candidate(&desktop_exe, agent_name), None);
+
+    // Without `.sig` sidecar, bundled candidate must be rejected so release
+    // signature verification never hard-fails on an unsigned helper.
+    std::fs::write(&helper_path, b"elf-or-macho").unwrap();
+    assert_eq!(bundled_helper_candidate(&desktop_exe, agent_name), None);
+
+    // With regular `.sig` sidecar, bundled candidate is accepted.
+    std::fs::write(&sig_path, b"ed25519-sig").unwrap();
+    assert_eq!(
+      bundled_helper_candidate(&desktop_exe, agent_name),
+      Some(helper_path.clone())
+    );
+
+    // Release resolver prefers ~/.justfixit/bin/<agent> when present AND its
+    // recorded version meets the bundled version floor (BUG-018), so bootstrap
+    // updates are not shadowed by a stale bundled binary and an older installed
+    // agent cannot shadow a newer bundled one.
+    let justfixit_dir = dir.path().join("home-jfi");
+    let installed_path = justfixit_dir.join("bin").join(agent_name);
+    assert_eq!(
+      resolve_release_agent_binary_path(&justfixit_dir, agent_name, Some(&desktop_exe)),
+      helper_path
+    );
+    std::fs::create_dir_all(installed_path.parent().unwrap()).unwrap();
+    std::fs::write(&installed_path, b"updated-agent").unwrap();
+    // No recorded version: unknown, so the bundled helper wins.
+    assert_eq!(
+      resolve_release_agent_binary_path(&justfixit_dir, agent_name, Some(&desktop_exe)),
+      helper_path
+    );
+    let version_path = bootstrap::agent_version_path(&installed_path);
+    // Older installed agent: bundled helper wins.
+    std::fs::write(&version_path, b"0.0.1").unwrap();
+    assert_eq!(
+      resolve_release_agent_binary_path(&justfixit_dir, agent_name, Some(&desktop_exe)),
+      helper_path
+    );
+    // Same-or-newer installed agent: installed wins.
+    std::fs::write(&version_path, bootstrap::bundled_agent_version().as_bytes()).unwrap();
+    assert_eq!(
+      resolve_release_agent_binary_path(&justfixit_dir, agent_name, Some(&desktop_exe)),
+      installed_path
+    );
+
+    #[cfg(unix)]
+    {
+      // Symlinked helper binary must be refused.
+      std::fs::remove_file(&helper_path).unwrap();
+      let outside = dir.path().join("outside-agent");
+      std::fs::write(&outside, b"evil").unwrap();
+      std::os::unix::fs::symlink(&outside, &helper_path).unwrap();
+      assert_eq!(
+        bundled_helper_candidate(&desktop_exe, agent_name),
+        None,
+        "symlinked helper binary must be refused"
+      );
+
+      // Symlinked Helpers ancestor directory must also be refused on macOS.
+      #[cfg(target_os = "macos")]
+      {
+        std::fs::remove_dir_all(&helpers_dir).unwrap();
+        let outside_dir = dir.path().join("outside-helpers");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        std::fs::write(outside_dir.join(agent_name), b"evil").unwrap();
+        std::fs::write(outside_dir.join(format!("{agent_name}.sig")), b"sig").unwrap();
+        std::os::unix::fs::symlink(&outside_dir, &helpers_dir).unwrap();
+        assert_eq!(
+          bundled_helper_candidate(&desktop_exe, agent_name),
+          None,
+          "symlinked Helpers directory must be refused"
+        );
+      }
+    }
+  }
 }

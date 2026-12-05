@@ -2,7 +2,7 @@ use tauri::{
   image::Image,
   menu::{MenuBuilder, MenuItemBuilder},
   tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-  AppHandle, Manager,
+  AppHandle, Emitter, Manager,
 };
 
 pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
@@ -47,8 +47,9 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(window) = app.get_webview_window("main") {
           let _ = window.show();
           let _ = window.set_focus();
-          let _ = window.eval("window.__justfixit_check_now?.()");
         }
+        // Emit a typed Tauri event consumed by App.svelte (replaces dead window.__justfixit_check_now).
+        let _ = app.emit("tray:scan-now", ());
       }
       "open_app" => {
         if let Some(window) = app.get_webview_window("main") {

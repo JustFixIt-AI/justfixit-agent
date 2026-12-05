@@ -95,14 +95,17 @@ impl FixResolver for DirectoryFixResolver {
 }
 
 /// Resolves certified Wire JFX 1.0 packages from the nested [`PackageCache`]
-/// directory layout (`{vendor|community|experimental}/{domain}/{pkg}/{ver}.jfx`).
+/// directory layout (`{base_dir}/cache/{vendor|community|experimental}/{domain}/{pkg}/{ver}.jfx`).
+///
+/// NOTE: Pass the agent `base_dir` (e.g. `~/.justfixit`), NOT `base_dir/cache`,
+/// because [`crate::cache::PackageCache::new`] appends `"cache"` internally.
 pub struct CacheFixResolver {
-  cache_dir: std::path::PathBuf,
+  base_dir: std::path::PathBuf,
 }
 
 impl CacheFixResolver {
-  pub fn new(cache_dir: std::path::PathBuf) -> Self {
-    Self { cache_dir }
+  pub fn new(base_dir: std::path::PathBuf) -> Self {
+    Self { base_dir }
   }
 }
 
@@ -112,7 +115,7 @@ impl FixResolver for CacheFixResolver {
     fix_id: &'a str,
   ) -> Pin<Box<dyn Future<Output = Result<JfxPackage, String>> + Send + 'a>> {
     Box::pin(async move {
-      let cache = crate::cache::PackageCache::new(&self.cache_dir).map_err(|e| e.to_string())?;
+      let cache = crate::cache::PackageCache::new(&self.base_dir).map_err(|e| e.to_string())?;
       let bytes = cache.load_by_id(fix_id, None).map_err(|e| e.to_string())?;
       serde_json::from_slice(&bytes).map_err(|e| e.to_string())
     })
@@ -125,7 +128,7 @@ impl FixResolver for CacheFixResolver {
   ) -> Pin<Box<dyn Future<Output = Option<Result<justfixit_jfx::LoadedPackage, String>>> + Send + 'a>>
   {
     Box::pin(async move {
-      let cache = match crate::cache::PackageCache::new(&self.cache_dir) {
+      let cache = match crate::cache::PackageCache::new(&self.base_dir) {
         Ok(c) => c,
         Err(e) => return Some(Err(format!("failed to open package cache: {e}"))),
       };
@@ -135,5 +138,44 @@ impl FixResolver for CacheFixResolver {
         Err(e) => Some(Err(e.to_string())),
       }
     })
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[tokio::test]
+  async fn cache_fix_resolver_opens_base_dir_cache_without_double_nesting() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cache = crate::cache::PackageCache::new(tmp.path()).expect("init cache");
+    let sample_bytes = br#"{"jfx_version":"1.0","package_id":"com.test.sample","version":"1.0.0"}"#;
+    cache
+      .save_package(
+        "com.test.sample",
+        "1.0.0",
+        1,
+        &["macos".to_string(), "windows".to_string()],
+        &[],
+        sample_bytes,
+      )
+      .expect("save sample package");
+
+    let resolver = CacheFixResolver::new(tmp.path().to_path_buf());
+    // Must NOT create ~/.justfixit/cache/cache/
+    let _ = resolver.resolve("com.test.sample").await;
+    assert!(
+      !tmp.path().join("cache").join("cache").exists(),
+      "CacheFixResolver must not create nested cache/cache directory"
+    );
+    // Verify it actually found the file (deserialization error on minimal JSON, NOT PackageNotFound)
+    let err = resolver
+      .resolve("com.test.sample")
+      .await
+      .expect_err("minimal JSON fails JfxPackage deserialize, proving file was found");
+    assert!(
+      !err.contains("not found") && !err.contains("PackageNotFound"),
+      "expected file hit in base_dir/cache, got: {err}"
+    );
   }
 }

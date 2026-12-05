@@ -15,6 +15,12 @@
   let { onBack, onLicenses, onParentDashboard, onSignIn }: { onBack: () => void; onLicenses: () => void; onParentDashboard?: () => void; onSignIn: () => void } = $props();
   let showAbout = $state(false);
   let showKnowledgeDetails = $state(false);
+  let avatarFailed = $state(false);
+
+  $effect(() => {
+    void account.photoUrl;
+    avatarFailed = false;
+  });
 
   onMount(() => {
     settings.load();
@@ -176,8 +182,14 @@
               </div>
             {:else}
               <div class="account-header">
-                {#if account.photoUrl}
-                  <img src={account.photoUrl} alt="" class="user-avatar" referrerpolicy="no-referrer" />
+                {#if account.photoUrl && !avatarFailed}
+                  <img
+                    src={account.photoUrl}
+                    alt=""
+                    class="user-avatar"
+                    referrerpolicy="no-referrer"
+                    onerror={() => avatarFailed = true}
+                  />
                 {:else}
                   <div class="user-avatar-placeholder">
                     {account.displayName?.[0] || account.email?.[0] || "?"}

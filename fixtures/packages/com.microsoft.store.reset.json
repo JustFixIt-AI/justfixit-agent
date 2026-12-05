@@ -26,8 +26,7 @@
   "diagnostics": {
     "detection_rules": [
       "CHECK_PROCESS running 'WinStore.App.exe' == false",
-      "CHECK_SERVICE status 'InstallService' == 'stopped'",
-      "CHECK_FILE exists 'C:\\Users\\*\\AppData\\Local\\Packages\\Microsoft.WindowsStore_8wekyb3d8bbwe' == true"
+      "CHECK_SERVICE status 'InstallService' == 'stopped'"
     ],
     "applies_when": "ANY"
   },
@@ -57,35 +56,40 @@
       },
       {
         "step": 2,
-        "op": "STOP_PROCESS 'InstallService'",
+        "op": "STOP_SERVICE 'InstallService'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 30
       },
       {
         "step": 3,
-        "op": "DELETE_FILE 'C:\\Users\\*\\AppData\\Local\\Packages\\Microsoft.WindowsStore_8wekyb3d8bbwe\\LocalCache\\*'",
+        "op": "RUN_SYSTEM_TOOL 'wsreset'",
         "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
+        "timeout_seconds": 60
       },
       {
         "step": 4,
-        "op": "DELETE_FILE 'C:\\Users\\*\\AppData\\Local\\Packages\\Microsoft.WindowsStore_8wekyb3d8bbwe\\AC\\*'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
+        "op": "WAIT 5",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "op": "RESTART_SERVICE 'InstallService'",
+        "op": "CLEAR_TEMP_FILES",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 6,
+        "op": "START_SERVICE 'InstallService'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 7,
         "op": "WAIT 5",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 7,
+        "step": 8,
         "op": "LOG 'Microsoft Store reset completed'",
         "on_fail": "CONTINUE"
       }
@@ -107,7 +111,7 @@
     "steps": [
       {
         "step": 1,
-        "op": "RESTART_SERVICE 'InstallService'",
+        "op": "START_SERVICE 'InstallService'",
         "on_fail": "LOG_WARNING"
       },
       {
@@ -119,23 +123,22 @@
   },
   "verification": {
     "success_criteria": [
-      "CHECK_SERVICE status 'InstallService' == 'running'",
-      "CHECK_FILE exists 'C:\\Users\\*\\AppData\\Local\\Packages\\Microsoft.WindowsStore_8wekyb3d8bbwe' == true"
+      "CHECK_SERVICE status 'InstallService' == 'running'"
     ],
     "timeout_minutes": 10
   },
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "463f8c9306755d0675f249aa4e9783227d9e9b511bdf14483190f896a2c756a2051443aec05702d4efe148f9df0d8ac46f7a08678b6ae0be6befeda2f40eae04",
+      "signature": "2728a5c285bfbd94fab50d3d9d442fc80df503b551619a5638efc310108c6c60308c2862351753d94ac006f5fdeedc1c68d1b2a50269d97ffe9ee589c0843c06",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "463f8c9306755d0675f249aa4e9783227d9e9b511bdf14483190f896a2c756a2051443aec05702d4efe148f9df0d8ac46f7a08678b6ae0be6befeda2f40eae04",
+      "signature": "2728a5c285bfbd94fab50d3d9d442fc80df503b551619a5638efc310108c6c60308c2862351753d94ac006f5fdeedc1c68d1b2a50269d97ffe9ee589c0843c06",
       "certificate": ""
     },
-    "content_hash": "sha256:713185de60dca9c11ca7f122e0e30494bb07ccd7fed145170d3764844c5b7c2c",
+    "content_hash": "sha256:5df3c1ea1fb46135c86db277c9cc052dcf60370a0276d5781be94790b1757753",
     "signature_format": "ed25519"
   }
 }

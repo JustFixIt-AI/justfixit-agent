@@ -82,7 +82,7 @@
       },
       {
         "step": 7,
-        "op": "MODIFY_CONFIG '/etc/resolv.conf' 'nameserver 8.8.8.8\nnameserver 1.1.1.1'",
+        "op": "SET_DNS_SERVER 'eth0' '1.1.1.1'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
@@ -155,15 +155,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "45ef857192e6eb2342d9afcbc5ec04d8b24b3b3b6e45ed60f533b98de668c8b09d612ce24872b8cb9d6dca944fd85e28143dde73ad084492e28f20d356d7ea02",
+      "signature": "9c3e61b709b76f61246ffc811f6417a5103ff0175d471c95ce04ec5e8ee2cf52c8b0e61485c84fb3428dc472e1c2f58563cf8296b45c565124e091ed00d48b02",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "45ef857192e6eb2342d9afcbc5ec04d8b24b3b3b6e45ed60f533b98de668c8b09d612ce24872b8cb9d6dca944fd85e28143dde73ad084492e28f20d356d7ea02",
+      "signature": "9c3e61b709b76f61246ffc811f6417a5103ff0175d471c95ce04ec5e8ee2cf52c8b0e61485c84fb3428dc472e1c2f58563cf8296b45c565124e091ed00d48b02",
       "certificate": ""
     },
-    "content_hash": "sha256:151d171d4bc2fda5dc9336b703e4d0298c2696bef2aa238d6341671d8d9fb5d1",
+    "content_hash": "sha256:6596311fe2252bba2136352d8e52f31ce1da3bea7ac1ce8fd663e500be17cbd3",
     "signature_format": "ed25519"
   }
 }

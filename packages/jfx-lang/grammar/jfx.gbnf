@@ -122,6 +122,7 @@ diagnostic-op ::=
   "CHECK_NETWORK connectivity " identifier |
   "CHECK_DNS resolves " identifier |
   "CHECK_PORT open " digits |
+  "CHECK_PERMISSION " ("readable" | "writable" | "executable") " " path-arg |
   "READ_REGISTRY " path-arg |
   "READ_FILE_CONTENT " path-arg |
   "LIST_INSTALLED_SOFTWARE" |
@@ -139,7 +140,8 @@ service-op ::=
 # --- Process operations ---
 process-op ::=
   "KILL_PROCESS " identifier |
-  "WAIT_FOR_PROCESS " identifier (" " digits)?
+  "WAIT_FOR_PROCESS " identifier (" " digits)? |
+  "STOP_PROCESS " identifier
 
 # --- File operations ---
 file-op ::=
@@ -147,7 +149,11 @@ file-op ::=
   "COPY_FILE " path-arg " " path-arg |
   "MOVE_FILE " path-arg " " path-arg |
   "CREATE_DIRECTORY " path-arg |
-  "SET_PERMISSIONS " path-arg " " identifier
+  "SET_PERMISSIONS " path-arg " " perm-mode |
+  "SET_PERMISSION " path-arg " " perm-mode |
+  "BACKUP_FILE " path-arg (" " path-arg)? |
+  "RESTORE_FILE " path-arg (" " path-arg)? |
+  "MODIFY_CONFIG " path-arg " " identifier " " arg-value
 
 # --- Registry operations (Windows only) ---
 registry-op ::=
@@ -171,7 +177,9 @@ software-op ::=
 cache-op ::=
   "CLEAR_BROWSER_CACHE " identifier |
   "CLEAR_TEMP_FILES" |
-  "CLEAR_THUMBNAIL_CACHE"
+  "CLEAR_THUMBNAIL_CACHE" |
+  "RESET_WINDOWS_UPDATE_CACHE" |
+  "CLEAR_PRINT_QUEUE"
 
 # --- System operations ---
 system-op ::=
@@ -180,7 +188,8 @@ system-op ::=
 
 # Whitelisted system tools only
 system-tool-name ::=
-  "sfc" | "dism" | "chkdsk" | "diskcleanup" | "ipconfig" | "netsh" |
+  "sfc" | "dism" | "chkdsk" | "chkntfs" | "diskcleanup" | "ipconfig" | "netsh" |
+  "mpcmdrun" | "officeclicktorun" |
   "dscacheutil" | "tmutil" | "diskutil" | "sw_vers" | "system_profiler" | "mdutil" | "softwareupdate" |
   "systemctl" | "journalctl" | "lsblk" | "uname"
 
@@ -227,6 +236,9 @@ boolean ::= "true" | "false"
 
 # Identifiers (service names, process names, package names)
 identifier ::= [a-zA-Z_] [a-zA-Z0-9_.-]*
+
+# Permission modes (Unix octal e.g. 0644/755, symbolic u+rw, or Windows icacls Users:F)
+perm-mode ::= [0-7]+ | [a-zA-Z_] [a-zA-Z0-9_.:+-]*
 
 # Paths (file system paths, registry paths — may include env vars, spaces via quoting)
 path-arg ::= quoted-path | unquoted-path

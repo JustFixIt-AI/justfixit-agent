@@ -15,6 +15,11 @@
 
   onMount(() => {
     permissions.load();
+    // Re-check live permission status when returning from System Settings so
+    // the step-3 badges update immediately without re-navigating.
+    const refreshOnFocus = () => permissions.load();
+    window.addEventListener("focus", refreshOnFocus);
+    return () => window.removeEventListener("focus", refreshOnFocus);
   });
 
   function nextStep() {

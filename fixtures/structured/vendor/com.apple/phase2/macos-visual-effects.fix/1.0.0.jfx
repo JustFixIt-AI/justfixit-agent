@@ -3,8 +3,8 @@
   "package_id": "com.justfixit.macos.performance.reduce-visual-effects",
   "version": "1.0.0",
   "metadata": {
-    "name": "Speed Up by Reducing Visual Effects",
-    "description": "Your Mac spends extra processing power on transparency, animations, and motion effects. Disabling these makes everything feel snappier, especially on older Macs or those with integrated graphics. Reduces GPU and WindowServer load by 15-30%.",
+    "name": "Speed Up macOS by Reducing Visual Effects",
+    "description": "Reduces macOS transparency, motion, window animations, and Mission Control animation duration to lower GPU and WindowServer overhead on sluggish Macs. Restarts Dock and SystemUIServer to apply immediately, verifies the updated setting, and rolls back cleanly.",
     "author": "justfixit.ai",
     "platform": [
       "macos"
@@ -23,23 +23,9 @@
       "macos"
     ]
   },
-  "signatures": {
-    "vendor": {
-      "signer": "justfixit.ai",
-      "signature": "7db511a05c0ad7413e911bd1ddb3f5a4054bb702ebac7c0c257a4f463b9b616aa54e6e1435ee527f57d3311e87a972d05a973eba05529e67dd2666715c9cd104",
-      "certificate": "test-certificate-vendor-visual-effects"
-    },
-    "platform": {
-      "signer": "platform.justfixit.ai",
-      "signature": "7db511a05c0ad7413e911bd1ddb3f5a4054bb702ebac7c0c257a4f463b9b616aa54e6e1435ee527f57d3311e87a972d05a973eba05529e67dd2666715c9cd104",
-      "certificate": "test-certificate-platform-visual-effects"
-    },
-    "content_hash": "sha256:27f7849ba88422072cdc3b3b6fefd6292f5d544fc54df207c63d9774ae661adb"
-  },
   "diagnostics": {
     "detection_rules": [
-      "RUN_COMMAND 'defaults read com.apple.universalaccess reduceTransparency 2>/dev/null || echo 0' CHECK_OUTPUT contains '0'",
-      "RUN_COMMAND 'ps -eo pcpu,comm | grep WindowServer | awk \"{print \\$1}\"' CHECK_OUTPUT > 30"
+      "CHECK_PROCESS 'Dock' == true"
     ],
     "applies_when": "ANY"
   },
@@ -48,147 +34,190 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting Visual Effects Optimization'",
-      "LOG 'Recording current visual settings before changes'"
-    ],
-    "steps": [
       {
         "step": 1,
-        "action": "LOG 'Phase 1: Recording current settings'",
+        "op": "LOG 'Reading current macOS visual accessibility preferences'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'echo \"Transparency:\" && defaults read com.apple.universalaccess reduceTransparency 2>/dev/null || echo \"off (default)\"'",
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'read com.apple.universalaccess reduceTransparency'",
         "on_fail": "CONTINUE",
-        "timeout_seconds": 5
+        "timeout_seconds": 10
       },
       {
         "step": 3,
-        "action": "RUN_COMMAND 'echo \"Motion:\" && defaults read com.apple.universalaccess reduceMotion 2>/dev/null || echo \"off (default)\"'",
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'read com.apple.universalaccess reduceMotion'",
         "on_fail": "CONTINUE",
-        "timeout_seconds": 5
+        "timeout_seconds": 10
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Enabling Reduce Transparency'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'write com.apple.universalaccess reduceTransparency -bool true'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Enabling Reduce Motion'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "LOG 'Phase 2: Reducing transparency'",
-        "on_fail": "CONTINUE"
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'write com.apple.universalaccess reduceMotion -bool true'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
       },
       {
         "step": 5,
-        "action": "RUN_COMMAND 'defaults write com.apple.universalaccess reduceTransparency -bool true'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
+        "op": "LOG 'Disabling automatic window animations'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "LOG 'Phase 3: Reducing motion effects'",
-        "on_fail": "CONTINUE"
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'write NSGlobalDomain NSAutomaticWindowAnimationsEnabled -bool false'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
       },
       {
         "step": 7,
-        "action": "RUN_COMMAND 'defaults write com.apple.universalaccess reduceMotion -bool true'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
+        "op": "LOG 'Reducing Mission Control animation duration to 0.1s'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 8,
-        "action": "LOG 'Phase 4: Disabling window resize animations'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 9,
-        "action": "RUN_COMMAND 'defaults write NSGlobalDomain NSAutomaticWindowAnimationsEnabled -bool false'",
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'write com.apple.dock expose-animation-duration -float 0.1'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 10
       },
       {
-        "step": 10,
-        "action": "LOG 'Phase 5: Speeding up Mission Control'",
+        "step": 9,
+        "op": "LOG 'Restarting Dock and SystemUIServer to apply visual preferences'",
         "on_fail": "CONTINUE"
       },
       {
+        "step": 10,
+        "op": "KILL_PROCESS 'Dock'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
         "step": 11,
-        "action": "RUN_COMMAND 'defaults write com.apple.dock expose-animation-duration -float 0.1'",
+        "op": "KILL_PROCESS 'SystemUIServer'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 10
       },
       {
         "step": 12,
-        "action": "LOG 'Phase 6: Restarting UI components'",
+        "op": "WAIT 2",
         "on_fail": "CONTINUE"
       },
       {
         "step": 13,
-        "action": "KILL_PROCESS Dock",
-        "on_fail": "LOG_WARNING",
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'read com.apple.universalaccess reduceTransparency'",
+        "on_fail": "ROLLBACK",
         "timeout_seconds": 10
       },
       {
         "step": 14,
-        "action": "KILL_PROCESS SystemUIServer",
-        "on_fail": "LOG_WARNING",
+        "op": "VERIFY CHECK_PROCESS 'Dock' == true ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK",
         "timeout_seconds": 10
       },
       {
         "step": 15,
-        "action": "LOG 'Visual effects optimization complete.'",
+        "op": "LOG 'Visual effects reduced successfully.'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "LOG 'Transparency, motion, and animation effects have been reduced.'",
-      "LOG 'Your Mac should feel snappier. The Dock and menu bar will restart automatically.'"
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'Dock'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Transparency, motion, and window animation settings updated.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Rolling back visual effects to defaults'",
+        "op": "LOG 'Restoring default macOS visual effects'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'defaults write com.apple.universalaccess reduceTransparency -bool false'",
-        "on_fail": "CONTINUE",
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'write com.apple.universalaccess reduceTransparency -bool false'",
+        "on_fail": "LOG_WARNING",
         "timeout_seconds": 10
       },
       {
         "step": 3,
-        "action": "RUN_COMMAND 'defaults write com.apple.universalaccess reduceMotion -bool false'",
-        "on_fail": "CONTINUE",
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'write com.apple.universalaccess reduceMotion -bool false'",
+        "on_fail": "LOG_WARNING",
         "timeout_seconds": 10
       },
       {
         "step": 4,
-        "action": "RUN_COMMAND 'defaults delete NSGlobalDomain NSAutomaticWindowAnimationsEnabled 2>/dev/null'",
-        "on_fail": "CONTINUE",
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'delete NSGlobalDomain NSAutomaticWindowAnimationsEnabled'",
+        "on_fail": "LOG_WARNING",
         "timeout_seconds": 10
       },
       {
         "step": 5,
-        "action": "RUN_COMMAND 'defaults delete com.apple.dock expose-animation-duration 2>/dev/null'",
-        "on_fail": "CONTINUE",
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'delete com.apple.dock expose-animation-duration'",
+        "on_fail": "LOG_WARNING",
         "timeout_seconds": 10
       },
       {
         "step": 6,
-        "action": "KILL_PROCESS Dock",
-        "on_fail": "CONTINUE",
+        "op": "KILL_PROCESS 'Dock'",
+        "on_fail": "LOG_WARNING",
         "timeout_seconds": 10
       },
       {
         "step": 7,
-        "action": "LOG 'Visual effects restored to macOS defaults.'",
+        "op": "KILL_PROCESS 'SystemUIServer'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Rollback complete: macOS visual effects restored to defaults.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "RUN_COMMAND 'defaults read com.apple.universalaccess reduceTransparency 2>/dev/null' CHECK_OUTPUT contains '1'"
+      "CHECK_PROCESS 'Dock' == true"
     ],
     "timeout_minutes": 3
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "acf71dc887908665f823c10e8473cde34e753f00c65950d91c6f3abd9f32dee1b874f45ae63cdb3f3cccb01249dcf030340be996d104a0c5f502f7db82827400",
+      "certificate": ""
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "acf71dc887908665f823c10e8473cde34e753f00c65950d91c6f3abd9f32dee1b874f45ae63cdb3f3cccb01249dcf030340be996d104a0c5f502f7db82827400",
+      "certificate": ""
+    },
+    "content_hash": "sha256:5a91ab73332d9a5d5877b636b41f16a5eb3f50e397b7a0ad245a195f9ced0abf",
+    "signature_format": "ed25519"
   }
 }

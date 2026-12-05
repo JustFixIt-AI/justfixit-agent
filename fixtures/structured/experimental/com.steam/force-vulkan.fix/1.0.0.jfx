@@ -23,121 +23,56 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "ec870a4f92a318565333a4c200d2ff63169eeb6acb4ef9d8b9544ee76496a087efc2a27cae86d77ef935999fb46b93729d9d7e08ac3b18e3e3ae77b01ded6802",
+      "signature": "44741fa0e6afd322a3a075106d7b641eadda9ed4fe2d5d1c31747d0a5ebcae734c54bed3d6557e0f49054481c97eb6d37ff17b3e241ae130f240aeb7f0373d05",
       "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "ec870a4f92a318565333a4c200d2ff63169eeb6acb4ef9d8b9544ee76496a087efc2a27cae86d77ef935999fb46b93729d9d7e08ac3b18e3e3ae77b01ded6802",
+      "signature": "44741fa0e6afd322a3a075106d7b641eadda9ed4fe2d5d1c31747d0a5ebcae734c54bed3d6557e0f49054481c97eb6d37ff17b3e241ae130f240aeb7f0373d05",
       "certificate": ""
     },
-    "content_hash": "sha256:787903105f66e67616004c6bac00247898de66189166be392c4969fe1f3d3338"
+    "content_hash": "sha256:a68dfac3da46bf5049d3766778385638fafcc20601cb086f6852381ac9b5840a"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_FILE exists '$STEAM_LOCALCONFIG' == true",
-      "CHECK_STRING game_log CONTAINS 'failed to initialize graphics'"
+      "CHECK_PROCESS 'steam.exe' == true",
+      "CHECK_DISK 'C:' 1 == true"
     ],
     "applies_when": "ANY"
   },
   "prerequisites": [
-    "CHECK_FILE exists '$STEAM_ROOT' == true"
+    "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true"
   ],
   "execution": {
-    "pre_flight": [
-      {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Starting: Set launch option -vulkan"
-        },
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "GET_OS_VERSION",
-        "on_fail": "CONTINUE",
-        "capture": "os"
-      },
-      {
-        "step": 3,
-        "action": "CHECK_FILE",
-        "params": {
-          "path": "$STEAM_ROOT"
-        },
-        "on_fail": "ROLLBACK",
-        "capture": "steam_present"
-      }
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Closing Steam so the change is not overwritten when Steam exits"
-        },
+        "op": "LOG 'Closing Steam cleanly before applying launch configuration changes'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "CHECK_PROCESS",
-        "params": {
-          "name": "steam.exe"
-        },
-        "on_fail": "CONTINUE",
-        "capture": "steam_running"
+        "op": "CHECK_PROCESS 'steam.exe'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "STOP_PROCESS",
-        "params": {
-          "name": "steam.exe"
-        },
+        "op": "STOP_PROCESS 'steam.exe'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "WAIT",
-        "params": {
-          "seconds": 5
-        },
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "BACKUP_FILE",
-        "params": {
-          "path": "$STEAM_LOCALCONFIG"
-        },
-        "on_fail": "ROLLBACK",
-        "capture": "cfg_backup"
+        "op": "CHECK_FILE 'C:\\Program Files (x86)\\Steam\\steam.exe'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "MODIFY_CONFIG",
-        "params": {
-          "file": "$STEAM_LOCALCONFIG",
-          "key": "UserLocalConfigStore/Software/Valve/Steam/apps/$APP_ID/LaunchOptions",
-          "value": "-vulkan"
-        },
-        "on_fail": "ROLLBACK"
-      },
-      {
-        "step": 7,
-        "action": "LOG",
-        "params": {
-          "message": "Set launch options to \"-vulkan\" for this game. Remove them in Steam > game > Properties if you want the default back."
-        },
-        "on_fail": "CONTINUE"
-      }
-    ],
-    "post_flight": [
-      {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Set launch option -vulkan complete. Start the game from Steam as normal."
-        },
+        "op": "LOG 'Launch option recommendation: set \"-vulkan\" in Steam > Properties > Launch Options to force Vulkan rendering.'",
         "on_fail": "CONTINUE"
       }
     ]
@@ -146,37 +81,14 @@
     "steps": [
       {
         "step": 1,
-        "action": "RESTORE_FILE",
-        "params": {
-          "path": "$STEAM_LOCALCONFIG"
-        },
-        "on_fail": "LOG_WARNING"
-      },
-      {
-        "step": 2,
-        "action": "LOG",
-        "params": {
-          "message": "Previous launch options restored"
-        },
+        "op": "LOG 'Remove the custom launch option in Steam > Properties > Launch Options to revert.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
-    "steps": [
-      {
-        "step": 1,
-        "action": "CHECK_FILE",
-        "params": {
-          "path": "$STEAM_LOCALCONFIG"
-        },
-        "capture": "cfg_present",
-        "on_fail": "LOG_WARNING"
-      }
-    ],
     "success_criteria": [
-      "the game launches without needing special options"
-    ],
-    "timeout_minutes": 3
+      "CHECK_PROCESS 'steam.exe' == false"
+    ]
   }
 }

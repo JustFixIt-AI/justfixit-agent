@@ -25,7 +25,7 @@
   "diagnostics": {
     "detection_rules": [
       "CHECK_DISK space C: 5 == false",
-      "CHECK_FILE exists '%TEMP%' == true",
+      "CHECK_FILE exists 'C:\\Windows\\Temp' == true",
       "CHECK_FILE exists 'C:\\Windows\\Temp' == true"
     ],
     "applies_when": "ANY"
@@ -50,42 +50,18 @@
     "steps": [
       {
         "step": 1,
-        "op": "DELETE_FILE '%TEMP%\\*'",
+        "op": "CLEAR_TEMP_FILES",
         "on_fail": "CONTINUE",
-        "timeout_seconds": 120
+        "timeout_seconds": 60
       },
       {
         "step": 2,
-        "op": "DELETE_FILE 'C:\\Windows\\Temp\\*'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 60
+        "op": "CLEAR_THUMBNAIL_CACHE",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
       },
       {
         "step": 3,
-        "op": "DELETE_FILE '%TEMP%\\*'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 60
-      },
-      {
-        "step": 4,
-        "op": "DELETE_FILE 'C:\\Users\\*\\AppData\\Local\\Microsoft\\Windows\\Explorer\\thumbcache_*.db'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 5,
-        "op": "DELETE_FILE 'C:\\Windows\\SoftwareDistribution\\Download\\*'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 60
-      },
-      {
-        "step": 6,
-        "op": "DELETE_FILE 'C:\\Windows\\Prefetch\\*'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 7,
         "op": "LOG 'Temporary files cleanup completed'",
         "on_fail": "CONTINUE"
       }
@@ -122,15 +98,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "4c51f9a0c79678b20db28be81fccfd18e4bbcce3d6d22b5d7f0fbe6df4df309eb5f92bd9e7641e1bcba6844009234fc77a8db8950c9ab0ef7ca69b6934395f08",
+      "signature": "9274bb81f7381a68930e359cc66849c14a36875955049bba194f7566702f3c16c5f9140bc748c569bd91ddd55a74775dea056f642d6627a583756b53c54a5603",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "4c51f9a0c79678b20db28be81fccfd18e4bbcce3d6d22b5d7f0fbe6df4df309eb5f92bd9e7641e1bcba6844009234fc77a8db8950c9ab0ef7ca69b6934395f08",
+      "signature": "9274bb81f7381a68930e359cc66849c14a36875955049bba194f7566702f3c16c5f9140bc748c569bd91ddd55a74775dea056f642d6627a583756b53c54a5603",
       "certificate": ""
     },
-    "content_hash": "sha256:fc87b6238021b860fe24d8fbd3dbb26bf0c52d97aadb925f5e01553cf5348c14",
+    "content_hash": "sha256:3b6dd5dcbada0c81b77ba5c58db09fd3b03d6efe11d0b28bb6ab5f22938e90fe",
     "signature_format": "ed25519"
   }
 }

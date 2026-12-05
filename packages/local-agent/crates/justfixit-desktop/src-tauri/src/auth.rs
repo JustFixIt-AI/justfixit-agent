@@ -98,6 +98,12 @@ pub struct TokenResponse {
   pub display_name: String,
   pub photo_url: Option<String>,
   pub local_id: String,
+  /// Unix seconds when the auth server last confirmed this session (sign-in or
+  /// a successful `securetoken` refresh). The 30-day offline grace is measured
+  /// from this timestamp, never from local agent liveness. `0` (legacy token
+  /// saved before this field existed) means unknown, so there is no grace.
+  #[serde(default)]
+  pub last_auth_confirmed_at: u64,
 }
 
 impl std::fmt::Debug for TokenResponse {
@@ -110,8 +116,34 @@ impl std::fmt::Debug for TokenResponse {
       .field("display_name", &self.display_name)
       .field("photo_url", &self.photo_url)
       .field("local_id", &self.local_id)
+      .field("last_auth_confirmed_at", &self.last_auth_confirmed_at)
       .finish()
   }
+}
+
+/// Maximum forward clock skew tolerated on `last_auth_confirmed_at`.
+const AUTH_CONFIRMED_MAX_FUTURE_SKEW_SECS: u64 = 24 * 60 * 60;
+
+fn unix_now_secs() -> u64 {
+  std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .map(|d| d.as_secs())
+    .unwrap_or(0)
+}
+
+/// Pure check: is `now` within the offline grace window that started at the last
+/// server-confirmed auth? Unknown (`0`) or far-future timestamps get no grace.
+fn auth_confirmed_within_grace(last_confirmed: u64, now: u64) -> bool {
+  last_confirmed != 0
+    && last_confirmed <= now.saturating_add(AUTH_CONFIRMED_MAX_FUTURE_SKEW_SECS)
+    && liveness::liveness_still_valid(last_confirmed, now, liveness::GRACE_PERIOD_DAYS)
+}
+
+/// True if a transient refresh failure may keep this session signed in. The
+/// window is 30 days from the last successful sign-in or refresh. Local agent
+/// health pings (`agent_last_seen`) do not extend it.
+fn auth_within_offline_grace(token: &TokenResponse) -> bool {
+  auth_confirmed_within_grace(token.last_auth_confirmed_at, unix_now_secs())
 }
 
 /// Token-free session projection returned by Tauri auth IPC commands (D-10, #194).
@@ -946,6 +978,7 @@ async fn firebase_sign_in(
     display_name: fb.display_name.unwrap_or_default(),
     photo_url: fb.photo_url,
     local_id: fb.local_id,
+    last_auth_confirmed_at: unix_now_secs(),
   })
 }
 
@@ -971,6 +1004,7 @@ fn test_mode_token() -> Option<TokenResponse> {
         display_name: "E2E Test User".to_string(),
         photo_url: None,
         local_id: "test-user-e2e-001".to_string(),
+        last_auth_confirmed_at: unix_now_secs(),
       });
     }
   }
@@ -1004,7 +1038,7 @@ pub(crate) async fn get_stored_token_internal() -> Result<Option<TokenResponse>,
           // after a reboot, a flaky/5xx Firebase response, ...). Never
           // delete the stored token on this path — the refresh token
           // itself was never confirmed invalid.
-          if liveness::agent_liveness_within_grace_period() {
+          if auth_within_offline_grace(&token) {
             Ok(Some(token))
           } else {
             Ok(None)
@@ -1049,22 +1083,34 @@ pub async fn get_current_user() -> Result<Option<CurrentUser>, String> {
   }))
 }
 
-/// Friendly local device name for the account block (D-08). Shells out to
-/// `scutil` (macOS) with a fixed argv — no frontend-controlled input reaches
-/// `Command` (T-34-03). Falls back through `$HOSTNAME` to a fixed literal so
-/// this command always resolves rather than surfacing an error to the user.
+/// Friendly local device name for the account block (D-08). Uses `scutil` on
+/// macOS, `%COMPUTERNAME%` on Windows, and `$HOSTNAME` on Linux — never spawns
+/// macOS `scutil` or falls back to `"This Mac"` on Windows/Linux.
 #[tauri::command]
 pub async fn get_device_name() -> Result<String, String> {
-  let scutil_result = std::process::Command::new("scutil")
-    .args(["--get", "ComputerName"])
-    .output()
-    .map_err(|e| format!("Failed to run scutil: {e}"));
+  #[cfg(target_os = "macos")]
+  {
+    let scutil_result = std::process::Command::new("scutil")
+      .args(["--get", "ComputerName"])
+      .output()
+      .map_err(|e| format!("Failed to run scutil: {e}"));
 
-  if let Ok(out) = scutil_result {
-    if out.status.success() {
-      let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
-      if !name.is_empty() {
-        return Ok(name);
+    if let Ok(out) = scutil_result {
+      if out.status.success() {
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !name.is_empty() {
+          return Ok(name);
+        }
+      }
+    }
+  }
+
+  #[cfg(windows)]
+  {
+    if let Ok(computer_name) = std::env::var("COMPUTERNAME") {
+      let trimmed = computer_name.trim();
+      if !trimmed.is_empty() {
+        return Ok(trimmed.to_string());
       }
     }
   }
@@ -1076,17 +1122,47 @@ pub async fn get_device_name() -> Result<String, String> {
     }
   }
 
-  Ok("This Mac".to_string())
+  #[cfg(target_os = "macos")]
+  {
+    Ok("This Mac".to_string())
+  }
+  #[cfg(windows)]
+  {
+    Ok("This PC".to_string())
+  }
+  #[cfg(all(not(target_os = "macos"), not(windows)))]
+  {
+    Ok("This Computer".to_string())
+  }
 }
 
 #[tauri::command]
 pub async fn refresh_auth_token() -> Result<AuthSessionInfo, String> {
   let stored = load_token().ok_or("No stored token")?;
-  let refreshed = refresh_token_internal(&stored.refresh_token)
-    .await
-    .map_err(|e| e.message)?;
-  save_token(&refreshed)?;
-  Ok(AuthSessionInfo::from(refreshed))
+  match refresh_token_internal(&stored.refresh_token).await {
+    Ok(refreshed) => {
+      save_token(&refreshed)?;
+      Ok(AuthSessionInfo::from(refreshed))
+    }
+    Err(e) if e.kind == RefreshFailureKind::Permanent => {
+      // Firebase confirmed the refresh token is revoked/expired — clear session.
+      delete_token();
+      Err(format!("permanent: {}", e.message))
+    }
+    Err(e) => {
+      // Transient offline/5xx failure: never delete the stored refresh token.
+      // Inside the 30-day offline grace window (measured from the last
+      // successful sign-in/refresh, BUG-017), report `transient:` so the UI
+      // keeps the cached user signed in and retries in 5 minutes. Past the
+      // grace window, report `grace_expired:` (matching `get_stored_token`) so
+      // the UI prompts sign-in without wiping the refresh token on disk.
+      if auth_within_offline_grace(&stored) {
+        Err(format!("transient: {}", e.message))
+      } else {
+        Err(format!("grace_expired: {}", e.message))
+      }
+    }
+  }
 }
 
 async fn refresh_token_internal(refresh_token: &str) -> Result<TokenResponse, RefreshError> {
@@ -1148,6 +1224,8 @@ async fn refresh_token_internal(refresh_token: &str) -> Result<TokenResponse, Re
       .unwrap_or_default(),
     photo_url: stored.as_ref().and_then(|t| t.photo_url.clone()),
     local_id: fb.user_id,
+    // Firebase just confirmed the refresh token: restart the offline grace window.
+    last_auth_confirmed_at: unix_now_secs(),
   })
 }
 
@@ -1195,6 +1273,7 @@ mod tests {
       display_name: "Test User".to_string(),
       photo_url: Some("https://example.com/p.png".to_string()),
       local_id: "uid-123".to_string(),
+      last_auth_confirmed_at: 0,
     };
     let info = AuthSessionInfo::from(&token);
     let value = serde_json::to_value(&info).expect("serialize AuthSessionInfo");
@@ -1345,5 +1424,36 @@ mod tests {
       r#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key."}}"#;
     let kind = classify_refresh_error(reqwest::StatusCode::BAD_REQUEST, body);
     assert_eq!(kind, RefreshFailureKind::Transient);
+  }
+
+  #[test]
+  fn tauri_csp_allows_google_avatar_host() {
+    let conf = include_str!("../tauri.conf.json");
+    assert!(
+      conf.contains("https://*.googleusercontent.com"),
+      "tauri.conf.json CSP img-src must allow https://*.googleusercontent.com for Google avatars"
+    );
+  }
+
+  #[test]
+  fn offline_grace_is_measured_from_last_confirmed_auth_not_agent_liveness() {
+    const DAY: u64 = 24 * 60 * 60;
+    let now = 2_000_000_000;
+    assert!(auth_confirmed_within_grace(now - DAY, now));
+    assert!(auth_confirmed_within_grace(now - 30 * DAY, now));
+    assert!(!auth_confirmed_within_grace(now - 31 * DAY, now));
+    // Legacy tokens without a confirmed-auth timestamp get no grace.
+    assert!(!auth_confirmed_within_grace(0, now));
+    // A far-future timestamp (tampered or broken clock) cannot extend grace.
+    assert!(!auth_confirmed_within_grace(now + 10 * DAY, now));
+    assert!(auth_confirmed_within_grace(now + 60, now));
+  }
+
+  #[test]
+  fn legacy_token_json_without_timestamp_deserializes_with_zero() {
+    let json = r#"{"id_token":"a","refresh_token":"b","expires_in":3600,"email":"","display_name":"","photo_url":null,"local_id":"u"}"#;
+    let token: TokenResponse = serde_json::from_str(json).expect("legacy token parses");
+    assert_eq!(token.last_auth_confirmed_at, 0);
+    assert!(!auth_within_offline_grace(&token));
   }
 }

@@ -33,7 +33,9 @@ fn check_full_disk_access() -> bool {
 
 #[cfg(not(target_os = "macos"))]
 fn check_full_disk_access() -> bool {
-  false
+  // macOS TCC Full Disk Access does not exist on Windows/Linux; report true so
+  // non-macOS UI never displays a permanent macOS permissions warning banner.
+  true
 }
 
 // Automation/Accessibility status probe (D-03's "No Analog Found" surface —
@@ -66,7 +68,8 @@ fn check_automation() -> bool {
 
 #[cfg(not(target_os = "macos"))]
 fn check_automation() -> bool {
-  false
+  // macOS TCC Automation/Accessibility does not exist on Windows/Linux.
+  true
 }
 
 /// Live, fail-closed permission status for onboarding's permission step and
@@ -88,21 +91,29 @@ pub async fn get_permission_status() -> Result<PermissionStatus, String> {
 /// frontend cannot use this command to open an arbitrary URL (T-34-09).
 #[tauri::command]
 pub async fn open_system_settings(pane: String) -> Result<(), String> {
-  let url = match pane.as_str() {
-    "full_disk_access" => {
-      "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
-    }
-    // "automation" is the frontend's key for this permission item, but the status probe
-    // (check_automation, above) actually checks Accessibility trust via AXIsProcessTrusted(),
-    // not Automation/AppleEvents trust — so this deep-link must point at the Accessibility
-    // pane, not Automation, or the user lands on an unrelated screen (Terminal/Finder/etc.
-    // Automation toggles) with no way to grant what this app actually checks.
-    "automation" | "accessibility" => {
-      "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-    }
-    _ => return Err(format!("Unknown permission pane: {pane}")),
-  };
-  open::that(url).map_err(|e| format!("Failed to open System Settings: {e}"))
+  #[cfg(not(target_os = "macos"))]
+  {
+    let _ = pane;
+    Err("macOS System Settings privacy panes are only available on macOS".into())
+  }
+  #[cfg(target_os = "macos")]
+  {
+    let url = match pane.as_str() {
+      "full_disk_access" => {
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+      }
+      // "automation" is the frontend's key for this permission item, but the status probe
+      // (check_automation, above) actually checks Accessibility trust via AXIsProcessTrusted(),
+      // not Automation/AppleEvents trust — so this deep-link must point at the Accessibility
+      // pane, not Automation, or the user lands on an unrelated screen (Terminal/Finder/etc.
+      // Automation toggles) with no way to grant what this app actually checks.
+      "automation" | "accessibility" => {
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+      }
+      _ => return Err(format!("Unknown permission pane: {pane}")),
+    };
+    open::that(url).map_err(|e| format!("Failed to open System Settings: {e}"))
+  }
 }
 
 #[cfg(test)]

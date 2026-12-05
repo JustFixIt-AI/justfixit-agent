@@ -1157,6 +1157,17 @@ impl RegistryHive {
       Self::Hkcc => "HKCC",
     }
   }
+
+  pub fn from_short_name(name: &str) -> Option<Self> {
+    match name.trim().to_ascii_uppercase().as_str() {
+      "HKLM" | "HKEY_LOCAL_MACHINE" => Some(Self::Hklm),
+      "HKCU" | "HKEY_CURRENT_USER" => Some(Self::Hkcu),
+      "HKCR" | "HKEY_CLASSES_ROOT" => Some(Self::Hkcr),
+      "HKU" | "HKEY_USERS" => Some(Self::Hku),
+      "HKCC" | "HKEY_CURRENT_CONFIG" => Some(Self::Hkcc),
+      _ => None,
+    }
+  }
 }
 
 /// Supported Windows registry value types for `SET_REGISTRY`.
@@ -1454,6 +1465,209 @@ pub fn build_windows_reg_query_command(
   }
 }
 
+/// JSON-serializable Windows registry undo entry persisted in `UndoRecord`
+/// so manual desktop `rollback_fix` can revert registry mutations after a fix
+/// succeeds (not only during automatic mid-run rollback).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PersistedRegistryUndoEntry {
+  ValueMutation {
+    hive: String,
+    subkey: String,
+    value_name: String,
+    previous_type: Option<u32>,
+    previous_bytes_hex: Option<String>,
+    created_new_key: bool,
+  },
+  DeletedLeafKey {
+    hive: String,
+    subkey: String,
+    values: Vec<(String, u32, String)>,
+  },
+  UntrackedUacMutation {
+    target: String,
+  },
+}
+
+#[cfg(windows)]
+fn reg_type_to_u32(t: winreg::enums::RegType) -> u32 {
+  use winreg::enums::RegType;
+  match t {
+    RegType::REG_NONE => 0,
+    RegType::REG_SZ => 1,
+    RegType::REG_EXPAND_SZ => 2,
+    RegType::REG_BINARY => 3,
+    RegType::REG_DWORD => 4,
+    RegType::REG_DWORD_BIG_ENDIAN => 5,
+    RegType::REG_LINK => 6,
+    RegType::REG_MULTI_SZ => 7,
+    RegType::REG_RESOURCE_LIST => 8,
+    RegType::REG_FULL_RESOURCE_DESCRIPTOR => 9,
+    RegType::REG_RESOURCE_REQUIREMENTS_LIST => 10,
+    RegType::REG_QWORD => 11,
+  }
+}
+
+#[cfg(windows)]
+fn u32_to_reg_type(code: u32) -> Result<winreg::enums::RegType, String> {
+  use winreg::enums::RegType;
+  match code {
+    0 => Ok(RegType::REG_NONE),
+    1 => Ok(RegType::REG_SZ),
+    2 => Ok(RegType::REG_EXPAND_SZ),
+    3 => Ok(RegType::REG_BINARY),
+    4 => Ok(RegType::REG_DWORD),
+    5 => Ok(RegType::REG_DWORD_BIG_ENDIAN),
+    6 => Ok(RegType::REG_LINK),
+    7 => Ok(RegType::REG_MULTI_SZ),
+    8 => Ok(RegType::REG_RESOURCE_LIST),
+    9 => Ok(RegType::REG_FULL_RESOURCE_DESCRIPTOR),
+    10 => Ok(RegType::REG_RESOURCE_REQUIREMENTS_LIST),
+    11 => Ok(RegType::REG_QWORD),
+    other => Err(format!("unsupported Windows RegType code: {other}")),
+  }
+}
+
+/// Encode bytes as lowercase hex without requiring an external `hex` crate.
+pub(crate) fn encode_hex(bytes: &[u8]) -> String {
+  const LUT: &[u8; 16] = b"0123456789abcdef";
+  let mut out = String::with_capacity(bytes.len() * 2);
+  for &b in bytes {
+    out.push(LUT[(b >> 4) as usize] as char);
+    out.push(LUT[(b & 0x0f) as usize] as char);
+  }
+  out
+}
+
+/// Decode a hex string into bytes, rejecting odd lengths or non-hex digits.
+pub(crate) fn decode_hex(s: &str) -> Result<Vec<u8>, String> {
+  let bytes = s.as_bytes();
+  if !bytes.len().is_multiple_of(2) {
+    return Err("hex string has odd length".to_string());
+  }
+  let mut out = Vec::with_capacity(bytes.len() / 2);
+  for pair in bytes.chunks_exact(2) {
+    let hi = (pair[0] as char)
+      .to_digit(16)
+      .ok_or_else(|| format!("invalid hex character '{}'", pair[0] as char))?;
+    let lo = (pair[1] as char)
+      .to_digit(16)
+      .ok_or_else(|| format!("invalid hex character '{}'", pair[1] as char))?;
+    out.push(((hi << 4) | lo) as u8);
+  }
+  Ok(out)
+}
+
+/// Validate a persisted registry undo entry's value name, combined target path,
+/// and (when restoring a previous value) ensure AV-disable values cannot be
+/// restored to a non-zero / disabling state.
+pub(crate) fn validate_persisted_registry_target(
+  hive: RegistryHive,
+  subkey: &str,
+  value_name: &str,
+  previous: Option<(u32, &[u8])>,
+) -> Result<(), String> {
+  let clean_val =
+    validate_windows_registry_token(value_name, false, "value name").map_err(|e| e.to_string())?;
+  let combined = format!("{subkey}\\{clean_val}");
+  if is_sensitive_registry_path(hive, &combined)
+    || is_protected_registry_mutation_target(hive, &combined)
+  {
+    return Err(format!(
+      "refusing persisted undo replay of protected Windows registry value: {}\\{combined}",
+      hive.short_name()
+    ));
+  }
+  let val_lower = clean_val.trim().to_ascii_lowercase();
+  if AV_DISABLE_REGISTRY_VALUES.contains(&val_lower.as_str())
+    && let Some((reg_type, bytes)) = previous
+  {
+    let is_safe_zero = match reg_type {
+      4 => bytes.len() == 4 && bytes.iter().all(|&b| b == 0), // REG_DWORD == 0
+      11 => bytes.len() == 8 && bytes.iter().all(|&b| b == 0), // REG_QWORD == 0
+      1 | 2 => {
+        // REG_SZ / REG_EXPAND_SZ: UTF-16LE "0" (with optional NUL) or UTF-8 "0"
+        if bytes.len().is_multiple_of(2) {
+          let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+          let decoded = String::from_utf16(&units)
+            .unwrap_or_default()
+            .trim_end_matches('\0')
+            .trim()
+            .to_string();
+          decoded == "0"
+        } else {
+          std::str::from_utf8(bytes)
+            .ok()
+            .is_some_and(|s| s.trim_end_matches('\0').trim() == "0")
+        }
+      }
+      _ => false,
+    };
+    if !is_safe_zero {
+      return Err(format!(
+        "refusing persisted undo replay that disables antivirus/Defender via '{clean_val}'"
+      ));
+    }
+  }
+  Ok(())
+}
+
+/// Validate a persisted `PersistedRegistryUndoEntry` cross-platform before replay
+/// (enforcing delete-depth when `created_new_key = true`, value-level sensitive/protected
+/// paths, type codes, hex decoding, and AV-disable zero-only policy).
+pub fn validate_persisted_registry_undo_entry(
+  entry: &PersistedRegistryUndoEntry,
+) -> Result<(), String> {
+  match entry {
+    PersistedRegistryUndoEntry::ValueMutation {
+      hive,
+      subkey,
+      value_name,
+      previous_type,
+      previous_bytes_hex,
+      created_new_key,
+    } => {
+      let parsed_hive = RegistryHive::from_short_name(hive)
+        .ok_or_else(|| format!("unknown registry hive in undo record: {hive}"))?;
+      validate_registry_operation_policy(&format!("{hive}\\{subkey}"), true, *created_new_key)?;
+      match (previous_type, previous_bytes_hex) {
+        (Some(code), Some(hex_str)) => {
+          if *code > 11 {
+            return Err(format!("unsupported Windows RegType code: {code}"));
+          }
+          let bytes =
+            decode_hex(hex_str).map_err(|e| format!("corrupt registry undo bytes: {e}"))?;
+          validate_persisted_registry_target(parsed_hive, subkey, value_name, Some((*code, &bytes)))
+        }
+        (None, None) => validate_persisted_registry_target(parsed_hive, subkey, value_name, None),
+        _ => Err("inconsistent registry undo value metadata".to_string()),
+      }
+    }
+    PersistedRegistryUndoEntry::DeletedLeafKey {
+      hive,
+      subkey,
+      values,
+    } => {
+      let parsed_hive = RegistryHive::from_short_name(hive)
+        .ok_or_else(|| format!("unknown registry hive in undo record: {hive}"))?;
+      validate_registry_operation_policy(&format!("{hive}\\{subkey}"), true, false)?;
+      for (name, code, hex_str) in values {
+        if *code > 11 {
+          return Err(format!("unsupported Windows RegType code: {code}"));
+        }
+        let bytes =
+          decode_hex(hex_str).map_err(|e| format!("corrupt registry undo key bytes: {e}"))?;
+        validate_persisted_registry_target(parsed_hive, subkey, name, Some((*code, &bytes)))?;
+      }
+      Ok(())
+    }
+    PersistedRegistryUndoEntry::UntrackedUacMutation { .. } => Ok(()),
+  }
+}
+
 /// Transactional undo log for Windows registry mutations captured during a Wire JFX run.
 #[derive(Debug, Default)]
 pub struct RegistryUndoLog {
@@ -1484,6 +1698,151 @@ enum WindowsRegistryUndoEntry {
 impl RegistryUndoLog {
   pub fn new() -> Self {
     Self::default()
+  }
+
+  /// Whether any registry mutations have been recorded.
+  pub fn is_empty(&self) -> bool {
+    #[cfg(windows)]
+    {
+      self.entries.is_empty()
+    }
+    #[cfg(not(windows))]
+    {
+      true
+    }
+  }
+
+  /// Export recorded registry undo entries into a JSON-serializable list for `UndoRecord`.
+  pub fn to_persisted(&self) -> Vec<PersistedRegistryUndoEntry> {
+    #[cfg(windows)]
+    {
+      self
+        .entries
+        .iter()
+        .map(|entry| match entry {
+          WindowsRegistryUndoEntry::ValueMutation {
+            hive,
+            subkey,
+            value_name,
+            previous,
+            created_new_key,
+          } => PersistedRegistryUndoEntry::ValueMutation {
+            hive: hive.short_name().to_string(),
+            subkey: subkey.clone(),
+            value_name: value_name.clone(),
+            previous_type: previous.as_ref().map(|v| reg_type_to_u32(v.vtype.clone())),
+            previous_bytes_hex: previous.as_ref().map(|v| encode_hex(&v.bytes)),
+            created_new_key: *created_new_key,
+          },
+          WindowsRegistryUndoEntry::DeletedLeafKey {
+            hive,
+            subkey,
+            values,
+          } => PersistedRegistryUndoEntry::DeletedLeafKey {
+            hive: hive.short_name().to_string(),
+            subkey: subkey.clone(),
+            values: values
+              .iter()
+              .map(|(n, v)| {
+                (
+                  n.clone(),
+                  reg_type_to_u32(v.vtype.clone()),
+                  encode_hex(&v.bytes),
+                )
+              })
+              .collect(),
+          },
+          WindowsRegistryUndoEntry::UntrackedUacMutation { target } => {
+            PersistedRegistryUndoEntry::UntrackedUacMutation {
+              target: target.clone(),
+            }
+          }
+        })
+        .collect()
+    }
+    #[cfg(not(windows))]
+    {
+      Vec::new()
+    }
+  }
+
+  /// Rehydrate a `RegistryUndoLog` from persisted `UndoRecord` entries for manual Undo.
+  pub fn from_persisted(entries: &[PersistedRegistryUndoEntry]) -> Result<Self, String> {
+    for entry in entries {
+      validate_persisted_registry_undo_entry(entry)?;
+    }
+
+    #[cfg(windows)]
+    {
+      let mut log = Self::new();
+      for entry in entries {
+        match entry {
+          PersistedRegistryUndoEntry::ValueMutation {
+            hive,
+            subkey,
+            value_name,
+            previous_type,
+            previous_bytes_hex,
+            created_new_key,
+          } => {
+            let parsed_hive = RegistryHive::from_short_name(hive)
+              .ok_or_else(|| format!("unknown registry hive in undo record: {hive}"))?;
+            let previous = match (previous_type, previous_bytes_hex) {
+              (Some(code), Some(hex_str)) => {
+                let bytes =
+                  decode_hex(hex_str).map_err(|e| format!("corrupt registry undo bytes: {e}"))?;
+                Some(winreg::RegValue {
+                  vtype: u32_to_reg_type(*code)?,
+                  bytes,
+                })
+              }
+              (None, None) => None,
+              _ => return Err("inconsistent registry undo value metadata".to_string()),
+            };
+            log.record_value(
+              parsed_hive,
+              subkey.clone(),
+              value_name.clone(),
+              previous,
+              *created_new_key,
+            );
+          }
+          PersistedRegistryUndoEntry::DeletedLeafKey {
+            hive,
+            subkey,
+            values,
+          } => {
+            let parsed_hive = RegistryHive::from_short_name(hive)
+              .ok_or_else(|| format!("unknown registry hive in undo record: {hive}"))?;
+            let mut decoded = Vec::with_capacity(values.len());
+            for (name, code, hex_str) in values {
+              let bytes =
+                decode_hex(hex_str).map_err(|e| format!("corrupt registry undo key bytes: {e}"))?;
+              decoded.push((
+                name.clone(),
+                winreg::RegValue {
+                  vtype: u32_to_reg_type(*code)?,
+                  bytes,
+                },
+              ));
+            }
+            log.record_deleted_leaf_key(parsed_hive, subkey.clone(), decoded);
+          }
+          PersistedRegistryUndoEntry::UntrackedUacMutation { target } => {
+            log.record_untracked_uac_mutation(target.clone());
+          }
+        }
+      }
+      Ok(log)
+    }
+    #[cfg(not(windows))]
+    {
+      if entries.is_empty() {
+        Ok(Self::new())
+      } else {
+        Err("Windows registry undo entries cannot be replayed on non-Windows hosts".to_string())
+      }
+    }
   }
 
   /// Record a UAC-elevated `reg.exe` fallback mutation that cannot be reverted in-process so
@@ -2025,7 +2384,7 @@ pub mod windows_reg {
 pub mod windows_scm {
   use super::{NativeWindowsOutcome, is_protected_service};
   use std::time::{Duration, Instant};
-  use windows_service::service::{ServiceAccess, ServiceState};
+  use windows_service::service::{ServiceAccess, ServiceControlAccept, ServiceState};
   use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
   fn is_scm_access_denied(e: &windows_service::Error) -> bool {
@@ -2043,6 +2402,10 @@ pub mod windows_scm {
 
   fn is_service_cannot_accept_ctrl(e: &windows_service::Error) -> bool {
     matches!(e, windows_service::Error::Winapi(io_err) if io_err.raw_os_error() == Some(1061))
+  }
+
+  fn is_invalid_service_control(e: &windows_service::Error) -> bool {
+    matches!(e, windows_service::Error::Winapi(io_err) if io_err.raw_os_error() == Some(1052))
   }
 
   fn is_service_already_running(e: &windows_service::Error) -> bool {
@@ -2116,6 +2479,15 @@ pub mod windows_scm {
         Err(e) if is_scm_access_denied(&e) => return NativeWindowsOutcome::AccessDenied,
         Err(e) => return NativeWindowsOutcome::Err(format!("SCM connect failed: {e}")),
       };
+      // Read-only preflight: if the service is already Running (e.g. WinDefend
+      // under Windows 11 Tamper Protection / PPL or an unelevated desktop run),
+      // return Ok immediately without triggering an unnecessary UAC prompt.
+      if let Ok(ro_svc) = mgr.open_service(&svc_name, ServiceAccess::QUERY_STATUS)
+        && let Ok(st) = ro_svc.query_status()
+        && st.current_state == ServiceState::Running
+      {
+        return NativeWindowsOutcome::Ok(format!("service '{svc_name}' already running"));
+      }
       let svc = match mgr.open_service(
         &svc_name,
         ServiceAccess::START | ServiceAccess::QUERY_STATUS,
@@ -2171,6 +2543,25 @@ pub mod windows_scm {
         Err(e) if is_scm_access_denied(&e) => return NativeWindowsOutcome::AccessDenied,
         Err(e) => return NativeWindowsOutcome::Err(format!("SCM connect failed: {e}")),
       };
+      // Preflight read-only status query (allowed for standard desktop users):
+      // avoids pointless UAC prompts on already-stopped services AND on Windows
+      // non-stoppable protected services such as `Dnscache` (whose control mask
+      // omits `SERVICE_ACCEPT_STOP` and returns ERROR_INVALID_SERVICE_CONTROL 1052
+      // even when elevated).
+      if let Ok(ro_svc) = mgr.open_service(&svc_name, ServiceAccess::QUERY_STATUS)
+        && let Ok(st) = ro_svc.query_status()
+      {
+        if st.current_state == ServiceState::Stopped {
+          return NativeWindowsOutcome::Ok(format!("service '{svc_name}' already stopped"));
+        }
+        if st.current_state == ServiceState::Running
+          && !st.controls_accepted.contains(ServiceControlAccept::STOP)
+        {
+          return NativeWindowsOutcome::Err(format!(
+            "service '{svc_name}' does not accept STOP control on Windows (non-stoppable protected service)"
+          ));
+        }
+      }
       let svc = match mgr.open_service(&svc_name, ServiceAccess::STOP | ServiceAccess::QUERY_STATUS)
       {
         Ok(s) => s,
@@ -2183,6 +2574,13 @@ pub mod windows_scm {
         if st.current_state == ServiceState::Stopped {
           return NativeWindowsOutcome::Ok(format!("service '{svc_name}' already stopped"));
         }
+        if st.current_state == ServiceState::Running
+          && !st.controls_accepted.contains(ServiceControlAccept::STOP)
+        {
+          return NativeWindowsOutcome::Err(format!(
+            "service '{svc_name}' does not accept STOP control on Windows (non-stoppable protected service)"
+          ));
+        }
         if st.current_state == ServiceState::StopPending {
           return match poll_until_state(&svc, ServiceState::Stopped, timeout) {
             Ok(_) => NativeWindowsOutcome::Ok(format!("stopped service '{svc_name}'")),
@@ -2193,6 +2591,11 @@ pub mod windows_scm {
       if let Err(e) = svc.stop() {
         if is_scm_access_denied(&e) {
           return NativeWindowsOutcome::AccessDenied;
+        }
+        if is_invalid_service_control(&e) {
+          return NativeWindowsOutcome::Err(format!(
+            "service '{svc_name}' does not accept STOP control on Windows: {e}"
+          ));
         }
         if !is_service_already_stopped(&e) && !is_service_cannot_accept_ctrl(&e) {
           return NativeWindowsOutcome::Err(format!("failed to stop service '{svc_name}': {e}"));
@@ -2650,5 +3053,72 @@ mod tests {
 
     // Final cleanup via original undo (deletes value + newly created key)
     undo.rollback_all().expect("cleanup rollback");
+  }
+
+  #[test]
+  fn hex_roundtrip_and_persisted_registry_undo_policy_validation() {
+    let sample = [0x00u8, 0x01, 0x2a, 0xff];
+    let encoded = encode_hex(&sample);
+    assert_eq!(encoded, "00012aff");
+    assert_eq!(decode_hex(&encoded).unwrap(), sample);
+    assert!(decode_hex("abc").is_err());
+    assert!(decode_hex("zzzz").is_err());
+
+    // Safe HKCU test entry passes validation + JSON serde round-trip
+    let safe_entry = PersistedRegistryUndoEntry::ValueMutation {
+      hive: "HKCU".into(),
+      subkey: r"Software\JustFixItTest\Run1".into(),
+      value_name: "Counter".into(),
+      previous_type: Some(4),
+      previous_bytes_hex: Some(encode_hex(&42u32.to_le_bytes())),
+      created_new_key: true,
+    };
+    assert!(validate_persisted_registry_undo_entry(&safe_entry).is_ok());
+    let json = serde_json::to_string(&safe_entry).unwrap();
+    let decoded: PersistedRegistryUndoEntry = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, safe_entry);
+
+    // Value-level UAC bypass (EnableLUA) MUST be rejected
+    let uac_entry = PersistedRegistryUndoEntry::ValueMutation {
+      hive: "HKLM".into(),
+      subkey: r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System".into(),
+      value_name: "EnableLUA".into(),
+      previous_type: Some(4),
+      previous_bytes_hex: Some(encode_hex(&0u32.to_le_bytes())),
+      created_new_key: false,
+    };
+    assert!(validate_persisted_registry_undo_entry(&uac_entry).is_err());
+
+    // Shallow created_new_key deletion (depth < 3) MUST be rejected
+    let shallow_entry = PersistedRegistryUndoEntry::ValueMutation {
+      hive: "HKCU".into(),
+      subkey: r"Software\Shallow".into(),
+      value_name: "Foo".into(),
+      previous_type: None,
+      previous_bytes_hex: None,
+      created_new_key: true,
+    };
+    assert!(validate_persisted_registry_undo_entry(&shallow_entry).is_err());
+
+    // Tampered Defender DisableAntiSpyware = 1 MUST be rejected, while = 0 is allowed
+    let av_disable = PersistedRegistryUndoEntry::ValueMutation {
+      hive: "HKLM".into(),
+      subkey: r"SOFTWARE\Policies\Microsoft\Windows Defender".into(),
+      value_name: "DisableAntiSpyware".into(),
+      previous_type: Some(4),
+      previous_bytes_hex: Some(encode_hex(&1u32.to_le_bytes())),
+      created_new_key: false,
+    };
+    assert!(validate_persisted_registry_undo_entry(&av_disable).is_err());
+
+    let av_reenable = PersistedRegistryUndoEntry::ValueMutation {
+      hive: "HKLM".into(),
+      subkey: r"SOFTWARE\Policies\Microsoft\Windows Defender".into(),
+      value_name: "DisableAntiSpyware".into(),
+      previous_type: Some(4),
+      previous_bytes_hex: Some(encode_hex(&0u32.to_le_bytes())),
+      created_new_key: false,
+    };
+    assert!(validate_persisted_registry_undo_entry(&av_reenable).is_ok());
   }
 }

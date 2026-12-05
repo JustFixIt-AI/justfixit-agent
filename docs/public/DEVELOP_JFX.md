@@ -150,7 +150,59 @@ Those maintainer workflows can rewrite shared fixtures or key files. Ordinary
 authors do not need maintainer or production signing keys to write and preview a
 package.
 
-## 5. Develop a real repair proposal
+## 5. Generate a JFX draft with an AI assistant (Ollama, Claude, or ChatGPT)
+
+You do not need to write JFX JSON from scratch. You can use any local model
+(Ollama) or cloud assistant (Claude, ChatGPT) to draft a JFX 1.0 package, and
+then validate every field and operation deterministically with `@justfixit/jfx-lang`.
+
+1. **Prompt your model** with the target symptom, OS, and `packages/jfx-lang/src/schema/jfx-package.schema.json`:
+
+   ```text
+   Generate a valid JustFixIt JFX 1.0 JSON package for: <SYMPTOM AND OS>.
+
+   Rules:
+   - Conform strictly to jfx-package.schema.json (jfx_version "1.0", reverse-DNS
+     package_id, semver version, metadata, diagnostics, prerequisites,
+     execution.steps, rollback.steps, verification.success_criteria, signatures).
+   - Use ONLY operations from the 52-operation JFX vocabulary. Never emit raw
+     bash, PowerShell, cmd.exe, or piped shell commands.
+   - Pair every mutating step with rollback.steps and verification.success_criteria.
+   - Set "provenance": { "generated_by": "human", "model": "<model-name>" }.
+   - Leave "signatures" with only a placeholder "content_hash" (do not invent
+     vendor or platform signatures).
+   ```
+
+2. **Compute the canonical `signatures.content_hash`** over your saved draft (`my-fix.jfx.json`):
+
+   ```bash
+   pnpm --filter @justfixit/jfx-lang exec node --import tsx/esm --input-type=module -e \
+     "import {computeContentHash} from './src/signature-contract.ts'; import {readFileSync} from 'node:fs'; console.log(computeContentHash(JSON.parse(readFileSync(process.argv[1],'utf8'))))" \
+     "$PWD/my-fix.jfx.json"
+   ```
+
+   Paste the printed `sha256:...` digest into `signatures.content_hash`.
+
+3. **Validate and preview safely (`--dry-run`):**
+
+   ```bash
+   pnpm --filter @justfixit/jfx-lang cli --dry-run "$PWD/my-fix.jfx.json"
+   ```
+
+   Inspect every translated step. Fix any schema, denied-path, or system-tool
+   allowlist errors until validation succeeds with zero `noop` translations.
+
+4. **Choose your publishing path:**
+   - **Self-hosted / private fleet:** Sign your reviewed `.jfx` directory with
+     your own Ed25519 key using `buildSignedCatalog` in `justfixit-cloud-ce`
+     (see [SELF_HOSTING.md](SELF_HOSTING.md)), and configure your agent build to
+     trust your public key.
+   - **Community catalog contribution:** Keep the package **unsigned**
+     (`content_hash` only) and open a DCO-signed pull request (`git commit -s`)
+     to `JustFixIt-AI/justfixit-jfx`. Maintainers review, test on target OSes,
+     and co-sign accepted fixes with the official Ed25519 key.
+
+## 6. Develop a real repair proposal
 
 Start with one reproducible broken condition and describe the user's intended
 working outcome. Record supported OS versions, application versions, and the

@@ -12,10 +12,12 @@
 
 pub mod cross_validation;
 pub mod diagnostics;
+pub mod elevated_runner;
 pub mod executor;
 pub mod fix_flow;
 pub mod fix_resolver;
 pub mod health;
+pub mod helper_ipc;
 pub mod jfx_runner;
 pub mod loader;
 pub mod monitor;
@@ -341,14 +343,13 @@ pub async fn run_with_shutdown(
       .unwrap_or_else(|| std::path::PathBuf::from("."))
       .join(".justfixit");
 
-    // Package cache directory — mirrors how IPC handlers resolve packages.
-    let cache_dir = base_dir.join("cache");
-
     // Kill switch wired into the loop's execution gates.
     // execute_package_gated checks is_active() before any execution side-effect.
     let _kill_switch = KillSwitch::new(&base_dir);
 
-    let fix_resolver = Box::new(CacheFixResolver::new(cache_dir));
+    // PackageCache::new appends "cache" internally — pass base_dir (~/.justfixit),
+    // NOT base_dir.join("cache"), so background fixes resolve from ~/.justfixit/cache/.
+    let fix_resolver = Box::new(CacheFixResolver::new(base_dir));
 
     // Conservative, detection-first config.
     // poll_interval: 60s (default) — does not hammer the system.
@@ -360,9 +361,23 @@ pub async fn run_with_shutdown(
     // auto_exec_max_tier: Auto — ONLY Tier-1 candidates execute silently.
     //   Tier-2 (Notify) and above surface as ConsentRequired; the background
     //   daemon never executes them without explicit user approval.
+    //
+    // ISSUE-006: fixing the cache path above makes background fixes resolve for
+    // the first time, which would turn on silent Tier-1 execution for every
+    // install. That is a product change pending sign-off, so real background
+    // execution is an explicit opt-in (JUSTFIXIT_BACKGROUND_AUTO_FIX=1) and
+    // defaults OFF. When off, the loop still detects, diagnoses and resolves,
+    // but runs in dry-run mode so nothing executes.
+    let background_auto_fix = background_auto_fix_opted_in();
+    if !background_auto_fix {
+      info!(
+        "background Tier-1 auto-fix disabled (opt-in via JUSTFIXIT_BACKGROUND_AUTO_FIX=1); repair loop runs dry-run"
+      );
+    }
     let config = RepairLoopConfig {
       min_confidence: 0.70,
       auto_exec_max_tier: crate::safety::tier_classifier::SafetyTier::Auto,
+      dry_run: !background_auto_fix,
       ..RepairLoopConfig::default()
     };
 
@@ -382,7 +397,10 @@ pub async fn run_with_shutdown(
       }
     });
 
-    info!("autonomous diagnosis loop started (detection always-on, auto-exec Tier-1-only)");
+    info!(
+      background_auto_fix,
+      "autonomous diagnosis loop started (detection always-on, auto-exec Tier-1-only and opt-in)"
+    );
     (loop_shutdown_tx, handle)
   };
 
@@ -1008,5 +1026,41 @@ mod daemon_loop_tests {
     let _ = std::any::type_name::<ExecutorError>();
     // If this file compiles without the release stub, the build would fail on
     // non-dev targets. The cfg guard is the invariant.
+  }
+}
+
+/// Environment opt-in for silent background Tier-1 execution (ISSUE-006).
+const BACKGROUND_AUTO_FIX_ENV: &str = "JUSTFIXIT_BACKGROUND_AUTO_FIX";
+
+/// True only when the operator explicitly opted in. Default OFF.
+fn background_auto_fix_opted_in() -> bool {
+  parse_background_auto_fix_opt_in(std::env::var(BACKGROUND_AUTO_FIX_ENV).ok().as_deref())
+}
+
+fn parse_background_auto_fix_opt_in(value: Option<&str>) -> bool {
+  matches!(
+    value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+    Some("1" | "true" | "yes")
+  )
+}
+
+#[cfg(test)]
+mod background_auto_fix_opt_in_tests {
+  use super::parse_background_auto_fix_opt_in;
+
+  #[test]
+  fn background_auto_fix_defaults_off() {
+    assert!(!parse_background_auto_fix_opt_in(None));
+    assert!(!parse_background_auto_fix_opt_in(Some("")));
+    assert!(!parse_background_auto_fix_opt_in(Some("0")));
+    assert!(!parse_background_auto_fix_opt_in(Some("false")));
+    assert!(!parse_background_auto_fix_opt_in(Some("on-ish")));
+  }
+
+  #[test]
+  fn background_auto_fix_requires_explicit_opt_in() {
+    assert!(parse_background_auto_fix_opt_in(Some("1")));
+    assert!(parse_background_auto_fix_opt_in(Some("TRUE")));
+    assert!(parse_background_auto_fix_opt_in(Some(" yes ")));
   }
 }

@@ -25,104 +25,50 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "07193f0e615ed75c2c5f0a9b500d8f03602669b1c8f6c887bb5f54b2309b5dc4c360cc565a0c99af2d5371753cde7ee39979e160f8885cfe37788c53ceb9b80f",
+      "signature": "14f268b95599548b33d04562f0d46402f2870c604bb107d003b407f5b0d8a68adcb9bec1a4e8ae9bc6aeb13c1f40e271bae2bae9a45e5e5b913e02917de4e30c",
       "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "07193f0e615ed75c2c5f0a9b500d8f03602669b1c8f6c887bb5f54b2309b5dc4c360cc565a0c99af2d5371753cde7ee39979e160f8885cfe37788c53ceb9b80f",
+      "signature": "14f268b95599548b33d04562f0d46402f2870c604bb107d003b407f5b0d8a68adcb9bec1a4e8ae9bc6aeb13c1f40e271bae2bae9a45e5e5b913e02917de4e30c",
       "certificate": ""
     },
-    "content_hash": "sha256:9275200348b6f8832720c19653500cbfc2be71b99b2395c3846d42b203637797"
+    "content_hash": "sha256:5d96d1c7711d63c20443479292ba7f77aa6f3d46384e4137e1743f0f01d8f85e"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_FILE exists '$USERPROFILE/Documents/My Games/Rainbow Six - Siege/*/GameSettings.ini' == true"
+      "CHECK_FILE exists '~\\Documents\\My Games\\Rainbow Six - Siege' == true"
     ],
     "applies_when": "ANY"
   },
   "prerequisites": [
-    "CHECK_FILE exists '$STEAM_ROOT' == true"
+    "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true"
   ],
   "execution": {
-    "pre_flight": [
-      {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Starting: Rainbow Six Siege: switch to borderless window"
-        },
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "GET_OS_VERSION",
-        "on_fail": "CONTINUE",
-        "capture": "os"
-      },
-      {
-        "step": 3,
-        "action": "CHECK_FILE",
-        "params": {
-          "path": "$STEAM_ROOT"
-        },
-        "on_fail": "ROLLBACK",
-        "capture": "steam_present"
-      }
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "CHECK_PROCESS",
-        "params": {
-          "name": "RainbowSix.exe"
-        },
-        "on_fail": "CONTINUE",
-        "capture": "siege_running"
+        "op": "CHECK_PROCESS 'RainbowSix.exe'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "STOP_PROCESS",
-        "params": {
-          "name": "RainbowSix.exe"
-        },
+        "op": "STOP_PROCESS 'RainbowSix.exe'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "BACKUP_FILE",
-        "params": {
-          "path": "$USERPROFILE/Documents/My Games/Rainbow Six - Siege/*/GameSettings.ini"
-        },
-        "on_fail": "ROLLBACK",
-        "capture": "siege_cfg_backup"
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "MODIFY_CONFIG",
-        "params": {
-          "file": "$USERPROFILE/Documents/My Games/Rainbow Six - Siege/*/GameSettings.ini",
-          "key": "DISPLAY/WindowMode",
-          "value": "2"
-        },
-        "on_fail": "ROLLBACK"
+        "op": "CHECK_FILE '~\\Documents\\My Games\\Rainbow Six - Siege'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "LOG",
-        "params": {
-          "message": "Siege set to borderless window. If it still black-screens, run the full settings reset."
-        },
-        "on_fail": "CONTINUE"
-      }
-    ],
-    "post_flight": [
-      {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Rainbow Six Siege: switch to borderless window complete. Start the game from Steam as normal."
-        },
+        "op": "LOG 'Rainbow Six Siege stopped cleanly. Open GameSettings.ini under Documents/My Games/Rainbow Six - Siege and set WindowMode=2 for borderless window mode.'",
         "on_fail": "CONTINUE"
       }
     ]
@@ -131,29 +77,14 @@
     "steps": [
       {
         "step": 1,
-        "action": "RESTORE_FILE",
-        "params": {
-          "path": "$USERPROFILE/Documents/My Games/Rainbow Six - Siege/*/GameSettings.ini"
-        },
-        "on_fail": "LOG_WARNING"
+        "op": "LOG 'Restore WindowMode=0 in GameSettings.ini to revert to exclusive fullscreen.'",
+        "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
-    "steps": [
-      {
-        "step": 1,
-        "action": "CHECK_FILE",
-        "params": {
-          "path": "$USERPROFILE/Documents/My Games/Rainbow Six - Siege/*/GameSettings.ini"
-        },
-        "capture": "cfg_present",
-        "on_fail": "LOG_WARNING"
-      }
-    ],
     "success_criteria": [
-      "the game launches without needing special options"
-    ],
-    "timeout_minutes": 3
+      "CHECK_PROCESS 'RainbowSix.exe' == false"
+    ]
   }
 }

@@ -1,15 +1,16 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import { diagnosis } from "$lib/stores/diagnosis.svelte";
   import { knowledge } from "$lib/stores/knowledge.svelte";
   import { humanizeSnapshotError } from "$lib/humanize";
   import { fixAllCandidates, runFixAll } from "$lib/fixflow";
   import { plural, summarizeLastScan } from "$lib/knowledge";
   import ProblemCard from "../components/ProblemCard.svelte";
-  import FixProgress from "../components/FixProgress.svelte";
 
   let { onBack }: { onBack: () => void } = $props();
   let fixingAll = $state(false);
   let showBatchConsent = $state(false);
+  let batchAbort: AbortController | null = null;
 
   let showChecked = $state(false);
 
@@ -20,25 +21,54 @@
     if (diagnosis.state === "results") knowledge.load();
   });
 
+  function cancelBatch() {
+    batchAbort?.abort();
+    batchAbort = null;
+  }
+
+  onDestroy(() => {
+    cancelBatch();
+  });
+
   function handleFixAllClick() {
     showBatchConsent = true;
   }
 
   async function handleFixAllConfirm() {
     showBatchConsent = false;
+    cancelBatch();
+    const controller = new AbortController();
+    batchAbort = controller;
     fixingAll = true;
     try {
-      await runFixAll(diagnosis);
+      await runFixAll(diagnosis, { signal: controller.signal });
     } finally {
+      if (batchAbort === controller) {
+        batchAbort = null;
+      }
       fixingAll = false;
     }
   }
 
+  function handleBack() {
+    cancelBatch();
+    onBack();
+  }
+
   function handleDone() {
+    cancelBatch();
     diagnosis.reset();
     onBack();
   }
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (showBatchConsent && e.key === "Escape") {
+      showBatchConsent = false;
+    }
+  }
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 {#snippet whatWasChecked()}
   {#if checked}
@@ -84,7 +114,7 @@
           Found {diagnosis.problems.length} Issue{diagnosis.problems.length > 1 ? "s" : ""}
         {/if}
       </h1>
-      <button data-testid="diagnosis-back" onclick={onBack} class="back-btn">Back</button>
+      <button data-testid="diagnosis-back" onclick={handleBack} class="back-btn">Back</button>
     </div>
 
     {#if diagnosis.problems.length === 0}
@@ -125,9 +155,15 @@
       </div>
 
       {#if showBatchConsent}
-        <div class="consent-overlay" onclick={() => showBatchConsent = false} role="presentation">
-          <div class="consent-dialog" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
-            <h3 class="consent-title">Fix all {unfixedCount} issues?</h3>
+        <div class="consent-overlay">
+          <button
+            type="button"
+            class="consent-backdrop"
+            aria-label="Close confirmation dialog"
+            onclick={() => showBatchConsent = false}
+          ></button>
+          <div class="consent-dialog" role="dialog" aria-modal="true" aria-labelledby="batch-consent-title" tabindex="-1">
+            <h3 id="batch-consent-title" class="consent-title">Fix all {unfixedCount} issues?</h3>
             <p class="consent-body">
               This will create a safety backup first, then fix each issue one by one. You can undo any fix afterward.
             </p>
@@ -393,14 +429,23 @@
   .consent-overlay {
     position: fixed;
     inset: 0;
-    background: rgba(0,0,0,0.6);
     display: flex;
     align-items: center;
     justify-content: center;
     z-index: 100;
+  }
+  .consent-backdrop {
+    position: absolute;
+    inset: 0;
+    border: none;
+    padding: 0;
+    background: rgba(0,0,0,0.6);
     backdrop-filter: blur(4px);
+    cursor: default;
   }
   .consent-dialog {
+    position: relative;
+    z-index: 1;
     background: #1a2040;
     border: 1px solid rgba(255,255,255,0.12);
     border-radius: 16px;

@@ -89,8 +89,13 @@ pub fn install_service() -> Result<(), PlatformError> {
   )
   .map_err(|e| PlatformError::ServiceFailed(format!("failed to connect to SCM: {e}")))?;
 
-  let service_binary_path = std::env::current_exe()
+  let raw_exe_path = std::env::current_exe()
     .map_err(|e| PlatformError::ServiceFailed(format!("failed to get exe path: {e}")))?;
+  // Fail closed if registering a LocalSystem service from a user-writable,
+  // non-agent, UNC, or reparse-point path.
+  let service_binary_path =
+    crate::fix::privilege::PrivilegeEscalation::verify_windows_trusted_service_exe(&raw_exe_path)
+      .map_err(|e| PlatformError::ServiceFailed(format!("untrusted service binary path: {e}")))?;
 
   let service_info = ServiceInfo {
     name: OsString::from(SERVICE_NAME),
@@ -105,12 +110,35 @@ pub fn install_service() -> Result<(), PlatformError> {
     account_password: None,
   };
 
-  let service = manager
-    .create_service(
-      &service_info,
-      ServiceAccess::CHANGE_CONFIG | ServiceAccess::START,
-    )
-    .map_err(|e| PlatformError::ServiceFailed(format!("failed to create service: {e}")))?;
+  const ERROR_SERVICE_EXISTS: i32 = 1073;
+  let service = match manager.create_service(
+    &service_info,
+    ServiceAccess::CHANGE_CONFIG | ServiceAccess::START,
+  ) {
+    Ok(svc) => svc,
+    Err(windows_service::Error::Winapi(ref io_err))
+      if io_err.raw_os_error() == Some(ERROR_SERVICE_EXISTS) =>
+    {
+      info!("service {SERVICE_NAME} already exists; updating configuration in place");
+      let svc = manager
+        .open_service(
+          SERVICE_NAME,
+          ServiceAccess::CHANGE_CONFIG | ServiceAccess::START,
+        )
+        .map_err(|e| {
+          PlatformError::ServiceFailed(format!("failed to open existing service: {e}"))
+        })?;
+      svc.change_config(&service_info).map_err(|e| {
+        PlatformError::ServiceFailed(format!("failed to update existing service config: {e}"))
+      })?;
+      svc
+    }
+    Err(e) => {
+      return Err(PlatformError::ServiceFailed(format!(
+        "failed to create service: {e}"
+      )));
+    }
+  };
 
   // Set service description
   service
@@ -317,6 +345,14 @@ fn run_service(arguments: Vec<OsString>) -> Result<(), PlatformError> {
         .map_err(|e| e.to_string())
     });
 
+    // Phase 1B: expose the signed-package-only privileged helper named pipe
+    // (`\\.\pipe\justfixit-helper-system`) so standard desktop users can run
+    // certified system fixes and system Undo with 0 UAC prompts.
+    let helper_shutdown_rx = shutdown_rx.clone();
+    let mut helper_handle = tokio::spawn(async move {
+      crate::agent::helper_ipc::run_system_helper_server(helper_shutdown_rx).await
+    });
+
     let agent_shutdown_rx = shutdown_rx.clone();
     let mut agent_handle = tokio::spawn(async move {
       crate::agent::run_with_shutdown(agent_shutdown_rx)
@@ -326,13 +362,14 @@ fn run_service(arguments: Vec<OsString>) -> Result<(), PlatformError> {
 
     let mut wait_rx = shutdown_rx.clone();
     let mut ipc_done = false;
+    let mut helper_done = false;
     let mut agent_done = false;
     let mut failed = false;
 
-    if !*wait_rx.borrow() {
+    while !*wait_rx.borrow() {
       tokio::select! {
-        _ = wait_rx.changed() => {}
-        res = &mut ipc_handle => {
+        _ = wait_rx.changed() => break,
+        res = &mut ipc_handle, if !ipc_done => {
           ipc_done = true;
           match res {
             Ok(Ok(())) => warn!("Windows service IPC server exited before SCM stop"),
@@ -341,8 +378,20 @@ fn run_service(arguments: Vec<OsString>) -> Result<(), PlatformError> {
           }
           failed = true;
           let _ = shutdown_tx.send(true);
+          break;
         }
-        res = &mut agent_handle => {
+        res = &mut helper_handle, if !helper_done => {
+          helper_done = true;
+          // Do NOT tear down the main JustFixItAgent SCM service if the optional
+          // helper pipe fails to bind (e.g., transient non-admin pipe squatting);
+          // the desktop falls back to Phase 1A one-shot UAC elevation cleanly.
+          match res {
+            Ok(Ok(())) => warn!("Windows service privileged helper exited before SCM stop"),
+            Ok(Err(e)) => error!(error = %e, "Windows service privileged helper exited with error; continuing main agent service"),
+            Err(e) => error!(error = %e, "Windows service privileged helper task panicked; continuing main agent service"),
+          }
+        }
+        res = &mut agent_handle, if !agent_done => {
           agent_done = true;
           match res {
             Ok(Ok(())) => warn!("Windows service agent runtime exited before SCM stop"),
@@ -351,6 +400,7 @@ fn run_service(arguments: Vec<OsString>) -> Result<(), PlatformError> {
           }
           failed = true;
           let _ = shutdown_tx.send(true);
+          break;
         }
       }
     }
@@ -371,6 +421,9 @@ fn run_service(arguments: Vec<OsString>) -> Result<(), PlatformError> {
       if !agent_done {
         let _ = (&mut agent_handle).await;
       }
+      if !helper_done {
+        let _ = (&mut helper_handle).await;
+      }
       if !ipc_done {
         let _ = (&mut ipc_handle).await;
       }
@@ -381,6 +434,9 @@ fn run_service(arguments: Vec<OsString>) -> Result<(), PlatformError> {
       warn!("Windows service shutdown grace period elapsed; aborting remaining tasks");
       if !agent_done {
         agent_handle.abort();
+      }
+      if !helper_done {
+        helper_handle.abort();
       }
       if !ipc_done {
         ipc_handle.abort();

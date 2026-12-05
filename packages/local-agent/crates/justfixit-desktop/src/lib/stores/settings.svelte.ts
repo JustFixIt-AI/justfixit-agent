@@ -5,6 +5,8 @@ import { invoke } from "@tauri-apps/api/core";
 // backend distinguishes via its "autostart-reconcile:" error prefix.
 const AUTOSTART_UNREGISTER_FAILURE_MESSAGE =
   "We couldn't turn off Start on Boot. Try again, or remove it manually in System Settings → Login Items.";
+const GENERIC_SAVE_FAILURE_MESSAGE =
+  "We couldn't save your settings. Please try again.";
 
 export class SettingsStore {
   autoStart = $state(true);
@@ -44,6 +46,7 @@ export class SettingsStore {
 
   async save() {
     this.saving = true;
+    this.saveError = null;
     try {
       await invoke("update_settings", {
         settings: {
@@ -56,10 +59,12 @@ export class SettingsStore {
       const message = e instanceof Error ? e.message : String(e);
       if (message.startsWith("autostart-reconcile:")) {
         this.saveError = AUTOSTART_UNREGISTER_FAILURE_MESSAGE;
+      } else {
+        this.saveError = GENERIC_SAVE_FAILURE_MESSAGE;
       }
-      // Other errors stay silent, consistent with this store's existing convention.
+    } finally {
+      this.saving = false;
     }
-    this.saving = false;
   }
 }
 

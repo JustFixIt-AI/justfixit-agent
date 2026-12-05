@@ -1,62 +1,271 @@
 {
   "version": 1,
-  "updated_at": "2026-03-20T00:00:00Z",
+  "updated_at": "2026-11-30T00:00:00Z",
   "packages": {
-    "com.apple.disk-utility.first-aid": {
+    "io.justfixit.gaming.minecraft-java-version-fix": {
       "latest": "1.0.0",
-      "tier": 1,
+      "tier": 2,
+      "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:8b94e2f4d2138b61721cd8b9fc95148d918afc94c34877a573c4bc9a7ad81e6f",
+          "hash": "sha256:1844e8dba497dfd618e77329e4c10ae76a6cba4b611886d1e3ed467bd52a04ed",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "io.justfixit.gaming.minecraft-jvm-tuner": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:db1d33f4321161f17595b1eff4a3b8c4a9fa303bc20d0ebf064a870571824186",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "io.justfixit.gaming.minecraft-loader-mismatch-fix": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:a15472b9aeecede2b6d53756b53b8046cb5878dc95ce3123898267e66b8943dc",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "io.justfixit.gaming.minecraft-missing-dep-resolver": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:98343b9b90e66498fc6d1eefc8a8d761172fdab73863e26bfd70130555b0c205",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "io.justfixit.gaming.minecraft-mod-version-updater": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:7a61c1d1ef98e7e1f862facc2a3a74b23e342c751a2e50a96846f2b10caae403",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.gaming.roblox.cache-clear.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:d18a4734219c9d67538bebb3fae085f0bc13247f05701d50a25182cb2af4c9d2",
+          "size_kb": 3,
+          "platforms": [
+            "windows",
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.gaming.roblox.connection.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:b40eb8a75643c0581ef87004a8b67a2b7c094ebdd3812d7760b0a055ead84a19",
+          "size_kb": 3,
+          "platforms": [
+            "windows",
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.gaming.roblox.driver-update.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:27b6fc05952f7b4228e79b82f8dc65bdc1022dbc86fb78e362cf52fc16943228",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.gaming.roblox.fps-optimize.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:d6e530220b9a82ba45746b6d42dad3676c816ec88410fb0d1daf8f85851df148",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.gaming.roblox.permission.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:cc36d19594bc54506c43d58e2ec9547674f1bb6499b3fbb9b8f6756213f26593",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.gaming.skyrim.enb-crash.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:8d3d96fa7a64db3b7e1a273c1faee76e64baa0875b721fbfd6b4cf4882d079cd",
           "size_kb": 4,
           "platforms": [
-            "macos"
+            "windows"
           ],
+          "arch": [],
           "min_agent": "0.1.0"
         }
-      },
-      "vendor": "Apple Inc."
+      }
     },
-    "com.apple.permissions.reset": {
+    "com.gaming.skyrim.load-order.fix": {
       "latest": "1.0.0",
-      "tier": 1,
+      "tier": 3,
+      "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:220e167e351c8a4753c06e85eb8151a7036d93b945f4e09b14c267a2b3e3eaf6",
-          "size_kb": 5,
+          "hash": "sha256:cfa7351e6860d4b0200e9e4c6e5ff990ae25e3b2933716a92948d1edbfeb6193",
+          "size_kb": 3,
           "platforms": [
-            "macos"
+            "windows"
           ],
+          "arch": [],
           "min_agent": "0.1.0"
         }
-      },
-      "vendor": "Apple Inc."
+      }
     },
-    "com.apple.spotlight.rebuild": {
+    "com.gaming.skyrim.missing-masters.fix": {
       "latest": "1.0.0",
-      "tier": 1,
+      "tier": 3,
+      "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:d628d60ec2b63e2ceecd1a62b5679d985ca1f3d6d4b12fe42a458df15d5bf94f",
-          "size_kb": 4,
+          "hash": "sha256:113db8f099d24abcf53c342a55aed84018aec9759c01d8dfa9bd1337fc8609a4",
+          "size_kb": 3,
           "platforms": [
-            "macos"
+            "windows"
           ],
+          "arch": [],
           "min_agent": "0.1.0"
         }
-      },
-      "vendor": "Apple Inc."
+      }
+    },
+    "com.gaming.skyrim.plugin-conflict.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:bf4ad1d5b7eb9d9578378f8df96789d05e51b65b9d07adeb4108374a66c1fb3f",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.gaming.skyrim.skse-version.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:0e9adbfb7ca7f5d38d69e1f3f077dc6286ed63645f9896d6a3ba5b4595c0b1ef",
+          "size_kb": 2,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
     },
     "com.generic.apt-fix.broken": {
       "latest": "1.0.0",
       "tier": 3,
+      "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:bdd0a528cd047718a9a9cfd7cf63fdbd1b22016d6d5145ec92067a2d92d72959",
-          "size_kb": 5,
+          "hash": "sha256:99a6dfc8f1d2c7295485654e65de6d17af364b634ae73cdee1b35581938e52ac",
+          "size_kb": 3,
           "platforms": [
             "linux"
           ],
+          "arch": [],
           "min_agent": "0.1.0"
         }
       }
@@ -64,15 +273,17 @@
     "com.generic.browser-cache.clear": {
       "latest": "1.0.0",
       "tier": 3,
+      "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:a3420a9c22117c53a0a8911587c4ec0752e257f8c536da62fbfa7b489a64c62c",
+          "hash": "sha256:4c8738130a1e31ecfa013fb94a0e2ec4525ded6c8e1d91f60da9fe9a2da44c17",
           "size_kb": 5,
           "platforms": [
             "windows",
             "macos",
             "linux"
           ],
+          "arch": [],
           "min_agent": "0.1.0"
         }
       }
@@ -80,13 +291,15 @@
     "com.generic.disk-health.check-repair": {
       "latest": "1.0.0",
       "tier": 3,
+      "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:2cd5efd9a77ec7404573f579734e79528283f35cc48bb04536ecf74761ba335f",
+          "hash": "sha256:919468b4a75f4300454548b9f9f239e88d18c7c360d785aee7e5f15f0b15f12f",
           "size_kb": 5,
           "platforms": [
             "windows"
           ],
+          "arch": [],
           "min_agent": "0.1.0"
         }
       }
@@ -94,13 +307,31 @@
     "com.generic.dns-cache.flush": {
       "latest": "1.0.0",
       "tier": 3,
+      "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:fef4f52e1f4b9b288f8236150831e349a52657f0a5f8210cba97d1c9f7bd31af",
-          "size_kb": 4,
+          "hash": "sha256:08e34776b9006624991b21564ab583218005ccc336f1102e7d9d95b98cec6020",
+          "size_kb": 3,
           "platforms": [
             "windows"
           ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.file-explorer-extensions.show": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:fc060fe86c9783dd02dccab7c1959762ca20917cec79faed97b6d5a3226be2f9",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
           "min_agent": "0.1.0"
         }
       }
@@ -108,13 +339,15 @@
     "com.generic.linux-dns.fix": {
       "latest": "1.0.0",
       "tier": 3,
+      "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:3179a0bcc46022eee6f1c57f360f953445c13a44b6b62f9e4435995d8ae8ba84",
-          "size_kb": 5,
+          "hash": "sha256:ea9bf667c1538ea3c7c4d1f2f02beca971ad0163dbe97326c600434c96003148",
+          "size_kb": 4,
           "platforms": [
             "linux"
           ],
+          "arch": [],
           "min_agent": "0.1.0"
         }
       }
@@ -122,13 +355,15 @@
     "com.generic.macos-dns.flush": {
       "latest": "1.0.0",
       "tier": 3,
+      "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:89a94beb9a76e6c67e1636107e5315c1135bad214b52ec5e5fb930fa0bf15250",
+          "hash": "sha256:f102977e43c28c2370271c028a8ab34cb8b93f0590e53379b2462fb71fd34228",
           "size_kb": 4,
           "platforms": [
             "macos"
           ],
+          "arch": [],
           "min_agent": "0.1.0"
         }
       }
@@ -136,13 +371,15 @@
     "com.generic.macos-wifi.fix": {
       "latest": "1.0.0",
       "tier": 3,
+      "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:fb7114ea3edd76516db76dce85e095f51c96592c13b5c436629b6f59f8205391",
+          "hash": "sha256:e3be28eb9a5aa5db9963f19902fd2ccfbd9cd3bc670ea2d07e5a3968eed8e349",
           "size_kb": 6,
           "platforms": [
             "macos"
           ],
+          "arch": [],
           "min_agent": "0.1.0"
         }
       }
@@ -150,15 +387,15 @@
     "com.generic.malware-scan.basic": {
       "latest": "1.0.0",
       "tier": 3,
+      "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:1c2f3266d6f436c5bc3ce07dd55ed51c1808e72bed93b5a8fe37af38852220cc",
-          "size_kb": 6,
+          "hash": "sha256:f7e3d6cfb2b6e0a8c12f691e914a612fe785d778aa65c5b86bd01e2fe5c5db44",
+          "size_kb": 3,
           "platforms": [
-            "windows",
-            "macos",
-            "linux"
+            "windows"
           ],
+          "arch": [],
           "min_agent": "0.1.0"
         }
       }
@@ -166,13 +403,15 @@
     "com.generic.printer-spooler.fix": {
       "latest": "1.0.0",
       "tier": 3,
+      "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:a170fddd153703615eba5df43eefdd470bc22e1745720fc7629377db0a348be5",
+          "hash": "sha256:d00d7db14aea4d2d87a4ac20e29129bbaf5b0ca59629d4b05d4d86564dd5ef22",
           "size_kb": 4,
           "platforms": [
             "windows"
           ],
+          "arch": [],
           "min_agent": "0.1.0"
         }
       }
@@ -180,13 +419,15 @@
     "com.generic.slow-boot.optimize": {
       "latest": "1.0.0",
       "tier": 3,
+      "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:350c88073a1141e9ecc9616c04ecab0ab7c565750ac9667a6d95d45bde4d7ce8",
+          "hash": "sha256:4e82f28792b56b0b84977ca7fe8fd43fb999c8dd76c31312e8e011b69e0f704e",
           "size_kb": 5,
           "platforms": [
             "windows"
           ],
+          "arch": [],
           "min_agent": "0.1.0"
         }
       }
@@ -194,13 +435,15 @@
     "com.generic.systemd-service.restart": {
       "latest": "1.0.0",
       "tier": 3,
+      "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:78cfc32e812687f763e1572d8ac149f3316a12bd63c3bb508f555ed5fbd0a316",
+          "hash": "sha256:ad6ead992d2a76f77567a370772f110cb505ebc7eaab1057d7a051b620ef57ff",
           "size_kb": 5,
           "platforms": [
             "linux"
           ],
+          "arch": [],
           "min_agent": "0.1.0"
         }
       }
@@ -208,13 +451,31 @@
     "com.generic.temp-files.cleanup": {
       "latest": "1.0.0",
       "tier": 3,
+      "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:c28dec57d07c723b1714255d64b17c54ed400b7870c57c2df3ac378cc57a7fda",
-          "size_kb": 4,
+          "hash": "sha256:7c116169f980871d03c2214c22255ce4f5b15d8e147dfd766b0da1eb42bf99e8",
+          "size_kb": 3,
           "platforms": [
             "windows"
           ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.thumbnail-cache.reset": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:b829a7414a814a6b463957fb81781b713c35381f4ba8851be76e1a3256017cab",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
           "min_agent": "0.1.0"
         }
       }
@@ -222,13 +483,4295 @@
     "com.generic.wifi-connectivity.fix": {
       "latest": "1.0.0",
       "tier": 3,
+      "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:e2d2e170a4f74d9e6cfdde67fb58965f497426da5ce288a18086705b4b050689",
-          "size_kb": 5,
+          "hash": "sha256:53899b519ed6edeb5aa64986425c0d3e2ca70e127045a166b54ffe94e330e0ba",
+          "size_kb": 4,
           "platforms": [
             "windows"
           ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.windows-audio.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:dbaf52096a0abdde400193eb5cba2e71369b60c6d938b5c677977aeeaa268345",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.windows-bluetooth.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:fa8bea50fff4d8e5e0de30d6ee10933d43a644393a93fa8e6b655b449c92784f",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.windows-clipboard-history.enable": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:728b3e2e78ea2bc1310dc3d3a8a40380a9aaaac8f5cfcb195beea252c7563425",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.windows-clock-sync.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:04476be6839eb52668c4f1019af0acbac353b50bd4f2c8fcb18056045b27d1f9",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.windows-fast-startup.disable": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:5f445f022f9c791eba032edb3f091de21e9939be0b576c0d2a00bb58d45e59c0",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.windows-long-paths.enable": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:1a4c733747951d015a72a730dbcdd739667269a7a1234f607636220c065de4d7",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.windows-search.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:6ca38b3f7160e0449096d8a1be7243f6373d4648695dd004e8cbaa81a157c95b",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.windows-start-ads.disable": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:03838bf13fe0830279da476a7c55225aebdae5fb92b8195cf6ca555b770c4cf3",
+          "size_kb": 6,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.assets-index-corrupt.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:ccfcb57a0b74342afe51026612352ae9533585b05cf8f97bde4291ace1b5760c",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.audio-device-reset.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:3818a47df917bca87a8ac39360cfcb48f6a4c7dfdfc3f9768cfddc89b0a2ae9a",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.authentication-server-unreachable.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:b309abc3265804df4cd78b228f0ad41507bf09c1c9b7e16f85566e9aa78b1017",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.chat-visibility-reset.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:dd250e25425b66b1551224ffb162010e375ea4a4b1e202956709d8897f03f8b0",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.chunk-render-lite.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:840620a5ff6d201538e405219a95815cc6fa8a59bff40581c401f39e774f7304",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.clouds-off.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:546672f2f8e3d0bd785c07f16c811bde0c313ec6ad7da91b48e16a2e5b5a3883",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.coremods-conflict.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:87a246adbf931f96197722efc4740fda6cb98826e2fa93b380c58004dae1fa81",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.corrupt-hotbar-nbt.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:5912c7aa4c2c66e2fc373b9cc8ff380849637db1b943a4ba7741f002aa6ab049",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.corrupt-options-txt.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:b3838c1ad975a97327c6be8eac7b1f365df07ecc0180ae8570b4871b29b24f1a",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.corrupt-realms-persistence.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:622e2400504ebb6869dbf5792877a46e48a485146e4d643d28a23b19496d6980",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.corrupt-servers-dat.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:80298fbaf140d9043e537fe8316a5bf4003df99618638f62d01d9eeecf48e8b5",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.corrupt-usercache-json.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:bb1ebcf6a10918e873b6706cba243ace05cd63308bc54d0c5b5c82b669eb5820",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.corrupt-world-level-dat.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:044df6b600c372aecc91d18c3f83f55cc015e1c3e5c04d431ce3fc339609c7ed",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.corrupt-world-rename-aside.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:4f828494531e3c3074c132f1f19c8d446824ed6fb0d873599d637dfef851baa3",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.corrupt-world.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:6edd7dc6a44ad71743796ebbe30c504cac8a0c3e0ce657fe185bd1002732419d",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.duplicate-mod-ids.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:ec41359f9f2f38910269847d781e2580cb03c0cb72f08a032eeaecf5c81a8319",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.duplicate-mods.fix": {
+      "latest": "2.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "2.0.0": {
+          "hash": "sha256:a9e5788fce234855cd6bf9dbbb0a5adcee0c141795b0f6b167312424bb8efd85",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.fabric-api-version-mismatch.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:dcb5ca6f698682acfead1339c98e1f99545243e1acd29732ee31033cbd31f026",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.fabric-dependency-overrides-corrupt.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:14e43eb3e0feed47817c415ec4ad13089f9c481674d8b432a494ca5c88153ed1",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.fabric-loader-incompatible.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:d934fc6aededa7939b78ad6535f3ffc6241e23f19fc8d8b86aba1df061b7e9b1",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.fabric-remap-cache-corrupt.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:3f71567161d470aa91409044801b7baa5bbcce1c5f13f1eaf5d2b11b343d96d7",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.forge-client-config-reset.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:4cc1d1f35da8994c714f7b7191b5799f94eb0e923a968f22ed92b441cf5be17c",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.forge-version-mismatch.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:2ea417465da6a48f6d6117573a5e60589dbfdf8895f3eb05d185dfdd00dd57ff",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.fov-reset.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:817491c899396de97c39b4dd746dd19d4a861182f2a3397613bdd248f3e0bc84",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.fullscreen-windowed-reset.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:246664e21480f2122f89f02a5eb0fa480efa776bd6cd48592dc6f3a95cfcd87b",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.gc-pause-optimization.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:713a48823b85d610af7befe0a2f4526bb1d9a1a14f2ed248472d8f25fff4e3fa",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.graphics-preset-potato.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:fbe88beb252a9617a29e01b90bd1d6fce8d51d2e61b7f0aa153fba74d461448a",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.gui-scale-auto.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:65d2b2e52029416ad2bfb366cd76474b59ed51afa0e198b0960e4f7840195b76",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.headless-misconfigured.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:ab73451200ba0a69f71414954447abcd67245405951b3f03c0089f80ed5336a2",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.heap-above-physical-ram.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:2540b3359dbb4c29ae216f6c3da50244cd9fb0a6e37a12f6902d629fe364f93a",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.indium-required-applied-energistics-2.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:98e27792e464e8ffc818684bd4fb6f380b153dd5d8a84aa67df73d50cfc00e4b",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.indium-required-art-of-alchemy.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:d911b1c1544954b0d5e5d2deac1d3a77644dcbaf22c71c4fcd5c478ea51c7dba",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.indium-required-bits-and-chisels.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:8adc69a70fafcf4de3cd8ba8374f69f0bcd940fc714ae9f768fbea7dcc9c4499",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.indium-required-campanion.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:441bb45aa57db9286f05fc418648ad363e6782ff57733db53918dc52e75e8911",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.indium-required-connected-textures-mod.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:bcf11a4dfe8d761332e8d0118a10ec8581bb07d6c48c3bc754361d240ec5c3d1",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.indium-required-continuity.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:c069fd0261517aaf4017d74954856319ad486a3cf64fc7800b210843dbfa3400",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.indium-required-enhanced-block-entities.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:333bdc8c5af235b8ac039717e3d9e0195e6ca0c2625453e352e27f30c1122269",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.iris-conflict-canvas.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:80275e3a1eeee6f8c3e39ab73dba2732cf098b537c49e9a3d41c371092ecd4e8",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.iris-conflict-optifine.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:db16783c2a59e88a8acfcdd0bc7087c5319e7ee6ce379f7e08796f5fb7bd8c8a",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.iris-conflict-vulkanmod.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:ddf8b008fc2547dbde6c676dda964a0902f6385e7abc2350f11b3a2cfffa8fb3",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.iris-properties-corrupt.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:fc20910e5e37be0a5e7c980246d548a64d1d1a0bc9ce357f3ed23bb34bbfba1c",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.iris-shader-conflict.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:1487c14a0c4662774671d3d084df4fa3659e5ca5eda5ff439874183dbb171409",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.java-runtime-dir-corrupt.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:26d56ecf3c874d907f2af5ebf21866a84a396175cc487bf6ede275b6a31414ba",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.java-version-mismatch-mc-1-12.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:9932796a3ceb4c4b66199e1ae4f7c7af05d918a68bab6afefbe15d24ec8466d6",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.java-version-mismatch-mc-1-16.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:25023fdb5bbc36253e76bcda155cfcc9c01e1c513c219847b2e7f8a462630676",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.java-version-mismatch-mc-1-17.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:24ec249ea3ea4e93d0266fc11fcc2ab771768e17fc26ce54ffadeb739f25a68c",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.java-version-mismatch-mc-1-18.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:14b1200c59bdbca38476f3844fbf1dbd76f4239720beae7011ef22b1e95c8ef8",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.java-version-mismatch-mc-1-19.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:08804c1969ea52cd75de7eff026384dea0e3e0fede46de94cb5c9b14610625b8",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.java-version-mismatch-mc-1-20.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:f3fc5f63efeeff5429ec94c103cdbec5045340e5e25cd3b15f646d02a6bb359f",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.java-version-mismatch-mc-1-21.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:99211168b35de1739f128aa3dd2a438ed397149ed90f42dd2215d828f1a09eb1",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.java-version.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:90e44719f81e2c7cce4134e663720d4ba2d15908d83867b9c8fad0d8cd11a6a0",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.jvm-cannot-create-vm.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:e2f0053baa1da9132b4dd6cd8cea449160e8270253b9984ea2481a04379ab735",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.jvm-d3d-render-flag.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:858f2aa4ec3854a3e85bdc2734b2f59710133887b9c09581b67636d5d0faec22",
+          "size_kb": 6,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.jvm-debug-flags-leftover.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:4749e50dae7910274ae7c39778bb1bf7c0d779af0359d7fc7708128f7df7688d",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.jvm-file-encoding.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:17065949be25c073f4b600aa2c0cda6265334b89cbe112d5e3786af915c25e40",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.jvm-headless-misconfig.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:6cc9b955058a91c35ff5883bf4a80f879b44939ac7abe2ed11418bf449cac211",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.jvm-large-pages-crash.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:08bcd54b187e7d62f9f44c696e2674c7880954e404ec4b54f2909991371f1145",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.jvm-legacy-gc-flags.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:187cefba51e43ffdb9c2882132d3da54191a78b5d6efd1641105b56b3e7b9e1f",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.jvm-memory-tuner.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:e85b8210dbf97dfed846197a7237459e8f22af26979d6bbdfd0f01b48e19eacc",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.jvm-metaspace-exhaustion.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:390209e9b9e56cc45d38953a3e794e13f55be47332250ea72384cb194c087167",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.jvm-stack-overflow.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:58b2597e59bbfd4cceb2e57216c91cc37133f9dabd16634335404beb6b09d87a",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.keybind-reset-defaults.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:f3fc7a237be2ea13c71265817f0d61c5fa0d73edb47d0038f5e6cdd8da78a3af",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.language-reset.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:5d5c8e711c21fc28548a4ddc386e33bf46afcb1a8bfa93ef999f263b6a339556",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.launcher-accounts-corrupt.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:a80c8c47c5d4664a67391b6b9e33f7bed621162da4400c6ad98815a3fdb819cd",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.launcher-profile.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:146cf6cde08c4d39fe881a441d071030d99a21c820be1114e489f08bb89f06c2",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.launcher-settings-corrupt.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:507d4b5dcd892a41c3821da6ddc6dfbf42fc9e1259506964bda5f8b6e6110b58",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.launcher-webcache-corrupt.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:a0b4dabec36b2c2960d138b181d4199e56fc9b1d5c187e3cc7bd688179c03732",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.legacy-gc-flags-rejected.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:1bd95b2cb8219d6b8b6ed6e18dbffa48a6b1b5815c803d3c41987a34ddc45513",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.loader-mismatch-fabric-jar-in-forge.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:03e93372aac359be94a12003e1226989cde7380695d42905a9b2e708b594e1eb",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.loader-mismatch-fabric-jar-in-neoforge.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:becf8acd53ce2c36a9a4c40c90c7739b57ce323ab26959251fac7be6e2b6a588",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.loader-mismatch-forge-jar-in-fabric.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:3974267b0004c12e48487012e0ccc8a7d753a3ab8b696b94031638d1c84878bf",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.loader-mismatch-forge-jar-in-neoforge.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:1fe7a01f8152fc832242328d5d1914d5b0344a95e91d8d0a3bc64260cc201a61",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.loader-mismatch-forge-jar-in-quilt.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:f8e736b9e8737b1ce828991e35d339ce69df0a2e49975287f59995385550654b",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.loader-mismatch-neoforge-jar-in-fabric.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:7ab11eac292f200033f0ca23f010d93bbeb0fcfd19a07d32251b8df94fa94b01",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.loader-mismatch-neoforge-jar-in-forge.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:3e619d8299d0c5a0f829557bca74dbf068477a85c6b116a41f6bb890aa1a5b90",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.loader-mismatch.fix": {
+      "latest": "2.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "2.0.0": {
+          "hash": "sha256:bbf812620f669c7d080872434612e10fd4e7e6ae0dc14e532f8a024d0ddf560e",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.logs-disk-bloat.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:29d3c9cad546f4c812974e427f1e03279dba4cf8c48f6ac4517b96874d2dcf8d",
+          "size_kb": 7,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.lwjgl-missing.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:65848642d5f87027fa76c7676103cc8ca1082dbf5e8fcb1e0d45c3880c185ef6",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.max-fps-cap.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:acbd98b0dd5e69252c796f3465d39d9f60e899bc4a9860a44f884e51ff72fb90",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.metaspace-exhausted.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:b7c79c1c69aaaecdd276750818fcd5fc7ab4e24ebfb073751ff7c25b17010e4d",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mipmap-zero.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:96e7aa48226de3170e1320037ce7d18b03ff21682dcecba8226bb6097794c1cf",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-architectury.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:52c14d682a010cf6ce4d295f7b6172de66046b6066b06bf7cd6f67e20556650a",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-athena.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:6f63fa1d1cb0674d35e2be1f9c1100f89deb1520acec54a4a844d5522105911f",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-balm.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:98ada0eea3287d0f95aa74750f657082b75bf4eeb7b87af90927d5c2db5e5a5c",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-bookshelf.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:8c9152385950d7ee232f58c2d4362da42c3c73e7a8812bd21e40a94830902be3",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-botarium.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:7be15a70fe8466882a2225a655a6b27c474dbc083b7bbcef7df0aa69a4fbc2ce",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-cloth-config.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:5c44711ac67c49dc6f34f79dfc851deb83541d221563bb720e5d69d12989828e",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-codechicken-lib.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:f879887df52b68d6802bf62c65d58feeac35a29733f081f55c09201d324b2eb4",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-collective.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:31edf0cc53a54402cc718ce020d245c893458be0ab53e11f8e81b12ba3608465",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-creativecore.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:e85ff72dc34aa3b1f4ee3f04e6e461564ee809e7726201633f5f8f939760dac2",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-cucumber.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:ef67598c6bb81dfcc9b87282e5c22dc486b0f3dde6853b337f1d2f5bd2fa473d",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-curios.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:bf26349019caa1009fcd4542c2954954dd9a6df118380fa9672807392cb45d4c",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-fabric-api.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:5bbaf6c9a8f222fd5d495d5524c19b23710d670e8f6dc52ac851f841f7bee65a",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-fabric-language-kotlin.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:9d5b9c7122e7e76d5e89b1a2898a2b39f6d7f1ccca2c649992f62574b22577d5",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-forge-config-api-port.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:ddbd6053b6b60bd7177737780afcd516fa52cc3507f5833f2f042e24ce00fc43",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-framework.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:158f932ef78d1df1db8787958f2f0bc808cb8393b71fb35b74567aac60fc1001",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-geckolib.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:2f80c95cdd1a25f4de16f06fc9cd397b18c82da92373452489a2089813043ca1",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-iceberg.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:74747ff821ecb9bb5400f343005b5a6eab3b581367549f6a488599e10dafc516",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-jamlib.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:7f9611c1448d64ce6f1a16edd669a027c9f42fa7360ee3504e55b22372198f1f",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-kiwi.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:0cf40dfda5229dcdb9b36cc71d77e26b8198e3ff1df0baf7587f8564b196637e",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-konkrete.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:84f275ee3ccffdf2a66c20db5e6a010299078ebd1d38b20d7c2cac4726485dab",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-kotlin-for-forge.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:fd51fbec3c485f7b08b1b3a2d0da5f9081024c0104a38cef91d4f04c5b24b426",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-mantle.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:7bfd6014440d13e067713dc490d4eeb26f758c6cc2b9a751f766f093dbf973c1",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-midnightlib.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:27b3baa33bafccdb965f2ef007fc86aa55e2705043adcd6611263608d802ac08",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-moonlight-lib.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:4f99659df482186fa9a29a4bfcb96fd424001cda8bfbe5658f9c99f17f88f30e",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-owo-lib.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:29ac06fbd18e13deb620d8168f7c36785aab36216d10003f05ac93c772bd5fa2",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-patchouli.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:8104b952b1720a65426f7eca67af9cea8b03a13d25710339b1c5a9ff4f8856cb",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-placebo.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:9e089196302877508fe5e72756c3fd0ec20b34a5672b4762194f3b426c237c4d",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-prism-lib.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:0f19ea512b1bd6fc1849a036fe2c8edf5b16ee75493b679ef3763135da594636",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-puzzles-lib.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:23fb69b8dc2b9b3acf43b7b80a319fdf4c39151528e167ff2f7e04d87a6df665",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-resourceful-config.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:ac5e62fb0b52a8e731c26ffeac098ddfaf88616d9902edb4846ec95afea48b20",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-resourceful-lib.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:5f83aa7311ee1cd46cb6537c460ac25f911233cd5797a813a639bbd81ff4adfd",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-sophisticated-core.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:ea503c495cf9e85087bba8142b0fb8ac69a6adce16dad265fb5d79a81d12048a",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-structure-gel-api.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:e869df10b938c4ae0b2c5c162b39633bc049735d2a3242d22071b1dece87cda2",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-supermartijn642-core.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:b0b16b1903e3234053c7aee337b643c7a6eb67b16b094a3fbd0be6e3f0f137b7",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-terrablender.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:0603093ea5c49bcbef315f300172e06193128d07cae01164038a8f6e7e85bc9e",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-titanium.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:1c2e5cf146d2d0a3f1b210768f2bde0fa44ea46e927972a841e783f3a18f5005",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-trinkets.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:7a9364d79bfb3f1dd9ce495c36b2ff1575b9b6b47be9e03e289d354938846519",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-yungs-api.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:aa8e217db3e88a84f3556f057b1c0207e3ebb4a81c99a78515ad68b908ed61e0",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency-zeta.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:d603844255ad7980d886c3ae8a7351d4869cb31106916e2e635368f6396ebd94",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.missing-dependency.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:51f3233b948d8ec553836c504bb119d2acfeaf75c1de936330a63efb5cf3df1e",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mixin-apply-failure.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:9a07ce8164613959d9103dc21365c80de6e0dcde22e0bdaccb2b555bf595e39d",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mixin-target-not-found.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:4c6815f04e7622979d8d3ebc1a4c307bd1f2c78c9ef5e693ca1fe560867c7a11",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-conflict-entityculling-optifine.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:3250f102f028ae0bd9c2fcbfb04ed7e29e83f268030fdebb89d8fa7b2112832f",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-conflict-ferritecore-roadrunner.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:e6ec0f8e84ae7df5391ee352e8cd75a5724e2e0deb5661cbb83fe58d713eedfc",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-conflict-immediatelyfast-optifine.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:5eb49bf4845f615b644cf80385c4eaaa8cfead1ff22ee26e318a2da55e00b1bd",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-conflict-iris-optifine.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:9be9557e2f991c20d5398ae778a3432eacf61979b7f476b43a178f593c98ce32",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-conflict-lithium-radium.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:d474355a2948a4882b3b834509a88a7ce1e3c240e81dbfb29644aed14a4d799c",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-conflict-optifabric-sodium.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:a9b59443b1ad562079ec4c90608ee46d1508484694489a54840e981651ed96bd",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-conflict-optifine-embeddium.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:7ac21c156ae38760e29d7f00dc195d5cefd13b22185f9d57346d0f53118c56cc",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-conflict-optifine-rubidium.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:3ef84cc93a483bce9aa1475d0af50cfaf7a0da46c6c685ccf6b1b77809c02824",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-conflict-optifine-sodium.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:7a374f6ac5b5182c1928dddc4d8a9ec0d2681b3e1442253325e24d2bdb4cdbe3",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-conflict-phosphor-starlight.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:26135e9c06531459796615d6509198047571fcfdd42b75b1b22d4546e750533d",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-conflict-sodium-extra-optifine.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:da1361c3232cd44240a49f25fdd73def9f26cece44c0ea12c3907a40a25d954c",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-conflict-sodium-rubidium.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:58eca62eabc5b06a5ade870601d452eb346918e30869ec8326fd40caeb5024b3",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-crash-bisect.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:1b647abdf5bab7b58914f076aad5b59d14ba56eb455c0d172b3e4e1abe93d624",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-version-mismatch-mc-1-12.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:72e3974f4cbe80c7769b0e98bdbffe1241b663a50d0f5fc1be8d1f24d155c737",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-version-mismatch-mc-1-16.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:d936dcbca72d10d496c1ce12e2b975098866fa5757e0f25b7b12eba9b3245db4",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-version-mismatch-mc-1-17.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:b9d6fdef2243c55b7df4f0c9464d1415dfca46733fe5e8039358d8996d8254c8",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-version-mismatch-mc-1-18.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:7ea62ea543b2f14b8ae00732801e322d8225b0b5f64bb9077c9b439135514acc",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-version-mismatch-mc-1-19.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:96bf611892b0e31bc4bf15087163c67ca28fd0ab92e4aaa8d8c3ccaa70e43a9b",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-version-mismatch-mc-1-20.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:af1beef9ee7fcb2fbdccad44eebb87092dc44aa80caa913d0f3e8f3d169d3e06",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-version-mismatch-mc-1-21.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:d266c8427eda44401d405cfd91ed69ee72e7da5c922238c7a28a8797f597a9b7",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-version-updater.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:2b8be51fe5f1cfb1dabb1804c3d1f069eea0bdec9b137e806715f981c0ec8e01",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mod-wrong-version-replace.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:8fb244afdd222b5f99900d8b515264da69fee9aa813f6b31c4d5bca5def2174f",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mods-folder-missing.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:532167c95ca103c46e9416ab985d2ce7c5599e4231c5c53ed2e81e059136ce1c",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mods-safe-mode.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:54b97fbe0b6ff930daa305ac3c619d8f21722caf7165dab081f7255a0af68fbf",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.mouse-sensitivity-reset.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:f0dc4c953b82d2edab74eee1966daefa99dd6bcb43d3ad121bba4a2c9a42b037",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.narrator-disable.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:09b1a70da71eb13471f1e2df9b2ead509fff0130826eaf17b65b82a2e97460f2",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.neoforge-client-config-reset.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:7fba1acb48d56e6dc48b040bf85326225d1c49a893e643094b03da51ce4652e4",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.openal-missing.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:83b4f379d68f87eea4f2e286bed581fb18cbb526f1814d9c570e857c830b74ba",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.optifine-crash.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:7c58ac85b64671cb3a80e0f0180ee19d50ab66fc21efcb1c5c81db9d6b13887e",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.optionsof-corrupt.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:f253fb40a5eaa93a58b49c8628f354593d46f95d65481732ac543de06d846bfd",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.optionsshaders-corrupt.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:e2b660833728bd73f404d78167781234b477e2053c2efe0acb13a85d15f13349",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.particles-minimal.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:0a98af6eaf7515c9df15905101c170448d8f33c0b37136a136f603d57d16d79b",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.pixelmon-duplicate-jar-versions.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:3464f306fa71ac80da1c9df8e1ed32fa70a4dad385deb79837082c22f90aa50c",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.pixelmon-id-limit-exceeded.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:b7f1048673bc1d9088e5bfcfde41196f721bb0211788c62f8831dbeb4d543505",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.pixelmon-insufficient-heap.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:dc17cf5fb25448c753d5bee011d589dbe246e24d3187614e22a6de0ccff728d5",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.pixelmon-spongeforge-entity-block-crash.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:d2dffe28e7565592bd338a7d811f8998c785e807aba60f5b0f62dc5e1c856ac9",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.pixelmon-terraforged-structure-conflict.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:2c35488733f889904bbe4e0ef65aaa0178bf469e6ed82bc429029e3b115cb485",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.quilt-loader-conflict.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:bf2704e04f126d323f8e74e5e2d57f74c1df768898d1b4d32dc434944e8ef9de",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.registry-remap-failure.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:e99a1b4c0ae46b5191acaf0ed3bc6413b07a668ec2100c269e3565def66c86b8",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.render-distance-reduce.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:362476ae9b86895a2f7d5b0a6d556eea116ce3a6d8198d6d1fa0db4986fce983",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.resource-pack.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:b24472dfcf2fb184e7acd0c6a706a8a2d0dd3d00e7026d411193552b23bcc3f5",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.resourcepack-dangling-reference.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:5b25a8546e2df4a68bff99fd82de076477c5915aee99d122466dcbe5d960942e",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.saves-dir-missing.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:478a61e308b8a53a7c1f3c86cb3c922169f7b9b4549067b56973131fe1b61904",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.server-resource-pack-cache.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:d22e5d978aef12579216ebd9b4f63619e1f89ffd6d8ebbef5457990249ba5dc5",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.shader-crash.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:fe14e15cb1d67a3c47aee08ea26d7a314c15b088d557e8538e4184ae3b83bcc2",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.skin-cache-corrupt.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:5fdb6ca3d7bdca7814269993ffda692b212933464bc470e8a285ad8356f147c6",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.sodium-incompatibility.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:b4229c65f1f24ee84770a6b55864962e4f7c6d3c57b3965869eb1c566d73db56",
+          "size_kb": 6,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.sodium-options-corrupt.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:9fef2cc9e1f9540ed752d78f54bf0a6bf213116d1dd523b24284aca5adbaaab8",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.stack-overflow-deep-recursion.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:1f80b5555961a2d9916b4e466e2b0101ba77bcfa53ce85c65eaefa461bb6ff97",
+          "size_kb": 4,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.startup-memory-allocation.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:e16e83cd818fc5b5aed5f216a25b255d3cde602def344416ec0b3e75962d6780",
+          "size_kb": 7,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.touchscreen-mode-off.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:d9b86c60601915fa8e61ea967e0e634f865696ac8907fd76b90e4947a350bfd0",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.usernamecache-corrupt.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:a477f3da48a1219d65bd64b4e72010ea2098e3c05634364dc71f74f263dbc6a8",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.version-jar-corrupt.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:a105fe3eed2416f391a712e4e6b8ccf8e9b169dc720bb3809fc6d2bd52cfb05b",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.version-json-corrupt.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:a4b3d8c3f7f9b1a6e6802be986e3583bcf5985e1beb4de1b51a30e42fa573848",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.version-mismatch-indium-sodium.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:4b86fc4eba0b83fedf94c897c7f967a6419570ea21be433aa6b221e430b47fca",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.version-mismatch-iris-sodium.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:882146ae279f3db3ebaa82b9b63d08f3d62f40a96e541587c4362baf261a715b",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.version-mismatch-sodium-extra-sodium.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:e1f11ac2e8857cae61749062ed4e0f10e1d1b3f9efe0c46ad4b6b87e77ff053a",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.vsync-off.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:29b803c35d367a837b19c2dcab295a57186cc8eb1c856bf2cdeee30067fb03aa",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.minecraft.world-lock-stale.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:486a4e9932b0c66e7c2371c2566c5fb8a684f8a6d796e9429a852b59e786c41c",
+          "size_kb": 5,
+          "platforms": [
+            "windows",
+            "macos",
+            "linux"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.steam.clear-shader-cache.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:e140c180b9cd317dafcce62106e72c2ef55eb7a9313fd0a9f8777f4f0a909237",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.steam.disable-fullscreen-opt.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:27f627ad841b331c725a4efb7bc94a4400ac1dc6dffa7f55c267e009aa767de2",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.steam.disable-fullscreen-optimizations.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:b75fee41f37bf9999b5b186c3f3412360605469a22d1b411bf00f156fdaab416",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.steam.disable-intro-videos.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:cdb12de2c8ffbf30a622b937f921489ba032ea62fec1b43adeff7a2a8987ffa6",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.steam.disable-steam-overlay.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:9a8f74a5251c1b38a4f093573603270b0c5c40d09f0552d877128b1c6b606a60",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.steam.force-dx11.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:168c941b1ce4526451f163a65f44c156232cd8d59b646ccab035ed48ebc65d9e",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.steam.force-dx12.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:9090da906713921bd1c7496d512512600a14ed1f1c16a34171e478a10dfe93a8",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.steam.force-opengl.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:bb634c52cd6a9f9ef298cc07ef62b126fbe526bd4a542bb49c0ef2568306b128",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.steam.force-vulkan.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:e2bb9cb75e19bddb85ba7d09445d3e72278e2937b99621f2cf0a546926ba1970",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.steam.force-windowed.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:432950a98c4ae2d34edca3eaf54d3e23f10cac1b1fcdad141a7924a0a549b403",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.steam.high-dpi-unscaled.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:10ca4261936a8fddfa80babd09808056eb296fc6aeadc03ff9479e9568feac03",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.steam.r6siege-borderless-window-mode.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:1bf89812e78f45d896994ae2d78bab1c447ec9618517f7252114d22ea76ad12b",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.steam.r6siege-reset-video-settings.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:88fc8026ab28b250a930981966ec4b8651dd1a197be9d5eea999667eaa2951df",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.steam.reset-game-video-config.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:6a3b40617526171806395c230dad0d423da0eb37f200d2d1cccdc7c70f373f6a",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.steam.reset-resolution-720p.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:5bbd59d78e4ab2664d361625790126d1ae9a41be44cef0280dbbfee4eb7eff44",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.steam.safe-mode-autoconfig.fix": {
+      "latest": "1.0.0",
+      "tier": 3,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:f87c4abd65e2afd9109994cf4672eff857efd3ecb533813b44433b1239c8697e",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.apple.disk-utility.first-aid": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:33421f2026b3cb506d8a75754e9fcca1b7231b8bc1cbbec162b3e6390fb01dab",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.apple.macos-audio.fix": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:f0b1d843cbbbb2329e903b6d54e34f42921392709ee443794e7ddd98b207ea24",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.apple.macos-browser.cleaner": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:5c0c3f71e76ae9f98f4c26476d45cd60ce7ff2633f72a9dd201e7fde7800a1c8",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.apple.macos-dns.optimizer": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:fb12be8fdbf782eff26b49d2bfadb0ee7b5e34ff28442c1b834d99b8b6a8462b",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.apple.macos-privacy.cleaner": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:b5fbff17d64a4b3b04f90324321a9f0d70aa438a4f9a1ba5da234af2c2c40981",
+          "size_kb": 2,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.apple.macos-security.audit": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:ecc1ad6ab064ba0bf6fe2788675d23328236f15be89af881bfc73b5344367dde",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.apple.macos-startup.optimizer": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:21460b925604f4868b3930ea08b0ca6b0187569737f7fd97f0376abc40229b5f",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.apple.macos-storage.reclaimer": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:ed4c4c670103ea88e0db1c8549b55dda47e89ee44185ba5885ad6ea864e12789",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.network.fix-airdrop": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:6013237d2062e5a2d696f61899de4ba7e24c6fa7548f836450fe8b688d0cded9",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.storage.clear-app-caches": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:c2186b61ccd99fb1b9083060f60fc9c55e9d741f04523e9d48fc5c4a6c0efdc0",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.network.fix-bluetooth": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:9568800b2f6934cdc8a4e46a118e635df63708f3e6f30bd7eb3fafdeb6074e41",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.network.fix-bonjour": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:d7cd03d5d28f319058ba316e31de60f82edc4499788aa3dca2a134cb2921de77",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.browser.fix-cert-errors": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:9b32aec20ec7e35cb36a2b867a8efa935c2eb8e27d20ed65a276ea3df68e2abc",
+          "size_kb": 4,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.browser.fix-chrome-memory": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:c7fc39b299d17db65dc93645a3469401de99754481d9a493018d5080adb392e1",
+          "size_kb": 2,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.browser.clear-cookies": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:255d12b505053ac474e94a0e426ef6b67dfbd8972cb243d584ca3e5f353c2fd1",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.performance.optimize-energy-settings": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:e5e7e0f60760259fc9423bdd01b73f5a22c0424b2d7bd2d97f104e6460fe6b17",
+          "size_kb": 2,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.browser.fix-firefox": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:2906c2b2bd94b64c503f9c417a1c711a753947ece17c1a865a51b88e7f0c08a5",
+          "size_kb": 2,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.security.enable-firewall": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:4bd3b34097f3f141fe409dc1aa7f554cefc2117cb7310a2a0164583483079814",
+          "size_kb": 5,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.security.scan-malware": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:37dd5cffc4ef72ab13d5679ee14cef1c849a235de6c467107902d041ecc5318f",
+          "size_kb": 4,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.network.fix-proxy": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:18e2b3dc121d5d3cd3a6381e5066f37e053a35eedc7b57603d50960a30e081b9",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.browser.fix-slow-safari": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:cb40159f4ec034ebec576bcc525fe6200d256cf806a34a1beb2f4317b38973c1",
+          "size_kb": 2,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.performance.fix-slow-boot": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:e0ace2c423ab35885fae6246dc70658c14500f70ec5498f3b49933b246ea264f",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.performance.fix-spotlight-indexing": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:6291d4f864c2ba7eb35990c02fb2e63f6120813cb86ffeba18ee86f2155e6464",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.performance.clear-system-logs": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:dd05a68fab1a868f0a89ee527a55bade3f7394726559919ba09284ce466f63d8",
+          "size_kb": 2,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.performance.reduce-visual-effects": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:a4dfc391e19f5c972e34269b8a1b5f104d490a61d6dd2211c5e3db4cf91ae348",
+          "size_kb": 6,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.network.fix-vpn": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:259a0bf0656458ae0ac3c7c38ac53119e550044dc5f3b4d450509bb013725c7a",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.network.fix-wifi-disconnect": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:983c04260df7d1787d2c7131e5f715cd3344e7d55c2fc9a13c4d6f381909a2c9",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.network.fix-captive-portal": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:3e6f17d5dca38886782ada8e45dc6b82683999f62de6c572976ab3f428197f2c",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.security.enable-filevault": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:e816de07d256fad906354499c1d13fc8f192a73bda1d3491414c92b17a76f160",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.network.fix-firewall-blocking": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:92ea9c293bafe853e729945f57ba57cd5de9bfee9145986781ab945e4ff2ca2c",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.network.fix-handoff": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:7ff50562deb3dfe98bb72a44e3aa3965f96037f771447d905c7c70e4e49d08be",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.performance.tame-kernel-task": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:91a9c8121f567e6ce188ac79635dd4c25e5a2ca2145ee85c4213fc0094ea9d86",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.performance.clear-ram-pressure": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:89ab5074cd8d1a08459ccb6f6a0e853b4993ef46a4b9ab66442b786396f28419",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.performance.rosetta-audit": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:764c3090c8c583b271651bc3ce907bdcd291d82f1f78f4ef227c644c6abdbfe1",
+          "size_kb": 4,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.security.check-sip": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:e5bec213884a3240c39dc18cf2daf5b576b7fbd234e6f64433c15aac4daa91a9",
+          "size_kb": 2,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.network.fix-slow-internet": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:dc37b40d70d5588fc9ca40a543f26b3edd3c1ed4728435eb6391d78ea0110338",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.performance.fix-timemachine-throttle": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:969d4a6314a13d5cb2f4d4b5b9b9aa7b5251a18fdb1642e545350e069f286703",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.macos.performance.fix-windowserver": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:ee9194806346de50ead142ae553c532b35d37858b0c96589a868d08f0a8fda9a",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.apple.spotlight.rebuild": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:3f3ec18440ce55707e39fc994ad7fc37606538e3110c661d2355187000413842",
+          "size_kb": 4,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
           "min_agent": "0.1.0"
         }
       }
@@ -236,139 +4779,63 @@
     "com.microsoft.defender.repair": {
       "latest": "1.0.0",
       "tier": 1,
+      "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:fcb8705e170f3f19ceec3d82979d657e7bb1d14efadad75a3f37d0db9b457653",
-          "size_kb": 5,
-          "platforms": [
-            "windows"
-          ],
-          "min_agent": "0.1.0"
-        }
-      },
-      "vendor": "Microsoft Corporation"
-    },
-    "com.microsoft.office.repair-install": {
-      "latest": "1.0.0",
-      "tier": 1,
-      "versions": {
-        "1.0.0": {
-          "hash": "sha256:ae67f041d527bd42c9deff2090ea8a09bfe492bdbc7cbf408d67903b26c95eda",
-          "size_kb": 5,
-          "platforms": [
-            "windows"
-          ],
-          "min_agent": "0.1.0"
-        }
-      },
-      "vendor": "Microsoft Corporation"
-    },
-    "com.microsoft.store.reset": {
-      "latest": "1.0.0",
-      "tier": 1,
-      "versions": {
-        "1.0.0": {
-          "hash": "sha256:dccdfb4e2e6138aea4a6424ef0b16749c3dc15782c03c72155ea6e8c714f5999",
+          "hash": "sha256:50eb6d771bf538c20f932c65319bd29f84d9d680e74baec55322ccb13ea1f066",
           "size_kb": 4,
           "platforms": [
             "windows"
           ],
+          "arch": [],
           "min_agent": "0.1.0"
         }
-      },
-      "vendor": "Microsoft Corporation"
+      }
+    },
+    "com.microsoft.office.repair-install": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:2d0ab454593c4c9b0c0c41bb3d6997b864a0f87665b1a1239f175fab7f69f532",
+          "size_kb": 5,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.microsoft.store.reset": {
+      "latest": "1.0.0",
+      "tier": 1,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:896713d20470cff7703138e5ccd1dc302bf0b385dba21fe39679c932413ec298",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
     },
     "com.microsoft.windows-update.reset": {
       "latest": "1.0.0",
       "tier": 1,
+      "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:af526c1cc9c91ebfe2de36f6e1435821341a8b4b3050740c8f00f47ea8a1ba9a",
-          "size_kb": 7,
+          "hash": "sha256:c1220c3fafa59276f26b82d32729613627d0decdd61698a33eb78388db5a8ff0",
+          "size_kb": 5,
           "platforms": [
             "windows"
           ],
-          "min_agent": "0.1.0"
-        }
-      },
-      "vendor": "Microsoft Corporation"
-    },
-    "io.justfixit.gaming.minecraft-java-version-fix": {
-      "latest": "1.0.0",
-      "tier": 3,
-      "versions": {
-        "1.0.0": {
-          "hash": "sha256:3968f6c28eb6fb29d208f566f900c59d8a9aac40457b3868cccf3ac0afabbe24",
-          "size_kb": 6,
-          "platforms": [
-            "windows",
-            "macos",
-            "linux"
-          ],
-          "min_agent": "0.1.0"
-        }
-      }
-    },
-    "io.justfixit.gaming.minecraft-missing-dep-resolver": {
-      "latest": "1.0.0",
-      "tier": 3,
-      "versions": {
-        "1.0.0": {
-          "hash": "sha256:ffe9ed48a06aed6a7efad75711c9611ba26c832740278b359b49633efb617e87",
-          "size_kb": 6,
-          "platforms": [
-            "windows",
-            "macos",
-            "linux"
-          ],
-          "min_agent": "0.1.0"
-        }
-      }
-    },
-    "io.justfixit.gaming.minecraft-jvm-tuner": {
-      "latest": "1.0.0",
-      "tier": 3,
-      "versions": {
-        "1.0.0": {
-          "hash": "sha256:51752ff137d2ad170de5cc1bff7ac638bbb7e597655016f07a9ef91162dd7e1f",
-          "size_kb": 5,
-          "platforms": [
-            "windows",
-            "macos",
-            "linux"
-          ],
-          "min_agent": "0.1.0"
-        }
-      }
-    },
-    "io.justfixit.gaming.minecraft-loader-mismatch-fix": {
-      "latest": "1.0.0",
-      "tier": 3,
-      "versions": {
-        "1.0.0": {
-          "hash": "sha256:7d5621fcfab8c5703eb220bc0ea3b613443797116b20bcf23630e70049f9ca66",
-          "size_kb": 5,
-          "platforms": [
-            "windows",
-            "macos",
-            "linux"
-          ],
-          "min_agent": "0.1.0"
-        }
-      }
-    },
-    "io.justfixit.gaming.minecraft-mod-version-updater": {
-      "latest": "1.0.0",
-      "tier": 3,
-      "versions": {
-        "1.0.0": {
-          "hash": "sha256:ba3144beef8c54026eb79e16b27c77e3071b6c7fcaf177c5e04b9b0204f602bb",
-          "size_kb": 6,
-          "platforms": [
-            "windows",
-            "macos",
-            "linux"
-          ],
+          "arch": [],
           "min_agent": "0.1.0"
         }
       }

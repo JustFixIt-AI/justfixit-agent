@@ -1,0 +1,108 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.windows-bluetooth.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Broken Bluetooth Connections & Pairing",
+    "description": "Enables and restarts the Windows Bluetooth Support Service (bthserv) to recover stuck pairings, unresponsive Bluetooth headphones or mice, and missing Bluetooth toggles after sleep or Windows updates.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "driver",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "bluetooth",
+      "headphones",
+      "mouse",
+      "pairing",
+      "wireless",
+      "bthserv"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "90d310beb3bd82c7a8dea835b2dbba84d5147b2a76935aaa5c98bde2b7f19a69d82023cd72c6f934e98980b02982eaeffd09d5b732695080630b17e3751a3300",
+      "certificate": "production-ed25519-vendor-windows-bluetooth-fix"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "90d310beb3bd82c7a8dea835b2dbba84d5147b2a76935aaa5c98bde2b7f19a69d82023cd72c6f934e98980b02982eaeffd09d5b732695080630b17e3751a3300",
+      "certificate": "production-ed25519-platform-windows-bluetooth-fix"
+    },
+    "content_hash": "sha256:278fb043d260d371bd99457f5f6d1603b43b22007e87445d5c13358c38340edf"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_SERVICE status 'bthserv' == 'stopped'",
+      "CHECK_SERVICE status 'bthserv' == 'running'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Starting Windows Bluetooth Support Service reset'",
+      "LOG 'Connected Bluetooth devices may reconnect briefly'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "ENABLE_SERVICE 'bthserv'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "action": "RESTART_SERVICE 'bthserv'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "action": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "action": "VERIFY CHECK_SERVICE status 'bthserv' == 'running' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "action": "LOG 'Bluetooth Support Service restarted successfully'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "VERIFY CHECK_SERVICE status 'bthserv' == 'running' ON_FAIL LOG_WARNING",
+      "LOG 'Bluetooth service has been reset. Reconnect or pair your device now.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "START_SERVICE 'bthserv'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "action": "LOG 'Rollback complete - Bluetooth Support Service started'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'bthserv' == 'running'"
+    ],
+    "timeout_minutes": 3
+  }
+}

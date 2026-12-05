@@ -162,30 +162,13 @@ pub async fn restart_service(name: &str) -> Result<(), PlatformError> {
 // VSS Snapshots
 // ---------------------------------------------------------------------------
 
-/// Create a Volume Shadow Copy via `%SystemRoot%\System32\vssadmin.exe create shadow /for=C:`.
+/// Create a Volume Shadow Copy for `C:` via native WMI (`Win32_ShadowCopy::Create`,
+/// compatible with Windows 10/11 client SKUs and Server) with `vssadmin` Server fallback.
 pub async fn create_snapshot(description: &str) -> Result<String, PlatformError> {
   info!(description = %description, "creating VSS snapshot");
-
-  let output = tokio::process::Command::new(vss::vssadmin_path())
-    .args(["create", "shadow", "/for=C:"])
-    .output()
-    .await
-    .map_err(|e| PlatformError::SnapshotFailed(e.to_string()))?;
-
-  if !output.status.success() {
-    return Err(PlatformError::SnapshotFailed(format!(
-      "vssadmin create failed: {}",
-      super::command_failure_detail(output.status.code(), &output.stdout, &output.stderr)
-    )));
-  }
-
-  // Parse the shadow copy ID from output
-  let stdout = String::from_utf8_lossy(&output.stdout);
-  let shadow_id = parse_vss_shadow_id(&stdout)
-    .ok_or_else(|| PlatformError::SnapshotFailed("could not parse shadow copy ID".into()))?;
-
-  info!(shadow_id = %shadow_id, "VSS snapshot created");
-  Ok(shadow_id)
+  let snap = vss::create_vss_snapshot("C:").await?;
+  info!(shadow_id = %snap.shadow_copy_id, "VSS snapshot created");
+  Ok(snap.shadow_copy_id)
 }
 
 /// Roll back files from a VSS shadow copy, restoring `changed_paths`.
@@ -257,6 +240,7 @@ pub async fn delete_snapshot(platform_id: &str) -> Result<(), PlatformError> {
       &format!("/shadow={}", platform_id),
       "/quiet",
     ])
+    .creation_flags(CREATE_NO_WINDOW)
     .output()
     .await
     .map_err(|e| PlatformError::SnapshotFailed(e.to_string()))?;
@@ -336,14 +320,4 @@ fn parse_sc_query_output(output: &str) -> Vec<ServiceInfo> {
   }
 
   services
-}
-
-fn parse_vss_shadow_id(output: &str) -> Option<String> {
-  // Look for "Shadow Copy ID:" line
-  for line in output.lines() {
-    if let Some(rest) = line.strip_prefix("   Shadow Copy ID:") {
-      return Some(rest.trim().to_string());
-    }
-  }
-  None
 }

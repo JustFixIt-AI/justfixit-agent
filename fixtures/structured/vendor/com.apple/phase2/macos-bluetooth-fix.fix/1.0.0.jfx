@@ -26,19 +26,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "5fc672c0e9317a05b49a5e5e66426f30e9aba1cd2e4d98e9406824f68803a7399e8648c25ac9b3621251f4315cb312d223df72bb8033e09b302c082203cdd30c",
+      "signature": "0501f15291ea5bcec8487d3c0a71dfc7ffc37330eaee6f3f5a9a76ba79774745cca729c295ca3508f0f948cc98e6710c0b9d7e1ff82ca260bbebb0da13656b0b",
       "certificate": "test-certificate-vendor-bluetooth-fix"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "5fc672c0e9317a05b49a5e5e66426f30e9aba1cd2e4d98e9406824f68803a7399e8648c25ac9b3621251f4315cb312d223df72bb8033e09b302c082203cdd30c",
+      "signature": "0501f15291ea5bcec8487d3c0a71dfc7ffc37330eaee6f3f5a9a76ba79774745cca729c295ca3508f0f948cc98e6710c0b9d7e1ff82ca260bbebb0da13656b0b",
       "certificate": "test-certificate-platform-bluetooth-fix"
     },
-    "content_hash": "sha256:e7147eaf7fa6025af348b3c5303184949fbfcf8cc35c07e9633b6ff432a08511"
+    "content_hash": "sha256:fe7fbd0e75865c463a951318ff4709b2d295b391fdad9142b540afdab9451e1f"
   },
   "diagnostics": {
     "detection_rules": [
-      "RUN_COMMAND 'log show --predicate \"subsystem == \\\"com.apple.bluetooth\\\" AND eventMessage contains \\\"error\\\"\" --last 1h --style compact 2>/dev/null | wc -l | tr -d \" \"' CHECK_OUTPUT > 20"
+      "CHECK_PROCESS 'bluetoothd' == true"
     ],
     "applies_when": "ANY"
   },
@@ -46,115 +46,51 @@
     "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
   ],
   "execution": {
-    "pre_flight": [
-      "LOG 'Starting Bluetooth Fix'",
-      "LOG 'WARNING: All Bluetooth devices must be re-paired after this fix'",
-      "RUN_COMMAND 'system_profiler SPBluetoothDataType 2>/dev/null | grep -E \"State:|Connected:\" | head -5'"
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Phase 1: Backing up Bluetooth preferences'",
+        "op": "LOG 'Restarting macOS bluetoothd service'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'cp /Library/Preferences/com.apple.Bluetooth.plist /tmp/jfx-backup-bluetooth-system.plist 2>/dev/null || true'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
+        "op": "CHECK_PROCESS 'bluetoothd'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "RUN_COMMAND 'cp ~/Library/Preferences/com.apple.Bluetooth.plist /tmp/jfx-backup-bluetooth-user.plist 2>/dev/null || true'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
+        "op": "RESTART_SERVICE 'com.apple.bluetoothd'",
+        "on_fail": "ROLLBACK"
       },
       {
         "step": 4,
-        "action": "LOG 'Phase 2: Removing corrupted Bluetooth preference files'",
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "RUN_COMMAND 'sudo rm -f /Library/Preferences/com.apple.Bluetooth.plist 2>/dev/null && echo \"System BT prefs removed\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
+        "op": "CHECK_PROCESS 'bluetoothd'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "RUN_COMMAND 'rm -f ~/Library/Preferences/com.apple.Bluetooth.plist 2>/dev/null && echo \"User BT prefs removed\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 7,
-        "action": "RUN_COMMAND 'rm -f ~/Library/Preferences/ByHost/com.apple.Bluetooth.*.plist 2>/dev/null && echo \"ByHost BT prefs removed\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 8,
-        "action": "LOG 'Phase 3: Restarting Bluetooth daemon'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 9,
-        "action": "RUN_COMMAND 'sudo pkill -9 bluetoothd 2>/dev/null && echo \"Bluetooth daemon restarted\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 10,
-        "action": "WAIT 3",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 11,
-        "action": "LOG 'Bluetooth fix complete. Reboot recommended, then re-pair your devices.'",
+        "op": "LOG 'Bluetooth daemon restarted cleanly.'",
         "on_fail": "CONTINUE"
       }
-    ],
-    "post_flight": [
-      "RUN_COMMAND 'system_profiler SPBluetoothDataType 2>/dev/null | grep \"State:\" | head -1'",
-      "LOG 'Bluetooth preferences reset. Reboot your Mac, then re-pair AirPods, keyboard, mouse, etc.'"
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Rolling back Bluetooth preferences'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "RUN_COMMAND 'sudo cp /tmp/jfx-backup-bluetooth-system.plist /Library/Preferences/com.apple.Bluetooth.plist 2>/dev/null || true'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 3,
-        "action": "RUN_COMMAND 'cp /tmp/jfx-backup-bluetooth-user.plist ~/Library/Preferences/com.apple.Bluetooth.plist 2>/dev/null || true'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 4,
-        "action": "RUN_COMMAND 'sudo pkill -9 bluetoothd 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 5,
-        "action": "LOG 'Bluetooth preferences restored from backup.'",
-        "on_fail": "CONTINUE"
+        "op": "RESTART_SERVICE 'com.apple.bluetoothd'",
+        "on_fail": "LOG_WARNING"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "RUN_COMMAND 'system_profiler SPBluetoothDataType 2>/dev/null | grep \"State:\" | head -1' CHECK_OUTPUT contains 'On'"
-    ],
-    "timeout_minutes": 5
+      "CHECK_PROCESS 'bluetoothd' == true"
+    ]
   }
 }

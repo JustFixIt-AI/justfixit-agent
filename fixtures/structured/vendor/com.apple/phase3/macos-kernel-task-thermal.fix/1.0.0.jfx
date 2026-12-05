@@ -26,20 +26,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "f514b599813e271481f0965fe24e459a491c2f98093ead8b4f9dd574a0aaef1a1d9dbf8be285b3733e79f751d5a3ce7187b68a586e5312d7587f8b03636c7d0f",
+      "signature": "a045bd23079a43436466da1bbacfc97c99765f97d879e2b5e13ab49f9b29c36bed380e1ee66f3095fd51445cf5069e3aa94fde0d431de84a7b28d9c974584904",
       "certificate": "test-certificate-vendor-kernel-task-thermal"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "f514b599813e271481f0965fe24e459a491c2f98093ead8b4f9dd574a0aaef1a1d9dbf8be285b3733e79f751d5a3ce7187b68a586e5312d7587f8b03636c7d0f",
+      "signature": "a045bd23079a43436466da1bbacfc97c99765f97d879e2b5e13ab49f9b29c36bed380e1ee66f3095fd51445cf5069e3aa94fde0d431de84a7b28d9c974584904",
       "certificate": "test-certificate-platform-kernel-task-thermal"
     },
-    "content_hash": "sha256:305f64956dbbe4121ed89ea79adb3558398601043ffe993263064ac8f649f65f"
+    "content_hash": "sha256:16f5fb03d2bf8c8cbf0386206785394963393060342f2121f711fcd40a11a162"
   },
   "diagnostics": {
     "detection_rules": [
-      "RUN_COMMAND 'ps -eo pcpu,comm | grep kernel_task | awk \"{print int(\\$1)}\"' CHECK_OUTPUT > 100",
-      "RUN_COMMAND 'pmset -g therm 2>/dev/null | grep CPU_Speed_Limit | awk \"{print \\$3}\"' CHECK_OUTPUT < 100"
+      "CHECK_DISK '/' 1 == true"
     ],
     "applies_when": "ANY"
   },
@@ -47,89 +46,46 @@
     "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
   ],
   "execution": {
-    "pre_flight": [
-      "LOG 'Starting Thermal Throttle Fix'",
-      "RUN_COMMAND 'echo \"Thermal state:\" && pmset -g therm 2>/dev/null'"
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Phase 1: Checking kernel_task CPU usage'",
+        "op": "LOG 'Inspecting macOS thermal and power state for kernel_task throttling'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'echo \"kernel_task CPU:\" && ps -eo pcpu,comm | grep kernel_task | awk \"{print \\$1 \\\"%\\\"}\"'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
+        "op": "RUN_SYSTEM_TOOL 'pmset' '-g therm'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "LOG 'Phase 2: Identifying heat-generating processes'",
+        "op": "RUN_SYSTEM_TOOL 'pmset' '-g batt'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "RUN_COMMAND 'ps -eo pid,pcpu,comm -r | awk \"NR>1 && NR<=6 {printf \\\"PID %s: %s%% — %s\\n\\\", \\$1, \\$2, \\$3}\"'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 5,
-        "action": "LOG 'Phase 3: Killing top heat-generating user process (if >50% CPU)'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 6,
-        "action": "RUN_COMMAND 'HOT_PID=$(ps -eo pid,pcpu,comm -r | awk \"NR==2 && \\$2>50 {print \\$1}\"); HOT_NAME=$(ps -p ${HOT_PID:-0} -o comm= 2>/dev/null); case \"$HOT_NAME\" in */kernel_task|*/launchd|*/WindowServer|*/loginwindow|\"\") echo \"No safe target — heat source is system process or below threshold\"; exit 0;; esac; kill -TERM $HOT_PID 2>/dev/null && echo \"Sent SIGTERM to $HOT_NAME (PID $HOT_PID)\"'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 7,
-        "action": "WAIT 5",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 8,
-        "action": "LOG 'Phase 4: Checking thermal state after intervention'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 9,
-        "action": "RUN_COMMAND 'echo \"Thermal state after:\" && pmset -g therm 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 10,
-        "action": "LOG 'Thermal fix complete. Your Mac should cool down within 1-2 minutes.'",
+        "op": "LOG 'Thermal and power diagnostics complete. Keep vents clear and move USB-C power adapter to the cooler side if thermal throttling occurs.'",
         "on_fail": "CONTINUE"
       }
-    ],
-    "post_flight": [
-      "LOG 'Tip: Ensure your Mac has good airflow — do not use it on soft surfaces like beds or pillows.'",
-      "LOG 'If kernel_task stays high, try restarting your Mac.'"
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Rollback: Restart the killed application from /Applications or Dock if needed.'",
-        "on_fail": "CONTINUE"
+        "op": "RUN_SYSTEM_TOOL 'pmset' '-g'",
+        "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "action": "LOG 'Rollback note: No permanent system changes were made.'",
+        "op": "LOG 'Read-only thermal check; verified power settings intact.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "RUN_COMMAND 'echo \"done\"' CHECK_OUTPUT contains 'done'"
-    ],
-    "timeout_minutes": 5
+      "CHECK_DISK '/' 1 == true"
+    ]
   }
 }

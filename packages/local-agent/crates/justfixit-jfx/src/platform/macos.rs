@@ -9,6 +9,73 @@ use super::{
   validate_path_arg, validate_readonly_path_arg, validate_system_tool, validate_system_tool_args,
 };
 
+/// Determine whether a macOS `RUN_SYSTEM_TOOL` invocation requires root
+/// privileges.
+///
+/// Keeping per-user (`defaults` on user domains) and strictly read-only
+/// inspection tools (`sw_vers`, `system_profiler`, `fdesetup status`,
+/// `socketfilterfw --get*`, `diskutil info`/`list`/`verifyVolume`, `mdutil -s`,
+/// `pmset -g`, `networksetup -list*`/`-get*`, query-only `sntp`, read-only
+/// `nvram`/`tmutil`) unelevated prevents `defaults write` from mutating
+/// `/var/root/Library/Preferences/` instead of the logged-in user's preferences
+/// and avoids spurious admin prompts on report-only audits.
+fn macos_system_tool_requires_admin(canonical: &str, args: &[String]) -> bool {
+  match canonical {
+    "sw_vers" | "system_profiler" | "uname" | "lsblk" => false,
+    "fdesetup" => !args
+      .first()
+      .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "status" | "isactive")),
+    "defaults" => args.iter().any(|a| a.starts_with("/Library")),
+    "socketfilterfw" => args
+      .iter()
+      .any(|a| a.to_ascii_lowercase().starts_with("--set")),
+    "sntp" => args
+      .iter()
+      .any(|a| matches!(a.to_ascii_lowercase().as_str(), "-s" | "-ss")),
+    "diskutil" => args.first().is_some_and(|s| {
+      matches!(
+        s.to_ascii_lowercase().as_str(),
+        "repairvolume" | "repairdisk" | "erasedisk" | "erasevolume"
+      )
+    }),
+    "mdutil" => args
+      .iter()
+      .any(|a| a.starts_with('-') && !a.eq_ignore_ascii_case("-s")),
+    "pmset" => args
+      .iter()
+      .any(|a| matches!(a.as_str(), "-a" | "-b" | "-c" | "-u" | "restoredefaults")),
+    "networksetup" => args.iter().any(|a| {
+      let lower = a.to_ascii_lowercase();
+      lower.starts_with("-set")
+        || matches!(
+          lower.as_str(),
+          "-createnetworkservice"
+            | "-removenetworkservice"
+            | "-removepreferredwirelessnetwork"
+            | "-createlocation"
+            | "-deletelocation"
+            | "-switchtolocation"
+        )
+    }),
+    "softwareupdate" => args.iter().any(|a| {
+      matches!(
+        a.as_str(),
+        "--install" | "--install-rosetta" | "--background-critical"
+      ) || (a.starts_with('-') && !a.starts_with("--") && a.chars().skip(1).any(|c| c == 'i'))
+    }),
+    "tmutil" => args.first().is_some_and(|s| {
+      !matches!(
+        s.to_ascii_lowercase().as_str(),
+        "status" | "listlocalsnapshots"
+      )
+    }),
+    "nvram" => !args
+      .iter()
+      .all(|a| matches!(a.as_str(), "-p" | "-x" | "-xp" | "-px")),
+    _ => true,
+  }
+}
+
 /// macOS platform translator.
 #[derive(Debug)]
 pub struct MacosTranslator;
@@ -53,11 +120,7 @@ impl PlatformTranslator for MacosTranslator {
         let name = validate_identifier(name, "service name")?;
         Ok(PlatformCommand {
           executable: "launchctl".into(),
-          args: vec![
-            "load".into(),
-            "-w".into(),
-            format!("/Library/LaunchDaemons/{name}.plist"),
-          ],
+          args: vec!["enable".into(), format!("system/{name}")],
           requires_admin: true,
           description: format!("Enable service {name}"),
         })
@@ -66,11 +129,7 @@ impl PlatformTranslator for MacosTranslator {
         let name = validate_identifier(name, "service name")?;
         Ok(PlatformCommand {
           executable: "launchctl".into(),
-          args: vec![
-            "unload".into(),
-            "-w".into(),
-            format!("/Library/LaunchDaemons/{name}.plist"),
-          ],
+          args: vec!["disable".into(), format!("system/{name}")],
           requires_admin: true,
           description: format!("Disable service {name}"),
         })
@@ -311,6 +370,12 @@ impl PlatformTranslator for MacosTranslator {
         requires_admin: false,
         description: "Clear thumbnail cache".into(),
       }),
+      JfxOperation::ResetWindowsUpdateCache => Err(TranslateError::UnsupportedOperation(
+        "RESET_WINDOWS_UPDATE_CACHE is Windows-only".into(),
+      )),
+      JfxOperation::ClearPrintQueue => Err(TranslateError::UnsupportedOperation(
+        "CLEAR_PRINT_QUEUE is Windows-only".into(),
+      )),
 
       // ── System ──
       JfxOperation::Reboot => Ok(PlatformCommand {
@@ -322,10 +387,17 @@ impl PlatformTranslator for MacosTranslator {
       JfxOperation::RunSystemTool { tool, args } => {
         let canonical = validate_system_tool(tool)?;
         validate_system_tool_args(args)?;
+        // Apple's Application Firewall CLI lives outside standard `$PATH`.
+        let executable = if canonical == "socketfilterfw" {
+          "/usr/libexec/ApplicationFirewall/socketfilterfw"
+        } else {
+          canonical
+        };
+        let requires_admin = macos_system_tool_requires_admin(canonical, args);
         Ok(PlatformCommand {
-          executable: canonical.into(),
+          executable: executable.into(),
           args: args.clone(),
-          requires_admin: true,
+          requires_admin,
           description: format!("Run system tool: {canonical}"),
         })
       }
@@ -520,10 +592,7 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "launchctl");
-    assert_eq!(
-      cmd.args,
-      ["load", "-w", "/Library/LaunchDaemons/com.apple.ftpd.plist"]
-    );
+    assert_eq!(cmd.args, ["enable", "system/com.apple.ftpd"]);
     assert!(cmd.requires_admin);
   }
 
@@ -535,14 +604,7 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "launchctl");
-    assert_eq!(
-      cmd.args,
-      [
-        "unload",
-        "-w",
-        "/Library/LaunchDaemons/com.apple.ftpd.plist"
-      ]
-    );
+    assert_eq!(cmd.args, ["disable", "system/com.apple.ftpd"]);
   }
 
   // ── Process ──
@@ -800,15 +862,25 @@ mod tests {
 
   #[test]
   fn run_system_tool() {
-    let cmd = t()
+    let verify = t()
       .translate(&JfxOperation::RunSystemTool {
         tool: "diskutil".into(),
         args: vec!["verifyVolume".into(), "/".into()],
       })
       .unwrap();
-    assert_eq!(cmd.executable, "diskutil");
-    assert_eq!(cmd.args, ["verifyVolume", "/"]);
-    assert!(cmd.requires_admin);
+    assert_eq!(verify.executable, "diskutil");
+    assert_eq!(verify.args, ["verifyVolume", "/"]);
+    assert!(!verify.requires_admin);
+
+    let repair = t()
+      .translate(&JfxOperation::RunSystemTool {
+        tool: "diskutil".into(),
+        args: vec!["repairVolume".into(), "/".into()],
+      })
+      .unwrap();
+    assert_eq!(repair.executable, "diskutil");
+    assert_eq!(repair.args, ["repairVolume", "/"]);
+    assert!(repair.requires_admin);
   }
 
   // ── Diagnostics ──
@@ -943,7 +1015,7 @@ mod tests {
   fn get_os_version() {
     let cmd = t().translate(&JfxOperation::GetOsVersion).unwrap();
     assert_eq!(cmd.executable, "sw_vers");
-    assert!(cmd.args.is_empty());
+    assert_eq!(cmd.args, Vec::<String>::new());
   }
 
   #[test]
@@ -1147,5 +1219,82 @@ mod tests {
       }),
       Err(TranslateError::InvalidArgument(_))
     ));
+  }
+
+  #[test]
+  fn feat003_macos_system_tools_translate_cleanly() {
+    let fw_get = t()
+      .translate(&JfxOperation::RunSystemTool {
+        tool: "socketfilterfw".into(),
+        args: vec!["--getglobalstate".into()],
+      })
+      .expect("socketfilterfw --getglobalstate should translate");
+    assert_eq!(
+      fw_get.executable,
+      "/usr/libexec/ApplicationFirewall/socketfilterfw"
+    );
+    assert_eq!(fw_get.args, vec!["--getglobalstate"]);
+    assert!(
+      !fw_get.requires_admin,
+      "read-only socketfilterfw --getglobalstate must stay unelevated"
+    );
+
+    let fw_set = t()
+      .translate(&JfxOperation::RunSystemTool {
+        tool: "socketfilterfw".into(),
+        args: vec!["--setglobalstate".into(), "on".into()],
+      })
+      .expect("socketfilterfw --setglobalstate on should translate");
+    assert_eq!(
+      fw_set.executable,
+      "/usr/libexec/ApplicationFirewall/socketfilterfw"
+    );
+    assert!(
+      fw_set.requires_admin,
+      "mutating socketfilterfw --setglobalstate on must require admin"
+    );
+
+    for (tool, args, expected_admin) in [
+      ("systemsetup", vec!["-getusingnetworktime".into()], true),
+      ("sntp", vec!["-sS".into(), "time.apple.com".into()], true),
+      ("sntp", vec!["time.apple.com".into()], false),
+      ("fdesetup", vec!["status".into()], false),
+      ("sw_vers", vec![], false),
+      ("system_profiler", vec!["SPHardwareDataType".into()], false),
+      ("softwareupdate", vec!["--background-critical".into()], true),
+      (
+        "defaults",
+        vec![
+          "write".into(),
+          "com.apple.universalaccess".into(),
+          "reduceTransparency".into(),
+          "-bool".into(),
+          "true".into(),
+        ],
+        false,
+      ),
+      (
+        "defaults",
+        vec![
+          "read".into(),
+          "com.apple.universalaccess".into(),
+          "reduceTransparency".into(),
+        ],
+        false,
+      ),
+    ] {
+      let cmd = t()
+        .translate(&JfxOperation::RunSystemTool {
+          tool: tool.into(),
+          args: args.clone(),
+        })
+        .unwrap_or_else(|e| panic!("{tool} should translate: {e}"));
+      assert_eq!(cmd.executable, tool);
+      assert_eq!(cmd.args, args);
+      assert_eq!(
+        cmd.requires_admin, expected_admin,
+        "unexpected requires_admin for {tool} {args:?}"
+      );
+    }
   }
 }

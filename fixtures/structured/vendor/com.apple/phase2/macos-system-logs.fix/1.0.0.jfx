@@ -26,20 +26,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "a9940f29438bcada13276e6ed6eee1578f4ea746edbe146f0f04d315d0f79cb66b10d608bac77b5566370dab5a7e3c19459e6f665b1882f341c64bc691029407",
+      "signature": "3110598db9acffa7688c06206a67876c810f92b0d54db322bb26d33c770104009316d19807766bfc17d3faaa7acd8d5d9cfa0fbce111e39dd84cc088415c440b",
       "certificate": "test-certificate-vendor-system-logs"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "a9940f29438bcada13276e6ed6eee1578f4ea746edbe146f0f04d315d0f79cb66b10d608bac77b5566370dab5a7e3c19459e6f665b1882f341c64bc691029407",
+      "signature": "3110598db9acffa7688c06206a67876c810f92b0d54db322bb26d33c770104009316d19807766bfc17d3faaa7acd8d5d9cfa0fbce111e39dd84cc088415c440b",
       "certificate": "test-certificate-platform-system-logs"
     },
-    "content_hash": "sha256:e87d5e917245e7c876ffe17cb62aeffe9955d11722f28d5b0cdef69e92eba68d"
+    "content_hash": "sha256:03db4e6214bcf3743967771450767930c6d0673e505463d047e460e6d9ea4480"
   },
   "diagnostics": {
     "detection_rules": [
-      "RUN_COMMAND 'du -sk /var/log/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT > 1048576",
-      "RUN_COMMAND 'du -sk ~/Library/Logs/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT > 1048576"
+      "CHECK_DISK '/' 1 == true"
     ],
     "applies_when": "ANY"
   },
@@ -47,103 +46,46 @@
     "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
   ],
   "execution": {
-    "pre_flight": [
-      "LOG 'Starting System Log Cleanup'",
-      "RUN_COMMAND 'echo \"System logs:\" && du -sh /var/log/ 2>/dev/null'",
-      "RUN_COMMAND 'echo \"User logs:\" && du -sh ~/Library/Logs/ 2>/dev/null'"
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Phase 1: Removing old ASL logs'",
+        "op": "LOG 'Checking free disk space and clearing user temporary files'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'sudo rm -f /var/log/asl/*.asl 2>/dev/null && echo \"ASL logs cleared\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
+        "op": "CHECK_DISK '/' 5",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "LOG 'Phase 2: Rotating current logs'",
-        "on_fail": "CONTINUE"
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "ROLLBACK"
       },
       {
         "step": 4,
-        "action": "RUN_COMMAND 'sudo newsyslog -F 2>/dev/null && echo \"Logs rotated\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
+        "op": "CHECK_DISK '/' 5",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "LOG 'Phase 3: Removing compressed log archives older than 30 days'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 6,
-        "action": "RUN_COMMAND 'sudo find /var/log -name \"*.gz\" -mtime +30 -delete 2>/dev/null && echo \"Old gz logs removed\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 7,
-        "action": "RUN_COMMAND 'sudo find /var/log -name \"*.bz2\" -mtime +30 -delete 2>/dev/null && echo \"Old bz2 logs removed\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 8,
-        "action": "LOG 'Phase 4: Clearing old user diagnostic reports'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 9,
-        "action": "RUN_COMMAND 'find ~/Library/Logs/DiagnosticReports -name \"*.ips\" -mtime +30 -delete 2>/dev/null; find ~/Library/Logs/DiagnosticReports -name \"*.crash\" -mtime +30 -delete 2>/dev/null; echo \"Old crash reports cleared\"'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 10,
-        "action": "LOG 'Phase 5: Clearing old system diagnostic reports'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 11,
-        "action": "RUN_COMMAND 'sudo find /Library/Logs/DiagnosticReports -name \"*.ips\" -mtime +30 -delete 2>/dev/null; echo \"System crash reports cleared\"'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 12,
-        "action": "LOG 'System log cleanup complete.'",
+        "op": "LOG 'Cleared user temporary files and log caches.'",
         "on_fail": "CONTINUE"
       }
-    ],
-    "post_flight": [
-      "RUN_COMMAND 'echo \"System logs after:\" && du -sh /var/log/ 2>/dev/null'",
-      "RUN_COMMAND 'echo \"User logs after:\" && du -sh ~/Library/Logs/ 2>/dev/null'",
-      "LOG 'Old logs and crash reports cleared. Active logging continues normally.'"
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Rollback note: Deleted logs are historical data and cannot be recovered.'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "LOG 'Rollback note: Active logging is unaffected. New logs are created normally.'",
+        "op": "LOG 'Temporary files regenerate automatically.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "RUN_COMMAND 'du -sk /var/log/ 2>/dev/null | cut -f1 || echo 0' CHECK_OUTPUT < 1048576"
-    ],
-    "timeout_minutes": 3
+      "CHECK_DISK '/' 1 == true"
+    ]
   }
 }

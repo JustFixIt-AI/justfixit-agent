@@ -21,8 +21,12 @@ use std::path::PathBuf;
 const DEMO_KEY_REL: &str =
   "../../../../fixtures/structured/experimental/com.minecraft/DEMO_PUBLIC_KEY.hex";
 const DEV_KEY_REL: &str = "../../../../fixtures/dev-trusted-pubkey.hex";
-const DEV_FIXTURE_KEY_HEX: &str =
-  "2e2995f974ae60c1ab0250e8ef8598aabd2c1293c7ed88ed8515c5a5fd092383";
+const RETIRED_DEV_FIXTURE_KEY_HEXES: &[&str] = &[
+  "2e2995f974ae60c1ab0250e8ef8598aabd2c1293c7ed88ed8515c5a5fd092383",
+  "72f8a0433dbc8c6603d87b3bc85fcc38fb1fba1dc76d9ab944ca77dc3a30dc00",
+  "e15313af7da27bdb32b05cc11fb125c0c4380878541bacb942509b7e6791bfa5",
+  "b3d3c0a91c008ea2ade8bd81844e89b58df69ba5e64c656d803c51b1eb1170a7",
+];
 const COMMITTED_PROD_KEY_REL: &str = "../../../../config/trust/jfx-production-public-key.hex";
 
 fn is_hex64(s: &str) -> bool {
@@ -52,7 +56,7 @@ fn main() {
     .map(|s| s.trim().to_ascii_lowercase())
     .unwrap_or_default();
   let dev_fixture = std::fs::read_to_string(&dev_path).map_or_else(
-    |_| DEV_FIXTURE_KEY_HEX.to_string(),
+    |_| RETIRED_DEV_FIXTURE_KEY_HEXES[0].to_string(),
     |s| s.trim().to_ascii_lowercase(),
   );
 
@@ -101,7 +105,7 @@ fn main() {
       let k = key.to_ascii_lowercase();
       k == demo
         || k == dev_fixture
-        || k == DEV_FIXTURE_KEY_HEX
+        || RETIRED_DEV_FIXTURE_KEY_HEXES.contains(&k.as_str())
         || k
           .chars()
           .next()

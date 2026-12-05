@@ -14,6 +14,15 @@
     onDiscoverFix?: () => void;
   } = $props();
 
+  let avatarFailed = $state(false);
+
+  $effect(() => {
+    void auth.user?.photoURL;
+    avatarFailed = false;
+  });
+
+  const agentUnavailable = $derived(health.connecting || !!health.error);
+
   onMount(() => health.start());
   onDestroy(() => health.stop());
 </script>
@@ -50,8 +59,14 @@
     <div class="header-right">
       {#if auth.isAuthenticated && auth.user}
         <button data-testid="dashboard-user-menu" onclick={onSettings} class="user-btn" aria-label="User menu">
-          {#if auth.user.photoURL}
-            <img src={auth.user.photoURL} alt="" class="user-avatar" referrerpolicy="no-referrer" />
+          {#if auth.user.photoURL && !avatarFailed}
+            <img
+              src={auth.user.photoURL}
+              alt=""
+              class="user-avatar"
+              referrerpolicy="no-referrer"
+              onerror={() => avatarFailed = true}
+            />
           {:else}
             <div class="user-avatar-placeholder">
               {auth.user.displayName?.[0] || auth.user.email?.[0] || '?'}
@@ -80,23 +95,25 @@
 
     <button data-testid="dashboard-scan"
       onclick={onDiagnose}
-      disabled={health.connecting}
-      class="scan-btn {health.connecting ? 'disabled' : ''}"
+      disabled={agentUnavailable}
+      class="scan-btn {agentUnavailable ? 'disabled' : ''}"
     >
       {#if health.connecting}
         Connecting...
+      {:else if health.error}
+        Agent Offline
       {:else}
         Scan for Issues
       {/if}
     </button>
 
-    {#if onCategoryPicker && !health.connecting}
+    {#if onCategoryPicker && !agentUnavailable}
       <button data-testid="dashboard-describe-problem" onclick={onCategoryPicker} class="category-btn">
         I know what's wrong
       </button>
     {/if}
 
-    {#if onMinecraft && !health.connecting}
+    {#if onMinecraft && !agentUnavailable}
       <button data-testid="dashboard-minecraft-helper" onclick={onMinecraft} class="minecraft-btn">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="2" y="6" width="20" height="12" rx="2"/>
@@ -109,7 +126,7 @@
       </button>
     {/if}
 
-    {#if onDiscoverFix && !health.connecting}
+    {#if onDiscoverFix && !agentUnavailable}
       <button data-testid="dashboard-find-a-certified-fix" onclick={onDiscoverFix} class="discover-btn">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>

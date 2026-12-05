@@ -33,9 +33,31 @@ pub fn is_allowed_host(host: &str) -> bool {
   false
 }
 
-/// Validate that `raw` is a syntactically valid `https://` URL targeting an
-/// allowed JustFixIt host on the default HTTPS port without embedded credentials (#189).
-pub fn validate_trusted_https_url(raw: &str) -> Result<reqwest::Url, String> {
+/// Official GitHub organization permitted for signed binary/model release downloads (ADR-017).
+const ALLOWED_GITHUB_ORG: &str = "JustFixIt-AI";
+
+/// Official GitHub release-asset CDN hosts permitted strictly on HTTP redirects from
+/// a validated `github.com/JustFixIt-AI/<repo>/releases/download/<tag>/<asset>` URL (ADR-017).
+const ALLOWED_GITHUB_ASSET_CDN_HOSTS: &[&str] = &[
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+  "github-releases.githubusercontent.com",
+];
+
+/// Validate a single URL path segment for GitHub release coordinates (repo, tag, asset).
+fn is_safe_github_release_segment(segment: &str) -> bool {
+  !segment.is_empty()
+    && segment != "."
+    && segment != ".."
+    && !segment.contains("..")
+    && segment
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+}
+
+/// Validate that `raw` is a syntactically valid `https://` URL on port 443 with no embedded
+/// credentials, returning the parsed URL and its lowercase host (#189).
+fn parse_base_https_url(raw: &str) -> Result<(reqwest::Url, String), String> {
   let trimmed = raw.trim();
   let parsed = reqwest::Url::parse(trimmed).map_err(|e| format!("invalid URL '{trimmed}': {e}"))?;
   if parsed.scheme() != "https" {
@@ -49,11 +71,95 @@ pub fn validate_trusted_https_url(raw: &str) -> Result<reqwest::Url, String> {
   }
   let host = parsed
     .host_str()
-    .ok_or_else(|| format!("URL missing host: {trimmed}"))?;
-  if !is_allowed_host(host) {
+    .ok_or_else(|| format!("URL missing host: {trimmed}"))?
+    .to_ascii_lowercase();
+  Ok((parsed, host))
+}
+
+/// Validate that `raw` is a syntactically valid `https://` URL targeting an
+/// allowed JustFixIt host on the default HTTPS port without embedded credentials (#189).
+pub fn validate_trusted_https_url(raw: &str) -> Result<reqwest::Url, String> {
+  let (parsed, host) = parse_base_https_url(raw)?;
+  if !is_allowed_host(&host) {
     return Err(format!("untrusted download/manifest host rejected: {host}"));
   }
   Ok(parsed)
+}
+
+/// Validate that `raw` is a trusted download URL for signed binary/model artifacts (ADR-017).
+///
+/// Accepts either:
+/// - A first-party JustFixIt HTTPS URL (`justfixit.ai` / `*.justfixit.ai`), OR
+/// - A tightly scoped GitHub Releases asset URL under our verified `JustFixIt-AI` org:
+///   `https://github.com/JustFixIt-AI/<repo>/releases/download/<tag>/<asset>`
+///   (no query string, no fragment, no traversal, no percent-encoded separators).
+///
+/// Every artifact downloaded via this policy still undergoes mandatory SHA-256 and
+/// Ed25519 signature verification against compiled-in `TRUSTED_SIGNING_KEYS`.
+pub fn validate_trusted_artifact_download_url(raw: &str) -> Result<reqwest::Url, String> {
+  if raw.contains('\\') {
+    return Err(format!(
+      "backslash rejected in artifact URL: {}",
+      raw.trim()
+    ));
+  }
+  let (parsed, host) = parse_base_https_url(raw)?;
+  if is_allowed_host(&host) {
+    return Ok(parsed);
+  }
+  if host != "github.com" {
+    return Err(format!("untrusted artifact download host rejected: {host}"));
+  }
+  if parsed.query().is_some() || parsed.fragment().is_some() {
+    return Err("GitHub Releases artifact URL must not contain query or fragment".into());
+  }
+  let path = parsed.path();
+  let path_lower = path.to_ascii_lowercase();
+  if path_lower.contains("%2e")
+    || path_lower.contains("%2f")
+    || path_lower.contains("%5c")
+    || path_lower.contains("%00")
+  {
+    return Err(format!(
+      "encoded traversal or separator rejected in artifact URL path: {path}"
+    ));
+  }
+  // Exact 6-segment path with no empty segments (`//`) or trailing slash.
+  let segments: Vec<&str> = path
+    .strip_prefix('/')
+    .map(|rest| rest.split('/').collect())
+    .unwrap_or_default();
+  if segments.len() != 6
+    || segments[0] != ALLOWED_GITHUB_ORG
+    || segments[2] != "releases"
+    || segments[3] != "download"
+    || !is_safe_github_release_segment(segments[1])
+    || !is_safe_github_release_segment(segments[4])
+    || !is_safe_github_release_segment(segments[5])
+  {
+    return Err(format!(
+      "GitHub artifact URL must match https://github.com/{ALLOWED_GITHUB_ORG}/<repo>/releases/download/<tag>/<asset>: {path}"
+    ));
+  }
+  Ok(parsed)
+}
+
+/// Validate a redirect target while downloading a signed binary/model artifact (ADR-017).
+///
+/// Permits either another trusted artifact URL (`*.justfixit.ai` or scoped
+/// `github.com/JustFixIt-AI/.../releases/download/...`) OR one of GitHub's official
+/// release-asset CDN hosts (`objects.githubusercontent.com`,
+/// `release-assets.githubusercontent.com`, `github-releases.githubusercontent.com`)
+/// over HTTPS port 443 with no embedded credentials.
+pub fn validate_trusted_artifact_redirect_url(raw: &str) -> Result<reqwest::Url, String> {
+  if let Ok(parsed) = validate_trusted_artifact_download_url(raw) {
+    return Ok(parsed);
+  }
+  let (parsed, host) = parse_base_https_url(raw)?;
+  if ALLOWED_GITHUB_ASSET_CDN_HOSTS.contains(&host.as_str()) {
+    return Ok(parsed);
+  }
+  Err(format!("untrusted artifact redirect host rejected: {host}"))
 }
 
 /// Parse an `https://` URL override from an env value (debug/test builds only).
@@ -64,12 +170,47 @@ pub fn https_override(raw: Option<&str>) -> Option<String> {
   validate_trusted_https_url(v).ok().map(|u| u.to_string())
 }
 
+/// Strictly validate a QA staging manifest URL (`qa-staging-feed` feature only).
+///
+/// Only permits `https://updates.justfixit.ai/releases/<version>-test/manifest.json`
+/// with no query/fragment, no path traversal, and full SHA-256 + Ed25519
+/// verification still enforced on every referenced artifact.
+pub fn qa_staging_manifest_override(raw: Option<&str>) -> Option<String> {
+  let v = raw?.trim();
+  let parsed = validate_trusted_https_url(v).ok()?;
+  if !parsed
+    .host_str()
+    .is_some_and(|h| h.eq_ignore_ascii_case("updates.justfixit.ai"))
+  {
+    return None;
+  }
+  if parsed.query().is_some() || parsed.fragment().is_some() {
+    return None;
+  }
+  let path = parsed.path();
+  let rest = path
+    .strip_prefix("/releases/")?
+    .strip_suffix("-test/manifest.json")?;
+  if rest.is_empty()
+    || rest.contains('/')
+    || rest.contains("..")
+    || !rest
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+  {
+    return None;
+  }
+  Some(parsed.to_string())
+}
+
 /// The manifest URL to fetch.
 ///
-/// In release builds (#189), [`MANIFEST_URL_ENV`] is ignored (logged at warn if set)
-/// so an untrusted environment variable cannot redirect manifest discovery.
-/// In debug builds, [`MANIFEST_URL_ENV`] is honored only when it passes
-/// [`validate_trusted_https_url`].
+/// - In standard release builds (#189), [`MANIFEST_URL_ENV`] is always ignored.
+/// - In explicit non-promotable `qa-staging-feed` release QA builds,
+///   [`MANIFEST_URL_ENV`] is honored ONLY when it matches
+///   [`qa_staging_manifest_override`] (`https://updates.justfixit.ai/releases/<ver>-test/manifest.json`).
+/// - In debug builds, [`MANIFEST_URL_ENV`] is honored when it passes
+///   [`validate_trusted_https_url`].
 pub fn manifest_url() -> String {
   #[cfg(debug_assertions)]
   {
@@ -78,7 +219,17 @@ pub fn manifest_url() -> String {
       return url;
     }
   }
-  #[cfg(not(debug_assertions))]
+  #[cfg(all(not(debug_assertions), feature = "qa-staging-feed"))]
+  {
+    if let Ok(raw) = std::env::var(MANIFEST_URL_ENV) {
+      if let Some(url) = qa_staging_manifest_override(Some(&raw)) {
+        log::warn!("[manifest] {MANIFEST_URL_ENV} QA staging feed active: {url}");
+        return url;
+      }
+      log::warn!("[manifest] rejecting untrusted {MANIFEST_URL_ENV} in qa-staging-feed build");
+    }
+  }
+  #[cfg(all(not(debug_assertions), not(feature = "qa-staging-feed")))]
   {
     if std::env::var_os(MANIFEST_URL_ENV).is_some() {
       log::warn!("[manifest] ignoring {MANIFEST_URL_ENV} override in release build");
@@ -181,11 +332,11 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), ManifestError> {
   validate_trusted_https_url(&manifest.components.catalog.url)
     .map_err(ManifestError::Validation)?;
   for (plat, dl) in &manifest.components.agent.platforms {
-    validate_trusted_https_url(&dl.url)
+    validate_trusted_artifact_download_url(&dl.url)
       .map_err(|e| ManifestError::Validation(format!("agent platform {plat}: {e}")))?;
   }
   for (id, model) in &manifest.components.models {
-    validate_trusted_https_url(&model.url)
+    validate_trusted_artifact_download_url(&model.url)
       .map_err(|e| ManifestError::Validation(format!("model {id}: {e}")))?;
   }
   Ok(())
@@ -202,6 +353,31 @@ pub fn build_hardened_client(timeout_secs: u64) -> Result<reqwest::Client, reqwe
         attempt.error("too many redirects")
       } else if validate_trusted_https_url(attempt.url().as_str()).is_err() {
         attempt.error("redirect to untrusted or non-HTTPS host blocked")
+      } else {
+        attempt.follow()
+      }
+    }))
+    .build()
+}
+
+/// Build a hardened HTTPS-only reqwest client for signed binary/model artifacts (ADR-017).
+///
+/// Follows at most 5 redirects and permits redirects only to `*.justfixit.ai`, scoped
+/// `github.com/JustFixIt-AI/.../releases/download/...`, or GitHub's official release-asset
+/// CDN hosts (`objects.githubusercontent.com`, `release-assets.githubusercontent.com`,
+/// `github-releases.githubusercontent.com`).
+pub fn build_hardened_artifact_client(
+  timeout_secs: u64,
+) -> Result<reqwest::Client, reqwest::Error> {
+  reqwest::Client::builder()
+    .https_only(true)
+    .connect_timeout(std::time::Duration::from_secs(10))
+    .timeout(std::time::Duration::from_secs(timeout_secs))
+    .redirect(reqwest::redirect::Policy::custom(|attempt| {
+      if attempt.previous().len() >= 5 {
+        attempt.error("too many redirects")
+      } else if validate_trusted_artifact_redirect_url(attempt.url().as_str()).is_err() {
+        attempt.error("artifact redirect to untrusted or non-HTTPS host blocked")
       } else {
         attempt.follow()
       }
@@ -448,5 +624,152 @@ mod tests {
     let deserialized: Manifest = serde_json::from_str(&serialized).unwrap();
     assert_eq!(deserialized.version, manifest.version);
     assert_eq!(deserialized.schema_version, manifest.schema_version);
+  }
+
+  #[test]
+  fn qa_staging_manifest_override_allows_only_signed_test_feeds() {
+    assert_eq!(
+      qa_staging_manifest_override(Some(
+        "https://updates.justfixit.ai/releases/0.1.5-test/manifest.json"
+      ))
+      .as_deref(),
+      Some("https://updates.justfixit.ai/releases/0.1.5-test/manifest.json")
+    );
+    for bad in [
+      "https://127.0.0.1:9/jfx-qa-offline-manifest.json",
+      "https://evil.example.com/releases/0.1.5-test/manifest.json",
+      "https://justfixit.ai/downloads/manifest.json",
+      "https://updates.justfixit.ai/releases/0.1.5/manifest.json",
+      "https://updates.justfixit.ai/releases/../0.1.5-test/manifest.json",
+      "https://updates.justfixit.ai/releases/0.1.5-test/manifest.json?foo=bar",
+      "http://updates.justfixit.ai/releases/0.1.5-test/manifest.json",
+    ] {
+      assert!(
+        qa_staging_manifest_override(Some(bad)).is_none(),
+        "must reject untrusted/non-test staging URL: {bad}"
+      );
+    }
+  }
+
+  #[test]
+  fn adr017_artifact_download_url_allows_first_party_and_scoped_github_releases() {
+    for good in [
+      "https://updates.justfixit.ai/releases/0.1.5/justfixit-agent-macos-arm64-abc123def456",
+      "https://justfixit.ai/downloads/agent/justfixit-agent",
+      "https://github.com/JustFixIt-AI/justfixit-jfx/releases/download/v0.1.6/justfixit-agent-macos-arm64-abc123def456",
+      "https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.2.0-rc.1/justfixit-agent-windows-x64-0123456789ab.exe",
+      "https://github.com/JustFixIt-AI/justfixit-agent/releases/download/models-2026.12/qwen3.5-0.8b-q4_k_m.gguf",
+    ] {
+      assert!(
+        validate_trusted_artifact_download_url(good).is_ok(),
+        "must allow trusted artifact download URL: {good}"
+      );
+    }
+
+    for bad in [
+      // Wrong GitHub organization (even lookalike prefixes/casing)
+      "https://github.com/attacker/evil/releases/download/v1/agent",
+      "https://github.com/justfixit-ai/justfixit-agent/releases/download/v1/agent",
+      "https://github.com/JustFixIt-AI-evil/justfixit-agent/releases/download/v1/agent",
+      // Non-release GitHub endpoints
+      "https://github.com/JustFixIt-AI/justfixit-agent/archive/refs/tags/v1.tar.gz",
+      "https://github.com/JustFixIt-AI/justfixit-agent/raw/main/agent",
+      "https://github.com/JustFixIt-AI/justfixit-agent/releases/latest/download/agent",
+      "https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v1/sub/agent",
+      // Direct GitHub CDN URLs are redirect-only, never initial manifest URLs
+      "https://objects.githubusercontent.com/github-production-release-asset-2e65be/123/asset",
+      "https://release-assets.githubusercontent.com/github-production-release-asset-2e65be/123/asset",
+      "https://raw.githubusercontent.com/JustFixIt-AI/justfixit-agent/main/agent",
+      // Traversal, double/trailing slashes, backslashes, query/fragment smuggling, credentials, non-HTTPS, non-443
+      "https://github.com/JustFixIt-AI//justfixit-agent/releases/download/v1/agent",
+      "https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v1/agent/",
+      "https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v1\\agent",
+      "https://github.com/JustFixIt-AI/justfixit-agent/releases/download/../evil/agent",
+      "https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v1/%2e%2e/agent",
+      "https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v1/a%2fb",
+      "https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v1/agent?token=1",
+      "https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v1/agent#frag",
+      "https://user:pass@github.com/JustFixIt-AI/justfixit-agent/releases/download/v1/agent",
+      "http://github.com/JustFixIt-AI/justfixit-agent/releases/download/v1/agent",
+      "https://github.com:8443/JustFixIt-AI/justfixit-agent/releases/download/v1/agent",
+    ] {
+      assert!(
+        validate_trusted_artifact_download_url(bad).is_err(),
+        "must reject untrusted artifact download URL: {bad}"
+      );
+    }
+  }
+
+  #[test]
+  fn adr017_artifact_redirect_url_allows_only_official_github_asset_cdns() {
+    for good in [
+      "https://objects.githubusercontent.com/github-production-release-asset-2e65be/123/asset?X-Amz-Signature=abc",
+      "https://release-assets.githubusercontent.com/github-production-release-asset-2e65be/123/asset?jwt=eyJ0",
+      "https://github-releases.githubusercontent.com/123/asset?se=2026-12-03",
+      "https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.2.0/agent",
+      "https://updates.justfixit.ai/releases/0.1.5/agent",
+    ] {
+      assert!(
+        validate_trusted_artifact_redirect_url(good).is_ok(),
+        "must allow official artifact redirect URL: {good}"
+      );
+    }
+
+    for bad in [
+      "https://raw.githubusercontent.com/attacker/repo/main/payload",
+      "https://gist.githubusercontent.com/attacker/123/raw/payload",
+      "https://evil.githubusercontent.com/payload",
+      "https://github.com/attacker/repo/releases/download/v1/payload",
+      "https://attacker.example/payload",
+      "http://objects.githubusercontent.com/payload",
+      "https://objects.githubusercontent.com:8443/payload",
+      "https://user:pass@objects.githubusercontent.com/payload",
+    ] {
+      assert!(
+        validate_trusted_artifact_redirect_url(bad).is_err(),
+        "must reject untrusted artifact redirect URL: {bad}"
+      );
+    }
+  }
+
+  #[test]
+  fn adr017_validate_manifest_allows_github_releases_for_agent_and_models_only() {
+    let mut manifest: Manifest = serde_json::from_str(sample_manifest_json()).unwrap();
+    manifest
+      .components
+      .agent
+      .platforms
+      .get_mut("macos-arm64")
+      .unwrap()
+      .url =
+      "https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.2.0/justfixit-agent-macos-arm64-abc123def456"
+        .into();
+    manifest.components.models.get_mut("qwen-3b").unwrap().url =
+      "https://github.com/JustFixIt-AI/justfixit-agent/releases/download/models-v1/qwen3.5-0.8b-q4_k_m.gguf"
+        .into();
+    assert!(validate_manifest(&manifest).is_ok());
+
+    // Catalog, update_url, and API endpoints MUST remain strictly first-party (*.justfixit.ai)
+    let mut bad_catalog = manifest.clone();
+    bad_catalog.components.catalog.url =
+      "https://github.com/JustFixIt-AI/justfixit-jfx/releases/download/v1/catalog.json".into();
+    assert!(validate_manifest(&bad_catalog).is_err());
+
+    let mut bad_update = manifest.clone();
+    bad_update.update_url =
+      "https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.2.0/JustFixIt.dmg"
+        .into();
+    assert!(validate_manifest(&bad_update).is_err());
+
+    // Foreign GitHub org MUST still be rejected even for agent binaries
+    let mut bad_agent = manifest;
+    bad_agent
+      .components
+      .agent
+      .platforms
+      .get_mut("macos-arm64")
+      .unwrap()
+      .url = "https://github.com/evil-org/justfixit-agent/releases/download/v0.2.0/agent".into();
+    assert!(validate_manifest(&bad_agent).is_err());
   }
 }

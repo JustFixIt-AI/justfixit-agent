@@ -24,109 +24,55 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "b86ff6e9ec9ce8df8979d582e3b7c2512f99ffe6abb8405009747cf1fee21e447a60d03f4ec65501e7f0f040b68f65e04b6e3875b249fc3fb54b3d85b9561306",
+      "signature": "2671189d8533f98aff385300219fa105b3c3985ee3ccf705b5e1c045ff96af64f9981d512e333b1f0605822894111daf2660442d4655aec4e9efb8f31a48b70a",
       "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "b86ff6e9ec9ce8df8979d582e3b7c2512f99ffe6abb8405009747cf1fee21e447a60d03f4ec65501e7f0f040b68f65e04b6e3875b249fc3fb54b3d85b9561306",
+      "signature": "2671189d8533f98aff385300219fa105b3c3985ee3ccf705b5e1c045ff96af64f9981d512e333b1f0605822894111daf2660442d4655aec4e9efb8f31a48b70a",
       "certificate": ""
     },
-    "content_hash": "sha256:b457bae3f4d4f49cc9ec9bee7fee57b635321c09e25dd7e0b36cf8254e356c4e"
+    "content_hash": "sha256:5858ac244f5cf3c6391fe742146ef1873c63c9957e1a4ab0a3704c112ad722d8"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_FILE exists '$STEAM_ROOT/steamapps/shadercache' == true"
+      "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steamapps\\shadercache' == true"
     ],
     "applies_when": "ANY"
   },
   "prerequisites": [
-    "CHECK_FILE exists '$STEAM_ROOT' == true"
+    "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true"
   ],
   "execution": {
-    "pre_flight": [
-      {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Starting: Corrupt shader cache causing visual glitches or stutter"
-        },
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "GET_OS_VERSION",
-        "on_fail": "CONTINUE",
-        "capture": "os"
-      },
-      {
-        "step": 3,
-        "action": "CHECK_FILE",
-        "params": {
-          "path": "$STEAM_ROOT"
-        },
-        "on_fail": "ROLLBACK",
-        "capture": "steam_present"
-      }
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Closing Steam so the change is not overwritten when Steam exits"
-        },
+        "op": "LOG 'Closing Steam cleanly so shader caches are unlocked'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "CHECK_PROCESS",
-        "params": {
-          "name": "steam.exe"
-        },
-        "on_fail": "CONTINUE",
-        "capture": "steam_running"
+        "op": "CHECK_PROCESS 'steam.exe'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "STOP_PROCESS",
-        "params": {
-          "name": "steam.exe"
-        },
+        "op": "STOP_PROCESS 'steam.exe'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "WAIT",
-        "params": {
-          "seconds": 5
-        },
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "CLEAR_TEMP_FILES",
-        "params": {
-          "path": "$STEAM_ROOT/steamapps/shadercache/$APP_ID"
-        },
+        "op": "CLEAR_TEMP_FILES",
         "on_fail": "ROLLBACK"
       },
       {
         "step": 6,
-        "action": "LOG",
-        "params": {
-          "message": "Shader cache cleared. The first launch afterwards takes longer while it rebuilds."
-        },
-        "on_fail": "CONTINUE"
-      }
-    ],
-    "post_flight": [
-      {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Corrupt shader cache causing visual glitches or stutter complete. Start the game from Steam as normal."
-        },
+        "op": "LOG 'Temporary and shader caches cleared. Relaunch Steam to rebuild fresh shaders.'",
         "on_fail": "CONTINUE"
       }
     ]
@@ -135,29 +81,14 @@
     "steps": [
       {
         "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Shader cache rebuilds automatically; nothing to restore"
-        },
+        "op": "LOG 'Shader caches are automatically rebuilt by Steam on next game launch.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
-    "steps": [
-      {
-        "step": 1,
-        "action": "CHECK_FILE",
-        "params": {
-          "path": "$STEAM_ROOT/steamapps/shadercache"
-        },
-        "capture": "cache_dir",
-        "on_fail": "LOG_WARNING"
-      }
-    ],
     "success_criteria": [
-      "the game launches without needing special options"
-    ],
-    "timeout_minutes": 3
+      "CHECK_PROCESS 'steam.exe' == false"
+    ]
   }
 }

@@ -27,15 +27,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "8298f61457b9c00ad8a92f9c57de6d7ff47177eaa73697f562dc6c39b5846298d2edaf24e78d8928809a738a3d9cac7f26ee91ccdb994c677f0c12c1cccf720f",
+      "signature": "0e9b17317e4d055dd4192bfa42e342ff96786c706e4a2dce6b575005b060f468b59df6b3d2a83b9af41e31fdc1f76659aa4694af251829f9bf6548acc9e71e0f",
       "certificate": "test-certificate-vendor-disk-health"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "8298f61457b9c00ad8a92f9c57de6d7ff47177eaa73697f562dc6c39b5846298d2edaf24e78d8928809a738a3d9cac7f26ee91ccdb994c677f0c12c1cccf720f",
+      "signature": "0e9b17317e4d055dd4192bfa42e342ff96786c706e4a2dce6b575005b060f468b59df6b3d2a83b9af41e31fdc1f76659aa4694af251829f9bf6548acc9e71e0f",
       "certificate": "test-certificate-platform-disk-health"
     },
-    "content_hash": "sha256:2bd93a839d5434b539c22f605ff23896eb670ea870f93990a6faacf11260576d"
+    "content_hash": "sha256:8d48e4170eec02527e5c70397c562049841eb89c3b7399dfc7166d2e7d95e8e2"
   },
   "diagnostics": {
     "detection_rules": [
@@ -101,18 +101,24 @@
       },
       {
         "step": 9,
-        "action": "LOG 'Phase 4: Scheduling chkdsk for next reboot'",
+        "action": "LOG 'Phase 4: Running online NTFS scan and scheduling boot-time disk check'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 10,
-        "action": "RUN_SYSTEM_TOOL 'chkdsk' 'C: /F /R /X'",
+        "action": "RUN_SYSTEM_TOOL 'chkdsk' 'C: /scan'",
         "on_fail": "LOG_WARNING",
-        "timeout_seconds": 60
+        "timeout_seconds": 300
       },
       {
         "step": 11,
-        "action": "LOG 'Disk health check and repair completed. Chkdsk will run on next reboot.'",
+        "action": "RUN_SYSTEM_TOOL 'chkntfs' '/c C:'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 12,
+        "action": "LOG 'Disk health check and repair completed. Offline chkdsk is scheduled for next reboot if needed.'",
         "on_fail": "CONTINUE"
       }
     ],

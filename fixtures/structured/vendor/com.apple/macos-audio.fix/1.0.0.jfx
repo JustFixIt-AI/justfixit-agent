@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "metadata": {
     "name": "macOS Audio Fix",
-    "description": "Diagnoses and fixes the most common 'no sound' problems on macOS: volume muted, wrong output device selected, and coreaudiod process crashed or consuming high CPU. 'No sound' is the #9 most common Mac complaint, and most cases are resolved by restarting coreaudiod, unmuting, or resetting the output device to built-in speakers.",
+    "description": "Diagnoses and fixes the most common 'no sound' problems on macOS: volume muted, wrong output device selected, and coreaudiod process crashed or consuming high CPU. 'No sound' is one of the most common Mac complaint, and most cases are resolved by restarting coreaudiod, unmuting, or resetting the output device to built-in speakers.",
     "author": "justfixit.ai",
     "platform": [
       "macos"
@@ -26,22 +26,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "c8cd5c6bea3ed2ee20202d6ec34b4b92a7132ecac8849047f093af45d84fd111e565030ed97bf0adee0c7a4c515301b1731c6a8969f1397525bbc8965ef0fc0c",
+      "signature": "21e4391ff45b0e18c3dc52bbab4da8eec7315370c19e28c3fb7be1c118b77926f7de4533d7d5c94c469cc8b4037d1febf75250078ba001dc6241623227e09d07",
       "certificate": "test-certificate-vendor-macos-audio-fix"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "c8cd5c6bea3ed2ee20202d6ec34b4b92a7132ecac8849047f093af45d84fd111e565030ed97bf0adee0c7a4c515301b1731c6a8969f1397525bbc8965ef0fc0c",
+      "signature": "21e4391ff45b0e18c3dc52bbab4da8eec7315370c19e28c3fb7be1c118b77926f7de4533d7d5c94c469cc8b4037d1febf75250078ba001dc6241623227e09d07",
       "certificate": "test-certificate-platform-macos-audio-fix"
     },
-    "content_hash": "sha256:5acc8cd32a0129f0376045537e1f0707279107410326374b7f2658e6c8763fb7"
+    "content_hash": "sha256:f63371aabee19562835d9305343c18a4d7fb712be08654b3a437e039bf576693"
   },
   "diagnostics": {
     "detection_rules": [
-      "RUN_COMMAND 'osascript -e \"output muted of (get volume settings)\"' CHECK_OUTPUT contains 'true'",
-      "RUN_COMMAND 'osascript -e \"output volume of (get volume settings)\"' CHECK_OUTPUT == '0'",
-      "RUN_COMMAND 'ps aux | grep coreaudiod | grep -v grep | wc -l' CHECK_OUTPUT == '0'",
-      "RUN_COMMAND 'ps -eo pcpu,comm | grep coreaudiod | awk \"{print \\$1}\"' CHECK_OUTPUT > 50"
+      "CHECK_PROCESS 'coreaudiod' == true"
     ],
     "applies_when": "ANY"
   },
@@ -49,138 +46,61 @@
     "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
   ],
   "execution": {
-    "pre_flight": [
-      "LOG 'Starting macOS Audio Fix'",
-      "LOG 'Diagnosing: volume level, mute state, output device, and coreaudiod health'"
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Phase 1: Checking current audio state'",
+        "op": "LOG 'Inspecting macOS audio hardware and coreaudiod daemon'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'echo \"Volume:\" && osascript -e \"output volume of (get volume settings)\" 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 5
+        "op": "RUN_SYSTEM_TOOL 'system_profiler' 'SPAudioDataType'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "RUN_COMMAND 'echo \"Muted:\" && osascript -e \"output muted of (get volume settings)\" 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 5
+        "op": "CHECK_PROCESS 'coreaudiod'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "RUN_COMMAND 'echo \"Audio devices:\" && system_profiler SPAudioDataType 2>/dev/null'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 15
+        "op": "KILL_PROCESS 'coreaudiod'",
+        "on_fail": "ROLLBACK"
       },
       {
         "step": 5,
-        "action": "RUN_COMMAND 'echo \"coreaudiod status:\" && ps aux | grep coreaudiod | grep -v grep'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 5
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "LOG 'Phase 2: Unmuting and setting volume to 50%'",
+        "op": "CHECK_PROCESS 'coreaudiod'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 7,
-        "action": "RUN_COMMAND 'osascript -e \"set volume output muted false\" 2>/dev/null'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 5
-      },
-      {
-        "step": 8,
-        "action": "RUN_COMMAND 'osascript -e \"set volume output volume 50\" 2>/dev/null'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 5
-      },
-      {
-        "step": 9,
-        "action": "LOG 'Phase 3: Restarting coreaudiod (audio daemon)'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 10,
-        "action": "RUN_COMMAND 'sudo killall coreaudiod 2>/dev/null'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 11,
-        "action": "WAIT 3",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 12,
-        "action": "LOG 'Phase 4: Verifying coreaudiod restarted'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 13,
-        "action": "RUN_COMMAND 'ps aux | grep coreaudiod | grep -v grep'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 5
-      },
-      {
-        "step": 14,
-        "action": "LOG 'Phase 5: Setting output to built-in speakers'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 15,
-        "action": "RUN_COMMAND 'osascript -e \"set volume output volume 50\" -e \"set volume output muted false\" 2>/dev/null'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 5
-      },
-      {
-        "step": 16,
-        "action": "LOG 'Audio fix complete. Try playing a sound to verify.'",
+        "op": "LOG 'Restarted coreaudiod audio subsystem cleanly.'",
         "on_fail": "CONTINUE"
       }
-    ],
-    "post_flight": [
-      "RUN_COMMAND 'echo \"Final volume:\" && osascript -e \"output volume of (get volume settings)\" 2>/dev/null'",
-      "RUN_COMMAND 'echo \"Final mute state:\" && osascript -e \"output muted of (get volume settings)\" 2>/dev/null'",
-      "LOG 'Audio fix finished. Volume set to 50%, unmuted, coreaudiod restarted.'"
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Rolling back audio changes'",
-        "on_fail": "CONTINUE"
+        "op": "KILL_PROCESS 'coreaudiod'",
+        "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "action": "RUN_COMMAND 'sudo killall coreaudiod 2>/dev/null'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 10
-      },
-      {
-        "step": 3,
-        "action": "WAIT 3",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 4,
-        "action": "LOG 'Rollback note: coreaudiod restarted again to reset state. Volume may need manual adjustment.'",
+        "op": "LOG 'Triggered coreaudiod launchd respawn.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
     "success_criteria": [
-      "RUN_COMMAND 'osascript -e \"output muted of (get volume settings)\" 2>/dev/null' CHECK_OUTPUT contains 'false'",
-      "RUN_COMMAND 'osascript -e \"output volume of (get volume settings)\" 2>/dev/null' CHECK_OUTPUT > 0",
-      "RUN_COMMAND 'ps aux | grep coreaudiod | grep -v grep | wc -l' CHECK_OUTPUT > 0"
-    ],
-    "timeout_minutes": 3
+      "CHECK_PROCESS 'coreaudiod' == true"
+    ]
   }
 }

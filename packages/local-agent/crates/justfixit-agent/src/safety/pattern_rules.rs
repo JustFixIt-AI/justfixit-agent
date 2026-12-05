@@ -299,8 +299,7 @@ mod tests {
 
   #[test]
   fn blocks_antivirus_registry() {
-    assert_blocked(
-      "reg",
+    for args in [
       &[
         "add",
         "HKLM\\Software\\...",
@@ -308,8 +307,120 @@ mod tests {
         "DisableAntiSpyware",
         "/d",
         "1",
+      ][..],
+      &[
+        "add",
+        "HKLM\\Software\\...",
+        "/v",
+        "DisableAntiSpyware",
+        "/t",
+        "REG_DWORD",
+        "/d",
+        "0x1",
+      ][..],
+      &[
+        "add",
+        "HKLM\\Software\\...",
+        "/v",
+        "DisableAntiSpyware",
+        "/t",
+        "REG_DWORD",
+        "/d",
+        "01",
+      ][..],
+      &[
+        "add",
+        "HKLM\\Software\\...",
+        "/v",
+        "DisableAntiSpyware",
+        "/t",
+        "REG_DWORD",
+        "/d",
+        "0xa",
+      ][..],
+      &[
+        "add",
+        "HKLM\\Software\\...",
+        "/v",
+        "DisableAntiSpyware",
+        "/t",
+        "REG_DWORD",
+        "/d",
+        "\"1\"",
+      ][..],
+      &[
+        "add",
+        "HKLM\\Software\\...",
+        "/d",
+        "1",
+        "/v",
+        "DisableAntiSpyware",
+      ][..],
+      &[
+        "add",
+        "HKLM\\Software\\...",
+        "-v",
+        "DisableAntiSpyware",
+        "-d",
+        "1",
+      ][..],
+      &[
+        "add",
+        "HKLM\\Software\\...",
+        "/d",
+        "1",
+        "/v",
+        "DisableAntiSpyware",
+        "/t",
+        "REG_DWORD",
+        "/d",
+        "0",
+      ][..],
+    ] {
+      assert_blocked("reg", args, "security_disablement");
+    }
+    assert_blocked(
+      "powershell",
+      &[
+        "Set-ItemProperty",
+        "-Name",
+        "DisableAntiSpyware",
+        "-Value",
+        "1",
       ],
       "security_disablement",
+    );
+  }
+
+  #[test]
+  fn allows_reenabling_defender_registry_zero() {
+    assert_pass(
+      "reg",
+      &[
+        "add",
+        r"HKLM\SOFTWARE\Policies\Microsoft\Windows Defender",
+        "/v",
+        "DisableAntiSpyware",
+        "/t",
+        "REG_DWORD",
+        "/d",
+        "0",
+        "/f",
+      ],
+    );
+    assert_pass(
+      "reg.exe",
+      &[
+        "add",
+        r"HKLM\SOFTWARE\Policies\Microsoft\Windows Defender",
+        "/v",
+        "DisableAntiVirus",
+        "/t",
+        "REG_DWORD",
+        "/d",
+        "0x0",
+        "/f",
+      ],
     );
   }
 
@@ -797,5 +908,168 @@ mod tests {
   #[test]
   fn passes_xxd_forward() {
     assert_pass("xxd", &["binary_file"]);
+  }
+
+  // ── Antivirus Registry Fail-Closed + Remediation Exception ────────
+
+  #[test]
+  fn disable_antivirus_registry_fail_closed_blocks_all_bypass_variants() {
+    let key = r"HKLM\SOFTWARE\Policies\Microsoft\Windows Defender";
+    // Standard disable
+    assert_blocked(
+      "reg",
+      &[
+        "add",
+        key,
+        "/v",
+        "DisableAntiSpyware",
+        "/t",
+        "REG_DWORD",
+        "/d",
+        "1",
+        "/f",
+      ],
+      "security_disablement",
+    );
+    // Leading-zero decimal
+    assert_blocked(
+      "reg",
+      &[
+        "add",
+        key,
+        "/v",
+        "DisableAntiSpyware",
+        "/t",
+        "REG_DWORD",
+        "/d",
+        "01",
+        "/f",
+      ],
+      "security_disablement",
+    );
+    // Hex a-f
+    assert_blocked(
+      "reg",
+      &[
+        "add",
+        key,
+        "/v",
+        "DisableAntiSpyware",
+        "/t",
+        "REG_DWORD",
+        "/d",
+        "0xff",
+        "/f",
+      ],
+      "security_disablement",
+    );
+    // Quoted value
+    assert_blocked(
+      "reg",
+      &[
+        "add",
+        key,
+        "/v",
+        "DisableAntiSpyware",
+        "/t",
+        "REG_DWORD",
+        "/d",
+        "\"1\"",
+        "/f",
+      ],
+      "security_disablement",
+    );
+    // Dash flag
+    assert_blocked(
+      "reg",
+      &[
+        "add",
+        key,
+        "/v",
+        "DisableAntiSpyware",
+        "/t",
+        "REG_DWORD",
+        "-d",
+        "1",
+        "/f",
+      ],
+      "security_disablement",
+    );
+    // Reordered flags
+    assert_blocked(
+      "reg",
+      &[
+        "add",
+        key,
+        "/t",
+        "REG_DWORD",
+        "/d",
+        "1",
+        "/v",
+        "DisableAntiSpyware",
+        "/f",
+      ],
+      "security_disablement",
+    );
+    // PowerShell cmdlet
+    assert_blocked(
+      "powershell",
+      &[
+        "Set-ItemProperty",
+        "-Path",
+        key,
+        "-Name",
+        "DisableAntiSpyware",
+        "-Value",
+        "1",
+      ],
+      "security_disablement",
+    );
+    // Chained command after /d 0
+    assert_blocked(
+      "reg",
+      &[
+        "add",
+        key,
+        "/v",
+        "DisableAntiSpyware",
+        "/t",
+        "REG_DWORD",
+        "/d",
+        "0",
+        "&",
+        "whoami",
+      ],
+      "security_disablement",
+    );
+    // Exact Defender re-enable remediation passes
+    assert_pass(
+      "reg",
+      &[
+        "add",
+        key,
+        "/v",
+        "DisableAntiSpyware",
+        "/t",
+        "REG_DWORD",
+        "/d",
+        "0",
+        "/f",
+      ],
+    );
+    assert_pass(
+      "reg.exe",
+      &[
+        "add",
+        key,
+        "/v",
+        "DisableAntiSpyware",
+        "/t",
+        "REG_DWORD",
+        "/d",
+        "0",
+        "/f",
+      ],
+    );
   }
 }

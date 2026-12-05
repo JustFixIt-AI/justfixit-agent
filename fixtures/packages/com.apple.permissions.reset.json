@@ -129,12 +129,12 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "555d4d787a2f635ee7805967f42b010ed6f231698b5ed83ca908042325c306bd664e916791df38858f653eefb279075fceee495f711e517946f2faa010e04205",
+      "signature": "2611302ad266e2f0a159a997e3d51df0e1f7da49ab01506d542846c7f34b65d83ea94e3ae5cb77555895107ce504d9ab96611137e69375bf4bf94449db8d8103",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "555d4d787a2f635ee7805967f42b010ed6f231698b5ed83ca908042325c306bd664e916791df38858f653eefb279075fceee495f711e517946f2faa010e04205",
+      "signature": "2611302ad266e2f0a159a997e3d51df0e1f7da49ab01506d542846c7f34b65d83ea94e3ae5cb77555895107ce504d9ab96611137e69375bf4bf94449db8d8103",
       "certificate": ""
     },
     "content_hash": "sha256:e1a7c1f24413ddf2359a36829c2020e970cd527e33db61a4aa44e03cb38a946a",

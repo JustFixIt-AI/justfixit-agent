@@ -77,38 +77,32 @@
       },
       {
         "step": 6,
-        "op": "DELETE_FILE '/.Spotlight-V100/*'",
-        "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
-      },
-      {
-        "step": 7,
         "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 8,
+        "step": 7,
         "op": "LOG 'Re-enabling Spotlight indexing'",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 9,
+        "step": 8,
         "op": "RUN_SYSTEM_TOOL 'mdutil' '-i on /'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 30
       },
       {
-        "step": 10,
+        "step": 9,
         "op": "WAIT 5",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 11,
+        "step": 10,
         "op": "VERIFY CHECK_PROCESS running 'mds' == true ON_FAIL LOG_WARNING",
         "on_fail": "LOG_WARNING"
       },
       {
-        "step": 12,
+        "step": 11,
         "op": "LOG 'Spotlight rebuild initiated. Indexing will complete in the background.'",
         "on_fail": "CONTINUE"
       }
@@ -150,15 +144,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "17fb732ec6cda2ea8219c834644a139d061fff8415f53d253af76f7e925ae04843b3f755f99f3743cca24dd294e412848c9e452e1fbdff440de1e497355b6d01",
+      "signature": "85bcfa91e9e9dfc3e32d410675a18deb68869c5927bbeecfcf141765ddf000a35148eee6546ff123c615f816706334fb83344a5eeb6c4fb6596a52eeb7ea7400",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "17fb732ec6cda2ea8219c834644a139d061fff8415f53d253af76f7e925ae04843b3f755f99f3743cca24dd294e412848c9e452e1fbdff440de1e497355b6d01",
+      "signature": "85bcfa91e9e9dfc3e32d410675a18deb68869c5927bbeecfcf141765ddf000a35148eee6546ff123c615f816706334fb83344a5eeb6c4fb6596a52eeb7ea7400",
       "certificate": ""
     },
-    "content_hash": "sha256:3d55c215b75331885cfab35f47adb7c69d601793ae20cffca0ff762d3f506f46",
+    "content_hash": "sha256:9af316dadd6f9fc58ab7508fc4873e3cdbf28e7a79ac5901b410c88b9947ff59",
     "signature_format": "ed25519"
   }
 }

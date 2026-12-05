@@ -112,7 +112,7 @@ pub fn check() -> Vec<Issue> {
             ),
             severity: 0, // critical — malware/adware
             category: "malware".into(),
-            fix_package_id: Some("com.generic.malware-scan.basic".into()),
+            fix_package_id: Some("com.apple.macos-security.audit".into()),
             evidence: names,
         });
   }

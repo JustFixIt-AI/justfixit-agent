@@ -103,7 +103,7 @@
       },
       {
         "step": 10,
-        "op": "RESTART_SERVICE 'Dnscache'",
+        "op": "START_SERVICE 'Dnscache'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
@@ -145,22 +145,22 @@
     "steps": [
       {
         "step": 1,
-        "op": "RESTART_SERVICE 'WlanSvc'",
+        "op": "START_SERVICE 'WlanSvc'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "op": "RESTART_SERVICE 'Dnscache'",
+        "op": "START_SERVICE 'Dnscache'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 3,
-        "op": "RUN_SYSTEM_TOOL 'netsh' 'int ip reset'",
+        "op": "FLUSH_DNS",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 4,
-        "op": "LOG 'Rollback complete - WiFi adapter and services restarted'",
+        "op": "LOG 'Rollback complete - WiFi and DNS services verified'",
         "on_fail": "CONTINUE"
       }
     ]
@@ -176,15 +176,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "bddd888e97793bfe8352c9b401ebdb326371752f2512bd94136ff845ca42c340ad37da0469e97f135bf04e67c12bb106eb941d03c376dd57736ab2ebf5278e0a",
+      "signature": "fa4dadd7db8e2059d7f2ad577fdcad347ef5a7ebb8512297d21853f8f91588db911c04b8b8d30aa3e687d64517231f0ce5320c017bbb23ef0c7224bc49bec70b",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "bddd888e97793bfe8352c9b401ebdb326371752f2512bd94136ff845ca42c340ad37da0469e97f135bf04e67c12bb106eb941d03c376dd57736ab2ebf5278e0a",
+      "signature": "fa4dadd7db8e2059d7f2ad577fdcad347ef5a7ebb8512297d21853f8f91588db911c04b8b8d30aa3e687d64517231f0ce5320c017bbb23ef0c7224bc49bec70b",
       "certificate": ""
     },
-    "content_hash": "sha256:80cc5c1e8a24b162bef45c488e07cbc4473de5763df03df21b0198afa374a341",
+    "content_hash": "sha256:ad6e7b461fbf85f7f274a28b24b80e80a1d0c75698b5c978bd2ef055fe3b96d9",
     "signature_format": "ed25519"
   }
 }

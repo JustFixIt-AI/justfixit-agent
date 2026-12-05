@@ -65,31 +65,31 @@
       },
       {
         "step": 3,
-        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootout gui/501 ~/Library/LaunchAgents/com.adobe.AdobeCreativeCloud.plist'",
+        "op": "DISABLE_SERVICE 'com.adobe.AdobeCreativeCloud'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 4,
-        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootout gui/501 ~/Library/LaunchAgents/com.spotify.webhelper.plist'",
+        "op": "DISABLE_SERVICE 'com.spotify.webhelper'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 5,
-        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootout gui/501 ~/Library/LaunchAgents/com.microsoft.update.agent.plist'",
+        "op": "DISABLE_SERVICE 'com.microsoft.update.agent'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 6,
-        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootout gui/501 ~/Library/LaunchAgents/com.google.keystone.agent.plist'",
+        "op": "DISABLE_SERVICE 'com.google.keystone.agent'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 7,
-        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootout gui/501 ~/Library/LaunchAgents/com.adobe.ARMDCHelper.plist'",
+        "op": "DISABLE_SERVICE 'com.adobe.ARMDCHelper'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
@@ -126,27 +126,27 @@
       },
       {
         "step": 2,
-        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootstrap gui/501 ~/Library/LaunchAgents/com.adobe.AdobeCreativeCloud.plist'",
+        "op": "ENABLE_SERVICE 'com.adobe.AdobeCreativeCloud'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 3,
-        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootstrap gui/501 ~/Library/LaunchAgents/com.spotify.webhelper.plist'",
+        "op": "ENABLE_SERVICE 'com.spotify.webhelper'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 4,
-        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootstrap gui/501 ~/Library/LaunchAgents/com.microsoft.update.agent.plist'",
+        "op": "ENABLE_SERVICE 'com.microsoft.update.agent'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 5,
-        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootstrap gui/501 ~/Library/LaunchAgents/com.google.keystone.agent.plist'",
+        "op": "ENABLE_SERVICE 'com.google.keystone.agent'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 6,
-        "op": "RUN_SYSTEM_TOOL 'launchctl' 'bootstrap gui/501 ~/Library/LaunchAgents/com.adobe.ARMDCHelper.plist'",
+        "op": "ENABLE_SERVICE 'com.adobe.ARMDCHelper'",
         "on_fail": "LOG_WARNING"
       },
       {
@@ -165,15 +165,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "a7feef0e5d421c14406667852c660880993265044904c3d1e61b77b8a39c4505a9162a37b697279bab143a23544734302567d5ae22b3d7db7161b387da710007",
+      "signature": "d5921ff983d80ff1ac4ec3fa012ea9831d4e8ac3c3da16fcb2b2fb83507cb42140b30937992b19b0a9cf7b62d55fc3bb1086d83ca3ee3fd66d83647a23ae150e",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "a7feef0e5d421c14406667852c660880993265044904c3d1e61b77b8a39c4505a9162a37b697279bab143a23544734302567d5ae22b3d7db7161b387da710007",
+      "signature": "d5921ff983d80ff1ac4ec3fa012ea9831d4e8ac3c3da16fcb2b2fb83507cb42140b30937992b19b0a9cf7b62d55fc3bb1086d83ca3ee3fd66d83647a23ae150e",
       "certificate": ""
     },
-    "content_hash": "sha256:036f1e9a271797b5a2f2fca01338345add795b38576a5f631410703f226db02a",
+    "content_hash": "sha256:d04f6e0e7998e05a11f38a1a40220a5562e0c2d1baf0b1ff5d86d5f64f3cc920",
     "signature_format": "ed25519"
   }
 }

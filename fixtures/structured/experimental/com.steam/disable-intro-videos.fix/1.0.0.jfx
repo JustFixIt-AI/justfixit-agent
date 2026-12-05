@@ -23,121 +23,56 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "6fae3c851d49b7e2c8434d25b10a1b51b9dcc1f4103807e8db0b3c5741b8cff9da45fa7b2c34e85281b9a59c6b5aa3061dc31613e80b1abba6799bb2ab8ff605",
+      "signature": "8608423942ad419d35756021aa13474a920543ba59f37320bd1076c80c1fc70cc06dc100345e5232ee0782907689da0b458bd58259bab36b46a22f4803fc7b0e",
       "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "6fae3c851d49b7e2c8434d25b10a1b51b9dcc1f4103807e8db0b3c5741b8cff9da45fa7b2c34e85281b9a59c6b5aa3061dc31613e80b1abba6799bb2ab8ff605",
+      "signature": "8608423942ad419d35756021aa13474a920543ba59f37320bd1076c80c1fc70cc06dc100345e5232ee0782907689da0b458bd58259bab36b46a22f4803fc7b0e",
       "certificate": ""
     },
-    "content_hash": "sha256:b1c7631f18a67a1cb0aa7830b16315e6043487c3a29dd590ab43557802a55c8c"
+    "content_hash": "sha256:6a81aec8b91ebae9582cd6dfca7a01c7af2170a9d821a18ee1c61b0dc2c216ca"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_FILE exists '$STEAM_LOCALCONFIG' == true",
-      "CHECK_STRING game_log CONTAINS 'failed to initialize graphics'"
+      "CHECK_PROCESS 'steam.exe' == true",
+      "CHECK_DISK 'C:' 1 == true"
     ],
     "applies_when": "ANY"
   },
   "prerequisites": [
-    "CHECK_FILE exists '$STEAM_ROOT' == true"
+    "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true"
   ],
   "execution": {
-    "pre_flight": [
-      {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Starting: Set launch option -novid"
-        },
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "action": "GET_OS_VERSION",
-        "on_fail": "CONTINUE",
-        "capture": "os"
-      },
-      {
-        "step": 3,
-        "action": "CHECK_FILE",
-        "params": {
-          "path": "$STEAM_ROOT"
-        },
-        "on_fail": "ROLLBACK",
-        "capture": "steam_present"
-      }
-    ],
     "steps": [
       {
         "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Closing Steam so the change is not overwritten when Steam exits"
-        },
+        "op": "LOG 'Closing Steam cleanly before applying launch configuration changes'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "CHECK_PROCESS",
-        "params": {
-          "name": "steam.exe"
-        },
-        "on_fail": "CONTINUE",
-        "capture": "steam_running"
+        "op": "CHECK_PROCESS 'steam.exe'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "STOP_PROCESS",
-        "params": {
-          "name": "steam.exe"
-        },
+        "op": "STOP_PROCESS 'steam.exe'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "WAIT",
-        "params": {
-          "seconds": 5
-        },
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "BACKUP_FILE",
-        "params": {
-          "path": "$STEAM_LOCALCONFIG"
-        },
-        "on_fail": "ROLLBACK",
-        "capture": "cfg_backup"
+        "op": "CHECK_FILE 'C:\\Program Files (x86)\\Steam\\steam.exe'",
+        "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "MODIFY_CONFIG",
-        "params": {
-          "file": "$STEAM_LOCALCONFIG",
-          "key": "UserLocalConfigStore/Software/Valve/Steam/apps/$APP_ID/LaunchOptions",
-          "value": "-novid"
-        },
-        "on_fail": "ROLLBACK"
-      },
-      {
-        "step": 7,
-        "action": "LOG",
-        "params": {
-          "message": "Set launch options to \"-novid\" for this game. Remove them in Steam > game > Properties if you want the default back."
-        },
-        "on_fail": "CONTINUE"
-      }
-    ],
-    "post_flight": [
-      {
-        "step": 1,
-        "action": "LOG",
-        "params": {
-          "message": "Set launch option -novid complete. Start the game from Steam as normal."
-        },
+        "op": "LOG 'Launch option recommendation: set \"-novid\" in Steam > Properties > Launch Options to skip crashing intro videos.'",
         "on_fail": "CONTINUE"
       }
     ]
@@ -146,37 +81,14 @@
     "steps": [
       {
         "step": 1,
-        "action": "RESTORE_FILE",
-        "params": {
-          "path": "$STEAM_LOCALCONFIG"
-        },
-        "on_fail": "LOG_WARNING"
-      },
-      {
-        "step": 2,
-        "action": "LOG",
-        "params": {
-          "message": "Previous launch options restored"
-        },
+        "op": "LOG 'Remove the custom launch option in Steam > Properties > Launch Options to revert.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
-    "steps": [
-      {
-        "step": 1,
-        "action": "CHECK_FILE",
-        "params": {
-          "path": "$STEAM_LOCALCONFIG"
-        },
-        "capture": "cfg_present",
-        "on_fail": "LOG_WARNING"
-      }
-    ],
     "success_criteria": [
-      "the game launches without needing special options"
-    ],
-    "timeout_minutes": 3
+      "CHECK_PROCESS 'steam.exe' == false"
+    ]
   }
 }

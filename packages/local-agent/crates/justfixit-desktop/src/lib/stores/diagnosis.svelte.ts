@@ -52,16 +52,32 @@ export class DiagnosisStore {
   executionStepTotal = $state(0);
   executionStepLabel = $state("");
 
+  private stepTimers: ReturnType<typeof setTimeout>[] = [];
+  private scanSeq = 0;
+
+  private clearStepTimers() {
+    for (const timer of this.stepTimers) {
+      clearTimeout(timer);
+    }
+    this.stepTimers = [];
+  }
+
   async startDiagnosis() {
+    const seq = ++this.scanSeq;
+    this.clearStepTimers();
     this.state = "diagnosing";
     this.error = null;
     this.problems = [];
+    this.proposal = null;
+    this.proposalLoading = false;
+    this.currentFixId = null;
     this.rollbackLoading = null;
     this.rollbackError = null;
     this.rollbackErrorId = null;
     this.rollbackSuccess = null;
     try {
       const resp: unknown = await invoke("diagnose");
+      if (seq !== this.scanSeq) return;
       const result = (resp as Record<string, unknown>)?.result ?? resp;
       const r = result as Record<string, unknown>;
       this.diagnosticId = (r.diagnostic_id as string) ?? "";
@@ -69,21 +85,28 @@ export class DiagnosisStore {
       this.consentTokens = (r.consent_tokens as Record<string, string>) ?? {};
       this.state = "results";
     } catch (e: unknown) {
+      if (seq !== this.scanSeq) return;
       this.error = String(e);
       this.state = "error";
     }
   }
 
   async startCategoryScan(category: string) {
+    const seq = ++this.scanSeq;
+    this.clearStepTimers();
     this.state = "diagnosing";
     this.error = null;
     this.problems = [];
+    this.proposal = null;
+    this.proposalLoading = false;
+    this.currentFixId = null;
     this.rollbackLoading = null;
     this.rollbackError = null;
     this.rollbackErrorId = null;
     this.rollbackSuccess = null;
     try {
       const resp: unknown = await invoke("scan_category", { category });
+      if (seq !== this.scanSeq) return;
       const result = (resp as Record<string, unknown>)?.result ?? resp;
       const r = result as Record<string, unknown>;
       this.diagnosticId = (r.diagnostic_id as string) ?? "";
@@ -91,6 +114,7 @@ export class DiagnosisStore {
       this.consentTokens = (r.consent_tokens as Record<string, string>) ?? {};
       this.state = "results";
     } catch (e: unknown) {
+      if (seq !== this.scanSeq) return;
       this.error = String(e);
       this.state = "error";
     }
@@ -145,6 +169,7 @@ export class DiagnosisStore {
     const problem = this.problems.find(p => p.id === problemId);
     if (!problem || !this.proposal || !isActionable(problem)) return;
 
+    this.clearStepTimers();
     this.state = "executing";
     this.executionResult = null;
 
@@ -159,20 +184,20 @@ export class DiagnosisStore {
         const stepDuration = 3000;
         for (let i = 1; i < this.proposal.steps.length; i++) {
           const step = this.proposal.steps[i];
-          setTimeout(() => {
+          this.stepTimers.push(setTimeout(() => {
             if (this.state === "executing") {
               this.executionStepCurrent = i + 1;
               this.executionStepLabel = step.description;
             }
-          }, stepDuration * i);
+          }, stepDuration * i));
         }
       }
     } else {
       this.executionStepTotal = 3;
       this.executionStepCurrent = 1;
       this.executionStepLabel = "Creating safety backup...";
-      setTimeout(() => { if (this.state === "executing") { this.executionStepCurrent = 2; this.executionStepLabel = "Applying fix..."; } }, 2000);
-      setTimeout(() => { if (this.state === "executing") { this.executionStepCurrent = 3; this.executionStepLabel = "Verifying results..."; } }, 5000);
+      this.stepTimers.push(setTimeout(() => { if (this.state === "executing") { this.executionStepCurrent = 2; this.executionStepLabel = "Applying fix..."; } }, 2000));
+      this.stepTimers.push(setTimeout(() => { if (this.state === "executing") { this.executionStepCurrent = 3; this.executionStepLabel = "Verifying results..."; } }, 5000));
     }
 
     try {
@@ -203,6 +228,8 @@ export class DiagnosisStore {
       }
       this.proposal = null;
       this.state = "results";
+    } finally {
+      this.clearStepTimers();
     }
   }
 
@@ -264,12 +291,16 @@ export class DiagnosisStore {
   }
 
   reset() {
+    this.scanSeq++;
+    this.clearStepTimers();
     this.state = "idle";
     this.problems = [];
     this.diagnosticId = "";
     this.consentTokens = {};
     this.executionResult = null;
     this.currentFixId = null;
+    this.proposal = null;
+    this.proposalLoading = false;
     this.error = null;
     this.rollbackLoading = null;
     this.rollbackError = null;

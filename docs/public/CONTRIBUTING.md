@@ -1,55 +1,67 @@
 # Contribute to the community source
 
-The public GitHub contribution flow is being prepared. During current preparation,
-maintainers work in GitLab branches/MRs. After cutover, the public root README must
-identify the actual GitHub repository and issue/PR intake. Contributors never
-need a maintainer credential, the private vault, the maintainers' worker farm or a
-signing key to submit a patch.
+Thank you for contributing to the open-source components of justfixit.AI!
+Contributors never need a maintainer credential, signing key, or private QA
+infrastructure to open an issue or submit a pull request.
 
 ## Start with an issue
 
-Before implementation, find the issue/bug covering the problem or create one with
-reproduction, impact, intended scope and acceptance proof. Check ownership and
-coordinate before taking claimed work. Keep proposals and unresolved architecture
-choices separate from implemented fixes. A prepared writeup is not a filed issue.
+Before implementation, find the GitHub Issue covering the problem or open one
+with reproduction steps, impact, intended scope, and acceptance criteria. Keep
+proposals and unresolved architectural choices separate from implemented fixes.
+Every merge requires an approving review from a human maintainer at the exact
+head commit being merged. Automated agents run a dual review (best-practice
+review plus an independent challenge review) at that head commit as required
+input, but agent and bot reviews are advisory only and never count as the
+approval. Agents never approve or merge pull requests.
 
-For the current maintainer workflow, use GitLab ownership/status labels and a
-scope note. The future public workflow should use the published tracker, then a
-fork/branch/PR. Maintainers must document that cutover rather than requiring public
-contributors to obtain private GitLab access. Changes merge only after review by a
-maintainer; automated maintainer agents may merge only after a dual review
-(best-practice review plus an independent challenge) pinned to the reviewed head commit.
+## Per-File Human-Contributor Quality Bar
+
+This codebase is built to be read, audited, and maintained by human
+contributors:
+
+- **Module & public API documentation:** Begin every source file with a concise
+  module doc comment (`//!` in Rust, JSDoc header in TypeScript/JavaScript)
+  explaining its purpose and boundaries, and document every public/exported
+  type, trait, and function (purpose, parameters, return values, error modes,
+  and side effects).
+- **Explain the *why* in comments:** Add concise comments on non-obvious
+  invariants, OS quirks, workarounds, `unsafe` safety proofs (`// SAFETY:`),
+  and security fail-closed paths — do not narrate obvious code.
+- **Small, explicit files & validated config:** Keep functions focused and
+  readable. Place limits, timeouts, and thresholds in typed, validated
+  configuration structs/objects that fail closed on missing or unsafe values.
+- **Co-located or paired deterministic unit tests in every file:** Every new or
+  substantially modified source file must ship with deterministic unit tests
+  (`#[cfg(test)] mod tests` in Rust, `*.test.ts` / `*.test.mjs` in
+  TypeScript/JavaScript) covering happy paths, boundary/empty/invalid inputs,
+  error and rollback paths, and fail-closed security invariants.
 
 ## Choose a contribution path
 
 | Contribution | Include in the patch |
 | --- | --- |
-| Bug fix | Minimal reproducer, regression proof, relevant tests/build/lint, CHANGELOG and affected docs |
-| JFX package | [Authoring workflow](DEVELOP_JFX.md), applicability/risk/recovery design, safe preview/tests and provenance; certification remains a separate review |
-| Agent/MCP/SDK adapter | Versioned request/response contract, auth/origin/error handling, signature/consent/restore invariants and recorded/mock protocol tests |
-| AI provider | Explicit endpoint/model/credential ownership, streaming/timeouts/cancellation/usage behavior, payer/egress policy and no-paid-account tests |
-| Documentation | Commands checked against a clean source revision/toolchain, links/examples that run, and explicit implemented/planned/historical labels |
-| Platform support | Evidence for diagnosis, execution, snapshot and restoration on the actual platform; do not claim support from translation tests alone |
+| Bug fix | Minimal reproducer, regression test that fails without the fix, relevant tests/build/lint, the affected `CHANGELOG.md` (where present), and affected docs |
+| JFX package | [Authoring workflow](DEVELOP_JFX.md), 52-op typed vocabulary (zero shell/`RUN_COMMAND`), applicability/risk/recovery design, `--dry-run` preview, and provenance; signing remains a maintainer gate |
+| Agent/MCP/SDK adapter | Versioned request/response contract, auth/origin/error handling, signature/consent/restore invariants, and deterministic unit/protocol tests |
+| AI provider | Explicit endpoint/model/credential ownership, streaming/timeouts/cancellation/usage behavior, payer/egress policy, and no-paid-account tests |
+| Documentation | Commands checked against a clean source revision/toolchain, links/examples that run, and explicit implemented/unverified labels |
+| Platform support | Evidence for diagnosis, execution, snapshot, and restoration on the actual platform; do not claim support from translation tests alone |
 
 ## Work and submit
 
-1. Follow [source setup](SETUP.md). Use an isolated branch/worktree and preserve
-   other contributors' uncommitted work.
-2. Make one coherent change. Never commit real credentials, private data or a
-   development private key. Use independently generated test fixtures with clear
-   provenance/redistribution rights.
-3. Run meaningful local checks (see [source setup](SETUP.md)). The maintainers'
-   worker farm and hardware labs are not available to contributors; public CI and
-   your local tests cover contributions, and the maintainers' farm/lab QA gates remain
-   private pre-release checks. Keep Vitest in run mode with `--pool=forks` and
-   clean up owned test servers/processes. No paid AI account should be required
-   for ordinary contribution tests. Real paid canaries need an approved separate path.
-4. Update CHANGELOG and current docs. Record exact commands, source revision,
-   results, limitations and any untested platforms/behaviors. Do not describe a
-   draft, mock or partial patch as a complete release gate.
-5. Open the MR/PR referencing the actual issue. Explain the trigger, changed
-   behavior, tests and material risks. Hand off for independent review; retain
-   remaining broad issue scope and keep it open until merge/required QA.
+1. Follow [source setup](SETUP.md). Use an isolated branch or worktree.
+2. Make one coherent change. Never commit real credentials, tokens, private
+   data, or a development private key. Use deterministic test fixtures with
+   clear provenance/redistribution rights.
+3. Run local checks (see [source setup](SETUP.md)):
+   - Rust: `cargo fmt --all -- --check`, crate-scoped `cargo clippy -p <crate> --all-targets -- -D warnings` (use `--no-default-features` for `justfixit-agent` when `local-ml` prerequisites are not installed), and `cargo test -p <crate>`.
+   - TypeScript/Node: strict typecheck, linter, and Vitest (`--pool=forks`) or `node --test`, cleaning up any spawned test servers/processes. No paid AI account is required for contribution tests.
+4. Update the affected `CHANGELOG.md` (where present) and affected docs. Record
+   exact commands, observed pass/fail counts, limitations, and any untested
+   platforms/behaviors.
+5. Open a GitHub Pull Request referencing the issue. Explain the trigger,
+   changed behavior, tests, and material risks.
 
 ## Developer Certificate of Origin (DCO)
 
@@ -68,19 +80,16 @@ Signed-off-by: Your Name <you@example.com>
 ```
 
 Keep existing contributors' sign-offs when submitting their work and add your
-own. Maintainers check every commit for this certification during review;
-automated checking is not yet provided. Never add someone else's certification
-without their authorization.
-
-**TODO (maintainers):** add CODEOWNERS and the public pull-request CI workflow.
+own. Maintainers verify every commit for this certification during review, and
+automated pull-request CI enforces valid `Signed-off-by:` trailers on
+repositories where PR CI is enabled (public OSS-repo PR CI and `CODEOWNERS`
+remain planned — see [RELEASE_STATUS.md](RELEASE_STATUS.md)). Never add someone
+else's certification without their authorization.
 
 ## Keep review reproducible
 
-Put substantive analysis/decisions and resumable progress in the repository or
-linked tracker/review record. Chat and temporary files alone are not a handoff.
-Record the implementation commit and reviewer findings. Do not assume source
-visibility, signature validity or an LLM opinion establishes certification.
-
-The public export still needs coherent root README/CONTRIBUTING/SECURITY, agreed
-license/notice terms, real security-reporting contact, code ownership and review
-policy. Those are publication gates, not silently satisfied by this draft guide.
+Put substantive analysis, architectural decisions, and resumable progress in
+the repository or linked issue/PR review record. Chat and temporary files alone
+are not a handoff. Record the implementation commit, exact commands run, and
+reviewer findings. Do not assume source visibility, signature validity, or an
+LLM opinion establishes package certification.

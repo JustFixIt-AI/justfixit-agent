@@ -25,15 +25,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "279c5de375492f286f9c640198fbe4f90b9ed2c21be9a7116cf866e81a9c1468f0f81c80e97af2296cafd44b3f5ee634ac7e04f2650849178494cecfef363102",
+      "signature": "9312f46b084f576d523a1e002c1723b876456e72c7800b6f0f0500f0b81db4ebe653c790a7af604e3a878690eea6705474bd9c7eb1b1e2ccb0ac9e56f2d2fd0b",
       "certificate": "test-certificate-vendor-printer-spooler"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "279c5de375492f286f9c640198fbe4f90b9ed2c21be9a7116cf866e81a9c1468f0f81c80e97af2296cafd44b3f5ee634ac7e04f2650849178494cecfef363102",
+      "signature": "9312f46b084f576d523a1e002c1723b876456e72c7800b6f0f0500f0b81db4ebe653c790a7af604e3a878690eea6705474bd9c7eb1b1e2ccb0ac9e56f2d2fd0b",
       "certificate": "test-certificate-platform-printer-spooler"
     },
-    "content_hash": "sha256:71fe339e4a8f3313399a2eab0259034348ac18d74605319a56f4325e2dca4199"
+    "content_hash": "sha256:9aa2452fa94b70a1de832677a2788c40f008bbe5a761c40b1b0dd20497737eee"
   },
   "diagnostics": {
     "detection_rules": [
@@ -71,8 +71,8 @@
       },
       {
         "step": 4,
-        "action": "CLEAR_TEMP_FILES",
-        "on_fail": "LOG_WARNING",
+        "action": "CLEAR_PRINT_QUEUE",
+        "on_fail": "ROLLBACK",
         "timeout_seconds": 30
       },
       {

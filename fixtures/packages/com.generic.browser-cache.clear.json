@@ -28,19 +28,15 @@
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_DISK space C: 5 == false",
-      "CHECK_PROCESS running 'chrome.exe' == true",
-      "CHECK_PROCESS running 'firefox.exe' == true",
-      "CHECK_PROCESS running 'msedge.exe' == true",
-      "CHECK_PROCESS running 'Google Chrome' == true",
+      "CHECK_PROCESS running 'chrome' == true",
       "CHECK_PROCESS running 'firefox' == true",
+      "CHECK_PROCESS running 'msedge' == true",
       "CHECK_PROCESS running 'Safari' == true"
     ],
     "applies_when": "ANY"
   },
   "prerequisites": [
-    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-12', 'macos-13', 'macos-14', 'macos-15', 'linux-ubuntu', 'linux-debian', 'linux-fedora']",
-    "CHECK_DISK space / 1"
+    "CHECK_NETWORK connectivity '1.1.1.1' == true"
   ],
   "execution": {
     "pre_flight": [
@@ -58,125 +54,70 @@
     "steps": [
       {
         "step": 1,
-        "op": "LOG 'Detecting installed browsers'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
         "op": "LOG 'Closing browser processes for safe cache clearing'",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 3,
+        "step": 2,
         "op": "KILL_PROCESS 'chrome.exe'",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 4,
-        "op": "KILL_PROCESS 'Google Chrome'",
+        "step": 3,
+        "op": "KILL_PROCESS 'chrome'",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 5,
+        "step": 4,
         "op": "KILL_PROCESS 'firefox.exe'",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 6,
+        "step": 5,
         "op": "KILL_PROCESS 'firefox'",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 7,
+        "step": 6,
         "op": "KILL_PROCESS 'msedge.exe'",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 8,
-        "op": "KILL_PROCESS 'Microsoft Edge'",
+        "step": 7,
+        "op": "KILL_PROCESS 'msedge'",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 9,
+        "step": 8,
         "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
+        "step": 9,
+        "op": "CLEAR_BROWSER_CACHE 'chrome'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
         "step": 10,
-        "op": "LOG 'Clearing Chrome cache'",
-        "on_fail": "CONTINUE"
+        "op": "CLEAR_BROWSER_CACHE 'firefox'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
       },
       {
         "step": 11,
-        "op": "DELETE_FILE '%LOCALAPPDATA%\\Google\\Chrome\\User Data\\Default\\Cache'",
+        "op": "CLEAR_BROWSER_CACHE 'edge'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 60
       },
       {
         "step": 12,
-        "op": "DELETE_FILE '~/Library/Caches/Google/Chrome/Default/Cache'",
+        "op": "CLEAR_BROWSER_CACHE 'safari'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 60
       },
       {
         "step": 13,
-        "op": "DELETE_FILE '~/.cache/google-chrome/Default/Cache'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 60
-      },
-      {
-        "step": 14,
-        "op": "LOG 'Clearing Firefox cache'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 15,
-        "op": "DELETE_FILE '%LOCALAPPDATA%\\Mozilla\\Firefox\\Profiles\\*.default*\\cache2'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 60
-      },
-      {
-        "step": 16,
-        "op": "DELETE_FILE '~/Library/Caches/Firefox/Profiles/*.default*/cache2'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 60
-      },
-      {
-        "step": 17,
-        "op": "DELETE_FILE '~/.cache/mozilla/firefox/*.default*/cache2'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 60
-      },
-      {
-        "step": 18,
-        "op": "LOG 'Clearing Edge cache'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 19,
-        "op": "DELETE_FILE '%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\Default\\Cache'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 60
-      },
-      {
-        "step": 20,
-        "op": "DELETE_FILE '~/Library/Caches/Microsoft Edge/Default/Cache'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 60
-      },
-      {
-        "step": 21,
-        "op": "LOG 'Clearing Safari cache'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 22,
-        "op": "DELETE_FILE '~/Library/Caches/com.apple.Safari/WebKitCache'",
-        "on_fail": "CONTINUE",
-        "timeout_seconds": 60
-      },
-      {
-        "step": 23,
         "op": "LOG 'Browser cache cleanup completed'",
         "on_fail": "CONTINUE"
       }
@@ -205,22 +146,22 @@
   },
   "verification": {
     "success_criteria": [
-      "CHECK_DISK space / 1 == true"
+      "CHECK_NETWORK connectivity '1.1.1.1' == true"
     ],
     "timeout_minutes": 5
   },
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "b5ab7a758887e28b58ad9cb83d90b4b6172ddcdc63e2f42cff333f0bb8f577639d6ffb35f5313d0113e0917eeebf931e5e54a22fff00e54228f56961de272d06",
+      "signature": "07af845f41bef7ee6071c2ac31f2e09740e939e960b1cbaed53b4aff325ace894b98f23c4d53003630f00c06fe1bdab6a91a2363354fa80f078e6cca3ce88e03",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "b5ab7a758887e28b58ad9cb83d90b4b6172ddcdc63e2f42cff333f0bb8f577639d6ffb35f5313d0113e0917eeebf931e5e54a22fff00e54228f56961de272d06",
+      "signature": "07af845f41bef7ee6071c2ac31f2e09740e939e960b1cbaed53b4aff325ace894b98f23c4d53003630f00c06fe1bdab6a91a2363354fa80f078e6cca3ce88e03",
       "certificate": ""
     },
-    "content_hash": "sha256:372c26d2ef51accdd06de42b669fb09d7638a4ea3b0f07204ffcce52cf831f16",
+    "content_hash": "sha256:329b2d5037fe9bcda83a904115278cb248634d55bca672929c3e66729b7432ae",
     "signature_format": "ed25519"
   }
 }

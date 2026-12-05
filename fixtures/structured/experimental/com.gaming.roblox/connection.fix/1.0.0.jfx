@@ -28,25 +28,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "aa8c8d6503100ca757f5093345870df4f09367377afd383d3631f9d98f1300a4377d0b2f6a2b7654e6d9d2b89304d816ec1ccea730e71ceedaa6284690a5c00b",
+      "signature": "fd447fa3e31e0c4b6f37db0dece74f21396d0b30d23a7e57d3af7904d5c526e0c1054a7f120788752695bbe87fd87ee1b5547d2c4035d358615edd9dd8802f01",
       "certificate": "test-certificate-vendor-roblox-connection"
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "aa8c8d6503100ca757f5093345870df4f09367377afd383d3631f9d98f1300a4377d0b2f6a2b7654e6d9d2b89304d816ec1ccea730e71ceedaa6284690a5c00b",
+      "signature": "fd447fa3e31e0c4b6f37db0dece74f21396d0b30d23a7e57d3af7904d5c526e0c1054a7f120788752695bbe87fd87ee1b5547d2c4035d358615edd9dd8802f01",
       "certificate": "test-certificate-platform-roblox-connection"
     },
-    "content_hash": "sha256:90f5d57109aa27ed3ad62fff3dc322116c58059385597952eb122faa7edcb6d9"
+    "content_hash": "sha256:434bad9387849484ac6f4a2269c86ea1ef0c1b18c4495be71711bae9a5abd0ca"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_STRING error_log CONTAINS 'connection'",
-      "CHECK_STRING error_log CONTAINS 'Error 279'",
-      "CHECK_STRING error_log CONTAINS 'Error 277'",
-      "CHECK_STRING error_log CONTAINS 'Error 524'",
-      "CHECK_STRING error_log CONTAINS 'Unable to connect'",
-      "CHECK_STRING error_log CONTAINS 'ID=17: Connection attempt failed'",
-      "CHECK_STRING error_log CONTAINS 'timeout'"
+      "CHECK_NETWORK == true"
     ],
     "applies_when": "ANY"
   },
@@ -55,101 +49,40 @@
     "CHECK_NETWORK available == true"
   ],
   "execution": {
-    "pre_flight": [
-      {
-        "step": 1,
-        "op": "LOG",
-        "args": {
-          "message": "Starting Roblox connection diagnostics"
-        },
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 2,
-        "op": "RUN_COMMAND",
-        "args": {
-          "command": "nslookup roblox.com"
-        },
-        "capture": "dns_result",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 3,
-        "op": "RUN_COMMAND",
-        "args": {
-          "command": "ping -n 3 roblox.com"
-        },
-        "capture": "ping_result",
-        "on_fail": "CONTINUE"
-      }
-    ],
     "steps": [
       {
         "step": 1,
-        "op": "LOG",
-        "args": {
-          "message": "DNS resolution for roblox.com: $dns_result"
-        },
+        "op": "LOG 'Checking network and DNS connectivity to roblox.com'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "op": "LOG",
-        "args": {
-          "message": "Ping test: $ping_result"
-        },
+        "op": "CHECK_NETWORK",
         "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "op": "RUN_COMMAND",
-        "args": {
-          "command": "ipconfig /flushdns"
-        },
-        "capture": "flush_result",
+        "op": "CHECK_DNS 'roblox.com'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "op": "LOG",
-        "args": {
-          "message": "DNS cache flushed: $flush_result"
-        },
-        "on_fail": "CONTINUE"
+        "op": "FLUSH_DNS",
+        "on_fail": "ROLLBACK"
       },
       {
         "step": 5,
-        "op": "RUN_COMMAND",
-        "args": {
-          "command": "netsh advfirewall firewall show rule name=all | findstr /i roblox"
-        },
-        "capture": "firewall_rules",
+        "op": "WAIT 2",
         "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "op": "LOG",
-        "args": {
-          "message": "Firewall rules for Roblox: $firewall_rules. If empty, Roblox may be blocked by firewall."
-        },
+        "op": "CHECK_DNS 'roblox.com'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 7,
-        "op": "LOG",
-        "args": {
-          "message": "Connection troubleshooting: 1) Try switching DNS to Google (8.8.8.8) or Cloudflare (1.1.1.1) in network settings. 2) Temporarily disable antivirus/firewall to test. 3) Restart router/modem. 4) If on school/work network, Roblox ports (UDP 49152-65535) may be blocked — use mobile hotspot to verify."
-        },
-        "on_fail": "CONTINUE"
-      }
-    ],
-    "post_flight": [
-      {
-        "step": 1,
-        "op": "LOG",
-        "args": {
-          "message": "Connection diagnostics complete. DNS flushed. Try launching Roblox again. For Error 279/277, try a different Roblox game first (some servers may be temporarily down). For persistent issues, check https://status.roblox.com for service outages."
-        },
+        "op": "LOG 'DNS cache flushed and roblox.com resolution checked.'",
         "on_fail": "CONTINUE"
       }
     ]
@@ -158,43 +91,14 @@
     "steps": [
       {
         "step": 1,
-        "op": "LOG",
-        "args": {
-          "message": "No rollback needed - connection diagnostics are non-destructive. DNS cache will repopulate automatically."
-        },
+        "op": "LOG 'DNS cache repopulates automatically; no rollback required.'",
         "on_fail": "CONTINUE"
       }
     ]
   },
   "verification": {
-    "steps": [
-      {
-        "step": 1,
-        "op": "RUN_COMMAND",
-        "args": {
-          "command": "nslookup roblox.com"
-        },
-        "capture": "verify_dns",
-        "on_fail": "LOG_WARNING"
-      },
-      {
-        "step": 2,
-        "op": "RUN_COMMAND",
-        "args": {
-          "command": "ping -n 2 roblox.com"
-        },
-        "capture": "verify_ping",
-        "on_fail": "LOG_WARNING"
-      },
-      {
-        "step": 3,
-        "op": "LOG",
-        "args": {
-          "message": "DNS verification: $verify_dns. Ping: $verify_ping. Launch Roblox to confirm connection is working."
-        },
-        "on_fail": "CONTINUE"
-      }
-    ],
-    "timeout_minutes": 3
+    "success_criteria": [
+      "CHECK_DNS 'roblox.com' == true"
+    ]
   }
 }

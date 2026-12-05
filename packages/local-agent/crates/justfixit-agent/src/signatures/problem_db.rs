@@ -17,23 +17,33 @@
 //! `.planning/phases/30-make-v5-claims-true/30-CONTEXT.md` §3.
 
 use super::SignatureError;
+#[cfg(feature = "local-ml")]
 use arrow_array::RecordBatchReader;
+#[cfg(feature = "local-ml")]
 use arrow_array::types::Float32Type;
+#[cfg(feature = "local-ml")]
 use arrow_array::{
   FixedSizeListArray, Float32Array, Int32Array, RecordBatch, RecordBatchIterator, StringArray,
 };
+#[cfg(feature = "local-ml")]
 use arrow_schema::{DataType, Field, Schema};
+#[cfg(feature = "local-ml")]
 use futures::TryStreamExt;
+#[cfg(feature = "local-ml")]
 use lancedb::query::{ExecutableQuery, QueryBase};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+#[cfg(feature = "local-ml")]
 use std::sync::Arc;
+#[cfg(feature = "local-ml")]
 use tracing::{debug, instrument, warn};
 
 /// The LanceDB table name for problem signatures.
+#[cfg(feature = "local-ml")]
 const TABLE_NAME: &str = "problem_signatures";
 
 /// Number of embedding dimensions (must match the embedding model).
+#[cfg(feature = "local-ml")]
 const EMBEDDING_DIMS: i32 = 384;
 
 // ---------------------------------------------------------------------------
@@ -85,11 +95,80 @@ pub struct ProblemMatch {
 ///
 /// Stores embeddings alongside metadata and supports fast approximate
 /// nearest-neighbor search for symptom matching.
+#[cfg(feature = "local-ml")]
 pub struct ProblemDb {
   db: lancedb::Connection,
   table: Option<lancedb::Table>,
 }
 
+/// Stub `ProblemDb` compiled when the `local-ml` feature is disabled.
+#[cfg(not(feature = "local-ml"))]
+pub struct ProblemDb {
+  _private: (),
+}
+
+#[cfg(not(feature = "local-ml"))]
+impl ProblemDb {
+  /// Open (or create) the problem signature database at the given path.
+  pub async fn open(_db_path: &Path) -> Result<Self, SignatureError> {
+    Err(SignatureError::DatabaseOpen(
+      "LanceDB vector store requires the `local-ml` Cargo feature".into(),
+    ))
+  }
+
+  /// Insert a problem signature with its embedding vector.
+  pub async fn insert(
+    &mut self,
+    _signature: &ProblemSignature,
+    _embedding: &[f32],
+  ) -> Result<(), SignatureError> {
+    Err(SignatureError::DatabaseInsert(
+      "LanceDB vector store requires the `local-ml` Cargo feature".into(),
+    ))
+  }
+
+  /// Insert multiple signatures with their embeddings in a single batch.
+  pub async fn insert_batch(
+    &mut self,
+    _signatures: &[ProblemSignature],
+    _embeddings: &[Vec<f32>],
+  ) -> Result<(), SignatureError> {
+    Err(SignatureError::DatabaseInsert(
+      "LanceDB vector store requires the `local-ml` Cargo feature".into(),
+    ))
+  }
+
+  /// Search for problem signatures similar to the query embedding.
+  pub async fn search(
+    &self,
+    _query_embedding: &[f32],
+    _limit: usize,
+    _threshold: f32,
+    _platform: Option<&str>,
+  ) -> Result<Vec<ProblemMatch>, SignatureError> {
+    Err(SignatureError::DatabaseQuery(
+      "LanceDB vector store requires the `local-ml` Cargo feature".into(),
+    ))
+  }
+
+  /// Record the outcome of a fix execution to update confidence scores.
+  pub async fn record_outcome(
+    &self,
+    _signature_id: &str,
+    _success: bool,
+  ) -> Result<(), SignatureError> {
+    Err(SignatureError::DatabaseQuery(
+      "LanceDB vector store requires the `local-ml` Cargo feature".into(),
+    ))
+  }
+
+  /// Count the number of signatures in the database.
+  pub async fn count(&self) -> usize {
+    0
+  }
+}
+
+#[cfg(feature = "local-ml")]
 impl ProblemDb {
   /// Open (or create) the problem signature database at the given path.
   ///
@@ -585,6 +664,7 @@ impl ProblemDb {
 mod tests {
   use super::*;
 
+  #[cfg(feature = "local-ml")]
   #[test]
   fn schema_has_correct_fields() {
     let schema = ProblemDb::schema();

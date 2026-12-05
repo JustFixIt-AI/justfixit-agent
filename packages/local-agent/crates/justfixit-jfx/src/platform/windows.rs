@@ -290,10 +290,11 @@ impl PlatformTranslator for WindowsTranslator {
       }
 
       // ── Network ──
+      // `ipconfig.exe /flushdns` succeeds unprivileged on Windows 10/11 without UAC.
       JfxOperation::FlushDns => Ok(PlatformCommand {
         executable: "ipconfig.exe".into(),
         args: vec!["/flushdns".into()],
-        requires_admin: true,
+        requires_admin: false,
         description: "Flush DNS cache".into(),
       }),
       JfxOperation::ResetNetworkAdapter { name } => {
@@ -432,6 +433,22 @@ impl PlatformTranslator for WindowsTranslator {
         ],
         requires_admin: false,
         description: "Clear thumbnail cache".into(),
+      }),
+      // Executed natively in pure Rust by `justfixit-agent` without any shell.
+      // The sentinel executable name is intentionally absent from the OS command
+      // whitelist so accidental subprocess dispatch fails closed.
+      JfxOperation::ResetWindowsUpdateCache => Ok(PlatformCommand {
+        executable: "justfixit-native".into(),
+        args: vec!["reset-windows-update-cache".into()],
+        requires_admin: true,
+        description: "Reset Windows Update cache (SoftwareDistribution\\Download and catroot2)"
+          .into(),
+      }),
+      JfxOperation::ClearPrintQueue => Ok(PlatformCommand {
+        executable: "justfixit-native".into(),
+        args: vec!["clear-print-queue".into()],
+        requires_admin: true,
+        description: "Clear pending print jobs from Windows Print Spooler queue".into(),
       }),
 
       // ── System ──
@@ -899,7 +916,7 @@ mod tests {
     let cmd = t().translate(&JfxOperation::FlushDns).unwrap();
     assert_eq!(cmd.executable, "ipconfig.exe");
     assert_eq!(cmd.args, ["/flushdns"]);
-    assert!(cmd.requires_admin);
+    assert!(!cmd.requires_admin);
   }
 
   #[test]
@@ -1162,7 +1179,7 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "noop");
-    assert!(cmd.args.is_empty());
+    assert_eq!(cmd.args, Vec::<String>::new());
   }
 
   #[test]

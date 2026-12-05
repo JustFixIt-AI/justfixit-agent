@@ -9,7 +9,7 @@
     "platform": [
       "macos"
     ],
-    "category": "storage",
+    "category": "disk",
     "risk_level": "low",
     "estimated_time_minutes": 5,
     "requires_reboot": false,
@@ -55,12 +55,12 @@
     "steps": [
       {
         "step": 1,
-        "op": "LOG 'Clearing system-level caches'",
+        "op": "LOG 'Clearing temporary and thumbnail caches'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "op": "DELETE_FILE '/Library/Caches/*'",
+        "op": "CLEAR_TEMP_FILES",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 60
       },
@@ -71,27 +71,22 @@
       },
       {
         "step": 4,
-        "op": "LOG 'Clearing user-level caches'",
-        "on_fail": "CONTINUE"
-      },
-      {
-        "step": 5,
-        "op": "DELETE_FILE '~/Library/Caches/*'",
+        "op": "CLEAR_THUMBNAIL_CACHE",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 60
       },
       {
-        "step": 6,
+        "step": 5,
         "op": "WAIT 2",
         "on_fail": "CONTINUE"
       },
       {
-        "step": 7,
+        "step": 6,
         "op": "CHECK_DISK space /",
         "on_fail": "LOG_WARNING"
       },
       {
-        "step": 8,
+        "step": 7,
         "op": "LOG 'Cache cleanup completed'",
         "on_fail": "CONTINUE"
       }
@@ -120,22 +115,22 @@
   },
   "verification": {
     "success_criteria": [
-      "CHECK_DISK space / >= 1"
+      "CHECK_DISK space / 1 == true"
     ],
     "timeout_minutes": 5
   },
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "b08c515f51142213079660b135e63612464d6d4c9417ea9051aa1f2643062c6bdc25b1871afd199452221b570886f2f6057608ae6e51178609867dcac4c31d0e",
+      "signature": "7cd94d9ada02ced17e5caa953e258db3d20e610f0c2ff2e5647f6cd454294d69a9786fc447d1e2253af51e164975829215a355115351d7f51dd01115d8c30b0c",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "b08c515f51142213079660b135e63612464d6d4c9417ea9051aa1f2643062c6bdc25b1871afd199452221b570886f2f6057608ae6e51178609867dcac4c31d0e",
+      "signature": "7cd94d9ada02ced17e5caa953e258db3d20e610f0c2ff2e5647f6cd454294d69a9786fc447d1e2253af51e164975829215a355115351d7f51dd01115d8c30b0c",
       "certificate": ""
     },
-    "content_hash": "sha256:8e015c8b0349b46ee6c0a60d2248d734a28e63f86b9f1061f2f061857ac53db9",
+    "content_hash": "sha256:80fbf85bed16538ee32b73f2a6ef707ad9487dd16f816a5d4d33aadb3b3bd450",
     "signature_format": "ed25519"
   }
 }

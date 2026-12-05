@@ -1,0 +1,95 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.windows-long-paths.enable",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Enable Long File Paths (Over 260 Characters)",
+    "description": "Removes the legacy 260-character Windows MAX_PATH limit by setting LongPathsEnabled = 1. Fixes 'Path too long' errors when extracting ZIP archives, syncing deeply nested OneDrive or Dropbox folders, or working with Git and Node.js repositories.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "disk",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "long-paths",
+      "max-path",
+      "filesystem",
+      "onedrive",
+      "zip",
+      "windows-defaults"
+    ]
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "c923d907eaf1d61ba7fa5ebfc8199640cd8d1c168e86ee2fd60a1ff37c443dad0740e885cb2aa137cb62cee1e050804d51a22cca18a78a09394cd5b2d4b05301",
+      "certificate": "production-ed25519-vendor-windows-long-paths"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "c923d907eaf1d61ba7fa5ebfc8199640cd8d1c168e86ee2fd60a1ff37c443dad0740e885cb2aa137cb62cee1e050804d51a22cca18a78a09394cd5b2d4b05301",
+      "certificate": "production-ed25519-platform-windows-long-paths"
+    },
+    "content_hash": "sha256:a74b74f07a1ead9f3a145d54e75944a4b6d5abf489b2c80c2156d4f771228f6c"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "pre_flight": [
+      "LOG 'Enabling Win32 Long File Paths (>260 characters)'"
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "action": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem\\LongPathsEnabled' 'REG_DWORD' '1'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 2,
+        "action": "VERIFY READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem\\LongPathsEnabled' == '1' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "action": "LOG 'Win32 Long File Paths enabled successfully'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      "VERIFY READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem\\LongPathsEnabled' == '1' ON_FAIL LOG_WARNING",
+      "LOG 'Long file path support is enabled. Restart open apps if needed to pick up the change.'"
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "action": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem\\LongPathsEnabled' 'REG_DWORD' '0'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 2,
+        "action": "LOG 'Rollback complete - restored default 260-character MAX_PATH limit'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem\\LongPathsEnabled' == '1'"
+    ],
+    "timeout_minutes": 2
+  }
+}

@@ -316,7 +316,7 @@ pub fn ensure_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
   }
   #[cfg(windows)]
   {
-    ensure_windows_private_dir(dir)
+    ensure_windows_private_dir(dir, false)
   }
   #[cfg(not(any(unix, windows)))]
   {
@@ -324,14 +324,36 @@ pub fn ensure_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
   }
 }
 
+/// Like [`ensure_private_dir`], but on Windows also grants Full Access to
+/// `BUILTIN\Administrators` (`BA`) alongside the current user SID and
+/// `LocalSystem` (`SY`) so Over-the-Shoulder UAC elevation (running as a
+/// separate administrator account) can read staged signed packages and write
+/// result files while keeping all other standard users locked out.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn ensure_private_dir_for_elevation(dir: &std::path::Path) -> std::io::Result<()> {
+  #[cfg(windows)]
+  {
+    ensure_windows_private_dir(dir, true)
+  }
+  #[cfg(not(windows))]
+  {
+    ensure_private_dir(dir)
+  }
+}
+
 /// Harden a Windows private state directory (or file) against NTFS junction
 /// hijacking and cross-user reads: rejects reparse points, verifies the owner
-/// SID matches the current process user or LocalSystem (`S-1-5-18`), and
-/// applies a protected NTFS DACL granting Full Access strictly to the current
-/// user SID and LocalSystem (`D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)`).
+/// SID matches the current process user, `LocalSystem` (`S-1-5-18`), or
+/// `BUILTIN\Administrators` (`S-1-5-32-544`), and applies a protected NTFS DACL
+/// granting Full Access strictly to the current user SID and `LocalSystem`
+/// (plus `BUILTIN\Administrators` when `include_admins` is `true`).
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn apply_windows_owner_only_dacl(path: &std::path::Path, is_dir: bool) -> std::io::Result<()> {
+fn apply_windows_owner_only_dacl(
+  path: &std::path::Path,
+  is_dir: bool,
+  include_admins: bool,
+) -> std::io::Result<()> {
   use std::ffi::c_void;
   use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
   use std::os::windows::io::AsRawHandle;
@@ -358,7 +380,7 @@ fn apply_windows_owner_only_dacl(path: &std::path::Path, is_dir: bool) -> std::i
     fn drop(&mut self) {
       if !self.0.is_null() {
         // SAFETY: buffer allocated by Win32 security descriptor / SID API.
-        let _ = unsafe { LocalFree(Some(HLOCAL(self.0))) };
+        let _ = unsafe { LocalFree(HLOCAL(self.0)) };
       }
     }
   }
@@ -452,10 +474,11 @@ fn apply_windows_owner_only_dacl(path: &std::path::Path, is_dir: bool) -> std::i
     ));
   }
 
-  let sddl = if is_dir {
-    format!("D:P(A;OICI;FA;;;{expected_sid})(A;OICI;FA;;;SY)\0")
-  } else {
-    format!("D:P(A;;FA;;;{expected_sid})(A;;FA;;;SY)\0")
+  let sddl = match (is_dir, include_admins) {
+    (true, true) => format!("D:P(A;OICI;FA;;;{expected_sid})(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)\0"),
+    (true, false) => format!("D:P(A;OICI;FA;;;{expected_sid})(A;OICI;FA;;;SY)\0"),
+    (false, true) => format!("D:P(A;;FA;;;{expected_sid})(A;;FA;;;BA)(A;;FA;;;SY)\0"),
+    (false, false) => format!("D:P(A;;FA;;;{expected_sid})(A;;FA;;;SY)\0"),
   };
   let sddl_wide: Vec<u16> = sddl.encode_utf16().collect();
   let mut new_sd = PSECURITY_DESCRIPTOR::default();
@@ -523,11 +546,11 @@ fn apply_windows_owner_only_dacl(path: &std::path::Path, is_dir: bool) -> std::i
 }
 
 #[cfg(windows)]
-fn ensure_windows_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+fn ensure_windows_private_dir(dir: &std::path::Path, include_admins: bool) -> std::io::Result<()> {
   if std::fs::symlink_metadata(dir).is_err() {
     std::fs::create_dir_all(dir)?;
   }
-  apply_windows_owner_only_dacl(dir, true)
+  apply_windows_owner_only_dacl(dir, true, include_admins)
 }
 
 /// Open an append-only private file (`0o600` + `O_NOFOLLOW` on Unix), refusing
@@ -618,7 +641,7 @@ fn write_secret_file(
   }
   drop(file);
   #[cfg(windows)]
-  if let Err(e) = apply_windows_owner_only_dacl(&tmp_path, false) {
+  if let Err(e) = apply_windows_owner_only_dacl(&tmp_path, false, false) {
     let _ = std::fs::remove_file(&tmp_path);
     return Err(e.into());
   }
@@ -628,6 +651,11 @@ fn write_secret_file(
   }
   info!(path = %secret_path.display(), "IPC secret written");
   Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn current_user_sid_string_for_helper() -> std::io::Result<String> {
+  current_user_sid_string()
 }
 
 #[cfg(windows)]
@@ -655,7 +683,7 @@ fn current_user_sid_string() -> std::io::Result<String> {
     fn drop(&mut self) {
       if !self.0.is_null() {
         // SAFETY: `self.0` was allocated by a Win32 Convert* API requiring `LocalFree`.
-        let _ = unsafe { LocalFree(Some(HLOCAL(self.0))) };
+        let _ = unsafe { LocalFree(HLOCAL(self.0)) };
       }
     }
   }
@@ -742,7 +770,7 @@ fn create_owner_only_named_pipe(
     fn drop(&mut self) {
       if !self.0.is_null() {
         // SAFETY: `self.0` was allocated by `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
-        let _ = unsafe { LocalFree(Some(HLOCAL(self.0))) };
+        let _ = unsafe { LocalFree(HLOCAL(self.0)) };
       }
     }
   }
@@ -3145,7 +3173,8 @@ async fn handle_get_model_status(id: serde_json::Value) -> JsonRpcResponse {
     false
   };
 
-  let (available, model_name, size_mb, backend) = if let Some((gguf_name, gguf_mb)) = gguf_installed
+  let (available, model_name, size_mb, backend) = if cfg!(feature = "local-ml")
+    && let Some((gguf_name, gguf_mb)) = gguf_installed
   {
     (true, gguf_name, gguf_mb.max(1), "gguf")
   } else if ollama_available {
@@ -3393,21 +3422,228 @@ async fn handle_rollback_fix_gated(
       "initiating manual rollback"
   );
 
+  // Phase 1B: handles created by the privileged helper carry the `sys:` prefix.
+  // After the user consent token, kill switch, and audit log have already been
+  // enforced above, delegate system-level undo back to the privileged helper.
+  if let Some(sys_handle) = snapshot_name.strip_prefix(crate::agent::helper_ipc::SYS_UNDO_PREFIX) {
+    if user_confirmed_emergency {
+      return JsonRpcResponse::error(
+        id,
+        INVALID_PARAMS,
+        "Could not undo the fix: emergency kill-switch override is not accepted by the system helper over IPC; disable the kill switch first".to_string(),
+      );
+    }
+    let Some(client) = crate::agent::helper_ipc::HelperClient::system() else {
+      return JsonRpcResponse::error(
+        id,
+        INTERNAL_ERROR,
+        "Could not undo the fix: privileged helper is unsupported on this OS".to_string(),
+      );
+    };
+    return match client.rollback_by_handle(sys_handle.to_string()).await {
+      Ok(res) => {
+        info!(
+          snapshot_name = %snapshot_name,
+          method = %res.method,
+          registry_reverted = res.registry_reverted,
+          rollback_steps = res.rollback_steps.len(),
+          "system helper rollback completed successfully"
+        );
+        JsonRpcResponse::success(
+          id,
+          serde_json::json!({
+              "success": true,
+              "snapshot_name": snapshot_name,
+              "method": res.method,
+              "files_restored": res.files_restored,
+              "artifacts_removed": res.artifacts_removed,
+              "cleanup_failures": res.cleanup_failures,
+              "registry_reverted": res.registry_reverted,
+              "snapshot_error": res.snapshot_error,
+              "message": "Fix has been undone. Your system was restored to the state before the fix.",
+          }),
+        )
+      }
+      Err(e) => {
+        warn!(snapshot_name = %snapshot_name, error = %e, "system helper rollback failed");
+        JsonRpcResponse::error(id, INTERNAL_ERROR, format!("Could not undo the fix: {e}"))
+      }
+    };
+  }
+
+  // Composite split-transaction undo record: unwind EVERY segment handle
+  // (both user-local and `sys:` system segments) in reverse order instead of
+  // dropping user-profile changes when a mixed fix is undone.
+  if let Some(composite) = crate::fix::file_undo::lookup(base_dir, &snapshot_name) {
+    if !composite.child_handles.is_empty() {
+      if user_confirmed_emergency
+        && composite
+          .child_handles
+          .iter()
+          .any(|h| h.starts_with(crate::agent::helper_ipc::SYS_UNDO_PREFIX))
+      {
+        return JsonRpcResponse::error(
+          id,
+          INVALID_PARAMS,
+          "Could not undo the fix: emergency kill-switch override is not accepted by the system helper over IPC; disable the kill switch first".to_string(),
+        );
+      }
+
+      let use_system_snapshot = !crate::fix::file_undo::system_snapshots_disabled();
+      let helper = crate::agent::helper_ipc::HelperClient::system();
+      let mut total_files = 0usize;
+      let mut total_artifacts = 0usize;
+      let mut total_registry = 0usize;
+      let mut failures: Vec<String> = Vec::new();
+      let mut remaining_children_rev: Vec<String> = Vec::new();
+
+      for child in composite.child_handles.iter().rev() {
+        if let Some(sys_handle) = child.strip_prefix(crate::agent::helper_ipc::SYS_UNDO_PREFIX) {
+          match &helper {
+            Some(h) => match h.rollback_by_handle(sys_handle.to_string()).await {
+              Ok(res) => {
+                total_files += res.files_restored.unwrap_or(0);
+                total_artifacts += res.artifacts_removed.unwrap_or(0);
+                total_registry += res.registry_reverted;
+              }
+              Err(e) => {
+                failures.push(format!("{child}: {e}"));
+                remaining_children_rev.push(child.clone());
+              }
+            },
+            None => {
+              failures.push(format!("{child}: privileged helper unavailable"));
+              remaining_children_rev.push(child.clone());
+            }
+          }
+        } else {
+          let child_record = crate::fix::file_undo::lookup(base_dir, child);
+          let child_snap_id = child_record
+            .as_ref()
+            .and_then(|r| r.system_snapshot.clone())
+            .unwrap_or_else(|| child.clone());
+          let child_fs_paths: Vec<String> = child_record
+            .as_ref()
+            .map(|r| {
+              r.changed_paths
+                .iter()
+                .filter(|p| !p.starts_with("registry:"))
+                .cloned()
+                .collect()
+            })
+            .unwrap_or_default();
+          let child_has_backup = child_record
+            .as_ref()
+            .is_some_and(|r| !r.session_path.is_empty());
+          match crate::fix::file_undo::manual_undo_with_steps(
+            base_dir,
+            child,
+            use_system_snapshot,
+            || async {
+              if child_record.is_some() && child_fs_paths.is_empty() && !child_has_backup {
+                return Ok(());
+              }
+              crate::platform::rollback_snapshot(&child_snap_id, &child_fs_paths)
+                .await
+                .map_err(|e| e.to_string())
+            },
+            |steps| async move { crate::agent::jfx_runner::execute_rollback_step_ops(&steps).await },
+          )
+          .await
+          {
+            Ok(rep) => {
+              total_registry += rep.registry_reverted;
+              if let crate::fix::file_undo::UndoMethod::FileBackup(r) = rep.method {
+                total_files += r.files_restored;
+                total_artifacts += r.artifacts_removed;
+              }
+            }
+            Err(e) => {
+              failures.push(format!("{child}: {e}"));
+              remaining_children_rev.push(child.clone());
+            }
+          }
+        }
+      }
+
+      if !failures.is_empty() {
+        // Persist only the segments that still failed so a subsequent retry
+        // does not replay already-consumed child handles.
+        remaining_children_rev.reverse();
+        if let Err(e) = crate::fix::file_undo::update_composite_children(
+          base_dir,
+          &snapshot_name,
+          remaining_children_rev,
+        ) {
+          warn!(snapshot_name = %snapshot_name, error = %e, "failed to prune succeeded segments from composite undo record");
+        }
+        return JsonRpcResponse::error(
+          id,
+          INTERNAL_ERROR,
+          format!(
+            "Could not undo all segments of the fix: {}",
+            failures.join("; ")
+          ),
+        );
+      }
+
+      crate::fix::file_undo::remove_record(base_dir, &snapshot_name);
+      return JsonRpcResponse::success(
+        id,
+        serde_json::json!({
+          "success": true,
+          "snapshot_name": snapshot_name,
+          "method": "composite_split",
+          "files_restored": total_files,
+          "artifacts_removed": total_artifacts,
+          "cleanup_failures": Vec::<String>::new(),
+          "registry_reverted": total_registry,
+          "message": "Fix has been undone. Your system was restored to the state before the fix.",
+        }),
+      );
+    }
+  }
+
   // Minecraft fixes register a file-backup undo record (fix/file_undo.rs):
   // try the system snapshot when there is one, then fall back to the same
   // restore-and-clean automatic rollback uses. Anything else: snapshot only.
   let use_system_snapshot = !crate::fix::file_undo::system_snapshots_disabled();
+  let existing_record = crate::fix::file_undo::lookup(base_dir, &snapshot_name);
   // The platform snapshot to try is the one the undo record names; it is the
   // handle itself unless `register` had to give this fix a unique handle
   // because another fix already used that snapshot ID (issue #8).
   let snapshot_id = undo_snapshot_id(base_dir, &snapshot_name);
-  let undo =
-    crate::fix::file_undo::manual_undo(base_dir, &snapshot_name, use_system_snapshot, || async {
-      crate::platform::rollback_snapshot(&snapshot_id, &changed_paths)
+  // Mirror helper_ipc/dispatch.rs: prefer authoritative executor-recorded
+  // changed_paths when present, and strip synthetic `registry:` entries so
+  // Windows VSS path validation never rejects registry-modifying fixes.
+  let raw_paths = existing_record
+    .as_ref()
+    .filter(|r| !r.changed_paths.is_empty())
+    .map(|r| r.changed_paths.as_slice())
+    .unwrap_or(&changed_paths);
+  let fs_paths: Vec<String> = raw_paths
+    .iter()
+    .filter(|p| !p.starts_with("registry:"))
+    .cloned()
+    .collect();
+  let has_file_backup = existing_record
+    .as_ref()
+    .is_some_and(|r| !r.session_path.is_empty());
+  let undo = crate::fix::file_undo::manual_undo_with_steps(
+    base_dir,
+    &snapshot_name,
+    use_system_snapshot,
+    || async {
+      if existing_record.is_some() && fs_paths.is_empty() && !has_file_backup {
+        return Ok(());
+      }
+      crate::platform::rollback_snapshot(&snapshot_id, &fs_paths)
         .await
         .map_err(|e| e.to_string())
-    })
-    .await;
+    },
+    |steps| async move { crate::agent::jfx_runner::execute_rollback_step_ops(&steps).await },
+  )
+  .await;
   match undo {
     Ok(report) => {
       let (method, files_restored, artifacts_removed, cleanup_failures) = match &report.method {
@@ -3420,8 +3656,15 @@ async fn handle_rollback_fix_gated(
           Some(r.artifacts_removed),
           r.cleanup_failures.clone(),
         ),
+        crate::fix::file_undo::UndoMethod::ActionsOnly => ("actions_only", None, None, Vec::new()),
       };
-      info!(snapshot_name = %snapshot_name, method, "rollback completed successfully");
+      info!(
+        snapshot_name = %snapshot_name,
+        method,
+        registry_reverted = report.registry_reverted,
+        rollback_steps = report.rollback_steps.len(),
+        "rollback completed successfully"
+      );
       JsonRpcResponse::success(
         id,
         serde_json::json!({
@@ -3431,6 +3674,7 @@ async fn handle_rollback_fix_gated(
             "files_restored": files_restored,
             "artifacts_removed": artifacts_removed,
             "cleanup_failures": cleanup_failures,
+            "registry_reverted": report.registry_reverted,
             "snapshot_error": report.snapshot_error,
             "message": "Fix has been undone. Your system was restored to the state before the fix.",
         }),

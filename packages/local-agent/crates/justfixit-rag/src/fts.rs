@@ -307,7 +307,9 @@ pub fn build_relaxed_fts5_query(symptoms: &[String]) -> String {
     "the", "and", "for", "with", "not", "are", "was", "were", "has", "have", "had", "from", "this",
     "that", "your", "into", "out", "can", "cant", "cannot", "does", "dont", "after", "before",
     "when", "while", "still", "very", "too", "some", "any", "all", "its", "but", "you", "our",
-    "fail", "failed", "failing", "error", "errors", "issue", "issues", "problem",
+    "fail", "failed", "failing", "error", "errors", "issue", "issues", "problem", "problems",
+    "keep", "keeps", "won", "wont", "will", "please", "help", "working", "work", "stopped",
+    "broken", "computer", "laptop", "machine", "system", "device", "windows", "macos", "linux",
   ];
   let mut terms: Vec<String> = Vec::new();
   let mut inspected: usize = 0;
@@ -330,6 +332,19 @@ pub fn build_relaxed_fts5_query(symptoms: &[String]) -> String {
       let quoted = format!("\"{escaped}\"");
       if !terms.contains(&quoted) {
         terms.push(quoted);
+      }
+      // Expand common tech hyphenation variants so FTS5 unicode61 tokenizing
+      // "Wi-Fi" as ("wi" "fi") still matches "wifi" (and vice versa).
+      if lower == "wifi" {
+        let hyphenated = "(\"wi\" \"fi\")".to_string();
+        if !terms.contains(&hyphenated) {
+          terms.push(hyphenated);
+        }
+      } else if lower == "wi-fi" {
+        let joined = "\"wifi\"".to_string();
+        if !terms.contains(&joined) {
+          terms.push(joined);
+        }
       }
       if terms.len() >= 32 {
         break;
@@ -434,17 +449,15 @@ fn build_result(
     map.insert(name.clone(), serde_json::Value::String(value));
   }
 
-  let snippet = map
+  let raw_snippet = map
     .get("description")
     .or_else(|| map.get("problem"))
     .or_else(|| map.get("content_text"))
     .or_else(|| map.get("symptoms"))
     .or_else(|| map.get("title"))
     .and_then(|v| v.as_str())
-    .unwrap_or("")
-    .chars()
-    .take(200)
-    .collect::<String>();
+    .unwrap_or("");
+  let snippet = truncate_snippet_on_word_boundary(raw_snippet, 240);
 
   SearchResult {
     doc_type,
@@ -453,6 +466,30 @@ fn build_result(
     bm25_rank: rank,
     metadata: serde_json::Value::Object(map),
   }
+}
+
+/// Truncate a snippet cleanly on a word boundary so UI previews never chop
+/// mid-word (e.g. `"DNS reso"`). Appends `"…"` only when text was shortened.
+fn truncate_snippet_on_word_boundary(text: &str, max_chars: usize) -> String {
+  let trimmed = text.trim();
+  if trimmed.chars().count() <= max_chars {
+    return trimmed.to_string();
+  }
+  let prefix: String = trimmed.chars().take(max_chars).collect();
+  let next_is_ws = trimmed
+    .chars()
+    .nth(max_chars)
+    .is_some_and(char::is_whitespace);
+  let cut = if next_is_ws {
+    prefix.as_str()
+  } else {
+    prefix
+      .rfind(char::is_whitespace)
+      .filter(|&idx| idx > prefix.len() / 2)
+      .map_or(prefix.as_str(), |idx| &prefix[..idx])
+  };
+  let clean = cut.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':'));
+  format!("{clean}…")
 }
 
 #[cfg(test)]
@@ -565,6 +602,31 @@ mod tests {
       .expect("insert research");
 
     corpus
+  }
+
+  #[test]
+  fn snippet_truncation_respects_word_boundaries() {
+    let short = "Flushes DNS cache cleanly.";
+    assert_eq!(truncate_snippet_on_word_boundary(short, 240), short);
+
+    let long = "Flushes the Windows DNS resolver cache and resets the DNS client service. This resolves issues where websites fail to load despite having an active internet connection, DNS resolution errors, or stale DNS entries causing incorrect website routing.";
+    let truncated = truncate_snippet_on_word_boundary(long, 120);
+    assert!(truncated.ends_with('…'));
+    assert!(
+      !truncated.ends_with("reso…") && !truncated.contains("despit…"),
+      "must not chop mid-word: {truncated}"
+    );
+    assert!(truncated.chars().count() <= 121);
+
+    // Exact word-boundary length preserves the final complete word.
+    assert_eq!(
+      truncate_snippet_on_word_boundary("one two three four", 13),
+      "one two three…"
+    );
+    // Multi-byte UTF-8 input never panics and stays cleanly on char boundaries.
+    let utf8 = "ネットワーク接続とDNSキャッシュをリセットして問題を修復します — 完了";
+    let utf8_trunc = truncate_snippet_on_word_boundary(utf8, 12);
+    assert!(utf8_trunc.ends_with('…'));
   }
 
   #[test]

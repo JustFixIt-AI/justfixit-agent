@@ -9,7 +9,7 @@
     "platform": [
       "macos"
     ],
-    "category": "apps",
+    "category": "software-repair",
     "risk_level": "medium",
     "estimated_time_minutes": 5,
     "requires_reboot": false,
@@ -75,7 +75,7 @@
       },
       {
         "step": 6,
-        "op": "BACKUP_FILE '~/Library/Mail/V*/MailData/Envelope Index'",
+        "op": "BACKUP_FILE '~/Library/Mail/V10/MailData/Envelope Index'",
         "on_fail": "LOG_WARNING"
       },
       {
@@ -85,19 +85,19 @@
       },
       {
         "step": 8,
-        "op": "DELETE_FILE '~/Library/Mail/V*/MailData/Envelope Index'",
+        "op": "DELETE_FILE '~/Library/Mail/V10/MailData/Envelope Index'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 15
       },
       {
         "step": 9,
-        "op": "DELETE_FILE '~/Library/Mail/V*/MailData/Envelope Index-shm'",
+        "op": "DELETE_FILE '~/Library/Mail/V10/MailData/Envelope Index-shm'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 10
       },
       {
         "step": 10,
-        "op": "DELETE_FILE '~/Library/Mail/V*/MailData/Envelope Index-wal'",
+        "op": "DELETE_FILE '~/Library/Mail/V10/MailData/Envelope Index-wal'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 10
       },
@@ -115,7 +115,7 @@
     "post_flight": [
       {
         "step": 1,
-        "op": "VERIFY CHECK_FILE exists '~/Library/Mail/V*/MailData/Envelope Index' == false ON_FAIL LOG_WARNING",
+        "op": "VERIFY CHECK_FILE exists '~/Library/Mail/V10/MailData/Envelope Index' == false ON_FAIL LOG_WARNING",
         "on_fail": "CONTINUE"
       },
       {
@@ -129,7 +129,7 @@
     "steps": [
       {
         "step": 1,
-        "op": "RESTORE_FILE '~/Library/Mail/V*/MailData/Envelope Index'",
+        "op": "RESTORE_FILE '~/Library/Mail/V10/MailData/Envelope Index'",
         "on_fail": "LOG_WARNING"
       },
       {
@@ -141,22 +141,22 @@
   },
   "verification": {
     "success_criteria": [
-      "CHECK_FILE exists '~/Library/Mail/V*/MailData/Envelope Index' == false"
+      "CHECK_FILE exists '~/Library/Mail/V10/MailData/Envelope Index' == false"
     ],
     "timeout_minutes": 5
   },
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "59b56a56d0641bc9a5b347c64eb36dc27790b54c2e1a896001f734a3e24631c42123e56608d188c96c9aefd1e0cd7ae451b252507973bab05e51dca2c7a7a505",
+      "signature": "bf347aa6093743b0d47c0c1578e49560b854a59f308260c241104f9c37fecebcd5a2617b2fd52870580cdfecedd366c4643342c72f4a83203002e2355b8ffa0a",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "59b56a56d0641bc9a5b347c64eb36dc27790b54c2e1a896001f734a3e24631c42123e56608d188c96c9aefd1e0cd7ae451b252507973bab05e51dca2c7a7a505",
+      "signature": "bf347aa6093743b0d47c0c1578e49560b854a59f308260c241104f9c37fecebcd5a2617b2fd52870580cdfecedd366c4643342c72f4a83203002e2355b8ffa0a",
       "certificate": ""
     },
-    "content_hash": "sha256:cbf7e85d27fd663f1aec8f58c70c298822aee41c03891ff7d55c44d847c2b689",
+    "content_hash": "sha256:05f45702f2511221eda896507645c38bc7e3712ff9f39b69fa4ffadbf2d1984d",
     "signature_format": "ed25519"
   }
 }

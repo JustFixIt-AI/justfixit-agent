@@ -68,12 +68,21 @@ export class BootstrapStore {
   ollamaRunning = $state(false);
   modelDownloading = $state(false);
   showModelOptIn = $state(false);
+  private pollInterval: ReturnType<typeof setInterval> | null = null;
+
+  private stopPolling() {
+    if (this.pollInterval) {
+      clearInterval(this.pollInterval);
+      this.pollInterval = null;
+    }
+  }
 
   async start() {
     try {
       await invoke("start_bootstrap");
       this.poll();
     } catch (e: unknown) {
+      this.stopPolling();
       this.error = e instanceof Error ? e.message : String(e);
       this.updateUrl = null;
       this.retryable = true;
@@ -82,6 +91,8 @@ export class BootstrapStore {
   }
 
   private async poll() {
+    this.stopPolling();
+
     const check = async () => {
       try {
         const status = await invoke<BootstrapStatus>("get_bootstrap_status");
@@ -99,11 +110,18 @@ export class BootstrapStore {
     };
 
     await check();
+    if (this.stage === "ready" || this.stage === "error") {
+      if (this.stage === "ready") {
+        await this.checkModel();
+      }
+      return;
+    }
 
-    const interval = setInterval(async () => {
+    this.stopPolling();
+    this.pollInterval = setInterval(async () => {
       await check();
       if (this.stage === "ready" || this.stage === "error") {
-        clearInterval(interval);
+        this.stopPolling();
         // Once ready, check model status
         if (this.stage === "ready") {
           await this.checkModel();
@@ -148,7 +166,12 @@ export class BootstrapStore {
     this.showModelOptIn = false;
   }
 
+  dismissError() {
+    this.error = null;
+  }
+
   async retry() {
+    this.stopPolling();
     this.error = null;
     this.updateUrl = null;
     this.retryable = true;

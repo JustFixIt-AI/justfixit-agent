@@ -1,11 +1,11 @@
-//! JFX Operations Registry — 50 operations across 10 categories.
+//! JFX Operations Registry — 52 operations across 10 categories.
 //!
 //! Single source of truth for every operation the JFX language supports.
 //! Ported from `archive/jfx-lang-typescript/src/operations/*.ts`.
 
 use std::fmt;
 
-/// All 50 JFX operations, organized by category.
+/// All 52 JFX operations, organized by category.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JfxOperation {
   // ── Diagnostic (read-only, always safe) ──────────────────────
@@ -155,6 +155,12 @@ pub enum JfxOperation {
   },
   ClearTempFiles,
   ClearThumbnailCache,
+  /// Clear `%SystemRoot%\SoftwareDistribution\Download` and safely reset
+  /// `%SystemRoot%\System32\catroot2` on Windows (pure-Rust native op).
+  ResetWindowsUpdateCache,
+  /// Delete pending `.SPL` and `.SHD` spool jobs inside
+  /// `%SystemRoot%\System32\spool\PRINTERS` on Windows (pure-Rust native op).
+  ClearPrintQueue,
 
   // ── System ───────────────────────────────────────────────────
   Reboot,
@@ -202,7 +208,10 @@ pub const WHITELISTED_SYSTEM_TOOLS: &[&str] = &[
   "ipconfig",
   "netsh",
   "wsreset",
-  // macOS
+  "mpcmdrun",
+  "officeclicktorun",
+  // macOS (mutating tools enforced by per-tool subcommand/domain/server
+  // allowlists in `justfixit-agent::security::command_whitelist`)
   "dscacheutil",
   "tmutil",
   "diskutil",
@@ -215,6 +224,11 @@ pub const WHITELISTED_SYSTEM_TOOLS: &[&str] = &[
   "purge",
   "nvram",
   "pmset",
+  "socketfilterfw",
+  "systemsetup",
+  "sntp",
+  "fdesetup",
+  "defaults",
   // Linux
   "systemctl",
   "journalctl",
@@ -222,7 +236,7 @@ pub const WHITELISTED_SYSTEM_TOOLS: &[&str] = &[
   "uname",
 ];
 
-/// All 50 operation names recognized by the JFX language.
+/// All 52 operation names recognized by the JFX language.
 pub const ALL_OPERATION_NAMES: &[&str] = &[
   // Diagnostic (14)
   "CHECK_SERVICE",
@@ -271,10 +285,12 @@ pub const ALL_OPERATION_NAMES: &[&str] = &[
   "UNINSTALL_PACKAGE",
   "UPDATE_PACKAGE",
   "REPAIR_PACKAGE",
-  // Cache (3)
+  // Cache (5)
   "CLEAR_BROWSER_CACHE",
   "CLEAR_TEMP_FILES",
   "CLEAR_THUMBNAIL_CACHE",
+  "RESET_WINDOWS_UPDATE_CACHE",
+  "CLEAR_PRINT_QUEUE",
   // System (2)
   "REBOOT",
   "RUN_SYSTEM_TOOL",
@@ -342,7 +358,9 @@ pub const fn operation_category(op: &JfxOperation) -> &'static str {
 
     JfxOperation::ClearBrowserCache { .. }
     | JfxOperation::ClearTempFiles
-    | JfxOperation::ClearThumbnailCache => "cache",
+    | JfxOperation::ClearThumbnailCache
+    | JfxOperation::ResetWindowsUpdateCache
+    | JfxOperation::ClearPrintQueue => "cache",
 
     JfxOperation::Reboot | JfxOperation::RunSystemTool { .. } => "system",
 
@@ -433,6 +451,8 @@ impl JfxOperation {
       Self::ClearBrowserCache { .. } => "CLEAR_BROWSER_CACHE",
       Self::ClearTempFiles => "CLEAR_TEMP_FILES",
       Self::ClearThumbnailCache => "CLEAR_THUMBNAIL_CACHE",
+      Self::ResetWindowsUpdateCache => "RESET_WINDOWS_UPDATE_CACHE",
+      Self::ClearPrintQueue => "CLEAR_PRINT_QUEUE",
       Self::Reboot => "REBOOT",
       Self::RunSystemTool { .. } => "RUN_SYSTEM_TOOL",
       Self::If { .. } => "IF",
@@ -450,7 +470,7 @@ mod tests {
 
   #[test]
   fn all_operation_names_count() {
-    assert_eq!(ALL_OPERATION_NAMES.len(), 50);
+    assert_eq!(ALL_OPERATION_NAMES.len(), 52);
   }
 
   #[test]
@@ -458,6 +478,8 @@ mod tests {
     assert!(is_known_operation("CHECK_SERVICE"));
     assert!(is_known_operation("RESTART_SERVICE"));
     assert!(is_known_operation("FLUSH_DNS"));
+    assert!(is_known_operation("RESET_WINDOWS_UPDATE_CACHE"));
+    assert!(is_known_operation("CLEAR_PRINT_QUEUE"));
     assert!(is_known_operation("REBOOT"));
     assert!(is_known_operation("IF"));
     assert!(is_known_operation("VERIFY"));
@@ -630,10 +652,34 @@ mod tests {
   #[test]
   fn whitelisted_tools_contains_expected() {
     assert!(WHITELISTED_SYSTEM_TOOLS.contains(&"sfc"));
+    assert!(WHITELISTED_SYSTEM_TOOLS.contains(&"mpcmdrun"));
+    assert!(WHITELISTED_SYSTEM_TOOLS.contains(&"officeclicktorun"));
     assert!(WHITELISTED_SYSTEM_TOOLS.contains(&"diskutil"));
+    assert!(WHITELISTED_SYSTEM_TOOLS.contains(&"socketfilterfw"));
+    assert!(WHITELISTED_SYSTEM_TOOLS.contains(&"systemsetup"));
+    assert!(WHITELISTED_SYSTEM_TOOLS.contains(&"sntp"));
+    assert!(WHITELISTED_SYSTEM_TOOLS.contains(&"fdesetup"));
+    assert!(WHITELISTED_SYSTEM_TOOLS.contains(&"defaults"));
     assert!(WHITELISTED_SYSTEM_TOOLS.contains(&"systemctl"));
     assert!(!WHITELISTED_SYSTEM_TOOLS.contains(&"rm"));
     assert!(!WHITELISTED_SYSTEM_TOOLS.contains(&"curl"));
+  }
+
+  #[test]
+  fn new_cache_ops_category_and_name() {
+    assert_eq!(
+      operation_category(&JfxOperation::ResetWindowsUpdateCache),
+      "cache"
+    );
+    assert_eq!(
+      JfxOperation::ResetWindowsUpdateCache.operation_name(),
+      "RESET_WINDOWS_UPDATE_CACHE"
+    );
+    assert_eq!(operation_category(&JfxOperation::ClearPrintQueue), "cache");
+    assert_eq!(
+      JfxOperation::ClearPrintQueue.operation_name(),
+      "CLEAR_PRINT_QUEUE"
+    );
   }
 
   #[test]

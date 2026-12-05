@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use log::warn;
@@ -18,6 +19,8 @@ pub struct BootstrapState {
   pub status_rx: watch::Receiver<BootstrapStatus>,
   pub manager: Arc<BootstrapManager>,
   pub manifest: Arc<Mutex<Option<Manifest>>>,
+  /// Prevents duplicate concurrent bootstrap downloads on double-click/reload.
+  pub in_flight: Arc<AtomicBool>,
 }
 
 async fn ensure_agent(state: &AgentState) -> Result<(), String> {
@@ -127,11 +130,31 @@ pub async fn get_bootstrap_status(
 
 #[tauri::command]
 pub async fn start_bootstrap(state: tauri::State<'_, BootstrapState>) -> Result<(), String> {
+  // Deduplicate concurrent bootstrap invocations so double-clicks or hot reloads
+  // never race on downloading and replacing the same agent/catalog files.
+  if state
+    .in_flight
+    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+    .is_err()
+  {
+    return Ok(());
+  }
+
   let manager = state.manager.clone();
   let manifest_store = state.manifest.clone();
+  let in_flight = state.in_flight.clone();
 
   tokio::spawn(async move {
-    match manager.run().await {
+    struct InFlightReset(Arc<AtomicBool>);
+    impl Drop for InFlightReset {
+      fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+      }
+    }
+    let _reset = InFlightReset(in_flight);
+
+    let result = manager.run().await;
+    match result {
       Ok(manifest) => {
         *manifest_store.lock().await = Some(manifest);
       }

@@ -124,6 +124,8 @@
                shell plugin (tauri.conf.json plugins.shell.open). -->
           {#if bootstrap.updateUrl}
             <a data-testid="bootstrap-get-the-update" href={bootstrap.updateUrl} target="_blank" class="retry-btn">Get the update</a>
+          {:else if bootstrap.ready}
+            <button data-testid="bootstrap-continue-cloud" onclick={() => bootstrap.dismissError()} class="retry-btn">Use Cloud AI</button>
           {:else if bootstrap.retryable}
             <button data-testid="bootstrap-try-again" onclick={() => bootstrap.retry()} class="retry-btn">Try Again</button>
           {/if}

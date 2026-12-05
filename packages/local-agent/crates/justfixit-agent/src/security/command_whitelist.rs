@@ -123,7 +123,10 @@ impl SecurityPolicy {
       } else {
         variant.trim_end_matches('/')
       };
-      if EXACT_DENIED_ROOTS.contains(&trimmed) {
+      let is_bare_drive_root = trimmed.len() == 2
+        && trimmed.as_bytes()[0].is_ascii_alphabetic()
+        && trimmed.as_bytes()[1] == b':';
+      if is_bare_drive_root || EXACT_DENIED_ROOTS.contains(&trimmed) {
         return true;
       }
     }
@@ -150,9 +153,17 @@ impl SecurityPolicy {
       return true;
     }
 
+    self.is_sensitive_stat_path(path)
+  }
+
+  /// Returns `true` if the path references credential/secret read protections
+  /// (`denied_read_paths`, sensitive extensions/filenames, or credential system
+  /// files like `/etc/shadow`, `/etc/sudoers`, Windows `SAM`/`SYSTEM`/`SECURITY`)
+  /// WITHOUT blocking benign OS binaries/roots (`/usr`, `/System`, `C:\Windows`)
+  /// during stat-only `CHECK_FILE` / `CHECK_DISK` existence checks.
+  pub fn is_sensitive_stat_path(&self, path: &str) -> bool {
     let variants = path_variants(path);
 
-    // Check read-specific denied paths
     for denied in &self.denied_read_paths {
       let denied_variants = denied_pattern_variants(denied);
       for variant in &variants {
@@ -164,8 +175,35 @@ impl SecurityPolicy {
       }
     }
 
-    // Check filename patterns across raw, expanded, and symlink-resolved variants
     for variant in &variants {
+      let lower = variant.to_lowercase();
+      if lower == "/etc/shadow"
+        || lower.starts_with("/etc/shadow/")
+        || lower == "/private/etc/shadow"
+        || lower.starts_with("/private/etc/shadow/")
+        || lower == "/etc/sudoers"
+        || lower.starts_with("/etc/sudoers/")
+        || lower == "/private/etc/sudoers"
+        || lower.starts_with("/private/etc/sudoers/")
+        || lower == "/etc/sudoers.d"
+        || lower.starts_with("/etc/sudoers.d/")
+        || lower == "/private/etc/sudoers.d"
+        || lower.starts_with("/private/etc/sudoers.d/")
+        || lower == "/etc/master.passwd"
+        || lower.starts_with("/etc/master.passwd/")
+        || lower == "/private/etc/master.passwd"
+        || lower.starts_with("/private/etc/master.passwd/")
+        || lower == "/var/db/dslocal"
+        || lower.starts_with("/var/db/dslocal/")
+        || lower == "/private/var/db/dslocal"
+        || lower.starts_with("/private/var/db/dslocal/")
+        || lower.contains("/system32/config/sam")
+        || lower.contains("/system32/config/system")
+        || lower.contains("/system32/config/security")
+      {
+        return true;
+      }
+
       let filename_lower = extract_filename(variant).to_lowercase();
 
       for ext in &self.denied_read_extensions {
@@ -376,6 +414,112 @@ const SAFE_SECURITY_SUBCOMMANDS: &[&str] = &[
   "verify-cert",
 ];
 
+/// Vetted public NTP hostnames allowed for macOS `systemsetup -setnetworktimeserver`
+/// and `sntp` time synchronization (prevents redirecting the system clock to an
+/// untrusted NTP server).
+const ALLOWED_NTP_SERVERS: &[&str] = &[
+  "time.apple.com",
+  "time.euro.apple.com",
+  "time.asia.apple.com",
+  "time.windows.com",
+  "time.google.com",
+  "time.cloudflare.com",
+  "pool.ntp.org",
+];
+
+/// Maximum DNS resolvers accepted by `networksetup -setdnsservers`.
+const MAX_NETWORKSETUP_DNS_SERVERS: usize = 4;
+
+/// Validate a network adapter/service operand (allows internal spaces such as
+/// `Wi-Fi` or `Ethernet 2`, rejects leading/trailing whitespace, option flags,
+/// `..` traversal, and non-identifier characters). Mirrors TS `validateAdapterName`.
+fn is_safe_network_operand(val: &str) -> bool {
+  !val.is_empty()
+    && val.len() <= 128
+    && val.trim() == val
+    && !val.starts_with('-')
+    && !val.contains("..")
+    && val
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b' ' | b'-'))
+}
+
+/// Validate a `diskutil` target operand: `/`, `diskN[sM]`, `/dev/diskN[sM]`,
+/// or `/Volumes/<name>`. Mirrors TS `isAllowedDiskutilTarget`.
+fn is_allowed_diskutil_target(val: &str) -> bool {
+  if val == "/" {
+    return true;
+  }
+  if let Some(rest) = val.strip_prefix("/Volumes/") {
+    return !rest.is_empty()
+      && rest.len() <= 64
+      && !rest.contains("..")
+      && rest
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'.' | b'_' | b'-'));
+  }
+  let disk = val.strip_prefix("/dev/").unwrap_or(val);
+  let Some(after_disk) = disk.strip_prefix("disk") else {
+    return false;
+  };
+  let mut parts = after_disk.split('s');
+  let Some(first_num) = parts.next() else {
+    return false;
+  };
+  if first_num.is_empty() || !first_num.bytes().all(|b| b.is_ascii_digit()) {
+    return false;
+  }
+  parts.all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Validate an optional `cleanmgr` / legacy `diskcleanup` run-mode switch.
+fn is_cleanmgr_mode_switch(lower: &str) -> bool {
+  if matches!(lower, "/verylowdisk" | "/lowdisk" | "/autoclean") {
+    return true;
+  }
+  lower
+    .strip_prefix("/sagerun:")
+    .is_some_and(|n| (1..=4).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Validate a systemd unit identifier (no leading `-`, no path separators or
+/// `..`, ASCII identifier characters only).
+fn is_safe_unit_identifier(val: &str) -> bool {
+  !val.is_empty()
+    && val.len() <= 128
+    && !val.starts_with('-')
+    && !val.contains("..")
+    && val
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'@' | b'+' | b'-'))
+}
+
+/// Validate a `system_profiler` `SP*DataType` report name.
+fn is_sp_data_type(arg: &str) -> bool {
+  arg
+    .strip_prefix("SP")
+    .and_then(|s| s.strip_suffix("DataType"))
+    .is_some_and(|mid| {
+      (1..=48).contains(&mid.len()) && mid.bytes().all(|b| b.is_ascii_alphanumeric())
+    })
+}
+
+/// Explicit allowlist of non-sensitive macOS UI accessibility/animation preference
+/// `(domain, key)` pairs permitted for `defaults` (`FEAT-003`).
+///
+/// Restricting `defaults` to this exact 4-key allowlist prevents arbitrary plist
+/// reads (e.g., credential/security domains) or LaunchAgent plist writes.
+pub(crate) fn is_allowed_macos_ui_defaults_pair(domain: &str, key: &str) -> bool {
+  matches!(
+    (domain, key),
+    (
+      "com.apple.universalaccess",
+      "reduceTransparency" | "reduceMotion"
+    ) | ("NSGlobalDomain", "NSAutomaticWindowAnimationsEnabled")
+      | ("com.apple.dock", "expose-animation-duration")
+  )
+}
+
 /// Returns `true` if `base_lower` (with optional `.exe` suffix) is a command
 /// that reads, copies, archives, or changes permissions on file arguments.
 pub fn is_sensitive_read_command(base_lower: &str) -> bool {
@@ -425,6 +569,13 @@ pub fn is_trusted_command_path(cmd: &str) -> bool {
     return false;
   }
 
+  // Apple's Application Firewall CLI lives outside `/bin`..`/usr/sbin`; permit
+  // ONLY this exact canonical binary path on macOS (never opening `/usr/libexec/...`).
+  #[cfg(target_os = "macos")]
+  if lower == "/usr/libexec/applicationfirewall/socketfilterfw" {
+    return true;
+  }
+
   let Some((parent_raw, base)) = lower.rsplit_once('/') else {
     return false;
   };
@@ -439,20 +590,48 @@ pub fn is_trusted_command_path(cmd: &str) -> bool {
 /// Extract candidate file paths from a single command argument (UTF-8 safe).
 ///
 /// Captures:
-/// - The argument itself (with optional surrounding quotes stripped)
+/// - The argument itself (with optional surrounding whitespace/quotes stripped)
 /// - The right-hand side of `key=value` / `--flag=value` attachments
+/// - Windows `/` and `-`/`--` colon-delimited switch values (`/Flag:Path`,
+///   `-LogPath:C:\Windows\...`, `--Source:Path`, and multi-colon DISM values
+///   such as `/Source:wim:C:\Boot:1`)
 /// - Single and bundled short flags with attached paths (`-f/etc/shadow`,
 ///   `-Ff/etc/shadow`, `-rf/boot`, `-if~/.ssh/id_rsa`, `-fC:\Windows\...`)
 pub fn extract_arg_path_candidates(arg: &str) -> Vec<&str> {
-  let trimmed = arg.trim_matches(|c| c == '\'' || c == '"');
-  let mut out = Vec::with_capacity(3);
+  let trimmed = arg.trim().trim_matches(|c| c == '\'' || c == '"').trim();
+  let mut out = Vec::with_capacity(4);
   if !trimmed.is_empty() {
     out.push(trimmed);
   }
   if let Some((_, rhs)) = trimmed.split_once('=') {
-    let rhs = rhs.trim_matches(|c| c == '\'' || c == '"');
+    let rhs = rhs.trim().trim_matches(|c| c == '\'' || c == '"').trim();
     if !rhs.is_empty() && !out.contains(&rhs) {
       out.push(rhs);
+    }
+  }
+  // Extract embedded paths from colon-delimited switches (`/Flag:Path`,
+  // `-Flag:Path`, `--Flag:Path`) including multi-colon DISM syntax such as
+  // `/Source:wim:C:\Boot:1` or `-Source:esd:C:\Windows\install.esd:1`.
+  if trimmed.starts_with('/') || trimmed.starts_with('-') {
+    for (colon_idx, _) in trimmed.match_indices(':') {
+      let rhs = trimmed[colon_idx + 1..]
+        .trim()
+        .trim_matches(|c| c == '\'' || c == '"')
+        .trim();
+      if !rhs.is_empty() && !out.contains(&rhs) {
+        out.push(rhs);
+      }
+      // Peel optional trailing numeric image index (`:<digits>`) from DISM
+      // source specs like `C:\Boot:1` so the underlying path is checked cleanly.
+      if let Some((before_idx, idx_part)) = rhs.rsplit_once(':')
+        && !idx_part.is_empty()
+        && idx_part.bytes().all(|b| b.is_ascii_digit())
+      {
+        let cleaned = before_idx.trim().trim_matches(|c| c == '\'' || c == '"');
+        if !cleaned.is_empty() && !out.contains(&cleaned) {
+          out.push(cleaned);
+        }
+      }
     }
   }
   // Scan bundled ASCII short flags safely along Unicode char boundaries so
@@ -517,7 +696,7 @@ pub fn check_dangerous_subcommand_flags(base_lower: &str, args: &[&str]) -> Opti
       let Some(first) = args.first() else {
         return Some("diskutil requires an explicit safe subcommand".to_string());
       };
-      let first_lower = first.to_lowercase();
+      let first_lower = first.to_ascii_lowercase();
       if !matches!(
         first_lower.as_str(),
         "list" | "info" | "verifyvolume" | "repairvolume" | "verifydisk" | "repairdisk"
@@ -525,6 +704,24 @@ pub fn check_dangerous_subcommand_flags(base_lower: &str, args: &[&str]) -> Opti
         return Some(format!(
           "diskutil subcommand '{}' is not on the safe allowlist",
           first
+        ));
+      }
+      // Pin trailing args: `list` accepts 0 args or 1 filter/target; every
+      // other subcommand requires exactly 1 vetted volume/disk target.
+      let ok_trailing = if first_lower == "list" {
+        args.len() == 1
+          || (args.len() == 2
+            && (matches!(
+              args[1].to_ascii_lowercase().as_str(),
+              "internal" | "external" | "physical" | "virtual"
+            ) || is_allowed_diskutil_target(args[1])))
+      } else {
+        args.len() == 2 && is_allowed_diskutil_target(args[1])
+      };
+      if !ok_trailing {
+        return Some(format!(
+          "diskutil arguments '{}' are not on the safe allowlist",
+          args.join(" ")
         ));
       }
     }
@@ -593,6 +790,196 @@ pub fn check_dangerous_subcommand_flags(base_lower: &str, args: &[&str]) -> Opti
         ));
       }
     }
+    "tmutil" => {
+      let Some(first) = args.first() else {
+        return Some("tmutil requires an explicit safe subcommand".to_string());
+      };
+      let first_lower = first.to_lowercase();
+      if !matches!(
+        first_lower.as_str(),
+        "listlocalsnapshots" | "status" | "localsnapshot" | "stopbackup" | "startbackup"
+      ) {
+        return Some(format!(
+          "tmutil subcommand '{}' is not on the safe allowlist",
+          first
+        ));
+      }
+    }
+    "mdutil" => {
+      if args.is_empty() {
+        return Some("mdutil requires an explicit safe flag (-s, -E, -i on|off)".to_string());
+      }
+      let mut idx = 0;
+      let mut has_flag = false;
+      while idx < args.len() {
+        let arg = args[idx];
+        let lower = arg.to_ascii_lowercase();
+        if lower == "-i" {
+          let next = args.get(idx + 1).map(|s| s.to_ascii_lowercase());
+          if !matches!(next.as_deref(), Some("on" | "off")) {
+            return Some("mdutil -i requires an explicit 'on' or 'off' value".to_string());
+          }
+          has_flag = true;
+          idx += 2;
+          continue;
+        }
+        if lower.starts_with('-') {
+          if !matches!(lower.as_str(), "-s" | "-e" | "-a") {
+            return Some(format!(
+              "mdutil flag '{}' is not on the safe allowlist",
+              arg
+            ));
+          }
+          has_flag = true;
+        } else if !is_allowed_diskutil_target(arg) {
+          return Some(format!(
+            "mdutil volume target '{}' is not on the safe allowlist",
+            arg
+          ));
+        }
+        idx += 1;
+      }
+      if !has_flag {
+        return Some("mdutil requires an explicit safe flag (-s, -E, -i on|off)".to_string());
+      }
+    }
+    "chkdsk" => {
+      let is_drive =
+        |d: &str| d.len() == 2 && d.as_bytes()[0].is_ascii_alphabetic() && d.as_bytes()[1] == b':';
+      for arg in args {
+        let lower = arg.to_ascii_lowercase();
+        if lower.starts_with('/') || lower.starts_with('-') {
+          if !matches!(
+            lower.as_str(),
+            "/f" | "/r" | "/x" | "/scan" | "/spotfix" | "/v" | "/i" | "/c" | "/b" | "/perf"
+          ) {
+            return Some(format!(
+              "chkdsk flag '{}' is not on the safe allowlist",
+              arg
+            ));
+          }
+        } else if !is_drive(&lower) {
+          return Some(format!(
+            "chkdsk operand '{}' must be a Windows drive letter (e.g. C:)",
+            arg
+          ));
+        }
+      }
+    }
+    "chkntfs" => {
+      let is_drive =
+        |d: &str| d.len() == 2 && d.as_bytes()[0].is_ascii_alphabetic() && d.as_bytes()[1] == b':';
+      for arg in args {
+        let lower = arg.to_ascii_lowercase();
+        if lower.starts_with('/') || lower.starts_with('-') {
+          if !matches!(lower.as_str(), "/x" | "/d" | "/c" | "/t")
+            && !lower
+              .strip_prefix("/t:")
+              .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+          {
+            return Some(format!(
+              "chkntfs flag '{}' is not on the safe allowlist",
+              arg
+            ));
+          }
+        } else if !is_drive(&lower) {
+          return Some(format!(
+            "chkntfs operand '{}' must be a Windows drive letter (e.g. C:)",
+            arg
+          ));
+        }
+      }
+    }
+    "mpcmdrun" => {
+      let lower_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+      let refs: Vec<&str> = lower_args.iter().map(String::as_str).collect();
+      let allowed = matches!(
+        refs.as_slice(),
+        ["-restoredefaults" | "-signatureupdate"] | ["-scan", "-scantype", "1" | "2"]
+      );
+      if !allowed {
+        return Some(format!(
+          "MpCmdRun.exe arguments '{}' are not on the Defender repair allowlist",
+          args.join(" ")
+        ));
+      }
+    }
+    "officeclicktorun" => {
+      if args.is_empty() {
+        return Some(
+          "OfficeClickToRun.exe requires explicit repair arguments (scenario=Repair)".to_string(),
+        );
+      }
+      let mut has_repair_scenario = false;
+      let mut seen_keys = std::collections::HashSet::new();
+      for arg in args {
+        let Some((raw_key, raw_val)) = arg.split_once('=') else {
+          return Some(format!(
+            "OfficeClickToRun.exe argument '{arg}' must be a key=value pair"
+          ));
+        };
+        let key = raw_key.to_ascii_lowercase();
+        let val = raw_val.to_ascii_lowercase();
+        if !seen_keys.insert(key.clone()) {
+          return Some(format!(
+            "OfficeClickToRun.exe duplicate argument key '{raw_key}'"
+          ));
+        }
+        match key.as_str() {
+          "scenario" => {
+            if val != "repair" {
+              return Some(format!(
+                "OfficeClickToRun.exe scenario '{raw_val}' is forbidden (only Repair is allowed)"
+              ));
+            }
+            has_repair_scenario = true;
+          }
+          "platform" => {
+            if !matches!(val.as_str(), "x64" | "x86") {
+              return Some(format!(
+                "OfficeClickToRun.exe platform '{raw_val}' is not allowed (expected x64 or x86)"
+              ));
+            }
+          }
+          "culture" => {
+            let valid_culture = val.len() <= 12
+              && !val.is_empty()
+              && val.split('-').enumerate().all(|(idx, seg)| {
+                idx < 3
+                  && (2..=4).contains(&seg.len())
+                  && seg.bytes().all(|b| b.is_ascii_alphabetic())
+              });
+            if !valid_culture {
+              return Some(format!(
+                "OfficeClickToRun.exe culture '{raw_val}' is not a valid locale tag"
+              ));
+            }
+          }
+          "forceappshutdown" | "displaylevel" => {
+            if !matches!(val.as_str(), "true" | "false") {
+              return Some(format!(
+                "OfficeClickToRun.exe boolean flag '{arg}' must be True or False"
+              ));
+            }
+          }
+          "repairtype" => {
+            if !matches!(val.as_str(), "quickrepair" | "fullrepair") {
+              return Some(format!(
+                "OfficeClickToRun.exe repairtype '{raw_val}' is not allowed"
+              ));
+            }
+          }
+          _ => {
+            return Some(format!(
+              "OfficeClickToRun.exe parameter '{raw_key}' is not on the repair allowlist"
+            ));
+          }
+        }
+      }
+      if !has_repair_scenario {
+        return Some("OfficeClickToRun.exe must specify scenario=Repair".to_string());
+      }
+    }
     "winget" => {
       let Some(first) = args.first() else {
         return Some("winget requires an explicit safe subcommand".to_string());
@@ -614,9 +1001,607 @@ pub fn check_dangerous_subcommand_flags(base_lower: &str, args: &[&str]) -> Opti
         }
       }
     }
+    "journalctl" => {
+      if args.is_empty() {
+        return Some("journalctl requires explicit safe inspection or vacuum flags".to_string());
+      }
+      let mut idx = 0;
+      while idx < args.len() {
+        let arg = args[idx];
+        let lower = arg.to_ascii_lowercase();
+        if let Some(val) = lower.strip_prefix("--vacuum-time=") {
+          let valid = !val.is_empty()
+            && val.len() <= 16
+            && val.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.');
+          if !valid {
+            return Some(format!("journalctl --vacuum-time value '{arg}' is invalid"));
+          }
+          idx += 1;
+          continue;
+        }
+        if let Some(val) = lower.strip_prefix("--vacuum-size=") {
+          let valid =
+            !val.is_empty() && val.len() <= 16 && val.bytes().all(|b| b.is_ascii_alphanumeric());
+          if !valid {
+            return Some(format!("journalctl --vacuum-size value '{arg}' is invalid"));
+          }
+          idx += 1;
+          continue;
+        }
+        if matches!(
+          lower.as_str(),
+          "--no-pager"
+            | "--disk-usage"
+            | "-b"
+            | "--boot"
+            | "-e"
+            | "-r"
+            | "--reverse"
+            | "-q"
+            | "--quiet"
+            | "--utc"
+        ) {
+          idx += 1;
+          continue;
+        }
+        if matches!(
+          lower.as_str(),
+          "-u"
+            | "--unit"
+            | "-n"
+            | "--lines"
+            | "-p"
+            | "--priority"
+            | "--since"
+            | "--until"
+            | "-o"
+            | "--output"
+        ) {
+          let Some(val) = args.get(idx + 1) else {
+            return Some(format!("journalctl flag '{arg}' requires a value"));
+          };
+          if val.is_empty() || val.starts_with('-') {
+            return Some(format!(
+              "journalctl flag '{arg}' received invalid value '{val}'"
+            ));
+          }
+          idx += 2;
+          continue;
+        }
+        if lower.starts_with("--unit=")
+          || lower.starts_with("--lines=")
+          || lower.starts_with("--priority=")
+          || lower.starts_with("--since=")
+          || lower.starts_with("--until=")
+          || lower.starts_with("--output=")
+        {
+          if arg.split_once('=').is_none_or(|(_, v)| v.is_empty()) {
+            return Some(format!(
+              "journalctl flag '{arg}' requires a non-empty value"
+            ));
+          }
+          idx += 1;
+          continue;
+        }
+        return Some(format!(
+          "journalctl argument '{arg}' is not on the safe allowlist"
+        ));
+      }
+    }
+    "socketfilterfw" => {
+      // Align with Layer 1 `pattern_rules` (`blocks_socketfilterfw_off`): never
+      // allow disabling the firewall (`--setglobalstate off`), only enabling it
+      // or adjusting signed-app/stealth toggles.
+      let lower_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+      let refs: Vec<&str> = lower_args.iter().map(String::as_str).collect();
+      let allowed = matches!(
+        refs.as_slice(),
+        ["--getglobalstate" | "--getstealthmode" | "--getallowsigned" | "--listapps"]
+          | ["--setglobalstate", "on"]
+          | [
+            "--setallowsigned" | "--setallowsignedapp" | "--setstealthmode",
+            "on" | "off"
+          ]
+      );
+      if !allowed {
+        return Some(format!(
+          "socketfilterfw arguments '{}' are not on the firewall allowlist",
+          args.join(" ")
+        ));
+      }
+    }
+    "systemsetup" => {
+      let lower_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+      let refs: Vec<&str> = lower_args.iter().map(String::as_str).collect();
+      let allowed = match refs.as_slice() {
+        ["-getusingnetworktime" | "-getnetworktimeserver" | "-gettimezone"] => true,
+        ["-setusingnetworktime", "on" | "off"] => true,
+        ["-setnetworktimeserver", server] => ALLOWED_NTP_SERVERS.contains(server),
+        _ => false,
+      };
+      if !allowed {
+        return Some(format!(
+          "systemsetup arguments '{}' are not on the network-time allowlist",
+          args.join(" ")
+        ));
+      }
+    }
+    "sntp" => {
+      // Match exact macOS `sntp(1)` sync flags (`-s`, `-S`, `-sS`, `-Ss`) and
+      // lowercase only the NTP hostname so malformed `-ss`/`-SS` forms fail closed.
+      let allowed = match args {
+        [server] => ALLOWED_NTP_SERVERS.contains(&server.to_ascii_lowercase().as_str()),
+        ["-s" | "-S" | "-sS" | "-Ss", server] => {
+          ALLOWED_NTP_SERVERS.contains(&server.to_ascii_lowercase().as_str())
+        }
+        _ => false,
+      };
+      if !allowed {
+        return Some(format!(
+          "sntp arguments '{}' are not on the NTP sync allowlist",
+          args.join(" ")
+        ));
+      }
+    }
+    "fdesetup" => {
+      let lower_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+      let refs: Vec<&str> = lower_args.iter().map(String::as_str).collect();
+      if !matches!(refs.as_slice(), ["status" | "isactive"]) {
+        return Some(format!(
+          "fdesetup is restricted to read-only status checks (status, isactive); rejected '{}'",
+          args.join(" ")
+        ));
+      }
+    }
+    "defaults" => {
+      let allowed = match args {
+        // Preserve read-only Finder preference inspection required by
+        // `scanner::jfx_scanner` diagnostic checks; writes/deletes remain
+        // strictly limited to `is_allowed_macos_ui_defaults_pair`.
+        ["read", "com.apple.finder"] => true,
+        ["read" | "delete", domain, key] => is_allowed_macos_ui_defaults_pair(domain, key),
+        [
+          "write",
+          "com.apple.universalaccess",
+          "reduceTransparency" | "reduceMotion",
+          "-bool",
+          "true" | "false",
+        ]
+        | [
+          "write",
+          "NSGlobalDomain",
+          "NSAutomaticWindowAnimationsEnabled",
+          "-bool",
+          "true" | "false",
+        ] => true,
+        [
+          "write",
+          "com.apple.dock",
+          "expose-animation-duration",
+          "-float",
+          val,
+        ] => {
+          !val.is_empty()
+            && val.len() <= 8
+            && val.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            && val
+              .parse::<f64>()
+              .is_ok_and(|n| n.is_finite() && (0.0..=2.0).contains(&n))
+        }
+        _ => false,
+      };
+      if !allowed {
+        return Some(format!(
+          "defaults arguments '{}' are not on the macOS UI preference allowlist",
+          args.join(" ")
+        ));
+      }
+    }
+    "dism" => {
+      // Exact `/Online /Cleanup-Image <health action>` only (blocks `/Source`,
+      // `/LogPath`, `/Disable-Feature`, `/Remove-Package`, `/Apply-Image`, etc.).
+      let lower_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+      let refs: Vec<&str> = lower_args.iter().map(String::as_str).collect();
+      let allowed = matches!(
+        refs.as_slice(),
+        [
+          "/online",
+          "/cleanup-image",
+          "/restorehealth"
+            | "/scanhealth"
+            | "/checkhealth"
+            | "/startcomponentcleanup"
+            | "/analyzecomponentstore"
+        ]
+      );
+      if !allowed {
+        return Some(format!(
+          "dism arguments '{}' are not on the Cleanup-Image allowlist",
+          args.join(" ")
+        ));
+      }
+    }
+    "sfc" => {
+      let lower_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+      let refs: Vec<&str> = lower_args.iter().map(String::as_str).collect();
+      if !matches!(refs.as_slice(), ["/scannow" | "/verifyonly"]) {
+        return Some(format!(
+          "sfc arguments '{}' are not on the safe allowlist",
+          args.join(" ")
+        ));
+      }
+    }
+    "ipconfig" => {
+      let lower_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+      let refs: Vec<&str> = lower_args.iter().map(String::as_str).collect();
+      if !matches!(
+        refs.as_slice(),
+        ["/flushdns" | "/release" | "/renew" | "/registerdns" | "/all" | "/displaydns"]
+      ) {
+        return Some(format!(
+          "ipconfig arguments '{}' are not on the safe allowlist",
+          args.join(" ")
+        ));
+      }
+    }
+    "netsh" => {
+      // Exact allowlist matching TS `validateSystemToolArgs` + typed Windows
+      // translator/runner shapes (`ResetNetworkAdapter`, `SetDnsServer`).
+      let lower_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+      let refs: Vec<&str> = lower_args.iter().map(String::as_str).collect();
+      let allowed = match refs.as_slice() {
+        ["winsock", "reset"]
+        | ["winsock", "show", "catalog"]
+        | ["int" | "interface", "ip", "reset"]
+        | [
+          "int" | "interface",
+          "ip",
+          "show",
+          "config" | "addresses" | "dnsservers" | "interfaces",
+        ]
+        | ["int" | "interface", "show", "interface"]
+        | [
+          "wlan",
+          "show",
+          "interfaces" | "profiles" | "networks" | "drivers",
+        ]
+        | ["wlan", "disconnect"]
+        | [
+          "advfirewall",
+          "show",
+          "allprofiles" | "currentprofile" | "domainprofile" | "privateprofile" | "publicprofile",
+        ]
+        | [
+          "advfirewall",
+          "set",
+          "allprofiles" | "currentprofile" | "domainprofile" | "privateprofile" | "publicprofile",
+          "state",
+          "on",
+        ] => true,
+        [
+          "int" | "interface",
+          "set",
+          "interface",
+          _,
+          "enable" | "disable",
+        ] => is_safe_network_operand(args[3]),
+        [
+          "int" | "interface",
+          "set",
+          "interface",
+          _,
+          "admin=enable" | "admin=disable",
+        ] => args[3]
+          .split_once('=')
+          .is_some_and(|(k, v)| k.eq_ignore_ascii_case("name") && is_safe_network_operand(v)),
+        ["int" | "interface", "ip", "set", "dns", _, "dhcp"] => is_safe_network_operand(args[4]),
+        ["int" | "interface", "ip", "set", "dns", _, "static", _] => {
+          is_safe_network_operand(args[4]) && args[6].parse::<std::net::IpAddr>().is_ok()
+        }
+        _ => false,
+      };
+      if !allowed {
+        return Some(format!(
+          "netsh arguments '{}' are not on the safe allowlist",
+          args.join(" ")
+        ));
+      }
+    }
+    "diskcleanup" | "cleanmgr" => {
+      let lower_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+      let refs: Vec<&str> = lower_args.iter().map(String::as_str).collect();
+      let is_drive =
+        |d: &str| d.len() == 2 && d.as_bytes()[0].is_ascii_alphabetic() && d.as_bytes()[1] == b':';
+      let allowed = match refs.as_slice() {
+        ["/d", drive] => is_drive(drive),
+        ["/d", drive, mode] => is_drive(drive) && is_cleanmgr_mode_switch(mode),
+        _ => false,
+      };
+      if !allowed {
+        return Some(format!(
+          "{base} arguments '{}' are not on the safe allowlist",
+          args.join(" ")
+        ));
+      }
+    }
+    "wsreset" => {
+      if !args.is_empty() {
+        return Some(format!(
+          "wsreset does not accept arguments: '{}'",
+          args.join(" ")
+        ));
+      }
+    }
+    "networksetup" => {
+      let lower_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+      let refs: Vec<&str> = lower_args.iter().map(String::as_str).collect();
+      let allowed = match refs.as_slice() {
+        ["-listallnetworkservices" | "-listallhardwareports"] => true,
+        [
+          "-getdnsservers"
+          | "-getinfo"
+          | "-getnetworkserviceenabled"
+          | "-getairportpower"
+          | "-getairportnetwork"
+          | "-getwebproxy"
+          | "-getsecurewebproxy"
+          | "-setdhcp"
+          | "-setv6automatic",
+          _,
+        ] => is_safe_network_operand(args[1]),
+        [
+          "-setairportpower" | "-setnetworkserviceenabled",
+          _,
+          "on" | "off",
+        ] => is_safe_network_operand(args[1]),
+        ["-setwebproxystate" | "-setsecurewebproxystate", _, "off"] => {
+          is_safe_network_operand(args[1])
+        }
+        ["-setdnsservers", _, rest @ ..]
+          if !rest.is_empty() && rest.len() <= MAX_NETWORKSETUP_DNS_SERVERS =>
+        {
+          is_safe_network_operand(args[1])
+            && (rest == ["empty"]
+              || args[2..]
+                .iter()
+                .all(|srv| srv.parse::<std::net::IpAddr>().is_ok()))
+        }
+        _ => false,
+      };
+      if !allowed {
+        return Some(format!(
+          "networksetup arguments '{}' are not on the safe allowlist",
+          args.join(" ")
+        ));
+      }
+    }
+    "dscacheutil" => {
+      let lower_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+      let refs: Vec<&str> = lower_args.iter().map(String::as_str).collect();
+      if !matches!(refs.as_slice(), ["-flushcache" | "-statistics"]) {
+        return Some(format!(
+          "dscacheutil arguments '{}' are not on the safe allowlist",
+          args.join(" ")
+        ));
+      }
+    }
+    "purge" => {
+      if !args.is_empty() {
+        return Some(format!(
+          "purge does not accept arguments: '{}'",
+          args.join(" ")
+        ));
+      }
+    }
+    "system_profiler" => {
+      let mut idx = 0usize;
+      let mut data_types = 0usize;
+      while idx < args.len() {
+        let arg = args[idx];
+        let lower = arg.to_ascii_lowercase();
+        if is_sp_data_type(arg) {
+          data_types += 1;
+          idx += 1;
+          continue;
+        }
+        if lower == "-json" || lower == "-xml" {
+          idx += 1;
+          continue;
+        }
+        if lower == "-detaillevel"
+          && args
+            .get(idx + 1)
+            .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "mini" | "basic" | "full"))
+        {
+          idx += 2;
+          continue;
+        }
+        return Some(format!(
+          "system_profiler argument '{arg}' is not on the safe allowlist"
+        ));
+      }
+      if data_types == 0 && !args.is_empty() {
+        return Some("system_profiler flags require at least one SP*DataType".to_string());
+      }
+    }
+    "sw_vers" => {
+      let lower_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+      let refs: Vec<&str> = lower_args.iter().map(String::as_str).collect();
+      let allowed = matches!(
+        refs.as_slice(),
+        [] | ["-productname" | "-productversion" | "-productversionextra" | "-buildversion"]
+      );
+      if !allowed {
+        return Some(format!(
+          "sw_vers arguments '{}' are not on the safe allowlist",
+          args.join(" ")
+        ));
+      }
+    }
+    "pmset" => {
+      let lower_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+      let refs: Vec<&str> = lower_args.iter().map(String::as_str).collect();
+      let allowed = match refs.as_slice() {
+        ["-g"] => true,
+        ["-g", sub] => {
+          !sub.is_empty() && sub.len() <= 24 && sub.bytes().all(|b| b.is_ascii_alphanumeric())
+        }
+        ["-a", "restoredefaults"] => true,
+        ["-c" | "-b" | "-a", "lowpowermode", "0" | "1"] => true,
+        _ => false,
+      };
+      if !allowed {
+        return Some(format!(
+          "pmset arguments '{}' are not on the safe allowlist",
+          args.join(" ")
+        ));
+      }
+    }
+    "softwareupdate" => {
+      let lower_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+      let refs: Vec<&str> = lower_args.iter().map(String::as_str).collect();
+      let allowed = matches!(
+        refs.as_slice(),
+        ["-l" | "--list" | "--background-critical"]
+          | ["--install-rosetta", "--agree-to-license"]
+          | ["-i" | "--install", "-r" | "--recommended"]
+      );
+      if !allowed {
+        return Some(format!(
+          "softwareupdate arguments '{}' are not on the safe allowlist",
+          args.join(" ")
+        ));
+      }
+    }
+    "systemctl" => {
+      // Pin zero-operand verbs (`--failed`, `daemon-reload`) to exact arity 1
+      // so GNU getopt_long cannot smuggle another verb (`--failed poweroff`),
+      // and reject arbitrary trailing flags (`-H`/`--host=`, `-M`, `--root`,
+      // `--now`) that can invoke SSH or alter systemd behavior.
+      let Some(first) = args.first() else {
+        return Some("systemctl requires an explicit safe subcommand".to_string());
+      };
+      let first_lower = first.to_ascii_lowercase();
+      let allowed = match first_lower.as_str() {
+        "--failed" | "daemon-reload" => args.len() == 1,
+        "list-units" | "list-unit-files" => {
+          args.len() == 1 || (args.len() == 2 && args[1].eq_ignore_ascii_case("--no-pager"))
+        }
+        "reset-failed" => match &args[1..] {
+          [] => true,
+          [unit] => is_safe_unit_identifier(unit),
+          ["--", unit] => is_safe_unit_identifier(unit),
+          _ => false,
+        },
+        "status" | "is-active" | "is-enabled" | "start" | "stop" | "restart" | "reload"
+        | "enable" | "disable" => {
+          let is_readonly = matches!(first_lower.as_str(), "status" | "is-active" | "is-enabled");
+          let mut seen_double_dash = false;
+          let mut units = 0usize;
+          let mut valid = true;
+          for &arg in &args[1..] {
+            if !seen_double_dash && arg == "--" {
+              seen_double_dash = true;
+              continue;
+            }
+            if !seen_double_dash && is_readonly && arg.eq_ignore_ascii_case("--no-pager") {
+              continue;
+            }
+            if is_safe_unit_identifier(arg) {
+              units += 1;
+            } else {
+              valid = false;
+              break;
+            }
+          }
+          valid && units > 0
+        }
+        _ => false,
+      };
+      if !allowed {
+        return Some(format!(
+          "systemctl arguments '{}' are not on the safe allowlist",
+          args.join(" ")
+        ));
+      }
+    }
+    "uname" => {
+      let lower_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+      let refs: Vec<&str> = lower_args.iter().map(String::as_str).collect();
+      let allowed = matches!(
+        refs.as_slice(),
+        [] | ["-a" | "-s" | "-r" | "-v" | "-m" | "-n" | "-o" | "-p"]
+      );
+      if !allowed {
+        return Some(format!(
+          "uname arguments '{}' are not on the safe allowlist",
+          args.join(" ")
+        ));
+      }
+    }
+    "lsblk" => {
+      if !args.iter().all(|a| {
+        matches!(
+          a.to_ascii_lowercase().as_str(),
+          "-f" | "-l" | "-a" | "-b" | "-d" | "-p" | "-j" | "--json"
+        )
+      }) {
+        return Some(format!(
+          "lsblk arguments '{}' are not on the safe allowlist",
+          args.join(" ")
+        ));
+      }
+    }
+    _ if justfixit_jfx::operations::WHITELISTED_SYSTEM_TOOLS.contains(&base) => {
+      // Fail closed: every whitelisted RUN_SYSTEM_TOOL must define an explicit
+      // argv policy above rather than falling through unchecked (BUG-006).
+      return Some(format!(
+        "no argv policy defined for whitelisted system tool '{base}' (fail-closed)"
+      ));
+    }
     _ => {}
   }
   None
+}
+
+/// Allow bare volume mount roots (`/`, `C:`, `C:\`) ONLY for explicitly
+/// safe maintenance/inspection disk tools and subcommands (`mdutil`, `chkdsk`,
+/// `chkntfs`, `df`, `diskutil verifyVolume|repairVolume|info`, `tmutil
+/// listlocalsnapshots|status`). Never allows roots for destructive
+/// file/ACL utilities (`rm`, `del`, `chmod`, `icacls`, `cp`, `mv`, `cat`).
+pub(crate) fn is_allowed_volume_root_arg(base: &str, args: &[&str], candidate: &str) -> bool {
+  let trimmed = candidate.trim();
+  let is_bare_root = trimmed == "/"
+    || (trimmed.len() == 2
+      && trimmed.as_bytes()[0].is_ascii_alphabetic()
+      && trimmed.as_bytes()[1] == b':')
+    || (trimmed.len() == 3
+      && trimmed.as_bytes()[0].is_ascii_alphabetic()
+      && trimmed.as_bytes()[1] == b':'
+      && matches!(trimmed.as_bytes()[2], b'\\' | b'/'));
+  if !is_bare_root {
+    return false;
+  }
+
+  match base {
+    "mdutil" | "chkdsk" | "chkntfs" | "df" => true,
+    "cleanmgr" | "diskcleanup" => {
+      trimmed.len() == 2 && args.first().is_some_and(|a| a.eq_ignore_ascii_case("/d"))
+    }
+    "diskutil" => args.first().is_some_and(|sub| {
+      matches!(
+        sub.to_ascii_lowercase().as_str(),
+        "verifyvolume" | "repairvolume" | "info" | "list"
+      )
+    }),
+    "tmutil" => args.first().is_some_and(|sub| {
+      matches!(
+        sub.to_ascii_lowercase().as_str(),
+        "listlocalsnapshots" | "status"
+      )
+    }),
+    _ => false,
+  }
 }
 
 /// Validate that a command and its arguments are safe to execute.
@@ -670,8 +1655,13 @@ pub fn is_command_safe(cmd: &str, args: &[String]) -> Result<(), CommandSafetyEr
   }
 
   // Layer 2b: block arguments referencing denied or sensitive paths across ALL commands
+  // (except explicitly tool+subcommand-scoped bare volume roots like `mdutil -E /`,
+  // `chkdsk C:`, `diskutil verifyVolume /`, `tmutil listlocalsnapshots /`).
   for arg in args {
     for candidate in extract_arg_path_candidates(arg) {
+      if is_allowed_volume_root_arg(base, &arg_refs, candidate) {
+        continue;
+      }
       if p.is_sensitive_read_path(candidate) {
         return Err(CommandSafetyError::DeniedPath(arg.clone()));
       }
@@ -870,9 +1860,20 @@ fn path_variants(path: &str) -> Vec<String> {
     variants.push(exp_norm);
   }
 
+  // On Windows only, do NOT canonicalize bare 2-char drive specifiers (`C:`)
+  // against process CWD (Windows SCM services run with `CWD = C:\Windows\System32`).
+  // Bare drive roots (`[a-z]:`) are denied explicitly in `is_denied_path` (and
+  // permitted only for allowlisted disk tools via `is_allowed_volume_root_arg`),
+  // while POSIX keeps full symlink resolution for filenames like `./a:` and
+  // Windows drive-relative paths (`C:config\SAM`, `len > 2`) still canonicalize.
+  let is_bare_windows_drive = cfg!(windows)
+    && expanded.len() == 2
+    && expanded.as_bytes()[0].is_ascii_alphabetic()
+    && expanded.as_bytes()[1] == b':';
+
   let exp_path = Path::new(&expanded);
-  let should_resolve =
-    expanded.contains('/') || expanded.contains('\\') || exp_path.symlink_metadata().is_ok();
+  let should_resolve = !is_bare_windows_drive
+    && (expanded.contains('/') || expanded.contains('\\') || exp_path.symlink_metadata().is_ok());
   if should_resolve {
     if let Some(resolved) = resolve_with_ancestor_symlinks(exp_path) {
       let res_norm = normalize_path(&resolved.to_string_lossy());
@@ -1431,5 +2432,601 @@ shell_interpreters = ["bash"]
     let link_pem = dir.path().join("harmless.txt");
     symlink(&pem, &link_pem).unwrap();
     assert!(p.is_sensitive_read_path(&link_pem.to_string_lossy()));
+  }
+
+  #[test]
+  fn mpcmdrun_strict_allowlist_permits_repair_and_blocks_evasion() {
+    for ok in [
+      &["-RestoreDefaults"][..],
+      &["-SignatureUpdate"][..],
+      &["-Scan", "-ScanType", "1"][..],
+      &["-scan", "-scantype", "2"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("mpcmdrun.exe", ok).is_none(),
+        "expected allowed MpCmdRun args: {ok:?}"
+      );
+    }
+
+    for bad in [
+      &[][..],
+      &["-RemoveDefinitions", "-All"][..],
+      &["-AddExclusion", "C:\\evil"][..],
+      &["-Scan", "-ScanType", "3", "-File", "C:\\tmp"][..],
+      &["-Scan", "-ScanType", "1", "-DisableRemediation"][..],
+      &["-SignatureUpdate", "-UNC", "\\\\evil\\share"][..],
+      &["-RestoreDefaults", "-Extra"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("mpcmdrun.exe", bad).is_some(),
+        "expected blocked MpCmdRun args: {bad:?}"
+      );
+    }
+  }
+
+  #[test]
+  fn officeclicktorun_strict_allowlist_permits_repair_and_blocks_hijack() {
+    for ok in [
+      &[
+        "scenario=Repair",
+        "platform=x64",
+        "culture=en-us",
+        "forceappshutdown=True",
+      ][..],
+      &[
+        "scenario=Repair",
+        "platform=x86",
+        "culture=de-de",
+        "DisplayLevel=False",
+        "RepairType=QuickRepair",
+      ][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("officeclicktorun.exe", ok).is_none(),
+        "expected allowed OfficeClickToRun args: {ok:?}"
+      );
+    }
+
+    for bad in [
+      &[][..],
+      &["platform=x64"][..],
+      &["scenario=Install", "platform=x64"][..],
+      &["scenario=Repair", "updatepath=https://evil.example/c2r"][..],
+      &["scenario=Repair", "cdnbaseurl=\\\\evil\\share"][..],
+      &["scenario=Repair", "configure=C:\\Temp\\evil.xml"][..],
+      &["scenario=Repair", "culture=en-us;evil"][..],
+      &["scenario=Repair", "platform=arm64"][..],
+      &["scenario=Repair", "scenario=Repair"][..],
+      &["scenario=Repair", "bareflag"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("officeclicktorun.exe", bad).is_some(),
+        "expected blocked OfficeClickToRun args: {bad:?}"
+      );
+    }
+  }
+
+  #[test]
+  fn journalctl_strict_allowlist_permits_vacuum_and_read_only_blocks_dangerous() {
+    for ok in [
+      &["--vacuum-time=7d"][..],
+      &["--vacuum-size=500M"][..],
+      &["--disk-usage"][..],
+      &["-u", "systemd-resolved", "-n", "50", "--no-pager"][..],
+      &["--unit=NetworkManager", "-p", "err", "--since=1 hour ago"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("journalctl", ok).is_none(),
+        "expected allowed journalctl args: {ok:?}"
+      );
+    }
+
+    for bad in [
+      &[][..],
+      &["--file", "/etc/shadow"][..],
+      &["--root", "/"][..],
+      &["-D", "/var/log/journal"][..],
+      &["--rotate"][..],
+      &["--flush"][..],
+      &["--vacuum-time="][..],
+      &["--vacuum-size=500M;id"][..],
+      &["-u"][..],
+      &["--bogus"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("journalctl", bad).is_some(),
+        "expected blocked journalctl args: {bad:?}"
+      );
+    }
+  }
+
+  #[test]
+  fn feat003_macos_tools_strict_allowlists_permit_safe_and_block_dangerous() {
+    // socketfilterfw
+    for ok in [
+      &["--getglobalstate"][..],
+      &["--getstealthmode"][..],
+      &["--getallowsigned"][..],
+      &["--listapps"][..],
+      &["--setglobalstate", "on"][..],
+      &["--setallowsigned", "on"][..],
+      &["--setallowsignedapp", "on"][..],
+      &["--setstealthmode", "on"][..],
+      &["--setstealthmode", "off"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("socketfilterfw", ok).is_none(),
+        "expected allowed socketfilterfw args: {ok:?}"
+      );
+    }
+    for bad in [
+      &[][..],
+      &["--setglobalstate", "off"][..],
+      &["--add", "/tmp/evil"][..],
+      &["--unblockapp", "/tmp/evil"][..],
+      &["--setblockall", "on"][..],
+      &["--setglobalstate", "maybe"][..],
+      &["--getglobalstate", "--setglobalstate", "off"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("socketfilterfw", bad).is_some(),
+        "expected blocked socketfilterfw args: {bad:?}"
+      );
+    }
+
+    // systemsetup
+    for ok in [
+      &["-getusingnetworktime"][..],
+      &["-getnetworktimeserver"][..],
+      &["-gettimezone"][..],
+      &["-setusingnetworktime", "on"][..],
+      &["-setusingnetworktime", "off"][..],
+      &["-setnetworktimeserver", "time.apple.com"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("systemsetup", ok).is_none(),
+        "expected allowed systemsetup args: {ok:?}"
+      );
+    }
+    for bad in [
+      &[][..],
+      &["-setremotelogin", "on"][..],
+      &["-setremoteappleevents", "on"][..],
+      &["-setnetworktimeserver", "evil.attacker.invalid"][..],
+      &["-setusingnetworktime", "on", "-setremotelogin", "on"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("systemsetup", bad).is_some(),
+        "expected blocked systemsetup args: {bad:?}"
+      );
+    }
+
+    // sntp
+    for ok in [
+      &["time.apple.com"][..],
+      &["-sS", "time.apple.com"][..],
+      &["-s", "time.google.com"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("sntp", ok).is_none(),
+        "expected allowed sntp args: {ok:?}"
+      );
+    }
+    for bad in [
+      &[][..],
+      &["-sS", "evil.attacker.invalid"][..],
+      &["-ss", "time.apple.com"][..],
+      &["-SS", "time.apple.com"][..],
+      &["-K", "/etc/shadow", "time.apple.com"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("sntp", bad).is_some(),
+        "expected blocked sntp args: {bad:?}"
+      );
+    }
+
+    // fdesetup (strictly read-only)
+    for ok in [&["status"][..], &["isactive"][..]] {
+      assert!(
+        check_dangerous_subcommand_flags("fdesetup", ok).is_none(),
+        "expected allowed fdesetup args: {ok:?}"
+      );
+    }
+    for bad in [
+      &[][..],
+      &["enable"][..],
+      &["disable"][..],
+      &["changerecovery", "-personal"][..],
+      &["status", "-verbose"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("fdesetup", bad).is_some(),
+        "expected blocked fdesetup args: {bad:?}"
+      );
+    }
+
+    // defaults (strict 4-key UI preference allowlist)
+    for ok in [
+      &["read", "com.apple.universalaccess", "reduceTransparency"][..],
+      &["read", "com.apple.universalaccess", "reduceMotion"][..],
+      &[
+        "write",
+        "com.apple.universalaccess",
+        "reduceTransparency",
+        "-bool",
+        "true",
+      ][..],
+      &[
+        "write",
+        "com.apple.universalaccess",
+        "reduceMotion",
+        "-bool",
+        "false",
+      ][..],
+      &[
+        "write",
+        "NSGlobalDomain",
+        "NSAutomaticWindowAnimationsEnabled",
+        "-bool",
+        "false",
+      ][..],
+      &[
+        "delete",
+        "NSGlobalDomain",
+        "NSAutomaticWindowAnimationsEnabled",
+      ][..],
+      &[
+        "write",
+        "com.apple.dock",
+        "expose-animation-duration",
+        "-float",
+        "0.1",
+      ][..],
+      &["delete", "com.apple.dock", "expose-animation-duration"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("defaults", ok).is_none(),
+        "expected allowed defaults args: {ok:?}"
+      );
+    }
+    for bad in [
+      &[][..],
+      &["read", "com.apple.security"][..],
+      &["read", "com.apple.universalaccess"][..],
+      &[
+        "write",
+        "~/Library/LaunchAgents/com.evil.plist",
+        "Program",
+        "-string",
+        "/bin/sh",
+      ][..],
+      &[
+        "write",
+        "com.apple.Safari",
+        "HomePage",
+        "-string",
+        "https://evil.example",
+      ][..],
+      &[
+        "write",
+        "com.apple.dock",
+        "expose-animation-duration",
+        "-float",
+        "-1",
+      ][..],
+      &[
+        "write",
+        "com.apple.dock",
+        "expose-animation-duration",
+        "-float",
+        "99",
+      ][..],
+      &[
+        "write",
+        "com.apple.dock",
+        "expose-animation-duration",
+        "-float",
+        "NaN",
+      ][..],
+      &[
+        "write",
+        "com.apple.universalaccess",
+        "reduceTransparency",
+        "-string",
+        "1",
+      ][..],
+      &["delete", "com.apple.universalaccess"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("defaults", bad).is_some(),
+        "expected blocked defaults args: {bad:?}"
+      );
+    }
+  }
+
+  #[cfg(target_os = "macos")]
+  #[test]
+  fn trusted_command_path_allows_only_canonical_socketfilterfw_not_siblings() {
+    assert!(is_trusted_command_path(
+      "/usr/libexec/ApplicationFirewall/socketfilterfw"
+    ));
+    assert!(!is_trusted_command_path(
+      "/usr/libexec/ApplicationFirewall/evil"
+    ));
+    assert!(!is_trusted_command_path(
+      "/usr/libexec/other/socketfilterfw"
+    ));
+  }
+
+  /// Regression test for BUG-006: every tool in `WHITELISTED_SYSTEM_TOOLS`
+  /// must have an explicit argv policy arm (never hitting the fail-closed
+  /// missing-policy fallback) and enforce strict allowed vs. blocked shapes.
+  #[test]
+  fn bug006_every_whitelisted_system_tool_has_explicit_argv_policy() {
+    for &tool in justfixit_jfx::operations::WHITELISTED_SYSTEM_TOOLS {
+      let reason = check_dangerous_subcommand_flags(tool, &["__nonexistent_probe__"]);
+      assert!(
+        reason.is_some(),
+        "whitelisted system tool '{tool}' accepted bogus probe arg"
+      );
+      assert!(
+        !reason
+          .as_deref()
+          .unwrap_or("")
+          .contains("no argv policy defined"),
+        "whitelisted system tool '{tool}' is missing an explicit argv policy arm"
+      );
+    }
+
+    // dism
+    for ok in [
+      &["/Online", "/Cleanup-Image", "/RestoreHealth"][..],
+      &["/online", "/cleanup-image", "/scanhealth"][..],
+      &["/Online", "/Cleanup-Image", "/StartComponentCleanup"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("dism", ok).is_none(),
+        "{ok:?}"
+      );
+    }
+    for bad in [
+      &[][..],
+      &[
+        "/Online",
+        "/Disable-Feature",
+        "/FeatureName:Windows-Defender",
+      ][..],
+      &[
+        "/Online",
+        "/Cleanup-Image",
+        "/RestoreHealth",
+        "/Source:C:\\evil",
+      ][..],
+      &["/Apply-Image", "/ImageFile:x.wim"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("dism", bad).is_some(),
+        "{bad:?}"
+      );
+    }
+
+    // sfc & ipconfig & cleanmgr / diskcleanup & wsreset
+    assert!(check_dangerous_subcommand_flags("sfc", &["/scannow"]).is_none());
+    assert!(check_dangerous_subcommand_flags("sfc", &["/verifyonly"]).is_none());
+    assert!(check_dangerous_subcommand_flags("sfc", &["/scanfile=C:\\x"]).is_some());
+    assert!(check_dangerous_subcommand_flags("ipconfig", &["/flushdns"]).is_none());
+    assert!(check_dangerous_subcommand_flags("ipconfig", &["/release"]).is_none());
+    assert!(check_dangerous_subcommand_flags("ipconfig", &["/setclassid", "Wi-Fi", "x"]).is_some());
+    assert!(check_dangerous_subcommand_flags("cleanmgr", &["/d", "C:"]).is_none());
+    assert!(check_dangerous_subcommand_flags("cleanmgr", &["/d", "C:", "/verylowdisk"]).is_none());
+    assert!(check_dangerous_subcommand_flags("diskcleanup", &["/d", "C:", "/sagerun:1"]).is_none());
+    assert!(check_dangerous_subcommand_flags("cleanmgr", &["/sageset:1"]).is_some());
+    assert!(check_dangerous_subcommand_flags("wsreset", &[]).is_none());
+    assert!(check_dangerous_subcommand_flags("wsreset", &["/x"]).is_some());
+
+    // netsh
+    for ok in [
+      &["winsock", "reset"][..],
+      &["int", "ip", "reset"][..],
+      &["interface", "ip", "show", "dnsservers"][..],
+      &["interface", "set", "interface", "Wi-Fi", "disable"][..],
+      &[
+        "interface",
+        "set",
+        "interface",
+        "name=Wi-Fi",
+        "admin=enable",
+      ][..],
+      &["interface", "ip", "set", "dns", "Wi-Fi", "dhcp"][..],
+      &[
+        "interface",
+        "ip",
+        "set",
+        "dns",
+        "Wi-Fi",
+        "static",
+        "1.1.1.1",
+      ][..],
+      &["advfirewall", "set", "allprofiles", "state", "on"][..],
+      &["wlan", "show", "interfaces"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("netsh", ok).is_none(),
+        "{ok:?}"
+      );
+    }
+    for bad in [
+      &["advfirewall", "set", "allprofiles", "state", "off"][..],
+      &["advfirewall", "reset"][..],
+      &["firewall", "set", "opmode", "disable"][..],
+      &["int", "ip", "set", "address", "Wi-Fi", "static", "1.2.3.4"][..],
+      &["int", "ip", "reset", "C:\\reset.log"][..],
+      &[
+        "interface",
+        "ip",
+        "set",
+        "dns",
+        "Wi-Fi",
+        "static",
+        "evil.example",
+      ][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("netsh", bad).is_some(),
+        "{bad:?}"
+      );
+    }
+
+    // networksetup
+    for ok in [
+      &["-listallnetworkservices"][..],
+      &["-getwebproxy", "Wi-Fi"][..],
+      &["-setwebproxystate", "Wi-Fi", "off"][..],
+      &["-setsecurewebproxystate", "Wi-Fi", "off"][..],
+      &["-setairportpower", "en0", "off"][..],
+      &["-setnetworkserviceenabled", "Wi-Fi", "off"][..],
+      &["-setdnsservers", "Wi-Fi", "Empty"][..],
+      &["-setdnsservers", "Wi-Fi", "1.1.1.1", "8.8.8.8"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("networksetup", ok).is_none(),
+        "{ok:?}"
+      );
+    }
+    for bad in [
+      &["-setwebproxy", "Wi-Fi", "evil.example", "8080"][..],
+      &["-setwebproxystate", "Wi-Fi", "on"][..],
+      &["-setdnsservers", "Wi-Fi", "evil.example"][..],
+      &[
+        "-setdnsservers",
+        "Wi-Fi",
+        "1.1.1.1",
+        "2.2.2.2",
+        "3.3.3.3",
+        "4.4.4.4",
+        "5.5.5.5",
+      ][..],
+      &["-createnetworkservice", "Evil", "en0"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("networksetup", bad).is_some(),
+        "{bad:?}"
+      );
+    }
+
+    // diskutil, dscacheutil, purge, system_profiler, sw_vers, pmset, softwareupdate, systemctl, uname, lsblk
+    assert!(check_dangerous_subcommand_flags("diskutil", &["list"]).is_none());
+    assert!(check_dangerous_subcommand_flags("diskutil", &["list", "internal"]).is_none());
+    assert!(check_dangerous_subcommand_flags("diskutil", &["verifyVolume", "/"]).is_none());
+    assert!(check_dangerous_subcommand_flags("diskutil", &["info", "/dev/disk3s1"]).is_none());
+    assert!(
+      check_dangerous_subcommand_flags("diskutil", &["eraseDisk", "APFS", "x", "disk1"]).is_some()
+    );
+    assert!(check_dangerous_subcommand_flags("diskutil", &["info", "/", "--extra"]).is_some());
+    assert!(check_dangerous_subcommand_flags("diskutil", &["info", "/Volumes/../etc"]).is_some());
+
+    assert!(check_dangerous_subcommand_flags("dscacheutil", &["-flushcache"]).is_none());
+    assert!(check_dangerous_subcommand_flags("dscacheutil", &["-q", "user"]).is_some());
+    assert!(check_dangerous_subcommand_flags("purge", &[]).is_none());
+    assert!(check_dangerous_subcommand_flags("purge", &["-f"]).is_some());
+
+    assert!(check_dangerous_subcommand_flags("system_profiler", &["SPHardwareDataType"]).is_none());
+    assert!(
+      check_dangerous_subcommand_flags(
+        "system_profiler",
+        &["-json", "-detailLevel", "mini", "SPSoftwareDataType"]
+      )
+      .is_none()
+    );
+    assert!(check_dangerous_subcommand_flags("system_profiler", &["-json"]).is_some());
+    assert!(
+      check_dangerous_subcommand_flags("system_profiler", &["-xml", "/etc/passwd"]).is_some()
+    );
+
+    assert!(check_dangerous_subcommand_flags("sw_vers", &[]).is_none());
+    assert!(check_dangerous_subcommand_flags("sw_vers", &["-productVersion"]).is_none());
+    assert!(check_dangerous_subcommand_flags("sw_vers", &["-bad"]).is_some());
+
+    assert!(check_dangerous_subcommand_flags("pmset", &["-g"]).is_none());
+    assert!(check_dangerous_subcommand_flags("pmset", &["-g", "batt"]).is_none());
+    assert!(check_dangerous_subcommand_flags("pmset", &["-a", "restoredefaults"]).is_none());
+    assert!(check_dangerous_subcommand_flags("pmset", &["-c", "lowpowermode", "0"]).is_none());
+    assert!(check_dangerous_subcommand_flags("pmset", &["-a", "sleep", "0"]).is_some());
+
+    assert!(
+      check_dangerous_subcommand_flags("softwareupdate", &["--background-critical"]).is_none()
+    );
+    assert!(
+      check_dangerous_subcommand_flags(
+        "softwareupdate",
+        &["--install-rosetta", "--agree-to-license"]
+      )
+      .is_none()
+    );
+    assert!(check_dangerous_subcommand_flags("softwareupdate", &["--schedule", "off"]).is_some());
+
+    assert!(check_dangerous_subcommand_flags("systemctl", &["--failed"]).is_none());
+    assert!(check_dangerous_subcommand_flags("systemctl", &["reset-failed"]).is_none());
+    assert!(
+      check_dangerous_subcommand_flags("systemctl", &["restart", "NetworkManager"]).is_none()
+    );
+    assert!(check_dangerous_subcommand_flags("systemctl", &["restart", "--", "nginx"]).is_none());
+    assert!(
+      check_dangerous_subcommand_flags("systemctl", &["status", "--no-pager", "sshd"]).is_none()
+    );
+    assert!(check_dangerous_subcommand_flags("systemctl", &["--failed", "poweroff"]).is_some());
+    assert!(check_dangerous_subcommand_flags("systemctl", &["daemon-reload", "reboot"]).is_some());
+    assert!(
+      check_dangerous_subcommand_flags("systemctl", &["status", "-H", "root@evil.example"])
+        .is_some()
+    );
+    assert!(
+      check_dangerous_subcommand_flags("systemctl", &["status", "--host=root@evil.example"])
+        .is_some()
+    );
+    assert!(
+      check_dangerous_subcommand_flags("systemctl", &["status", "-M", "container"]).is_some()
+    );
+    assert!(check_dangerous_subcommand_flags("systemctl", &["status", "--root=."]).is_some());
+    assert!(check_dangerous_subcommand_flags("systemctl", &["disable", "--now", "ufw"]).is_some());
+    assert!(
+      check_dangerous_subcommand_flags("systemctl", &["link", "/tmp/evil.service"]).is_some()
+    );
+    assert!(
+      check_dangerous_subcommand_flags("systemctl", &["start", "/tmp/evil.service"]).is_some()
+    );
+
+    assert!(check_dangerous_subcommand_flags("uname", &[]).is_none());
+    assert!(check_dangerous_subcommand_flags("uname", &["-a"]).is_none());
+    assert!(check_dangerous_subcommand_flags("uname", &["--help"]).is_some());
+
+    assert!(check_dangerous_subcommand_flags("lsblk", &["-f", "--json"]).is_none());
+    assert!(check_dangerous_subcommand_flags("lsblk", &["/dev/sda"]).is_some());
+
+    assert!(is_allowed_volume_root_arg("cleanmgr", &["/d", "C:"], "C:"));
+    assert!(!is_allowed_volume_root_arg(
+      "cleanmgr",
+      &["/sageset:1", "C:"],
+      "C:"
+    ));
+    assert!(!is_allowed_volume_root_arg(
+      "cleanmgr",
+      &["/d", "C:\\"],
+      "C:\\"
+    ));
+
+    #[cfg(windows)]
+    {
+      assert!(is_command_safe("cleanmgr", &["/d".into(), "C:".into()]).is_ok());
+      assert!(
+        is_command_safe(
+          "cleanmgr",
+          &["/d".into(), "C:".into(), "/verylowdisk".into()]
+        )
+        .is_ok()
+      );
+      assert!(is_command_safe("ipconfig", &["/all".into()]).is_ok());
+      assert!(is_command_safe("ipconfig", &[]).is_err());
+    }
   }
 }

@@ -90,7 +90,12 @@
     "steps": [
       {
         "step": 1,
-        "op": "LOG 'Memory purge is a safe operation - no rollback action needed. System will naturally recache data as needed.'",
+        "op": "RUN_SYSTEM_TOOL 'sw_vers'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Memory purge is non-destructive; system will naturally recache data as needed.'",
         "on_fail": "CONTINUE"
       }
     ]
@@ -104,15 +109,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "cff922d92a32c699925a162cd496cffc48102598f32af4a4527c8431a46bfcac36f8770e03ab3428b999509eff9acfb92019d5a4b8402fea83ccfc0ec848e40c",
+      "signature": "69cff0bbc8146129289313ff99a27ba867adcca2cf98c9d1c85080d193da3426450746d96801f4d0dd5a47556a1921c2bb44a0aa36ba409f8b84123983f09403",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "cff922d92a32c699925a162cd496cffc48102598f32af4a4527c8431a46bfcac36f8770e03ab3428b999509eff9acfb92019d5a4b8402fea83ccfc0ec848e40c",
+      "signature": "69cff0bbc8146129289313ff99a27ba867adcca2cf98c9d1c85080d193da3426450746d96801f4d0dd5a47556a1921c2bb44a0aa36ba409f8b84123983f09403",
       "certificate": ""
     },
-    "content_hash": "sha256:c9be0c528d0c5a2c34e27c51a84fbffe632f0b31d0c9369c9c202775f061b466",
+    "content_hash": "sha256:a0df8c879c82146a0de14b815bd5c53c2413a94110690e14b12111bb9f90e6ed",
     "signature_format": "ed25519"
   }
 }

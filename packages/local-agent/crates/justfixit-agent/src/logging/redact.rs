@@ -78,11 +78,7 @@ pub fn is_sensitive_value(value: &str) -> bool {
   // Check for base64-encoded credentials (long base64 strings, commonly
   // seen in Authorization headers and JWTs).
   // Heuristic: 40+ chars of [A-Za-z0-9+/=] with no spaces is suspicious.
-  if value.len() >= 40 && !value.contains(' ') && looks_like_base64(value) {
-    return true;
-  }
-
-  false
+  value.len() >= 40 && !value.contains(' ') && looks_like_base64(value)
 }
 
 /// Check whether a field name indicates sensitive data.

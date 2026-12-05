@@ -3,9 +3,9 @@
  "inventory_stage": "final",
  "target": "agent",
  "github_repo": "JustFixIt-AI/justfixit-agent",
- "source_commit": "7566fd562d3969eef6df083022b5a21d291daa51",
+ "source_commit": "3a2a632cccfc2069b88f28c6687580df3d9e329e",
  "exporter": {
-  "commit": "7566fd562d3969eef6df083022b5a21d291daa51",
+  "commit": "3a2a632cccfc2069b88f28c6687580df3d9e329e",
   "dirty": false,
   "inputs_sha256": {
    "allow-refs.json": "253c0cca187e1a035dc930c4701c0a3131ae3d1dead2329777c044e9bdd13774",
@@ -61,12 +61,12 @@
   "CONTRIBUTING.md": "ba907d037d20fba7c06ed83c25356a4212ec05d74943f17f3b50fa8443c0153f",
   "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
   "NOTICE": "25139c8090eeda73ff35108ba55cf10d81c762d199b54c32f708dd9a49836cb5",
-  "README.md": "c47d6d79daf3aee6e2cb4f6ca7ca2c7d2024921767bb8c38681e3c8f2de10cd2",
+  "README.md": "820aef7efc19d9ddb5cc4da2cd4edd370ab515ab3551f4f423cada217b7021b1",
   "THIRD_PARTY_NOTICES.md": "771714cd15489addf1f80a346a9eda722a92762fe5dbd43a4a8048095ee8fcd5",
   "TRADEMARKS.md": "fc5856ce1cba5c06e8a6871a745cafe902f2f692f2074ecdd485af19a2e28522",
   "config/trust/README.md": "78d90f6fe7e2f036e660c24696404f869564e34d9ecf1f9c78a7a6c15c62674f",
   "config/trust/jfx-production-public-key.hex": "30496446d4524dcf13549ab7401d82d4d0704080576dcf2f7de4b3a87c0a0f6c",
-  "docs/ARCHITECTURE.md": "41f7930212d943aa885efa578fcbb9fc77b6e414d0a76520112366103a8476f8",
+  "docs/ARCHITECTURE.md": "a4e1a8969072564ebfc1a6f921cfec7d546e7352fcb6138ad1b0199c8ce3eff5",
   "docs/public/CONTRIBUTING.md": "128e9064760a0b7abf7b5a8e3494a2c83f40f88cdb80b75b649b41d32332f632",
   "docs/public/DEVELOP_JFX.md": "fbefde36839f569de5246d707f2475d708bcfcfef6ac56aad00293d840ac313a",
   "docs/public/INSTALL.md": "5ba22b8cce727fbec517d5bb817a8ce80388253a28b5ba0192099b5f4084f6b5",
@@ -998,7 +998,7 @@
   "packages/local-agent/supply-chain/audits.toml": "628720e4cf05595b314bd06d3bb73e6434e3d3be10f1a394dfbbfe6ea248403c",
   "packages/local-agent/supply-chain/config.toml": "2aeae78d150672d0216e509506662392b98ff443cfe9f6420ee80c7f52c52128",
   "packages/local-agent/supply-chain/imports.lock": "268da31b1c5357c2d6ec30584715c5955e7779ba8ea4c694e2d94fdd124678e2",
-  "sbom.cdx.json": "6919f7861b81ff4238113b3477709a59509e7c6fdaf5be5ef5ae01acfccf7969"
+  "sbom.cdx.json": "f1fe86ba77074063a8b7cb73b635e61d028d291223c26f3b8ea6f7fac3592a29"
  },
  "checks": {
   "paths_and_refs": "pass",
@@ -1007,7 +1007,7 @@
   "gitleaks": "pass"
  },
  "finalizer": {
-  "commit": "7566fd562d3969eef6df083022b5a21d291daa51",
+  "commit": "3a2a632cccfc2069b88f28c6687580df3d9e329e",
   "dirty": false,
   "inputs_sha256": {
    "allow-refs.json": "253c0cca187e1a035dc930c4701c0a3131ae3d1dead2329777c044e9bdd13774",

@@ -150,7 +150,7 @@ chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 
 # AI / LLM
-llama-cpp-2 = { version = "=0.1.146", features = ["sampler"] }
+llama-cpp-2 = { version = "=0.1.161", features = ["sampler"] }
 fastembed = "4"
 
 # MCP (Model Context Protocol)

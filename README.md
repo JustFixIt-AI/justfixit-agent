@@ -6,7 +6,7 @@ fix, checks the result and rolls back if needed — plus the Tauri 2 desktop
 app (Svelte 5 UI) that people actually click.
 
 > **Status: source preview.** This repository is a curated snapshot of the
-> JustFixIt source, exported from source commit `3a2a632cccfc`. Repository
+> JustFixIt source, exported from source commit `9c919ec552a6`. Repository
 > history is not published. There is no public installer built from this
 > repository yet, and the hosted JustFixIt API is not open to community users
 > yet. See [docs/public/RELEASE_STATUS.md](docs/public/RELEASE_STATUS.md).
@@ -60,6 +60,40 @@ anything fails. Four public Apache-2.0 GitHub repositories plus an optional mana
 | Managed Repair API & Console | not open source | Optional commercial cloud (`api.justfixit.ai`, `console.justfixit.ai`, `justfixit.ai/downloads`). |
 
 ![JustFixIt.AI Open-Core Ecosystem Architecture](docs/public/images/justfixit-ecosystem-architecture.jpg)
+
+```mermaid
+flowchart TB
+  classDef device fill:#0f2922,stroke:#10b981,stroke-width:1.5px,color:#ecfdf5
+  classDef db fill:#0b2230,stroke:#14b8a6,stroke-width:1.5px,color:#ccfbf1
+  classDef boundary fill:#0c2238,stroke:#38bdf8,stroke-width:2px,color:#e0f2fe
+  classDef cloud fill:#2c1e0c,stroke:#f59e0b,stroke-width:1.5px,color:#fef3c7
+  classDef llm fill:#221338,stroke:#a78bfa,stroke-width:1.5px,color:#f3e8ff
+
+  subgraph Device["User Device (Windows · macOS · Linux)"]
+    UI["Tauri 2 Desktop UI"]:::device
+    Agent["Rust Local Agent (justfixit-agent · justfixit-jfx)"]:::device
+    Helper["Privileged Helper (SCM · launchd · systemd)"]:::device
+    LocalDB[("SQLite · LanceDB RAG · Local Backups / Snapshots")]:::db
+    LocalAI["Local AI: Embedded GGUF / Ollama"]:::llm
+    UI <--> Agent
+    Agent -->|"Signed JFX Only"| Helper
+    Agent <--> LocalDB
+    Agent -.->|"Offline Fallback"| LocalAI
+  end
+
+  Gate["Typed Egress Filter (Structured API Path) + Ed25519 Trust Anchor"]:::boundary
+
+  subgraph ControlPlane["Swappable Control Plane (Managed GCP or Self-Hosted Cloud CE)"]
+    API["Cloud Run repair-api / justfixit-cloud-ce"]:::cloud
+    CloudDB[("Firestore · GCS · KMS / Key Vault · Optional Upstash Redis")]:::cloud
+    CloudAI["Fallback Cloud LLMs (Claude · Gemini — Unsigned Candidates)"]:::llm
+    API <--> CloudDB
+    API -.->|"Catalog Miss"| CloudAI
+  end
+
+  Agent <-->|"HTTPS /api/v1/* (TransmittableSystemState)"| Gate
+  Gate <-->|"Certified Signed JFX Catalog"| API
+```
 
 ![JustFixIt.AI Zero-Shell Fix Execution and Safety Lifecycle](docs/public/images/justfixit-zero-shell-lifecycle.jpg)
 

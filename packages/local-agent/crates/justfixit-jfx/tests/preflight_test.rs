@@ -228,3 +228,109 @@ fn preflight_allows_cross_platform_any_commands() {
       .any(|e| e.code == "PLATFORM_COMMAND_MISMATCH")
   );
 }
+
+// -- BUG-027: preflight admin classification & fail-closed coverage --
+
+#[test]
+fn bug027_preflight_detects_raw_string_pre_post_flight_and_rollback_admin_steps() {
+  let platform = detect_platform().platform_name();
+  let raw_pre: serde_json::Value = serde_json::from_str(&format!(
+    r#"{{"package_id":"test.preflight.str","version":"1.0.0","jfx_version":"1.0",
+         "name":"test","author":"test",
+         "metadata":{{"platform":["{platform}"]}},
+         "execution":{{
+           "pre_flight":["RESTART_SERVICE 'cups'"],
+           "steps":[{{"step":1,"action":"LOG 'ok'","on_fail":"CONTINUE"}}],
+           "post_flight":[]
+         }},
+         "rollback":{{"steps":[]}}}}"#
+  ))
+  .expect("valid JSON");
+  let pkg_pre = LoadedPackage {
+    package_id: "test.preflight.str".into(),
+    version: "1.0.0".into(),
+    jfx_version: "1.0".into(),
+    raw: raw_pre,
+  };
+  let rep_pre = preflight(&pkg_pre, detect_platform().as_ref());
+  assert!(
+    rep_pre.requires_admin,
+    "raw string pre_flight admin step must set requires_admin"
+  );
+  assert_eq!(rep_pre.admin_step_count, 1);
+
+  let raw_rb: serde_json::Value = serde_json::from_str(&format!(
+    r#"{{"package_id":"test.preflight.rb","version":"1.0.0","jfx_version":"1.0",
+         "name":"test","author":"test",
+         "metadata":{{"platform":["{platform}"]}},
+         "execution":{{
+           "steps":[{{"step":1,"action":"LOG 'ok'","on_fail":"CONTINUE"}}]
+         }},
+         "rollback":{{
+           "steps":[{{"step":1,"action":"RESTORE_FILE '/Library/Preferences/com.example.plist'","on_fail":"CONTINUE"}}]
+         }}}}"#
+  ))
+  .expect("valid JSON");
+  let pkg_rb = LoadedPackage {
+    package_id: "test.preflight.rb".into(),
+    version: "1.0.0".into(),
+    jfx_version: "1.0".into(),
+    raw: raw_rb,
+  };
+  let rep_rb = preflight(&pkg_rb, detect_platform().as_ref());
+  assert!(
+    rep_rb.requires_admin,
+    "rollback.steps system RESTORE_FILE must set requires_admin"
+  );
+  assert_eq!(rep_rb.admin_step_count, 1);
+}
+
+#[test]
+fn bug027_preflight_handles_unicode_arrow_system_file_ops_var_tmp_and_fail_closed_parse() {
+  // Unicode `→` capture stripping on non-admin read vs admin op
+  let pkg_unicode =
+    make_package(r#"[{"step":1,"action":"CHECK_FILE '/tmp/foo' → $exists","on_fail":"CONTINUE"}]"#);
+  let rep_unicode = preflight(&pkg_unicode, detect_platform().as_ref());
+  assert!(
+    !rep_unicode.requires_admin,
+    "unicode arrow on read-only CHECK_FILE should not force admin"
+  );
+
+  // Covered system-path file mutations: SET_PERMISSIONS, CREATE_DIRECTORY, COPY_FILE, RESTORE_FILE
+  for op in [
+    "SET_PERMISSIONS '/etc/example.conf' '0644'",
+    "CREATE_DIRECTORY '/Library/Application Support/JustFixIt'",
+    "COPY_FILE '/tmp/a.conf' '/etc/example.conf'",
+    "RESTORE_FILE '/etc/example.conf.bak' '/etc/example.conf'",
+  ] {
+    let pkg = make_package(&format!(
+      r#"[{{"step":1,"action":"{op}","on_fail":"ROLLBACK"}}]"#
+    ));
+    let rep = preflight(&pkg, detect_platform().as_ref());
+    assert!(rep.requires_admin, "expected requires_admin=true for {op}");
+  }
+
+  // World/user-writable /var/tmp and /var/folders must NOT be treated as system-owned
+  for tmp_op in [
+    "DELETE_FILE '/var/tmp/cache.tmp'",
+    "CREATE_DIRECTORY '/private/var/folders/xx/abc/T/app'",
+  ] {
+    let pkg = make_package(&format!(
+      r#"[{{"step":1,"action":"{tmp_op}","on_fail":"CONTINUE"}}]"#
+    ));
+    let rep = preflight(&pkg, detect_platform().as_ref());
+    assert!(
+      !rep.requires_admin,
+      "expected requires_admin=false for {tmp_op}"
+    );
+  }
+
+  // Unparseable step fails closed to requires_admin=true instead of silently dropping
+  let pkg_bad = make_package(r#"[{"step":1,"action":"NOT_A_KNOWN_OP 'x'","on_fail":"ABORT"}]"#);
+  let rep_bad = preflight(&pkg_bad, detect_platform().as_ref());
+  assert!(
+    rep_bad.requires_admin,
+    "unparseable step must fail closed to requires_admin=true"
+  );
+  assert_eq!(rep_bad.admin_step_count, 1);
+}

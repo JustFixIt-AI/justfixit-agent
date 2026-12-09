@@ -557,9 +557,8 @@ impl std::fmt::Debug for CloudRepairApi {
 
 impl CloudRepairApi {
   pub fn new(base_url: &str, api_key: Option<String>) -> Self {
-    let builder = reqwest::Client::builder()
-      .connect_timeout(std::time::Duration::from_secs(10))
-      .timeout(std::time::Duration::from_secs(30))
+    let builder = crate::security::tls::hardened_http_client_builder()
+      .expect("hardened TLS config should initialize")
       .redirect(reqwest::redirect::Policy::none());
     #[cfg(not(any(debug_assertions, test)))]
     let builder = builder.https_only(true);

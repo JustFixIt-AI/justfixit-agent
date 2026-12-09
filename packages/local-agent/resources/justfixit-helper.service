@@ -1,0 +1,48 @@
+# JustFixIt Linux Privileged Helper systemd Service Unit (Phase 1B)
+#
+# Install prerequisites (performed by root-elevated package postinstall):
+#   1. Binary: /usr/lib/justfixit/justfixit-agent (root:root, 0755)
+#   2. Unit:   /etc/systemd/system/justfixit-helper.service (root:root, 0644)
+#   3. Enable: systemctl daemon-reload && systemctl enable --now justfixit-helper.service
+#
+# Serves ONLY Ed25519-signed JFX execution and helper-owned rollback handles over
+# /run/justfixit/helper.sock — zero arbitrary shell execution.
+
+[Unit]
+Description=JustFixIt.AI Signed-Package Privileged Helper Service
+Documentation=https://justfixit.ai/docs/security
+After=local-fs.target network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/justfixit/justfixit-agent --helper-service
+Restart=on-failure
+RestartSec=5s
+
+# Authoritative runtime socket directory (/run/justfixit/helper.sock) and
+# private helper-owned undo state directory (/var/lib/justfixit).
+RuntimeDirectory=justfixit
+RuntimeDirectoryMode=0755
+StateDirectory=justfixit
+StateDirectoryMode=0700
+
+# Baseline service hardening compatible with legitimate system repairs
+# (service restarts, package/network fixes, rollback snapshots).
+# The helper already executes as root, so NoNewPrivileges=yes prevents
+# setuid/file-capability privilege escalation while preserving root actions.
+# Keep UMask=0022 so system tools (apt/dpkg/config writers) do not leave
+# root-only 0600 files in /etc; private helper state is isolated via
+# StateDirectoryMode=0700 and explicit 0600 permissions in code.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+UMask=0022
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

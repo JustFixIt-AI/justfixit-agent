@@ -13,7 +13,15 @@ pub mod gguf;
 pub mod memory_guard;
 pub mod model_manager;
 pub mod ollama;
+pub mod on_device_router;
 pub mod providers;
+
+pub use on_device_router::{
+  AgentInferencePolicy, LocalModelCatalog, LocalModelSpec, LocalRuntimeBackend,
+  OnDeviceRouterConfig, OnDeviceTriageRouter, TriageCategory, TriageClassification,
+  TriageRouteOutcome, VerifiedLocalArtifact, build_model_artifact_signing_payload,
+  parse_and_validate_triage_output, verify_local_model_artifact,
+};
 
 use crate::hardware::HardwareTier;
 use serde::{Deserialize, Serialize};

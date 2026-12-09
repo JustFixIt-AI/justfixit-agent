@@ -337,6 +337,10 @@ fn run_service(arguments: Vec<OsString>) -> Result<(), PlatformError> {
   info!(ipc_path = %ipc_path.display(), "justfixit-agent service running");
 
   let exit_win32_code: u32 = rt.block_on(async {
+    // ADR-018 Phase 2 (`P1-7`): run startup A/B crash-loop watchdog BEFORE
+    // spawning `ipc_server::run` so no early IPC request reads a poison slot.
+    let _ = crate::agent::initialize_startup_watchdog();
+
     let ipc_shutdown_rx = shutdown_rx.clone();
     let ipc_path_clone = ipc_path.clone();
     let mut ipc_handle = tokio::spawn(async move {

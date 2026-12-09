@@ -6,6 +6,8 @@ import {
   proposeArgs,
   withExecutionResult,
   withNoFix,
+  type BackupRecommendation,
+  type BackupScope,
   type Problem,
 } from "../fixflow";
 
@@ -28,6 +30,7 @@ interface Proposal {
   source: string;
   fix_package_id?: string | null;
   consent_token: string;
+  backup_recommendation?: BackupRecommendation;
 }
 
 interface ExecutionResult {
@@ -165,7 +168,7 @@ export class DiagnosisStore {
     }
   }
 
-  async approveAndExecute(problemId: string) {
+  async approveAndExecute(problemId: string, backupScope?: BackupScope) {
     const problem = this.problems.find(p => p.id === problemId);
     if (!problem || !this.proposal || !isActionable(problem)) return;
 
@@ -203,7 +206,7 @@ export class DiagnosisStore {
     try {
       const resp: unknown = await invoke(
         "approve_and_execute_fix",
-        approveArgs(problem, this.proposal.consent_token),
+        approveArgs(problem, this.proposal.consent_token, backupScope),
       );
       const result = (resp as Record<string, unknown>)?.result ?? resp;
       const r = result as Record<string, unknown>;

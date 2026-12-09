@@ -23,3 +23,14 @@ test("humanizeFixError still humanizes genuine consent-token expiry cleanly", ()
   const expired = humanizeFixError("RPC error -32602: consent token invalid or expired");
   assert.equal(expired, "That took a bit too long — please try again.");
 });
+
+test("humanizeFixError translates elevation cancellation, missing pkexec, and access denied errors", () => {
+  const cancelled = humanizeFixError("PrivilegeError::UserCancelled (-128)");
+  assert.match(cancelled ?? "", /cancelled the administrator permission prompt/i);
+
+  const linuxMissing = humanizeFixError("PrivilegeError::UnsupportedPlatform (pkexec missing)");
+  assert.match(linuxMissing ?? "", /PolicyKit\/pkexec/i);
+
+  const accessDenied = humanizeFixError("Step failed: ERROR_ACCESS_DENIED on Windows Update cache");
+  assert.match(accessDenied ?? "", /Settings → Permissions/i);
+});

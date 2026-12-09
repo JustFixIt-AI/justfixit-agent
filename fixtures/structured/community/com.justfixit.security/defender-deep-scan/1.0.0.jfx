@@ -1,0 +1,122 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.security.defender-deep-scan",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Microsoft Defender Full Deep Malware Scan & Definition Refresh",
+    "description": "For suspected virus or malware infections: restores Microsoft Defender defaults, pulls the latest threat definitions via MpCmdRun.exe -SignatureUpdate, runs a thorough full-system malware scan (-ScanType 2), and verifies WinDefend and Windows Firewall remain active.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "security",
+    "risk_level": "low",
+    "estimated_time_minutes": 30,
+    "requires_reboot": false,
+    "tags": [
+      "virus",
+      "malware",
+      "defender",
+      "deep-scan",
+      "antivirus",
+      "security",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_SERVICE 'WinDefend' == 'running'",
+      "CHECK_SERVICE 'WinDefend' == 'stopped'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK free 'C:' 2"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Ensuring Windows Defender service is enabled and running'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "ENABLE_SERVICE 'WinDefend'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "START_SERVICE 'WinDefend'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "RUN_SYSTEM_TOOL 'MpCmdRun.exe' '-RestoreDefaults'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 5,
+        "op": "RUN_SYSTEM_TOOL 'MpCmdRun.exe' '-SignatureUpdate'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 180
+      },
+      {
+        "step": 6,
+        "op": "RUN_SYSTEM_TOOL 'MpCmdRun.exe' '-Scan -ScanType 2'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 1800
+      },
+      {
+        "step": 7,
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'advfirewall show allprofiles'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Microsoft Defender full deep scan completed.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'WinDefend'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Defender scans are read/quarantine protective actions; WinDefend remains active.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE 'WinDefend' == 'running'"
+    ],
+    "timeout_minutes": 45
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "e904dff7edd6e21dc5bb12217612effcdba7184f7c0c2f13364982f06dfee76ca4f6c1770b05391b68519877664f6b2cedf196c95f2c2b3a559842bd2ffbd70a",
+      "certificate": "production-ed25519-vendor-com-justfixit-security-defender-deep-scan"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "e904dff7edd6e21dc5bb12217612effcdba7184f7c0c2f13364982f06dfee76ca4f6c1770b05391b68519877664f6b2cedf196c95f2c2b3a559842bd2ffbd70a",
+      "certificate": "production-ed25519-platform-com-justfixit-security-defender-deep-scan"
+    },
+    "content_hash": "sha256:ea4c3501ffcb9d1324c7339c9b89e4150b8efaff3dc200ccf727622f0deb5e44"
+  }
+}

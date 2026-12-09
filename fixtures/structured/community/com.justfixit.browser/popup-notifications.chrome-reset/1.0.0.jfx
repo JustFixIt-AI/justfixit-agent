@@ -1,0 +1,118 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.browser.popup-notifications.chrome-reset",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Stop Chrome Pop-Up Spam & Fake Virus Alerts",
+    "description": "Stops constant Google Chrome push-notification spam and fake virus alert pop-ups triggered after visiting sketchy or ad-heavy websites. Sets Chrome's DefaultNotificationsSetting policy to block unsolicited site notifications (note: Chrome displays 'Managed by your organization' and blocks all site notifications until rolled back), closes Chrome cleanly, and clears cached browser & temp artifacts without deleting bookmarks or passwords.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "browser",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "popups",
+      "notifications",
+      "fake-virus",
+      "chrome",
+      "adware",
+      "browser",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_PROCESS running 'chrome.exe' == true",
+      "CHECK_REGISTRY exists 'HKCU\\Software\\Google\\Chrome' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Stopping Chrome to clear pop-up notification spam and cache artifacts'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "KILL_PROCESS 'chrome.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Policies\\Google\\Chrome\\DefaultNotificationsSetting' 'REG_DWORD' '2'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 5,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Policies\\Google\\Chrome\\DefaultNotificationsSetting' == '2' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 6,
+        "op": "CLEAR_BROWSER_CACHE 'chrome'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 7,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Chrome unsolicited site notifications are now blocked and cache artifacts cleared.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "DELETE_REGISTRY 'HKCU\\Software\\Policies\\Google\\Chrome\\DefaultNotificationsSetting'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Restored default Chrome notification prompt policy.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "READ_REGISTRY 'HKCU\\Software\\Policies\\Google\\Chrome\\DefaultNotificationsSetting' == '2'"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "7af74ca00e26bce269127624f7bfcd578aae122aaa5653d6e48059e1029946364db432d05e049ca30a7ed0aae4066a13b98860515b1d2641069df29d2ae44309",
+      "certificate": "production-ed25519-vendor-com-justfixit-browser-popup-notifications-chrome-reset"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "7af74ca00e26bce269127624f7bfcd578aae122aaa5653d6e48059e1029946364db432d05e049ca30a7ed0aae4066a13b98860515b1d2641069df29d2ae44309",
+      "certificate": "production-ed25519-platform-com-justfixit-browser-popup-notifications-chrome-reset"
+    },
+    "content_hash": "sha256:a314a0305c1fdc9933302499dbca33b7039d44681fea48fbcd4ad7578f1540ce"
+  }
+}

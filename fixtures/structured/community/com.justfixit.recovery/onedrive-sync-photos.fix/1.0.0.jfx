@@ -1,0 +1,114 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.recovery.onedrive-sync-photos.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Where Did My Pictures Go? Fix Stuck OneDrive Photo & Folder Sync",
+    "description": "Fixes the #1 cause of 'missing' Desktop and Pictures folders on Windows: a stalled or crashed OneDrive sync client. Cleanly stops hung OneDrive processes, repairs the Microsoft OneDrive package via WinGet, flushes DNS, and verifies reachability to onedrive.live.com so synced photos reappear.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "software-repair",
+    "risk_level": "low",
+    "estimated_time_minutes": 4,
+    "requires_reboot": false,
+    "tags": [
+      "missing-pictures",
+      "photos",
+      "onedrive",
+      "cloud-sync",
+      "recovery",
+      "files",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_PROCESS running 'OneDrive.exe' == true",
+      "CHECK_DNS resolve 'onedrive.live.com' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Stopping hung OneDrive sync processes and refreshing network DNS'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "KILL_PROCESS 'OneDrive.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "REPAIR_PACKAGE 'Microsoft.OneDrive'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 240
+      },
+      {
+        "step": 6,
+        "op": "CHECK_DNS resolve 'onedrive.live.com'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 7,
+        "op": "LOG 'OneDrive repair finished. Open OneDrive from the Start Menu to resume syncing Pictures and Desktop.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "LOG 'OneDrive repair never deletes local or cloud photos; open OneDrive to confirm folder sync selection.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DNS resolve 'onedrive.live.com' == true",
+      "CHECK_DISK free 'C:' 1 == true"
+    ],
+    "timeout_minutes": 8
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "ec50a64bdc9feaa2f28fc6db9c0a1ece282ba9e3f2d59803fbe11a5db5746009c1da44765bfb068e6939093fba36412c22b5934a716a51c352606220e5a0e301",
+      "certificate": "production-ed25519-vendor-com-justfixit-recovery-onedrive-sync-photos-fix"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "ec50a64bdc9feaa2f28fc6db9c0a1ece282ba9e3f2d59803fbe11a5db5746009c1da44765bfb068e6939093fba36412c22b5934a716a51c352606220e5a0e301",
+      "certificate": "production-ed25519-platform-com-justfixit-recovery-onedrive-sync-photos-fix"
+    },
+    "content_hash": "sha256:138e3be17f42cb7df7792a089c16392720f04c93f9971537d03180fd9fb65f5e"
+  }
+}

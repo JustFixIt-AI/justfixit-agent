@@ -1,10 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { settings } from "$lib/stores/settings.svelte";
+  import { invoke } from "@tauri-apps/api/core";
+  import { settings, BACKGROUND_AUTO_FIX_POLICY_VERSION } from "$lib/stores/settings.svelte";
   import { account } from "$lib/stores/account.svelte";
   import { auth } from "$lib/stores/auth.svelte";
   import { billing } from "$lib/stores/billing.svelte";
   import { permissions } from "$lib/stores/permissions.svelte";
+  import ActivityFeed from "../components/ActivityFeed.svelte";
   import mascotImg from "../assets/mascot.png";
 
   import { kidmode } from "$lib/stores/kidmode.svelte";
@@ -14,8 +16,16 @@
 
   let { onBack, onLicenses, onParentDashboard, onSignIn }: { onBack: () => void; onLicenses: () => void; onParentDashboard?: () => void; onSignIn: () => void } = $props();
   let showAbout = $state(false);
+  let showHistory = $state(false);
   let showKnowledgeDetails = $state(false);
+  let showBackgroundAutoFixDialog = $state(false);
   let avatarFailed = $state(false);
+  let checkingUpdates = $state(false);
+  let updateStatus = $state<string | null>(null);
+  let updateError = $state<string | null>(null);
+  let refreshingCatalog = $state(false);
+  let catalogStatus = $state<string | null>(null);
+  let catalogError = $state<string | null>(null);
 
   $effect(() => {
     void account.photoUrl;
@@ -29,12 +39,13 @@
     billing.load();
     knowledge.load();
 
-    // System Settings is a separate app — granting a permission there
-    // doesn't remount this component, so without this the checklist above
-    // would keep showing an already-granted permission as outstanding
-    // until the user happened to leave and re-enter this screen, making it
-    // look like the grant "didn't take" when it actually had.
-    const refreshOnFocus = () => permissions.load();
+    // System Settings and browser-based Stripe Checkout/Billing Portal run in
+    // external apps — refresh permissions and billing state on focus so plan
+    // changes take effect immediately without restarting (BUG-022).
+    const refreshOnFocus = () => {
+      permissions.load();
+      billing.load();
+    };
     window.addEventListener("focus", refreshOnFocus);
     return () => window.removeEventListener("focus", refreshOnFocus);
   });
@@ -43,6 +54,67 @@
     await settings.save();
     if (!settings.saveError) {
       onBack();
+    }
+  }
+
+  function handleBack() {
+    showBackgroundAutoFixDialog = false;
+    void settings.load();
+    onBack();
+  }
+
+  function handleBackgroundAutoFixToggle(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    if (input.checked) {
+      // ISSUE-006: Never enable background auto-fix without explicit local
+      // consent confirmation in the modal dialog.
+      input.checked = false;
+      showBackgroundAutoFixDialog = true;
+    } else {
+      showBackgroundAutoFixDialog = false;
+      void settings.disableBackgroundAutoFix();
+    }
+  }
+
+  function handleBackgroundAutoFixCancel() {
+    showBackgroundAutoFixDialog = false;
+  }
+
+  async function handleBackgroundAutoFixConfirm() {
+    await settings.confirmBackgroundAutoFix();
+    showBackgroundAutoFixDialog = false;
+  }
+
+  async function handleCheckUpdates() {
+    checkingUpdates = true;
+    updateStatus = null;
+    updateError = null;
+    try {
+      const resp = await invoke<string>("check_for_updates");
+      updateStatus = typeof resp === "string" && resp.trim()
+        ? resp
+        : "You're up to date.";
+    } catch (e) {
+      updateError = e instanceof Error ? e.message : String(e);
+    } finally {
+      checkingUpdates = false;
+    }
+  }
+
+  async function handleRefreshCatalog() {
+    refreshingCatalog = true;
+    catalogStatus = null;
+    catalogError = null;
+    try {
+      const resp = await invoke<string>("refresh_catalog");
+      catalogStatus = typeof resp === "string" && resp.trim()
+        ? resp
+        : "Fix catalog updated.";
+      void knowledge.load();
+    } catch (e) {
+      catalogError = e instanceof Error ? e.message : String(e);
+    } finally {
+      refreshingCatalog = false;
     }
   }
 
@@ -77,11 +149,11 @@
         <div class="legal-section">
           <div class="legal-item">
             <span class="legal-label">Copyright</span>
-            <span class="legal-value">&copy; {BUILD_YEAR} JustFixIt AI Inc. All rights reserved.</span>
+            <span class="legal-value">&copy; {BUILD_YEAR} JustFixIt.AI LLC. All rights reserved.</span>
           </div>
           <div class="legal-item">
             <span class="legal-label">License</span>
-            <span class="legal-value">Proprietary — see Terms of Service</span>
+            <span class="legal-value">Apache-2.0 — see Open Source Licenses &amp; Terms of Service</span>
           </div>
         </div>
 
@@ -125,20 +197,34 @@
       </div>
     </div>
 
+  {:else if showHistory}
+    <!-- Fix History Sub-view -->
+    <div class="header">
+      <h1 class="page-title">Fix History</h1>
+      <button data-testid="settings-history-back" onclick={() => (showHistory = false)} class="back-btn">Back</button>
+    </div>
+    <div class="settings-body">
+      <ActivityFeed />
+    </div>
+
   {:else}
     <!-- Settings Panel -->
     <div class="header">
       <h1 class="page-title">Settings</h1>
-      <button data-testid="settings-back-2" onclick={onBack} class="back-btn">Back</button>
+      <button data-testid="settings-back-2" onclick={handleBack} class="back-btn">Back</button>
     </div>
 
     <div class="settings-body">
       {#if !permissions.loading && permissions.outstandingCount > 0}
         <div class="permission-reminder">
           <p class="permission-reminder-heading">
-            JustFixIt needs {permissions.outstandingCount === 1 ? "one more permission" : "a couple of permissions"} to fully protect your Mac:
+            {#if permissions.platform === "macos"}
+              JustFixIt needs {permissions.outstandingCount === 1 ? "one more permission" : "a couple of permissions"} to fully protect your Mac:
+            {:else}
+              JustFixIt needs administrator elevation support to apply system repairs:
+            {/if}
           </p>
-          {#if !permissions.fullDiskAccess}
+          {#if permissions.platform === "macos" && !permissions.fullDiskAccess}
             <div class="permission-item">
               <div class="permission-item-text">
                 <p class="permission-item-title">Full Disk Access</p>
@@ -149,15 +235,23 @@
               </button>
             </div>
           {/if}
-          {#if !permissions.automation}
+          {#if permissions.platform === "macos" && !permissions.accessibility}
             <div class="permission-item">
               <div class="permission-item-text">
                 <p class="permission-item-title">Accessibility</p>
                 <p class="permission-item-desc">Needed so JustFixIt can apply fixes to other apps and settings.</p>
               </div>
-              <button data-testid="settings-open-settings-2" onclick={() => permissions.openPane("automation")} class="reminder-action">
+              <button data-testid="settings-open-settings-2" onclick={() => permissions.openPane("accessibility")} class="reminder-action">
                 Open Settings
               </button>
+            </div>
+          {/if}
+          {#if permissions.platform === "linux" && !permissions.canElevate}
+            <div class="permission-item">
+              <div class="permission-item-text">
+                <p class="permission-item-title">PolicyKit (pkexec)</p>
+                <p class="permission-item-desc">Install polkit / pkexec so JustFixIt can elevate when restarting system services or flushing DNS.</p>
+              </div>
             </div>
           {/if}
         </div>
@@ -169,37 +263,39 @@
           <div class="account-block">
             {#if account.loading}
               <p class="loading-text">Loading...</p>
-            {:else if account.error}
-              <div class="account-message">
-                <p class="error-msg">We couldn't load your account. Try signing in again.</p>
-                <button data-testid="settings-sign-in" onclick={handleAccountSignIn} class="account-action-link">Sign In</button>
-              </div>
-            {:else if !account.email}
-              <div class="account-message">
-                <p class="setting-title">You're not signed in</p>
-                <p class="setting-desc">Sign in to see your account details and sync your fix history across devices.</p>
-                <button data-testid="settings-sign-in-2" onclick={handleAccountSignIn} class="account-action-link">Sign In</button>
-              </div>
             {:else}
-              <div class="account-header">
-                {#if account.photoUrl && !avatarFailed}
-                  <img
-                    src={account.photoUrl}
-                    alt=""
-                    class="user-avatar"
-                    referrerpolicy="no-referrer"
-                    onerror={() => avatarFailed = true}
-                  />
-                {:else}
-                  <div class="user-avatar-placeholder">
-                    {account.displayName?.[0] || account.email?.[0] || "?"}
-                  </div>
-                {/if}
-                <div class="account-info">
-                  <p class="account-name">{account.displayName}</p>
-                  <p class="account-email">{account.email}</p>
+              {#if account.error}
+                <div class="account-message">
+                  <p class="error-msg">We couldn't load your account. Try signing in again.</p>
+                  <button data-testid="settings-sign-in" onclick={handleAccountSignIn} class="account-action-link">Sign In</button>
                 </div>
-              </div>
+              {:else if !account.email}
+                <div class="account-message">
+                  <p class="setting-title">You're not signed in</p>
+                  <p class="setting-desc">Sign in to see your account details and sync your fix history across devices.</p>
+                  <button data-testid="settings-sign-in-2" onclick={handleAccountSignIn} class="account-action-link">Sign In</button>
+                </div>
+              {:else}
+                <div class="account-header">
+                  {#if account.photoUrl && !avatarFailed}
+                    <img
+                      src={account.photoUrl}
+                      alt=""
+                      class="user-avatar"
+                      referrerpolicy="no-referrer"
+                      onerror={() => avatarFailed = true}
+                    />
+                  {:else}
+                    <div class="user-avatar-placeholder">
+                      {account.displayName?.[0] || account.email?.[0] || "?"}
+                    </div>
+                  {/if}
+                  <div class="account-info">
+                    <p class="account-name">{account.displayName}</p>
+                    <p class="account-email">{account.email}</p>
+                  </div>
+                </div>
+              {/if}
 
               <div class="account-meta">
                 <div class="legal-item">
@@ -208,7 +304,7 @@
                 </div>
                 <div class="legal-item">
                   <span class="legal-label">Device</span>
-                  <span class="legal-value">{account.deviceName}</span>
+                  <span class="legal-value">{account.deviceName || "This device"}</span>
                 </div>
                 <div class="legal-item">
                   <span class="legal-label">Permissions</span>
@@ -231,32 +327,48 @@
                   <span class="legal-label">Plan</span>
                   {#if billing.loading}
                     <span class="version-badge permission-badge-checking">Checking…</span>
+                  {:else if billing.error}
+                    <span class="version-badge permission-badge-warning">Unavailable</span>
                   {:else}
                     <span class="version-badge">
-                      {billing.info ? billing.info.tier[0].toUpperCase() + billing.info.tier.slice(1) : "Free"}
+                      {billing.planLabel}{#if billing.info?.status && billing.info.status !== "active"} ({billing.info.status.replace(/_/g, " ")}){/if}
                     </span>
+                    {#if billing.info?.currentPeriodEnd}
+                      <span class="legal-value">
+                        {billing.info.cancelAtPeriodEnd ? "Cancels" : "Renews"} on {new Date(billing.info.currentPeriodEnd).toLocaleDateString()}
+                      </span>
+                    {/if}
                   {/if}
                 </div>
               </div>
 
               {#if !billing.loading}
-                {#if billing.isFree}
-                  <button data-testid="settings-upgrade-to-pro" onclick={() => billing.openUpgradePage()} class="account-action-link">
-                    Upgrade to Pro
+                {#if billing.error}
+                  <button data-testid="settings-retry-billing" onclick={() => billing.load()} class="account-action-link">
+                    Retry Plan Status
                   </button>
-                {:else}
+                {:else if billing.canManageBilling}
                   <button data-testid="settings-manage-billing" onclick={() => billing.openManageBilling()} class="account-action-link">
                     Manage Billing
                   </button>
+                {:else}
+                  <button data-testid="settings-upgrade-to-pro" onclick={() => billing.openUpgradePage()} class="account-action-link">
+                    Upgrade to Pro
+                  </button>
+                {/if}
+                {#if billing.actionError}
+                  <p class="error-msg" data-testid="settings-billing-error">{billing.actionError}</p>
                 {/if}
               {/if}
 
-              <button data-testid="settings-sign-out" onclick={handleSignOut} class="about-row account-signout-row">
-                <p class="setting-title">Sign Out</p>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <polyline points="9 18 15 12 9 6"></polyline>
-                </svg>
-              </button>
+              {#if account.email}
+                <button data-testid="settings-sign-out" onclick={handleSignOut} class="about-row account-signout-row">
+                  <p class="setting-title">Sign Out</p>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="9 18 15 12 9 6"></polyline>
+                  </svg>
+                </button>
+              {/if}
             {/if}
           </div>
 
@@ -267,9 +379,6 @@
             </div>
             <input data-testid="settings-autostart" data-checked={String(settings.autoStart)} type="checkbox" bind:checked={settings.autoStart} class="toggle" />
           </label>
-          {#if settings.saveError}
-            <p class="error-msg">{settings.saveError}</p>
-          {/if}
 
           <label class="setting-row">
             <div>
@@ -278,6 +387,87 @@
             </div>
             <input data-testid="settings-notifications" type="checkbox" bind:checked={settings.notifications} class="toggle" />
           </label>
+
+          <label class="setting-row">
+            <div>
+              <p class="setting-title">Anonymous Diagnostics</p>
+              <p class="setting-desc">Share anonymous crash and error reports (opt-in only)</p>
+            </div>
+            <input data-testid="settings-telemetry" data-checked={String(settings.telemetry)} type="checkbox" bind:checked={settings.telemetry} class="toggle" />
+          </label>
+
+          <label class="setting-row">
+            <div>
+              <p class="setting-title">Background Auto-Fix (Tier 1 Safe Fixes)</p>
+              <p class="setting-desc">
+                {#if settings.backgroundAutoFixEnabled && settings.backgroundAutoFixPolicyVersion}
+                  Enabled locally &middot; Policy {settings.backgroundAutoFixPolicyVersion} &middot; Remote servers can never turn this on
+                {:else}
+                  Off by default &middot; Local opt-in only for verified Tier-1 safe fixes
+                {/if}
+              </p>
+            </div>
+            <input
+              data-testid="settings-background-autofix-toggle"
+              data-checked={String(settings.backgroundAutoFixEnabled)}
+              type="checkbox"
+              checked={settings.backgroundAutoFixEnabled}
+              onchange={handleBackgroundAutoFixToggle}
+              class="toggle"
+            />
+          </label>
+
+          {#if showBackgroundAutoFixDialog}
+            <div
+              class="autofix-modal-backdrop"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="autofix-dialog-title"
+              data-testid="settings-background-autofix-dialog"
+            >
+              <div class="autofix-modal-card">
+                <h2 id="autofix-dialog-title" class="autofix-modal-title">
+                  Enable Background Auto-Fix (Tier 1 Safe Fixes)?
+                </h2>
+                <p class="autofix-modal-lead">
+                  Background Auto-Fix is off by default and strictly a local per-user choice on this computer.
+                </p>
+                <ul class="autofix-modal-list">
+                  <li>
+                    <strong>What Tier-1 fixes may change:</strong> Only cryptographically signed, low-risk Tier-1 maintenance actions (such as flushing DNS caches, clearing temporary caches, or restarting stalled non-critical services). Higher-risk fixes still require your approval.
+                  </li>
+                  <li>
+                    <strong>How Undo works:</strong> Every real fix creates a rollback point before making changes and is logged in Fix History with one-click Undo.
+                  </li>
+                  <li>
+                    <strong>Strictly local opt-in:</strong> Remote configs, catalogs, or updates can never turn this setting on—they can only pause it via an emergency kill switch.
+                  </li>
+                </ul>
+                <p class="autofix-modal-policy">
+                  Policy version: {BACKGROUND_AUTO_FIX_POLICY_VERSION}
+                </p>
+                <div class="autofix-modal-actions">
+                  <button
+                    type="button"
+                    data-testid="settings-background-autofix-cancel"
+                    onclick={handleBackgroundAutoFixCancel}
+                    class="autofix-cancel-btn"
+                  >
+                    Keep Off
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="settings-background-autofix-confirm"
+                    onclick={handleBackgroundAutoFixConfirm}
+                    disabled={settings.saving}
+                    class="autofix-confirm-btn"
+                  >
+                    Enable Tier-1 Auto-Fix
+                  </button>
+                </div>
+              </div>
+            </div>
+          {/if}
 
           <div class="setting-row">
             <div>
@@ -326,6 +516,39 @@
             </div>
           {/if}
 
+          <button data-testid="settings-fix-history" onclick={() => (showHistory = true)} class="setting-row about-row">
+            <div>
+              <p class="setting-title">Fix History</p>
+              <p class="setting-desc">View recent repairs and their outcomes</p>
+            </div>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="9 18 15 12 9 6"></polyline>
+            </svg>
+          </button>
+
+          <div class="maintenance-block">
+            <div class="maintenance-actions">
+              <button data-testid="settings-check-updates" onclick={handleCheckUpdates} disabled={checkingUpdates} class="maintenance-btn">
+                {checkingUpdates ? "Checking..." : "Check for Updates"}
+              </button>
+              <button data-testid="settings-update-catalog" onclick={handleRefreshCatalog} disabled={refreshingCatalog} class="maintenance-btn">
+                {refreshingCatalog ? "Updating..." : "Update Fix Catalog"}
+              </button>
+            </div>
+            {#if updateStatus}
+              <p class="status-msg" data-testid="settings-updates-status">{updateStatus}</p>
+            {/if}
+            {#if updateError}
+              <p class="error-msg" data-testid="settings-updates-error">{updateError}</p>
+            {/if}
+            {#if catalogStatus}
+              <p class="status-msg" data-testid="settings-catalog-status">{catalogStatus}</p>
+            {/if}
+            {#if catalogError}
+              <p class="error-msg" data-testid="settings-catalog-error">{catalogError}</p>
+            {/if}
+          </div>
+
           <button data-testid="settings-about" onclick={() => showAbout = true} class="setting-row about-row">
             <div>
               <p class="setting-title">About JustFixIt</p>
@@ -346,6 +569,10 @@
                 <polyline points="9 18 15 12 9 6"></polyline>
               </svg>
             </button>
+          {/if}
+
+          {#if settings.saveError}
+            <p class="error-msg" data-testid="settings-save-error">{settings.saveError}</p>
           {/if}
 
           <button data-testid="settings-save"
@@ -675,6 +902,87 @@
     accent-color: #00C6FF;
   }
 
+  .autofix-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    background: rgba(5, 10, 26, 0.78);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  .autofix-modal-card {
+    width: 100%;
+    max-width: 360px;
+    border-radius: 14px;
+    background: #0d1b3e;
+    border: 1px solid rgba(0, 198, 255, 0.28);
+    padding: 18px;
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .autofix-modal-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+    color: white;
+  }
+  .autofix-modal-lead {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: rgba(255,255,255,0.75);
+  }
+  .autofix-modal-list {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: rgba(255,255,255,0.72);
+  }
+  .autofix-modal-policy {
+    margin: 0;
+    font-size: 11px;
+    color: rgba(255,255,255,0.45);
+  }
+  .autofix-modal-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 4px;
+  }
+  .autofix-cancel-btn {
+    flex: 1;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(255,255,255,0.18);
+    background: rgba(255,255,255,0.06);
+    color: rgba(255,255,255,0.8);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .autofix-confirm-btn {
+    flex: 1;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: none;
+    background: linear-gradient(135deg, #00C6FF, #0072FF);
+    color: white;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .autofix-confirm-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
   .save-btn {
     width: 100%;
     padding: 14px;
@@ -689,6 +997,48 @@
     margin-top: 8px;
   }
   .save-btn:hover { box-shadow: 0 6px 24px rgba(0, 114, 255, 0.4); }
+
+  .maintenance-block {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.06);
+  }
+  .maintenance-actions {
+    display: flex;
+    gap: 8px;
+  }
+  .maintenance-btn {
+    flex: 1;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(0, 198, 255, 0.25);
+    background: rgba(0, 198, 255, 0.08);
+    color: #00C6FF;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.2s;
+  }
+  .maintenance-btn:hover:not(:disabled) {
+    background: rgba(0, 198, 255, 0.16);
+  }
+  .maintenance-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .status-msg {
+    font-size: 12px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: rgba(52, 211, 153, 0.12);
+    color: #34D399;
+    border: 1px solid rgba(52, 211, 153, 0.22);
+    margin: 0;
+  }
 
   /* ── About screen ── */
   .about-screen {

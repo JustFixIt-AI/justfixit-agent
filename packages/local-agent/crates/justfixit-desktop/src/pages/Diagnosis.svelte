@@ -2,7 +2,8 @@
   import { onDestroy } from "svelte";
   import { diagnosis } from "$lib/stores/diagnosis.svelte";
   import { knowledge } from "$lib/stores/knowledge.svelte";
-  import { humanizeSnapshotError } from "$lib/humanize";
+  import { permissions } from "$lib/stores/permissions.svelte";
+  import { humanizeFixError } from "$lib/humanize";
   import { fixAllCandidates, runFixAll } from "$lib/fixflow";
   import { plural, summarizeLastScan } from "$lib/knowledge";
   import ProblemCard from "../components/ProblemCard.svelte";
@@ -127,7 +128,7 @@
         </div>
         <p class="all-clear">Your computer looks healthy. No issues found.</p>
         {@render whatWasChecked()}
-        <button data-testid="diagnosis-done" onclick={onBack} class="done-btn">Done</button>
+        <button data-testid="diagnosis-done" onclick={handleDone} class="done-btn">Done</button>
       </div>
     {:else}
       <div class="issues-list">
@@ -165,7 +166,12 @@
           <div class="consent-dialog" role="dialog" aria-modal="true" aria-labelledby="batch-consent-title" tabindex="-1">
             <h3 id="batch-consent-title" class="consent-title">Fix all {unfixedCount} issues?</h3>
             <p class="consent-body">
-              This will create a safety backup first, then fix each issue one by one. You can undo any fix afterward.
+              Each fix uses its safe recommended backup option (backing up affected files or creating a restore point, while skipping whole-machine backups on malware/security cleanups so threats aren't archived). You can undo supported fixes afterward.
+              {#if !permissions.loading && permissions.needsAdminPrompt}
+                {permissions.platform === "windows"
+                  ? " System repairs may ask for Windows User Account Control (UAC) approval."
+                  : " System repairs may ask for your administrator password."}
+              {/if}
             </p>
             <div class="consent-actions">
               <button data-testid="diagnosis-cancel" onclick={() => showBatchConsent = false} class="consent-cancel">Cancel</button>
@@ -200,7 +206,7 @@
     <div class="center-content">
       <div class="error-icon">!</div>
       <p class="error-title">Something went wrong</p>
-      <p class="scan-sub">{diagnosis.error ? humanizeSnapshotError(diagnosis.error) : "We ran into an unexpected problem. Please try again."}</p>
+      <p class="scan-sub">{diagnosis.error ? (humanizeFixError(diagnosis.error) ?? "We ran into an unexpected problem. Please try again.") : "We ran into an unexpected problem. Please try again."}</p>
       <button data-testid="diagnosis-go-back" onclick={onBack} class="done-btn">Go Back</button>
     </div>
 

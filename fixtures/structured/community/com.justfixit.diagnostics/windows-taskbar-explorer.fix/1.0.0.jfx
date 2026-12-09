@@ -1,0 +1,131 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.diagnostics.windows-taskbar-explorer.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Frozen Taskbar, Start Menu & File Explorer Crashes",
+    "description": "Recovers an unresponsive Windows Taskbar, blank Start Menu, or crashing File Explorer without rebooting: clears corrupted thumbnail/icon caches, restarts File Explorer cleanly, refreshes Windows Search and Shell Hardware Detection services, and verifies Explorer recovers.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "software-repair",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "whats-wrong",
+      "taskbar",
+      "start-menu",
+      "explorer",
+      "frozen",
+      "crash",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_PROCESS running 'explorer.exe' == true",
+      "CHECK_SERVICE 'WSearch' == 'stopped'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "READ_REGISTRY 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\AutoRestartShell' == '1'"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Stopping File Explorer cleanly (Winlogon AutoRestartShell verified enabled) and clearing thumbnail caches'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "KILL_PROCESS 'explorer.exe'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "WAIT 1",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "CLEAR_THUMBNAIL_CACHE",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 5,
+        "op": "RESTART_SERVICE 'ShellHWDetection'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "op": "RESTART_SERVICE 'WSearch'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 7,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "op": "VERIFY CHECK_PROCESS running 'explorer.exe' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 9,
+        "op": "LOG 'Windows shell services, File Explorer, and thumbnail cache refreshed.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'ShellHWDetection'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'WSearch'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Ensured shell support services remain running.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS running 'explorer.exe' == true",
+      "CHECK_SERVICE 'ShellHWDetection' == 'running'"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "61214e2f32832560ccf4dd863a51b6f625706106593ac6ee390769f22bb586176917840095868be733b0f56fa37fe45330e5e31903c0b85e5b7b89947de8dd0a",
+      "certificate": "production-ed25519-vendor-com-justfixit-diagnostics-windows-taskbar-explorer-fix"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "61214e2f32832560ccf4dd863a51b6f625706106593ac6ee390769f22bb586176917840095868be733b0f56fa37fe45330e5e31903c0b85e5b7b89947de8dd0a",
+      "certificate": "production-ed25519-platform-com-justfixit-diagnostics-windows-taskbar-explorer-fix"
+    },
+    "content_hash": "sha256:2d37ae66733d04b26fb86d03f9b0b3ee6475d4da3c0c39f7aba2d837ffdc853e"
+  }
+}

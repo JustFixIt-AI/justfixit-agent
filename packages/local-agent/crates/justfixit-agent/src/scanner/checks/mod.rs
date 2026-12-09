@@ -6,7 +6,6 @@
 //! - Never flag configuration preferences as problems
 
 pub mod app_logs;
-#[cfg(target_os = "macos")]
 pub mod browser_extensions;
 #[cfg(target_os = "macos")]
 pub mod crash_reports;
@@ -16,9 +15,8 @@ pub mod launch_agents;
 #[cfg(target_os = "macos")]
 pub mod log_errors;
 pub mod macos_health;
-#[cfg(target_os = "macos")]
 pub mod malware_indicators;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod process_health;
 pub mod startup_items_windows;
 pub mod wer_crashes;
@@ -62,20 +60,6 @@ impl CheckOutcome {
       issues: Vec::new(),
     }
   }
-}
-
-/// Wrap a macOS-only check: run it on macOS, report Unsupported elsewhere.
-macro_rules! macos_only {
-  ($name:literal, $module:ident) => {{
-    #[cfg(target_os = "macos")]
-    {
-      CheckOutcome::ran($name, $module::check())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-      CheckOutcome::unsupported($name)
-    }
-  }};
 }
 
 fn crash_reports_outcome() -> CheckOutcome {
@@ -124,7 +108,7 @@ fn startup_outcome() -> CheckOutcome {
 }
 
 fn process_health_outcome() -> CheckOutcome {
-  #[cfg(target_os = "macos")]
+  #[cfg(any(target_os = "macos", target_os = "linux"))]
   {
     CheckOutcome::ran("process_health", process_health::check())
   }
@@ -132,7 +116,7 @@ fn process_health_outcome() -> CheckOutcome {
   {
     windows_health::outcome()
   }
-  #[cfg(not(any(target_os = "macos", windows)))]
+  #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
   {
     CheckOutcome::unsupported("process_health")
   }
@@ -143,10 +127,10 @@ pub fn run_all_outcomes() -> Vec<CheckOutcome> {
     crash_reports_outcome(),
     log_errors_outcome(),
     startup_outcome(),
-    macos_only!("browser_extensions", browser_extensions),
+    CheckOutcome::ran("browser_extensions", browser_extensions::check()),
     process_health_outcome(),
     macos_health::outcome(),
-    macos_only!("malware_indicators", malware_indicators),
+    CheckOutcome::ran("malware_indicators", malware_indicators::check()),
     app_logs::outcome(),
   ]
 }
@@ -156,7 +140,10 @@ pub fn run_category_outcomes(category: &str) -> Vec<CheckOutcome> {
     "crashes" | "stability" => vec![crash_reports_outcome()],
     "errors" | "logs" => vec![log_errors_outcome(), app_logs::outcome()],
     "startup" | "unwanted" => vec![startup_outcome()],
-    "browser" => vec![macos_only!("browser_extensions", browser_extensions)],
+    "browser" => vec![CheckOutcome::ran(
+      "browser_extensions",
+      browser_extensions::check(),
+    )],
     "performance" | "slow" => {
       #[cfg(target_os = "macos")]
       {
@@ -185,14 +172,17 @@ pub fn run_category_outcomes(category: &str) -> Vec<CheckOutcome> {
       #[cfg(windows)]
       {
         vec![
-          macos_only!("malware_indicators", malware_indicators),
+          CheckOutcome::ran("malware_indicators", malware_indicators::check()),
           windows_health::outcome(),
           event_log::outcome(),
         ]
       }
       #[cfg(not(windows))]
       {
-        vec![macos_only!("malware_indicators", malware_indicators)]
+        vec![CheckOutcome::ran(
+          "malware_indicators",
+          malware_indicators::check(),
+        )]
       }
     }
     _ => run_all_outcomes(),

@@ -69,6 +69,21 @@ pub fn load_verified(data: &[u8], trusted_pubkey_hex: &str) -> Result<LoadedPack
   Ok(package)
 }
 
+/// Load a JFX package from raw bytes, enforcing hybrid v2 (`ML-DSA-87 + ECDSA P-384 / SHA-384`)
+/// dual-signature and canonical `content_hash_sha384` verification (`ADR-019` Phase 2).
+///
+/// Fail-closed: rejects any missing/malformed/invalid hybrid v2 envelope or SHA-384 mismatch
+/// with [`LoaderError::SignatureRejected`].
+pub fn load_verified_hybrid_v2(
+  data: &[u8],
+  trusted_keys: &[crate::hybrid_v2::HybridPublicKeyV2],
+) -> Result<LoadedPackage, LoaderError> {
+  let package = parse_jfx_bytes(data)?;
+  crate::hybrid_v2::verify_package_hybrid_v2(&package.raw, trusted_keys)
+    .map_err(|e| LoaderError::SignatureRejected(e.to_string()))?;
+  Ok(package)
+}
+
 /// Load a JFX package from a file path through the load-time SignatureGate.
 ///
 /// See [`load_verified`]. Unsigned/untrusted packages are rejected before a

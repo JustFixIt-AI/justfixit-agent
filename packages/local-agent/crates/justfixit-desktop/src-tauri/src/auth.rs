@@ -843,7 +843,7 @@ fn parse_callback_request(request: &str, expected_state: &str) -> CallbackOutcom
 }
 
 fn build_auth_http_client() -> Result<reqwest::Client, String> {
-  reqwest::Client::builder()
+  crate::tls::hardened_http_client_builder()?
     .https_only(true)
     .connect_timeout(std::time::Duration::from_secs(10))
     .timeout(std::time::Duration::from_secs(15))
@@ -1051,36 +1051,62 @@ pub(crate) async fn get_stored_token_internal() -> Result<Option<TokenResponse>,
 }
 
 #[tauri::command]
-pub async fn get_stored_token() -> Result<Option<AuthSessionInfo>, String> {
-  Ok(
-    get_stored_token_internal()
-      .await?
-      .map(AuthSessionInfo::from),
-  )
+pub async fn get_stored_token(
+  agent_state: tauri::State<'_, crate::commands::AgentState>,
+) -> Result<Option<AuthSessionInfo>, String> {
+  let session = get_stored_token_internal()
+    .await?
+    .map(AuthSessionInfo::from);
+  if session.is_none() {
+    clear_agent_auth_token(&agent_state, "get_stored_token").await;
+  }
+  Ok(session)
+}
+
+/// Project a persisted [`TokenResponse`] into a token-free [`CurrentUser`] only
+/// when `last_auth_confirmed_at` is still inside the 30-day offline grace window.
+///
+/// Mirrors `get_stored_token_internal`'s offline-grace check so Dashboard and
+/// Settings never disagree about whether an expired offline session is signed in
+/// (`BUG-043`).
+fn project_current_user_at(token: Option<TokenResponse>, now_secs: u64) -> Option<CurrentUser> {
+  token
+    .filter(|t| auth_confirmed_within_grace(t.last_auth_confirmed_at, now_secs))
+    .map(|t| CurrentUser {
+      email: t.email,
+      display_name: t.display_name,
+      photo_url: t.photo_url,
+    })
 }
 
 /// Decode-only account projection for the frontend (D-10). Reuses
-/// `load_token()` — no new token-file parsing — and in debug builds with
-/// `JUSTFIXIT_TEST_MODE=1` inherits the same mocked token `get_stored_token`
-/// uses, so it works out of the box under E2E tests. Never returns
-/// `id_token`/`refresh_token`: only `CurrentUser`'s three display fields
-/// cross the IPC boundary.
+/// `load_token()` and enforces the exact same offline-grace window as
+/// `get_stored_token` so expired sessions return `Ok(None)` consistently on
+/// both Dashboard and Settings (`BUG-043`). In debug builds with
+/// `JUSTFIXIT_TEST_MODE=1`, inherits the same mocked token `get_stored_token`
+/// uses so E2E tests work out of the box. Never returns `id_token` or
+/// `refresh_token`: only `CurrentUser`'s three display fields cross the IPC
+/// boundary.
 #[tauri::command]
 pub async fn get_current_user() -> Result<Option<CurrentUser>, String> {
-  let token = test_mode_token().or_else(load_token);
+  let user = if let Some(token) = test_mode_token() {
+    Some(CurrentUser {
+      email: token.email,
+      display_name: token.display_name,
+      photo_url: token.photo_url,
+    })
+  } else {
+    project_current_user_at(load_token(), unix_now_secs())
+  };
   log::info!(
     "get_current_user: {}",
-    if token.is_some() {
+    if user.is_some() {
       "returning stored user"
     } else {
-      "no stored user found"
+      "no valid stored user found"
     }
   );
-  Ok(token.map(|t| CurrentUser {
-    email: t.email,
-    display_name: t.display_name,
-    photo_url: t.photo_url,
-  }))
+  Ok(user)
 }
 
 /// Friendly local device name for the account block (D-08). Uses `scutil` on
@@ -1136,17 +1162,60 @@ pub async fn get_device_name() -> Result<String, String> {
   }
 }
 
-#[tauri::command]
-pub async fn refresh_auth_token() -> Result<AuthSessionInfo, String> {
-  let stored = load_token().ok_or("No stored token")?;
-  match refresh_token_internal(&stored.refresh_token).await {
+/// Clear any cached Firebase ID token held in memory by a running
+/// `justfixit-agent` process via local IPC (`set_auth_token(null)`).
+///
+/// Best-effort: if no agent is running or IPC fails, logs a warning without
+/// masking the primary auth outcome, since persisted credentials have already
+/// been removed or invalidated.
+async fn clear_agent_auth_token(agent_state: &crate::commands::AgentState, caller: &str) {
+  let connected = if agent_state.ipc.is_connected().await {
+    true
+  } else {
+    let is_running = {
+      let mut proc = agent_state.process.lock().await;
+      proc.is_running().await
+    };
+    if is_running {
+      agent_state.ipc.connect().await.is_ok()
+    } else {
+      false
+    }
+  };
+  if connected {
+    if let Err(e) = agent_state
+      .ipc
+      .call("set_auth_token", Some(serde_json::json!({ "token": null })))
+      .await
+    {
+      log::warn!("[auth] {caller}: failed to clear agent token: {e}");
+    }
+  }
+}
+
+async fn handle_refresh_outcome<FSave, FDelete>(
+  refresh_result: Result<TokenResponse, RefreshError>,
+  stored: &TokenResponse,
+  now_secs: u64,
+  agent_state: &crate::commands::AgentState,
+  save_fn: FSave,
+  delete_fn: FDelete,
+) -> Result<AuthSessionInfo, String>
+where
+  FSave: FnOnce(&TokenResponse) -> Result<(), String>,
+  FDelete: FnOnce(),
+{
+  match refresh_result {
     Ok(refreshed) => {
-      save_token(&refreshed)?;
+      save_fn(&refreshed)?;
       Ok(AuthSessionInfo::from(refreshed))
     }
     Err(e) if e.kind == RefreshFailureKind::Permanent => {
-      // Firebase confirmed the refresh token is revoked/expired — clear session.
-      delete_token();
+      // Firebase confirmed the refresh token is revoked/expired — clear both
+      // persisted credentials and any in-memory token held by the running
+      // `justfixit-agent` process (`BUG-043`).
+      delete_fn();
+      clear_agent_auth_token(agent_state, "refresh_auth_token").await;
       Err(format!("permanent: {}", e.message))
     }
     Err(e) => {
@@ -1154,15 +1223,36 @@ pub async fn refresh_auth_token() -> Result<AuthSessionInfo, String> {
       // Inside the 30-day offline grace window (measured from the last
       // successful sign-in/refresh, BUG-017), report `transient:` so the UI
       // keeps the cached user signed in and retries in 5 minutes. Past the
-      // grace window, report `grace_expired:` (matching `get_stored_token`) so
-      // the UI prompts sign-in without wiping the refresh token on disk.
-      if auth_within_offline_grace(&stored) {
+      // grace window, clear any in-memory agent token and report
+      // `grace_expired:` (matching `get_stored_token`) so the UI prompts
+      // sign-in without wiping the refresh token on disk.
+      if auth_confirmed_within_grace(stored.last_auth_confirmed_at, now_secs) {
         Err(format!("transient: {}", e.message))
       } else {
+        clear_agent_auth_token(agent_state, "refresh_auth_token").await;
         Err(format!("grace_expired: {}", e.message))
       }
     }
   }
+}
+
+#[tauri::command]
+pub async fn refresh_auth_token(
+  agent_state: tauri::State<'_, crate::commands::AgentState>,
+) -> Result<AuthSessionInfo, String> {
+  let Some(stored) = load_token() else {
+    clear_agent_auth_token(&agent_state, "refresh_auth_token").await;
+    return Err("No stored token".to_string());
+  };
+  handle_refresh_outcome(
+    refresh_token_internal(&stored.refresh_token).await,
+    &stored,
+    unix_now_secs(),
+    &agent_state,
+    save_token,
+    delete_token,
+  )
+  .await
 }
 
 async fn refresh_token_internal(refresh_token: &str) -> Result<TokenResponse, RefreshError> {
@@ -1234,28 +1324,7 @@ pub async fn clear_stored_token(
   agent_state: tauri::State<'_, crate::commands::AgentState>,
 ) -> Result<(), String> {
   delete_token();
-  let connected = if agent_state.ipc.is_connected().await {
-    true
-  } else {
-    let is_running = {
-      let mut proc = agent_state.process.lock().await;
-      proc.is_running().await
-    };
-    if is_running {
-      agent_state.ipc.connect().await.is_ok()
-    } else {
-      false
-    }
-  };
-  if connected {
-    if let Err(e) = agent_state
-      .ipc
-      .call("set_auth_token", Some(serde_json::json!({ "token": null })))
-      .await
-    {
-      log::warn!("[auth] clear_stored_token: failed to clear agent token: {e}");
-    }
-  }
+  clear_agent_auth_token(&agent_state, "clear_stored_token").await;
   Ok(())
 }
 
@@ -1455,5 +1524,232 @@ mod tests {
     let token: TokenResponse = serde_json::from_str(json).expect("legacy token parses");
     assert_eq!(token.last_auth_confirmed_at, 0);
     assert!(!auth_within_offline_grace(&token));
+  }
+
+  fn sample_token(last_auth_confirmed_at: u64) -> TokenResponse {
+    TokenResponse {
+      id_token: "test-id-token".to_string(),
+      refresh_token: "test-refresh-token".to_string(),
+      expires_in: 3600,
+      email: "user@example.com".to_string(),
+      display_name: "Test User".to_string(),
+      photo_url: Some("https://example.com/avatar.png".to_string()),
+      local_id: "uid-42".to_string(),
+      last_auth_confirmed_at,
+    }
+  }
+
+  #[test]
+  fn bug043_get_current_user_rejects_expired_offline_grace() {
+    const DAY: u64 = 24 * 60 * 60;
+    let now = 2_000_000_000;
+
+    // Inside the 30-day offline grace window -> returns display profile.
+    let valid = project_current_user_at(Some(sample_token(now - 29 * DAY)), now)
+      .expect("token within offline grace should project CurrentUser");
+    assert_eq!(valid.email, "user@example.com");
+    assert_eq!(valid.display_name, "Test User");
+    assert_eq!(
+      valid.photo_url.as_deref(),
+      Some("https://example.com/avatar.png")
+    );
+
+    // Exact 30-day boundary still valid; 1 second past boundary returns None.
+    assert!(project_current_user_at(Some(sample_token(now - 30 * DAY)), now).is_some());
+    assert!(
+      project_current_user_at(Some(sample_token(now - 30 * DAY - 1)), now).is_none(),
+      "expired offline grace must return None so Settings matches Dashboard"
+    );
+
+    // Legacy tokens (0), far-future clock skew (>24h), and missing tokens return None.
+    assert!(project_current_user_at(Some(sample_token(0)), now).is_none());
+    assert!(project_current_user_at(Some(sample_token(now + 2 * DAY)), now).is_none());
+    assert!(project_current_user_at(None, now).is_none());
+  }
+
+  #[tokio::test]
+  async fn bug043_permanent_refresh_failure_deletes_token_without_running_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("missing-agent.sock");
+    let agent_state = crate::commands::AgentState {
+      ipc: crate::ipc::AgentIpc::new(sock.clone()),
+      process: tokio::sync::Mutex::new(crate::process::AgentProcess::new(
+        dir.path().join("nonexistent-agent"),
+        sock,
+      )),
+    };
+
+    let stored = sample_token(2_000_000_000);
+    let deleted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let deleted_flag = deleted.clone();
+
+    let err = handle_refresh_outcome(
+      Err(RefreshError {
+        kind: RefreshFailureKind::Permanent,
+        message: "Refresh error: HTTP 400".to_string(),
+      }),
+      &stored,
+      2_000_000_100,
+      &agent_state,
+      |_| unreachable!("permanent failure must not save"),
+      move || {
+        deleted_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+      },
+    )
+    .await
+    .expect_err("permanent refresh failure must return Err");
+
+    assert!(err.starts_with("permanent:"));
+    assert!(deleted.load(std::sync::atomic::Ordering::SeqCst));
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn bug043_permanent_refresh_failure_clears_running_agent_token_and_transient_preserves_it()
+  {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("agent.sock");
+    let listener = UnixListener::bind(&sock).expect("bind fake agent socket");
+    let captured_calls: Arc<tokio::sync::Mutex<Vec<(String, serde_json::Value)>>> =
+      Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let calls_srv = captured_calls.clone();
+
+    let server_task = tokio::spawn(async move {
+      loop {
+        let Ok((stream, _)) = listener.accept().await else {
+          return;
+        };
+        let calls = calls_srv.clone();
+        tokio::spawn(async move {
+          let (r, mut w) = tokio::io::split(stream);
+          let mut r = BufReader::new(r);
+          let mut line = String::new();
+          loop {
+            line.clear();
+            if r.read_line(&mut line).await.unwrap_or(0) == 0 {
+              return;
+            }
+            let req: serde_json::Value = serde_json::from_str(&line).expect("valid JSON-RPC");
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or_default().to_string();
+            let params = req["params"].clone();
+            calls.lock().await.push((method, params));
+            let resp = serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}});
+            let _ = w.write_all(format!("{resp}\n").as_bytes()).await;
+          }
+        });
+      }
+    });
+
+    let agent_state = crate::commands::AgentState {
+      ipc: crate::ipc::AgentIpc::new(sock.clone()),
+      process: tokio::sync::Mutex::new(crate::process::AgentProcess::new(
+        dir.path().join("nonexistent-agent"),
+        sock,
+      )),
+    };
+    agent_state.ipc.connect().await.expect("connect fake agent");
+
+    const DAY: u64 = 24 * 60 * 60;
+    let now = 2_000_000_000;
+    let valid_stored = sample_token(now - DAY);
+
+    // 1. Transient failure within grace: MUST NOT delete stored token or clear agent token.
+    let deleted = Arc::new(AtomicBool::new(false));
+    let d1 = deleted.clone();
+    let err = handle_refresh_outcome(
+      Err(RefreshError {
+        kind: RefreshFailureKind::Transient,
+        message: "network timeout".to_string(),
+      }),
+      &valid_stored,
+      now,
+      &agent_state,
+      |_| unreachable!(),
+      move || d1.store(true, Ordering::SeqCst),
+    )
+    .await
+    .expect_err("transient failure must return Err");
+    assert!(err.starts_with("transient:"));
+    assert!(!deleted.load(Ordering::SeqCst));
+    assert!(
+      captured_calls.lock().await.is_empty(),
+      "transient refresh failure inside grace must not clear agent token"
+    );
+
+    // 2. Permanent failure: MUST delete stored token AND call set_auth_token(null) on agent.
+    let deleted = Arc::new(AtomicBool::new(false));
+    let d2 = deleted.clone();
+    let err = handle_refresh_outcome(
+      Err(RefreshError {
+        kind: RefreshFailureKind::Permanent,
+        message: "Refresh error: HTTP 400".to_string(),
+      }),
+      &valid_stored,
+      now,
+      &agent_state,
+      |_| unreachable!(),
+      move || d2.store(true, Ordering::SeqCst),
+    )
+    .await
+    .expect_err("permanent failure must return Err");
+    assert!(err.starts_with("permanent:"));
+    assert!(
+      deleted.load(Ordering::SeqCst),
+      "permanent refresh failure must delete stored token"
+    );
+    {
+      let calls = captured_calls.lock().await;
+      assert_eq!(calls.len(), 1);
+      assert_eq!(calls[0].0, "set_auth_token");
+      assert!(
+        calls[0]
+          .1
+          .get("token")
+          .is_some_and(serde_json::Value::is_null),
+        "expected set_auth_token({{token: null}}), got {:?}",
+        calls[0].1
+      );
+    }
+
+    // 3. Grace-expired transient failure: keeps disk refresh token intact, clears agent in-memory token.
+    captured_calls.lock().await.clear();
+    let expired_stored = sample_token(now - 31 * DAY);
+    let deleted = Arc::new(AtomicBool::new(false));
+    let d3 = deleted.clone();
+    let err = handle_refresh_outcome(
+      Err(RefreshError {
+        kind: RefreshFailureKind::Transient,
+        message: "offline".to_string(),
+      }),
+      &expired_stored,
+      now,
+      &agent_state,
+      |_| unreachable!(),
+      move || d3.store(true, Ordering::SeqCst),
+    )
+    .await
+    .expect_err("grace-expired failure must return Err");
+    assert!(err.starts_with("grace_expired:"));
+    assert!(
+      !deleted.load(Ordering::SeqCst),
+      "grace-expired failure must not delete refresh token on disk"
+    );
+    {
+      let calls = captured_calls.lock().await;
+      assert_eq!(calls.len(), 1);
+      assert_eq!(calls[0].0, "set_auth_token");
+      assert!(calls[0]
+        .1
+        .get("token")
+        .is_some_and(serde_json::Value::is_null));
+    }
+
+    server_task.abort();
   }
 }

@@ -23,10 +23,12 @@ pub fn check() -> Vec<Issue> {
 }
 
 fn check_runaway_processes() -> Option<Issue> {
-  let output = Command::new("ps")
-    .args(["-eo", "pid,pcpu,etime,comm", "-r"])
-    .output()
-    .ok()?;
+  #[cfg(target_os = "macos")]
+  let ps_args = ["-eo", "pid,pcpu,etime,comm", "-r"];
+  #[cfg(not(target_os = "macos"))]
+  let ps_args = ["-eo", "pid,pcpu,etime,comm", "--sort=-pcpu"];
+
+  let output = Command::new("ps").args(ps_args).output().ok()?;
   let stdout = String::from_utf8_lossy(&output.stdout);
 
   let mut runaways: Vec<(String, f64, String)> = Vec::new(); // (name, cpu%, elapsed)
@@ -77,7 +79,7 @@ fn check_runaway_processes() -> Option<Issue> {
       top.0.split('/').last().unwrap_or(&top.0)
     ),
     description: format!(
-      "\"{}\" has been using {:.0}% CPU for over {} minutes. It's likely frozen or stuck in a loop. This is making your Mac slow.",
+      "\"{}\" has been using {:.0}% CPU for over {} minutes. It's likely frozen or stuck in a loop. This is making your computer slow.",
       top.0.split('/').last().unwrap_or(&top.0),
       top.1,
       parse_etime(&top.2)
@@ -93,6 +95,22 @@ fn check_runaway_processes() -> Option<Issue> {
   })
 }
 
+fn parse_zombie_processes(stdout: &str) -> Vec<String> {
+  stdout
+    .lines()
+    .skip(1)
+    .filter_map(|l| {
+      let parts: Vec<&str> = l.split_whitespace().collect();
+      let stat = parts.get(1)?;
+      if stat.starts_with('Z') {
+        parts.get(2).map(|s| (*s).to_string())
+      } else {
+        None
+      }
+    })
+    .collect()
+}
+
 fn check_zombie_processes() -> Option<Issue> {
   let output = Command::new("ps")
     .args(["-eo", "pid,stat,comm"])
@@ -100,14 +118,7 @@ fn check_zombie_processes() -> Option<Issue> {
     .ok()?;
   let stdout = String::from_utf8_lossy(&output.stdout);
 
-  let zombies: Vec<String> = stdout
-    .lines()
-    .filter(|l| l.contains(" Z") || l.contains(" Z+"))
-    .filter_map(|l| {
-      let parts: Vec<&str> = l.split_whitespace().collect();
-      parts.get(2).map(|s| s.to_string())
-    })
-    .collect();
+  let zombies = parse_zombie_processes(&stdout);
 
   if zombies.len() < 5 {
     // A few zombies are normal
@@ -139,5 +150,23 @@ fn parse_etime(etime: &str) -> u64 {
     3 => parts[0].parse::<u64>().unwrap_or(0) * 60 + parts[1].parse::<u64>().unwrap_or(0),
     2 => parts[0].parse::<u64>().unwrap_or(0),
     _ => 0,
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn parse_zombie_processes_checks_stat_column_not_process_name() {
+    let ps = "\
+  PID STAT COMMAND
+  100 Ssl  Zoom
+  101 Z    defunct_a
+  102 Z+   defunct_b
+  103 S    ZshHelper
+";
+    let zombies = parse_zombie_processes(ps);
+    assert_eq!(zombies, vec!["defunct_a", "defunct_b"]);
   }
 }

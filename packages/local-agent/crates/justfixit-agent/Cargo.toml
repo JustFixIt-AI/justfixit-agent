@@ -15,6 +15,9 @@ justfixit-wasm-host = { path = "../justfixit-wasm-host", optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 reqwest = { workspace = true }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
+webpki-roots = { workspace = true }
 tokio = { workspace = true }
 ed25519-dalek = { workspace = true }
 sha2 = { workspace = true }
@@ -52,10 +55,12 @@ serde_yaml_ng = { workspace = true }
 globset = { workspace = true }
 semver = { workspace = true }
 secrecy = { workspace = true }
+zeroize = { workspace = true }
 shlex = { workspace = true }
 subtle = { workspace = true }
 notify = { workspace = true }
 quick-xml = { workspace = true }
+rusqlite = { workspace = true }
 
 [lints]
 workspace = true

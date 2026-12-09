@@ -332,6 +332,9 @@ impl PlatformTranslator for WindowsTranslator {
       }
 
       // ── Software ──
+      // Pin WinGet install/upgrade/repair to `--exact --source winget --disable-interactivity`
+      // so a compromised host with a rogue custom WinGet source or substring match
+      // cannot hijack package resolution or hang on interactive prompts (BUG-035).
       JfxOperation::InstallPackage { name, .. } => {
         let name = validate_identifier(name, "package name")?;
         Ok(PlatformCommand {
@@ -340,8 +343,12 @@ impl PlatformTranslator for WindowsTranslator {
             "install".into(),
             "--id".into(),
             name.into(),
+            "--exact".into(),
+            "--source".into(),
+            "winget".into(),
             "--silent".into(),
             "--accept-package-agreements".into(),
+            "--disable-interactivity".into(),
           ],
           requires_admin: true,
           description: format!("Install package {name}"),
@@ -369,8 +376,12 @@ impl PlatformTranslator for WindowsTranslator {
             "upgrade".into(),
             "--id".into(),
             name.into(),
+            "--exact".into(),
+            "--source".into(),
+            "winget".into(),
             "--silent".into(),
             "--accept-package-agreements".into(),
+            "--disable-interactivity".into(),
           ],
           requires_admin: true,
           description: format!("Update package {name}"),
@@ -384,9 +395,13 @@ impl PlatformTranslator for WindowsTranslator {
             "upgrade".into(),
             "--id".into(),
             name.into(),
+            "--exact".into(),
+            "--source".into(),
+            "winget".into(),
             "--force".into(),
             "--silent".into(),
             "--accept-package-agreements".into(),
+            "--disable-interactivity".into(),
           ],
           requires_admin: true,
           description: format!("Repair package {name}"),
@@ -954,8 +969,20 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "winget.exe");
-    assert!(cmd.args.contains(&"Mozilla.Firefox".to_string()));
-    assert!(cmd.args.contains(&"--silent".to_string()));
+    assert_eq!(
+      cmd.args,
+      vec![
+        "install",
+        "--id",
+        "Mozilla.Firefox",
+        "--exact",
+        "--source",
+        "winget",
+        "--silent",
+        "--accept-package-agreements",
+        "--disable-interactivity",
+      ]
+    );
     assert!(cmd.requires_admin);
   }
 
@@ -979,7 +1006,21 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "winget.exe");
-    assert_eq!(cmd.args[0], "upgrade");
+    assert_eq!(
+      cmd.args,
+      vec![
+        "upgrade",
+        "--id",
+        "Git.Git",
+        "--exact",
+        "--source",
+        "winget",
+        "--silent",
+        "--accept-package-agreements",
+        "--disable-interactivity",
+      ]
+    );
+    assert!(cmd.requires_admin);
   }
 
   #[test]
@@ -990,9 +1031,22 @@ mod tests {
       })
       .unwrap();
     assert_eq!(cmd.executable, "winget.exe");
-    assert_eq!(cmd.args[0], "upgrade");
-    assert!(cmd.args.contains(&"--force".to_string()));
-    assert!(cmd.args.contains(&"SomeApp".to_string()));
+    assert_eq!(
+      cmd.args,
+      vec![
+        "upgrade",
+        "--id",
+        "SomeApp",
+        "--exact",
+        "--source",
+        "winget",
+        "--force",
+        "--silent",
+        "--accept-package-agreements",
+        "--disable-interactivity",
+      ]
+    );
+    assert!(cmd.requires_admin);
   }
 
   // ── Cache ──

@@ -253,9 +253,12 @@ impl IssueParams {
     })
   }
 
-  fn approve(&self, consent_token: &str) -> Value {
+  fn approve(&self, consent_token: &str, backup_scope: Option<&str>) -> Value {
     let mut params = self.propose();
     params["consent_token"] = Value::String(consent_token.to_string());
+    if let Some(scope) = backup_scope {
+      params["backup_scope"] = Value::String(scope.to_string());
+    }
     params
   }
 }
@@ -478,15 +481,49 @@ pub async fn request_minecraft_consent(
 // Certified-repository fix commands (AGNT-03)
 // ---------------------------------------------------------------------------
 
+/// Build the JSON-RPC parameters payload for `discover_and_fix`, forwarding
+/// optional `backup_scope` (`FEAT-011`) and `fix_package_id` (`BUG-046`) only
+/// when provided.
+fn build_discover_and_fix_params(
+  problem_id: &str,
+  consent_token: &str,
+  symptoms: &[String],
+  platform: Option<&str>,
+  dry_run: Option<bool>,
+  title: Option<&str>,
+  risk_level: Option<&str>,
+  backup_scope: Option<&str>,
+  fix_package_id: Option<&str>,
+) -> Value {
+  let mut params = serde_json::json!({
+    "problem_id": problem_id,
+    "consent_token": consent_token,
+    "symptoms": symptoms,
+    "platform": platform,
+    "dry_run": dry_run,
+    "title": title,
+    "risk_level": risk_level,
+  });
+  if let Some(scope) = backup_scope {
+    params["backup_scope"] = Value::String(scope.to_string());
+  }
+  if let Some(pkg_id) = fix_package_id {
+    params["fix_package_id"] = Value::String(pkg_id.to_string());
+  }
+  params
+}
+
 /// Expose the certified-repository `discover_and_fix` flow as a Tauri command.
 ///
 /// Performs the two-step server-side-consent pattern (mirroring `minecraft_fix`):
 ///   1. Call `request_discover_consent` so the agent mints a CSPRNG token keyed
 ///      to `problem_id` and stores it in `AI_CONSENT_TOKENS`. The token is
 ///      NEVER generated or stored client-side (T-32-10, 29-05 invariant).
-///   2. Call `discover_and_fix` with the returned token. The agent handler
-///      validates it constant-time + single-use then runs through the full
-///      gated path (kill-switch, trust-anchor, execute_package_gated).
+///   2. Call `discover_and_fix` with the returned token, optional
+///      `backup_scope` (`"targeted_files"`, `"full_machine"`, or
+///      `"skip_malware_safe"`), and optional `fix_package_id`. The agent
+///      handler validates it constant-time + single-use then runs through the
+///      full gated path (kill-switch, trust-anchor, execute_package_gated).
 #[tauri::command]
 pub async fn discover_and_fix(
   state: tauri::State<'_, AgentState>,
@@ -496,6 +533,8 @@ pub async fn discover_and_fix(
   dry_run: Option<bool>,
   title: Option<String>,
   risk_level: Option<String>,
+  backup_scope: Option<String>,
+  fix_package_id: Option<String>,
 ) -> Result<Value, String> {
   ensure_agent(&state).await?;
   sync_auth_token_to_agent(&state).await?;
@@ -516,21 +555,22 @@ pub async fn discover_and_fix(
     .ok_or_else(|| "agent returned no consent_token from request_discover_consent".to_string())?
     .to_string();
 
+  let params = build_discover_and_fix_params(
+    &problem_id,
+    &consent_token,
+    &symptoms,
+    platform.as_deref(),
+    dry_run,
+    title.as_deref(),
+    risk_level.as_deref(),
+    backup_scope.as_deref(),
+    fix_package_id.as_deref(),
+  );
+
   // Step 2: execute via the gated handler (consent gate + kill-switch + trust anchor).
   state
     .ipc
-    .call(
-      "discover_and_fix",
-      Some(serde_json::json!({
-        "problem_id": problem_id,
-        "consent_token": consent_token,
-        "symptoms": symptoms,
-        "platform": platform,
-        "dry_run": dry_run,
-        "title": title,
-        "risk_level": risk_level,
-      })),
-    )
+    .call("discover_and_fix", Some(params))
     .await
     .map_err(|e| {
       // No secrets/PII in IpcError Display (token never included).
@@ -539,11 +579,79 @@ pub async fn discover_and_fix(
     })
 }
 
+/// Format an `updater::UpdateOutcome` into a plain-English status string for
+/// the Settings UI (`BUG-046`).
+pub(crate) fn format_update_outcome(outcome: &crate::updater::UpdateOutcome) -> String {
+  match outcome {
+    crate::updater::UpdateOutcome::UpToDate(v) => {
+      format!("JustFixIt {v} is the latest version.")
+    }
+    crate::updater::UpdateOutcome::Downloaded(v) => format!(
+      "JustFixIt {v} has been downloaded. It will be installed the next time you quit and reopen the app."
+    ),
+    crate::updater::UpdateOutcome::PlatformUnavailable { current, .. } => format!(
+      "JustFixIt {current} has no update published for this computer yet."
+    ),
+  }
+}
+
+/// Check for desktop application updates on demand from the Settings screen.
+///
+/// In debug builds, returns a clear development-mode status string without
+/// hitting external endpoints. In release builds, delegates to
+/// `crate::updater::check_now`.
+#[tauri::command]
+pub async fn check_for_updates(app: tauri::AppHandle) -> Result<String, String> {
+  if cfg!(debug_assertions) {
+    return Ok("Updates are disabled in development builds.".to_string());
+  }
+  match crate::updater::check_now(&app).await {
+    Ok(outcome) => Ok(format_update_outcome(&outcome)),
+    Err(e) => {
+      warn!("[updater] manual check failed: {e}");
+      Err(
+        "Couldn't check for updates right now. Please check your internet connection and try again."
+          .to_string(),
+      )
+    }
+  }
+}
+
+/// Format a `catalog::CatalogInfo` refresh outcome into a user-facing status
+/// string for the Settings UI (`BUG-046`).
+pub(crate) fn format_catalog_refresh(info: &crate::catalog::CatalogInfo) -> String {
+  if info.updated {
+    format!(
+      "Updated to {} — {} fixes available.",
+      info.version, info.fixes
+    )
+  } else {
+    format!(
+      "Already up to date — {} fixes available ({}).",
+      info.fixes, info.version
+    )
+  }
+}
+
+/// Refresh the signed certified-fix catalog on demand from the Settings screen.
+#[tauri::command]
+pub async fn refresh_catalog() -> Result<String, String> {
+  match crate::catalog::refresh().await {
+    Ok(info) => Ok(format_catalog_refresh(&info)),
+    Err(e) => {
+      warn!("[catalog] manual refresh failed: {e}");
+      Err(e.to_string())
+    }
+  }
+}
+
 /// Execute an approved AI-generated fix after user consent.
 ///
-/// Takes the problem ID and a consent token (generated when the user clicks
-/// "Fix It"). Creates a snapshot if the risk level requires it, then executes
-/// each step in the proposal.
+/// Takes the problem ID, a consent token (generated when the user clicks
+/// "Fix It"), and an optional `backup_scope` (`"targeted_files"`,
+/// `"full_machine"`, or `"skip_malware_safe"`). When omitted, the local agent
+/// applies its server-computed recommendation (including malware-safe defaults
+/// for security/malware cleanups).
 #[tauri::command]
 pub async fn approve_and_execute_fix(
   state: tauri::State<'_, AgentState>,
@@ -554,6 +662,7 @@ pub async fn approve_and_execute_fix(
   category: String,
   evidence: Vec<String>,
   fix_package_id: Option<String>,
+  backup_scope: Option<String>,
 ) -> Result<Value, String> {
   ensure_agent(&state).await?;
   let issue = IssueParams {
@@ -568,7 +677,7 @@ pub async fn approve_and_execute_fix(
     .ipc
     .call(
       "approve_and_execute_fix",
-      Some(issue.approve(&consent_token)),
+      Some(issue.approve(&consent_token, backup_scope.as_deref())),
     )
     .await
     .map_err(|e| {
@@ -616,7 +725,7 @@ mod tests {
 
   #[test]
   fn approve_forwards_the_whole_issue_and_the_consent_token() {
-    let p = issue(Some("jfx-print-restart")).approve("ai-consent-abc");
+    let p = issue(Some("jfx-print-restart")).approve("ai-consent-abc", None);
     assert_eq!(p["consent_token"], "ai-consent-abc");
     assert_eq!(p["problem_id"], "log-cluster-7");
     assert_eq!(p["title"], "Printing keeps failing");
@@ -624,6 +733,15 @@ mod tests {
     assert_eq!(p["category"], "printing");
     assert_eq!(p["evidence"].as_array().unwrap().len(), 2);
     assert_eq!(p["fix_package_id"], "jfx-print-restart");
+    assert!(p.get("backup_scope").is_none());
+  }
+
+  #[test]
+  fn approve_forwards_explicit_backup_scope_when_selected() {
+    let p = issue(Some("com.justfixit.browser.popup-hijack-cleanup.fix"))
+      .approve("ai-consent-xyz", Some("skip_malware_safe"));
+    assert_eq!(p["backup_scope"], "skip_malware_safe");
+    assert_eq!(p["consent_token"], "ai-consent-xyz");
   }
 
   #[test]
@@ -644,5 +762,77 @@ mod tests {
     assert!(knowledge_or_null(failed).is_err());
     let ok = Ok(serde_json::json!({"agent_version": "0.1.5"}));
     assert_eq!(knowledge_or_null(ok).unwrap()["agent_version"], "0.1.5");
+  }
+
+  #[test]
+  fn discover_and_fix_params_forward_backup_scope_and_package_id_when_present() {
+    let symptoms = vec!["wifi drops".to_string()];
+    let with_opts = build_discover_and_fix_params(
+      "df-1",
+      "tok-1",
+      &symptoms,
+      Some("macos"),
+      Some(false),
+      Some("WiFi drops"),
+      Some("low"),
+      Some("full_machine"),
+      Some("com.justfixit.net.dns-flush"),
+    );
+    assert_eq!(with_opts["backup_scope"], "full_machine");
+    assert_eq!(with_opts["fix_package_id"], "com.justfixit.net.dns-flush");
+    assert_eq!(with_opts["problem_id"], "df-1");
+
+    let without_opts = build_discover_and_fix_params(
+      "df-2",
+      "tok-2",
+      &symptoms,
+      None,
+      Some(true),
+      None,
+      None,
+      None,
+      None,
+    );
+    assert!(without_opts.get("backup_scope").is_none());
+    assert!(without_opts.get("fix_package_id").is_none());
+  }
+
+  #[test]
+  fn format_update_and_catalog_status_messages() {
+    assert_eq!(
+      format_update_outcome(&crate::updater::UpdateOutcome::UpToDate("0.1.5".into())),
+      "JustFixIt 0.1.5 is the latest version."
+    );
+    assert!(
+      format_update_outcome(&crate::updater::UpdateOutcome::Downloaded("0.1.6".into()))
+        .contains("0.1.6")
+    );
+    assert!(
+      format_update_outcome(&crate::updater::UpdateOutcome::PlatformUnavailable {
+        current: "0.1.5".into(),
+        detail: "missing target".into(),
+      })
+      .contains("0.1.5")
+    );
+
+    let updated = crate::catalog::CatalogInfo {
+      version: "2026.12.06".into(),
+      fixes: 42,
+      updated: true,
+    };
+    assert_eq!(
+      format_catalog_refresh(&updated),
+      "Updated to 2026.12.06 — 42 fixes available."
+    );
+
+    let current = crate::catalog::CatalogInfo {
+      version: "2026.12.06".into(),
+      fixes: 42,
+      updated: false,
+    };
+    assert_eq!(
+      format_catalog_refresh(&current),
+      "Already up to date — 42 fixes available (2026.12.06)."
+    );
   }
 }

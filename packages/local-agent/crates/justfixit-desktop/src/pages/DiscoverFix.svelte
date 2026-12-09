@@ -1,6 +1,13 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { permissions } from "$lib/stores/permissions.svelte";
   import { humanizeFixError } from "$lib/humanize";
+  import {
+    BACKUP_SCOPE_OPTIONS,
+    defaultBackupScope,
+    isBackupScope,
+    type BackupScope,
+  } from "$lib/fixflow";
 
   let { onBack }: { onBack: () => void } = $props();
 
@@ -18,6 +25,7 @@
   let undoing = $state(false);
   let undone = $state(false);
   let undoError = $state("");
+  let selectedBackupScope = $state<BackupScope>("targeted_files");
 
   // A stable problem_id for this session (refreshed each attempt).
   let problemId = $state(generateId());
@@ -64,6 +72,9 @@
       if (seq !== requestSeq) return;
 
       previewResult = resp?.result ?? resp;
+      selectedBackupScope = isBackupScope(previewResult?.backup_scope)
+        ? previewResult.backup_scope
+        : defaultBackupScope(previewResult);
       state = "preview";
     } catch (e: any) {
       if (seq !== requestSeq) return;
@@ -85,6 +96,8 @@
         symptoms,
         title: description.slice(0, 120),
         dryRun: false,
+        backupScope: selectedBackupScope,
+        fixPackageId: previewResult?.fix_package_id ?? null,
       }) as any;
       if (seq !== requestSeq) return;
 
@@ -136,6 +149,7 @@
         state = "error";
       } else {
         aiProposal = result;
+        selectedBackupScope = defaultBackupScope(result);
       }
     } catch (e: any) {
       if (seq !== requestSeq) return;
@@ -164,6 +178,7 @@
         category: "other",
         evidence: symptoms,
         fixPackageId: aiProposal.fix_package_id ?? null,
+        backupScope: selectedBackupScope,
       }) as any;
       if (seq !== requestSeq) return;
       const result = resp?.result ?? resp ?? {};
@@ -229,6 +244,7 @@
     undoing = false;
     undone = false;
     undoError = "";
+    selectedBackupScope = "targeted_files";
     problemId = generateId();
   }
 
@@ -238,6 +254,30 @@
     return outcome ?? "Completed";
   }
 </script>
+
+{#snippet backupScopePicker()}
+  <fieldset class="df-backup-scope" data-testid="discover-fix-backup-scope">
+    <legend class="df-backup-legend">Backup option before fixing</legend>
+    <div class="df-backup-options">
+      {#each BACKUP_SCOPE_OPTIONS as option (option.value)}
+        <label class="df-backup-option" class:selected={selectedBackupScope === option.value}>
+          <input
+            type="radio"
+            name="discover-fix-backup-scope"
+            data-testid={`discover-fix-backup-scope-${option.value}`}
+            value={option.value}
+            checked={selectedBackupScope === option.value}
+            onchange={() => (selectedBackupScope = option.value)}
+          />
+          <span class="df-backup-body">
+            <span class="df-backup-label">{option.label}</span>
+            <span class="df-backup-desc">{option.description}</span>
+          </span>
+        </label>
+      {/each}
+    </div>
+  </fieldset>
+{/snippet}
 
 <div class="df-screen">
   <!-- Header -->
@@ -307,8 +347,17 @@
             <span>{aiProposal.steps.map((s: any, i: number) => `${i + 1}. ${s.description}`).join(" · ")}</span>
           </div>
         {/if}
+        {#if aiProposal.requires_admin}
+          <p class="df-done-sub">
+            {permissions.helperInstalled || permissions.isElevated
+              ? "Requires administrator privileges (handled by helper service)."
+              : permissions.platform === "windows"
+                ? "Requires Windows UAC administrator approval when applied."
+                : "Requires your administrator password when applied."}
+          </p>
+        {/if}
+        {@render backupScopePicker()}
         <button data-testid="discover-fix-apply-ai" onclick={handleApplyAi} class="df-done-btn">Apply AI Fix</button>
-        <button data-testid="discover-fix-cancel" onclick={reset} class="df-retry-btn">Cancel</button>
       {:else if previewResult?.outcome === "executed" && (!previewResult?.execution?.status || previewResult.execution.status === "Success")}
         <p class="df-done-text">Certified Fix Found</p>
         {#if previewResult?.fix_package_id}
@@ -317,16 +366,28 @@
         {#if previewResult?.decision?.diagnosis}
           <p class="df-done-sub">{previewResult.decision.diagnosis}</p>
         {/if}
+        {#if !permissions.loading && permissions.needsAdminPrompt}
+          <p class="df-done-sub">
+            {permissions.platform === "windows"
+              ? "System repairs may prompt for Windows UAC administrator approval."
+              : "System repairs may prompt for your administrator password."}
+          </p>
+        {/if}
+        {#if !permissions.loading && permissions.platform === "macos" && !permissions.fullDiskAccess}
+          <p class="df-done-sub">
+            Tip: Grant Full Disk Access in System Settings so safety backups succeed on protected folders.
+          </p>
+        {/if}
+        {@render backupScopePicker()}
         <button data-testid="discover-fix-apply" onclick={handleApplyCertified} class="df-done-btn">Apply Certified Fix</button>
-        <button data-testid="discover-fix-cancel" onclick={reset} class="df-retry-btn">Cancel</button>
       {:else}
         <p class="df-done-text">No Certified Fix Matched</p>
         <p class="df-done-sub">{previewResult?.decision?.diagnosis ?? "We didn't find a pre-built certified package for this issue."}</p>
         <button data-testid="discover-fix-propose-ai" onclick={handleProposeAi} disabled={aiLoading} class="df-done-btn">
           {aiLoading ? "Building AI Plan..." : "Try AI Fix Plan"}
         </button>
-        <button data-testid="discover-fix-cancel" onclick={reset} class="df-retry-btn">Cancel</button>
       {/if}
+      <button data-testid="discover-fix-cancel" onclick={reset} class="df-retry-btn">Cancel</button>
     </div>
 
   {:else if state === "fixing"}
@@ -607,5 +668,62 @@
   .df-retry-btn:hover {
     background: rgba(255, 179, 71, 0.2);
     border-color: rgba(255, 179, 71, 0.5);
+  }
+
+  .df-backup-scope {
+    width: 100%;
+    max-width: 360px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 12px;
+    padding: 12px;
+    background: rgba(255, 255, 255, 0.04);
+    text-align: left;
+  }
+  .df-backup-legend {
+    font-size: 11px;
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.65);
+    padding: 0 6px;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+  }
+  .df-backup-options {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 6px;
+  }
+  .df-backup-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.03);
+    cursor: pointer;
+  }
+  .df-backup-option.selected {
+    border-color: rgba(0, 198, 255, 0.45);
+    background: rgba(0, 198, 255, 0.08);
+  }
+  .df-backup-option input[type="radio"] {
+    margin-top: 2px;
+    accent-color: #00c6ff;
+  }
+  .df-backup-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .df-backup-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: white;
+  }
+  .df-backup-desc {
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.5);
+    line-height: 1.4;
   }
 </style>

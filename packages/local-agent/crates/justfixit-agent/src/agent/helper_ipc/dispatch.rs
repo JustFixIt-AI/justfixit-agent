@@ -31,8 +31,10 @@ pub(super) struct HelperServerState {
 /// - Single-flight fail-fast locking (`exec_lock.try_lock()`) prevents callers
 ///   from piling up queued execution handles.
 /// - `ExecuteSignedPackage` re-verifies the Ed25519 signature, RFC 8785 JCS
-///   `expected_content_hash`, exact canonical `SystemBatch` slicing, and
-///   machine + caller kill switches inside `elevated_runner`.
+///   `expected_content_hash`, exact canonical `SystemBatch` slicing, machine +
+///   caller kill switches, and malware-safe backup-scope policy (refusing
+///   caller-forced `FullMachine`/`TargetedFiles` on malware/security packages,
+///   `BUG-036`) inside `elevated_runner`.
 /// - `RollbackByHandle` looks up ONLY helper-owned records in
 ///   `state.config.undo_base_dir`, enforces caller ownership (`record.caller_id`),
 ///   enforces machine + caller kill switches fail-closed, and passes ONLY
@@ -47,11 +49,13 @@ pub(super) async fn dispatch_helper_request(
       version: env!("CARGO_PKG_VERSION").to_string(),
       elevated: crate::fix::privilege::PrivilegeEscalation::is_process_elevated(),
       platform: justfixit_jfx::detect_platform().platform_name().to_string(),
+      supports_backup_scope: true,
     },
     HelperRequest::ExecuteSignedPackage {
       package_json,
       expected_content_hash,
       step_indices,
+      backup_scope,
     } => {
       // Fail fast rather than holding connection permits queued behind a long repair.
       let Ok(_guard) = state.exec_lock.try_lock() else {
@@ -61,19 +65,19 @@ pub(super) async fn dispatch_helper_request(
       };
 
       #[cfg(any(debug_assertions, test, feature = "dev"))]
-      let trusted_key_opt = state
-        .config
-        .trusted_key_override
-        .clone()
-        .or_else(justfixit_jfx::trust::resolve_trusted_key);
+      let trusted_keys = if let Some(override_key) = state.config.trusted_key_override.clone() {
+        vec![override_key]
+      } else {
+        crate::cache::resolve_all_trusted_jfx_keys()
+      };
       #[cfg(not(any(debug_assertions, test, feature = "dev")))]
-      let trusted_key_opt = justfixit_jfx::trust::resolve_trusted_key();
+      let trusted_keys = crate::cache::resolve_all_trusted_jfx_keys();
 
-      let Some(trusted_key) = trusted_key_opt else {
+      if trusted_keys.is_empty() {
         return HelperResponse::Error {
           message: "no trusted Ed25519 signing key configured; refusing execution".into(),
         };
-      };
+      }
 
       let undo_ctx = UndoContext {
         base_dir: Some(state.config.undo_base_dir.clone()),
@@ -81,32 +85,35 @@ pub(super) async fn dispatch_helper_request(
       };
 
       #[cfg(unix)]
-      let res = elevated_runner::execute_signed_package_bytes_with_key(
+      let res = elevated_runner::execute_signed_package_bytes_with_keys_and_scope(
         package_json.as_bytes(),
         &expected_content_hash,
         step_indices.as_deref(),
-        &trusted_key,
+        &trusted_keys,
         undo_ctx,
+        backup_scope,
         Some(caller.uid),
       )
       .await;
       #[cfg(windows)]
-      let res = elevated_runner::execute_signed_package_bytes_with_key(
+      let res = elevated_runner::execute_signed_package_bytes_with_keys_and_scope(
         package_json.as_bytes(),
         &expected_content_hash,
         step_indices.as_deref(),
-        &trusted_key,
+        &trusted_keys,
         undo_ctx,
+        backup_scope,
         Some(caller.sid.as_str()),
       )
       .await;
       #[cfg(not(any(unix, windows)))]
-      let res = elevated_runner::execute_signed_package_bytes_with_key(
+      let res = elevated_runner::execute_signed_package_bytes_with_keys_and_scope(
         package_json.as_bytes(),
         &expected_content_hash,
         step_indices.as_deref(),
-        &trusted_key,
+        &trusted_keys,
         undo_ctx,
+        backup_scope,
       )
       .await;
 
@@ -319,4 +326,124 @@ pub(super) async fn drain_connections(tasks: &mut JoinSet<()>, grace: Duration) 
     );
   }
   tasks.abort_all();
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::agent::helper_ipc::protocol::HelperRuntimeLimits;
+  use crate::agent::snapshot::BackupScope;
+
+  fn sign_malware_test_pkg() -> (String, String, String) {
+    use ed25519_dalek::{Signer, SigningKey};
+    use std::fmt::Write as _;
+
+    let signing_key = SigningKey::from_bytes(&[0x61u8; 32]);
+    let mut vk_hex = String::with_capacity(64);
+    for b in signing_key.verifying_key().to_bytes() {
+      let _ = write!(vk_hex, "{b:02x}");
+    }
+    let mut raw = serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": "com.justfixit.partner.eset.service-repair",
+      "version": "1.0.0",
+      "metadata": {
+        "name": "ESET Service Repair",
+        "description": "Restores ESET antivirus protection service",
+        "category": "security"
+      },
+      "execution": {
+        "steps": [
+          { "step": 1, "action": "LOG 'helper malware-safe test'", "on_fail": "ABORT" },
+          { "step": 2, "action": "IF CHECK_FILE '/nonexistent/justfixit-never-exists'", "on_fail": "CONTINUE" },
+          { "step": 3, "action": "STOP_SERVICE 'nonexistent-service-guard'", "on_fail": "ABORT" },
+          { "step": 4, "action": "END_IF", "on_fail": "CONTINUE" }
+        ]
+      },
+      "rollback": { "steps": [] }
+    });
+    let content_hash = justfixit_jfx::recompute_content_hash(&raw).expect("canonical hash");
+    let mut sig_hex = String::with_capacity(128);
+    for b in signing_key.sign(content_hash.as_bytes()).to_bytes() {
+      let _ = write!(sig_hex, "{b:02x}");
+    }
+    raw["signatures"] = serde_json::json!({
+      "signature_format": "ed25519",
+      "content_hash": content_hash,
+      "platform": {
+        "signer": "helper-bug036-test",
+        "signature": sig_hex,
+      }
+    });
+    (serde_json::to_string(&raw).unwrap(), content_hash, vk_hex)
+  }
+
+  #[tokio::test]
+  async fn bug036_bypass4_helper_ipc_refuses_forced_full_machine_or_targeted_files_on_malware_pkg()
+  {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (pkg_json, content_hash, vk_hex) = sign_malware_test_pkg();
+
+    let state = HelperServerState {
+      config: HelperServerConfig {
+        endpoint: "test-helper".into(),
+        undo_base_dir: tmp.path().to_path_buf(),
+        trusted_key_override: Some(vk_hex),
+        production_mode: false,
+        limits: HelperRuntimeLimits::default(),
+      },
+      exec_lock: Mutex::new(()),
+    };
+    #[cfg(unix)]
+    let caller = CallerIdentity { uid: 501 };
+    #[cfg(windows)]
+    let caller = CallerIdentity {
+      sid: "S-1-5-21-1000".into(),
+    };
+
+    for forbidden_scope in [BackupScope::FullMachine, BackupScope::TargetedFiles] {
+      let resp = dispatch_helper_request(
+        &state,
+        HelperRequest::ExecuteSignedPackage {
+          package_json: pkg_json.clone(),
+          expected_content_hash: content_hash.clone(),
+          step_indices: None,
+          backup_scope: Some(forbidden_scope),
+        },
+        &caller,
+      )
+      .await;
+      match resp {
+        HelperResponse::Error { message } => {
+          assert!(
+            message.contains("skip_malware_safe") && message.contains(forbidden_scope.as_str()),
+            "unexpected error for {forbidden_scope}: {message}"
+          );
+        }
+        other => panic!(
+          "expected HelperResponse::Error for {forbidden_scope} on malware package, got {other:?}"
+        ),
+      }
+    }
+
+    // Allowed: explicit SkipMalwareSafe succeeds without creating any undo handle.
+    let ok_resp = dispatch_helper_request(
+      &state,
+      HelperRequest::ExecuteSignedPackage {
+        package_json: pkg_json,
+        expected_content_hash: content_hash,
+        step_indices: None,
+        backup_scope: Some(BackupScope::SkipMalwareSafe),
+      },
+      &caller,
+    )
+    .await;
+    match ok_resp {
+      HelperResponse::Executed { outcome } => {
+        assert_eq!(outcome.status, crate::ExecutionStatus::Success);
+        assert!(outcome.undo_handle.is_none());
+      }
+      other => panic!("expected HelperResponse::Executed for SkipMalwareSafe, got {other:?}"),
+    }
+  }
 }

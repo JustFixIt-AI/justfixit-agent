@@ -106,7 +106,38 @@ pub fn is_safe_mod_filename(name: &str) -> bool {
   )
 }
 
+fn build_hardened_rustls_config() -> Result<rustls::ClientConfig, ModrinthError> {
+  use rustls::crypto::ring;
+  let mut root_store = rustls::RootCertStore::empty();
+  root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+
+  // ADR-019: 256-bit AEAD suites only (zero 128-bit AES), SECP384R1 preferred first.
+  #[allow(deprecated)]
+  let mut provider = ring::default_provider();
+  provider.cipher_suites = vec![
+    ring::cipher_suite::TLS13_AES_256_GCM_SHA384,
+    ring::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+    ring::cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+    ring::cipher_suite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+    ring::cipher_suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    ring::cipher_suite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+  ];
+  provider.kx_groups = vec![
+    ring::kx_group::SECP384R1,
+    ring::kx_group::X25519,
+    ring::kx_group::SECP256R1,
+  ];
+  let mut tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(provider))
+    .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+    .map_err(|e| ModrinthError::HttpError(format!("hardened TLS config failed: {e}")))?
+    .with_root_certificates(root_store)
+    .with_no_client_auth();
+  tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+  Ok(tls)
+}
+
 fn build_modrinth_http_client(timeout_secs: u64) -> Result<Client, ModrinthError> {
+  let tls_config = build_hardened_rustls_config()?;
   let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
     if attempt.previous().len() >= 5 {
       return attempt.error("too many redirects");
@@ -119,6 +150,7 @@ fn build_modrinth_http_client(timeout_secs: u64) -> Result<Client, ModrinthError
   });
 
   let builder = Client::builder()
+    .use_preconfigured_tls(tls_config)
     .user_agent(USER_AGENT)
     .connect_timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
     .timeout(std::time::Duration::from_secs(timeout_secs))

@@ -3,6 +3,7 @@
   import { auth } from "$lib/stores/auth.svelte";
   import { consent } from "$lib/stores/consent.svelte";
   import { diagnosis } from "$lib/stores/diagnosis.svelte";
+  import { permissions } from "$lib/stores/permissions.svelte";
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
@@ -18,6 +19,7 @@
   import SignIn from "./pages/SignIn.svelte";
   import Minecraft from "./pages/Minecraft.svelte";
   import DiscoverFix from "./pages/DiscoverFix.svelte";
+  import PrivacyCleaner from "./pages/PrivacyCleaner.svelte";
   import AgeGate from "./pages/AgeGate.svelte";
   import ParentDashboard from "./pages/ParentDashboard.svelte";
   import { kidmode } from "$lib/stores/kidmode.svelte";
@@ -66,7 +68,7 @@
     }, 1500);
   }
 
-  let page = $state<"bootstrap" | "onboarding" | "signin" | "dashboard" | "category-picker" | "diagnosis" | "settings" | "licenses" | "minecraft" | "discover-fix" | "age-gate" | "parent-dashboard">(
+  let page = $state<"bootstrap" | "onboarding" | "signin" | "dashboard" | "category-picker" | "diagnosis" | "settings" | "licenses" | "minecraft" | "discover-fix" | "privacy-cleaner" | "age-gate" | "parent-dashboard">(
     "bootstrap"
   );
 
@@ -77,6 +79,11 @@
     consent.init();
     auth.init();
     kidmode.init();
+    permissions.load();
+    const onWindowFocus = () => {
+      permissions.load();
+    };
+    window.addEventListener("focus", onWindowFocus);
     lastPageRestored = readLastPage();
     // Tell the shell the frontend is alive. If this never arrives the shell
     // reloads the webview once and then reports a blank window to Sentry
@@ -106,6 +113,7 @@
     return () => {
       disposed = true;
       clearTimeout(minTimer);
+      window.removeEventListener("focus", onWindowFocus);
       unlistenTrayScan?.();
     };
   });
@@ -203,6 +211,10 @@
     page = "discover-fix";
   }
 
+  function goToPrivacyCleaner() {
+    page = "privacy-cleaner";
+  }
+
   function goToAgeGate() {
     page = "age-gate";
   }
@@ -282,13 +294,17 @@
     <div class="page-layer fade-in" data-testid="page-discover-fix">
       <DiscoverFix onBack={goToDashboard} />
     </div>
+  {:else if page === "privacy-cleaner"}
+    <div class="page-layer fade-in" data-testid="page-privacy-cleaner">
+      <PrivacyCleaner onBack={goToDashboard} />
+    </div>
   {:else if page === "licenses"}
     <div class="page-layer fade-in" data-testid="page-licenses">
       <Licenses onBack={goToSettings} />
     </div>
   {:else}
     <div class="page-layer fade-in" data-testid="page-dashboard">
-      <Dashboard onDiagnose={goToDiagnosis} onCategoryPicker={goToCategoryPicker} onSettings={goToSettings} onSignIn={goToSignIn} onMinecraft={goToMinecraft} onDiscoverFix={goToDiscoverFix} />
+      <Dashboard onDiagnose={goToDiagnosis} onCategoryPicker={goToCategoryPicker} onSettings={goToSettings} onSignIn={goToSignIn} onMinecraft={goToMinecraft} onDiscoverFix={goToDiscoverFix} onPrivacyCleaner={goToPrivacyCleaner} />
     </div>
   {/if}
 </div>

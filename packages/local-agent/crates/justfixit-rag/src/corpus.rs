@@ -22,6 +22,33 @@ impl CorpusBuilder {
     Ok(Self { conn })
   }
 
+  /// Open an existing corpus database strictly read-only (never creating a
+  /// missing file or initializing a truncated 0-byte file), verify SQLite
+  /// structural integrity via `PRAGMA quick_check(1)`, and verify the expected
+  /// FTS5 corpus tables via [`Self::corpus_stats`].
+  pub fn verify_readonly_integrity(path: &Path) -> Result<CorpusStats> {
+    let flags =
+      rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    let check: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+    if !check.eq_ignore_ascii_case("ok") {
+      return Err(crate::error::RagError::Index(format!(
+        "SQLite integrity check failed: {check}"
+      )));
+    }
+    let builder = Self { conn };
+    builder.corpus_stats()
+  }
+
+  /// Flush all WAL frames into the main SQLite database file and switch it to
+  /// `journal_mode=DELETE` so the database is a clean single-file artifact with
+  /// no `-wal`/`-shm` sidecars before atomic rename or read-only inspection.
+  pub fn checkpoint_and_finalize_single_file(path: &Path) -> Result<()> {
+    let conn = Connection::open(path)?;
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;")?;
+    Ok(())
+  }
+
   pub fn open_in_memory() -> Result<Self> {
     let conn = Connection::open_in_memory()?;
     schema::create_tables(&conn)?;

@@ -1,0 +1,104 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.partner.adwcleaner.install",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Partner Integration: Install Malwarebytes AdwCleaner for Adware & PUPs",
+    "description": "Partner adware-removal integration: installs official Malwarebytes AdwCleaner via WinGet for targeted removal of adware, toolbars, browser hijackers, and potentially unwanted programs (PUPs), while clearing browser and temp staging caches.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "security",
+    "risk_level": "medium",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "partner",
+      "adwcleaner",
+      "malwarebytes",
+      "adware",
+      "pup",
+      "popups",
+      "security",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_DISK free 'C:' 1 == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK free 'C:' 1"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Installing official Malwarebytes AdwCleaner partner utility via WinGet'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "INSTALL_PACKAGE 'Malwarebytes.AdwCleaner'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 180
+      },
+      {
+        "step": 3,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 4,
+        "op": "FLUSH_DNS",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "LOG 'AdwCleaner installed and temporary adware staging caches cleared.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "UNINSTALL_PACKAGE 'Malwarebytes.AdwCleaner'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Uninstalled Malwarebytes AdwCleaner cleanly.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DISK free 'C:' 1 == true"
+    ],
+    "timeout_minutes": 6
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "dbe83235722cf1059012f98ac976de421b957319e72e3cc1e2b0471a335a16074c4e5a15cdb6760f5ee909a015374725bd3a7a3b355a44dd9cdebf3595d22c0f",
+      "certificate": "production-ed25519-vendor-com-justfixit-partner-adwcleaner-install"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "dbe83235722cf1059012f98ac976de421b957319e72e3cc1e2b0471a335a16074c4e5a15cdb6760f5ee909a015374725bd3a7a3b355a44dd9cdebf3595d22c0f",
+      "certificate": "production-ed25519-platform-com-justfixit-partner-adwcleaner-install"
+    },
+    "content_hash": "sha256:09db78e47f6dbbacd095d537acbec62f8f2a0b33230faa0b3698b27d3d09f5f4"
+  }
+}

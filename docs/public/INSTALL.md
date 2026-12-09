@@ -4,7 +4,7 @@
 
 | Goal | Recommended path |
 | --- | --- |
-| **Use a prebuilt desktop installer** *(coming at launch)* | Download signed Windows (`.msi`/`.exe`) or macOS (`.dmg`) installers from [JustFixIt-AI/justfixit-agent Releases](https://github.com/JustFixIt-AI/justfixit-agent/releases) once published (see [Prebuilt installer verification](#1-prebuilt-desktop-installer-once-published)). |
+| **Use a prebuilt desktop installer** *(Wave 2 — pending GA)* | Signed/notarized macOS (`.dmg`/`.pkg`) and Windows (`.msi`/`.exe`) installers will be published on [JustFixIt-AI/justfixit-agent Releases](https://github.com/JustFixIt-AI/justfixit-agent/releases) in Wave 2 (see [Prebuilt installer verification](#1-prebuilt-desktop-installer-once-published)). Wave 1 Public Preview `v0.1.0` releases are live on `justfixit-jfx`, `justfixit-mcp`, and `justfixit-cloud-ce`. |
 | **Build & run the Rust agent and desktop app from source today** | Follow [Path 2: Build the client from source](#2-build-the-client-and-rust-agent-from-source-today) and [SETUP.md](SETUP.md). |
 | **Run the 5-minute local full stack (Cloud CE + Ollama + MCP)** | Follow [Path 3: Local self-hosted stack](#3-run-the-5-minute-local-stack-cloud-ce--ollama--mcp) and [SELF_HOSTING.md](SELF_HOSTING.md). |
 | **Author, generate, and `--dry-run` preview JFX packages** | Follow [DEVELOP_JFX.md](DEVELOP_JFX.md) and [USER_GUIDE.md](USER_GUIDE.md) (100% offline, zero machine changes). |
@@ -95,7 +95,8 @@ curl -s http://127.0.0.1:8080/health
 # 2. Build the MCP server and connect Claude Desktop / Claude Code / Cursor
 git clone https://github.com/JustFixIt-AI/justfixit-mcp.git
 cd justfixit-mcp
-corepack enable && pnpm install --frozen-lockfile && pnpm build && pnpm test
+# On Node 20–24 run `corepack enable` once; on Node 25+ install standalone `pnpm`.
+pnpm install --frozen-lockfile && pnpm build && pnpm test
 ```
 
 Then add `justfixit-mcp` to your MCP client pointing at
@@ -108,4 +109,8 @@ Use the instructions shipped with the same distribution. A community fork must
 not silently reuse the official updater, catalog, or signing identity.
 Uninstalling the app removes the application and `~/.justfixit/` cache/logs,
 but does not reverse repairs already applied to the OS — rely on the pre-fix
-snapshot or package rollback steps if you need to undo a repair.
+snapshot (Windows VSS/System Restore, macOS APFS, or Linux LVM/Btrfs) or package
+rollback steps if you need to undo a repair. Background auto-fix defaults to
+**OFF** and always requires explicit local user consent before applying changes.
+Terms of Service and Privacy Policy are published at
+[legal.justfixit.ai](https://legal.justfixit.ai).

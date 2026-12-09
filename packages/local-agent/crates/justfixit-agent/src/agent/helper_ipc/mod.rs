@@ -343,16 +343,30 @@ impl HelperClient {
   /// Fast health probe verifying the helper is reachable, owner-verified, and
   /// responsive within `limits.connect_timeout`.
   pub async fn is_available(&self) -> bool {
-    matches!(
-      self
-        .send(&HelperRequest::Health, self.limits.connect_timeout)
-        .await,
-      Ok(HelperResponse::Health { .. })
-    )
+    self.probe_backup_scope_support().await.is_some()
+  }
+
+  /// Probe helper liveness and whether it enforces `backup_scope` (`FEAT-011`).
+  ///
+  /// Returns `None` if the helper is unavailable, `Some(true)` if the helper
+  /// supports `backup_scope`, and `Some(false)` if an older pre-`FEAT-011`
+  /// helper daemon is installed (in which case callers MUST NOT delegate
+  /// `SkipMalwareSafe` or `TargetedFiles` to it).
+  pub async fn probe_backup_scope_support(&self) -> Option<bool> {
+    match self
+      .send(&HelperRequest::Health, self.limits.connect_timeout)
+      .await
+    {
+      Ok(HelperResponse::Health {
+        supports_backup_scope,
+        ..
+      }) => Some(supports_backup_scope),
+      _ => None,
+    }
   }
 
   /// Submit a signed JFX package (or exact canonical pure-system step batch)
-  /// for elevated execution.
+  /// for elevated execution using [`crate::agent::snapshot::BackupScope::FullMachine`].
   ///
   /// # Errors
   /// Returns an error if transport, signature/hash verification, split-batch
@@ -363,12 +377,36 @@ impl HelperClient {
     expected_content_hash: String,
     step_indices: Option<Vec<usize>>,
   ) -> Result<ExecutionOutcome, String> {
+    self
+      .execute_signed_package_with_scope(
+        package_json,
+        expected_content_hash,
+        step_indices,
+        crate::agent::snapshot::BackupScope::FullMachine,
+      )
+      .await
+  }
+
+  /// Submit a signed JFX package (or exact canonical pure-system step batch)
+  /// for elevated execution with an explicit [`crate::agent::snapshot::BackupScope`].
+  ///
+  /// # Errors
+  /// Returns an error if transport, signature/hash verification, split-batch
+  /// policy, kill switch, or execution fails.
+  pub async fn execute_signed_package_with_scope(
+    &self,
+    package_json: String,
+    expected_content_hash: String,
+    step_indices: Option<Vec<usize>>,
+    backup_scope: crate::agent::snapshot::BackupScope,
+  ) -> Result<ExecutionOutcome, String> {
     match self
       .send(
         &HelperRequest::ExecuteSignedPackage {
           package_json,
           expected_content_hash,
           step_indices,
+          backup_scope: Some(backup_scope),
         },
         self.limits.exec_timeout,
       )
@@ -397,5 +435,47 @@ impl HelperClient {
       HelperResponse::Error { message } => Err(message),
       other => Err(format!("unexpected helper response: {other:?}")),
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::path::Path;
+
+  #[test]
+  fn linux_systemd_helper_unit_enforces_hardening_directives() {
+    let unit_path =
+      Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/justfixit-helper.service");
+    let content = std::fs::read_to_string(&unit_path)
+      .unwrap_or_else(|e| panic!("failed to read {}: {e}", unit_path.display()));
+
+    let active_lines: Vec<&str> = content
+      .lines()
+      .map(str::trim)
+      .filter(|line| !line.is_empty() && !line.starts_with('#'))
+      .collect();
+
+    for required in [
+      "NoNewPrivileges=yes",
+      "PrivateTmp=yes",
+      "ProtectHome=read-only",
+      "ProtectKernelModules=yes",
+      "ProtectKernelLogs=yes",
+      "ProtectClock=yes",
+      "LockPersonality=yes",
+      "RestrictSUIDSGID=yes",
+      "StateDirectoryMode=0700",
+      "UMask=0022",
+    ] {
+      assert!(
+        active_lines.contains(&required),
+        "justfixit-helper.service missing required hardening directive `{required}`"
+      );
+    }
+
+    assert!(
+      !active_lines.contains(&"NoNewPrivileges=no"),
+      "justfixit-helper.service must not disable NoNewPrivileges"
+    );
   }
 }

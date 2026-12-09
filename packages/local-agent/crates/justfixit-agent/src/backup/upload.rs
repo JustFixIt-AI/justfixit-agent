@@ -10,6 +10,68 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::{debug, warn};
 
+/// Maximum HTTP response body size accepted from Backblaze B2 `ListObjectsV2` (16 MiB).
+pub const MAX_LIST_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum HTTP error body size buffered from B2 error responses (64 KiB).
+const MAX_ERROR_RESPONSE_BYTES: usize = 64 * 1024;
+
+/// Maximum number of `<Contents>` entries accepted in a single S3/B2 listing XML response.
+pub const MAX_LIST_BUCKET_ENTRIES: usize = 10_000;
+
+/// Maximum byte length of any single XML text field (`Key`, `Size`, `ETag`, `LastModified`).
+pub const MAX_XML_FIELD_BYTES: usize = 4096;
+
+/// Read a `reqwest::Response` body as UTF-8 text while enforcing a hard `max_bytes` ceiling.
+///
+/// Pre-checks `Content-Length` when present and streams incremental chunks so a
+/// malicious or misbehaving upstream endpoint cannot cause unbounded memory growth.
+async fn read_bounded_response_text(
+  mut response: reqwest::Response,
+  max_bytes: usize,
+) -> Result<String, UploadError> {
+  if let Some(content_len) = response.content_length() {
+    if content_len > max_bytes as u64 {
+      return Err(UploadError::UploadFailed(format!(
+        "B2 HTTP response Content-Length ({content_len} bytes) exceeds maximum allowed size of {max_bytes} bytes"
+      )));
+    }
+  }
+
+  let initial_cap = response
+    .content_length()
+    .and_then(|n| usize::try_from(n).ok())
+    .unwrap_or(0)
+    .min(max_bytes)
+    .min(64 * 1024);
+  let mut buf = Vec::with_capacity(initial_cap);
+
+  while let Some(chunk) = response
+    .chunk()
+    .await
+    .map_err(|e| UploadError::Network(e.to_string()))?
+  {
+    if buf.len().saturating_add(chunk.len()) > max_bytes {
+      return Err(UploadError::UploadFailed(format!(
+        "B2 HTTP response body exceeded maximum allowed size of {max_bytes} bytes"
+      )));
+    }
+    buf.extend_from_slice(&chunk);
+  }
+
+  String::from_utf8(buf).map_err(|e| {
+    UploadError::UploadFailed(format!("B2 HTTP response body is not valid UTF-8: {e}"))
+  })
+}
+
+/// Sum file byte sizes using saturating arithmetic so malformed or huge size metadata
+/// can never trigger integer overflow (`SIGABRT` under `overflow-checks = true`).
+fn sum_file_sizes_saturating(files: &[RemoteFileInfo]) -> u64 {
+  files
+    .iter()
+    .fold(0u64, |acc, f| acc.saturating_add(f.size_bytes))
+}
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -124,10 +186,8 @@ pub struct B2Backend {
 impl B2Backend {
   pub fn new(endpoint: &str, bucket: &str, key_id: &str, app_key: &str, user_prefix: &str) -> Self {
     Self {
-      client: reqwest::Client::builder()
-        .pool_max_idle_per_host(10)
-        .pool_idle_timeout(std::time::Duration::from_secs(90))
-        .timeout(std::time::Duration::from_secs(30))
+      client: crate::security::tls::hardened_http_client_builder()
+        .expect("hardened TLS config should initialize")
         .build()
         .expect("reqwest client build should not fail"),
       endpoint: endpoint.trim_end_matches('/').to_string(),
@@ -184,7 +244,9 @@ impl BackupDestination for B2Backend {
 
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-      let body = response.text().await.unwrap_or_default();
+      let body = read_bounded_response_text(response, MAX_ERROR_RESPONSE_BYTES)
+        .await
+        .unwrap_or_default();
       return Err(UploadError::AuthFailed(format!(
         "HTTP {}: {}",
         status, body
@@ -192,7 +254,9 @@ impl BackupDestination for B2Backend {
     }
 
     if !status.is_success() {
-      let body = response.text().await.unwrap_or_default();
+      let body = read_bounded_response_text(response, MAX_ERROR_RESPONSE_BYTES)
+        .await
+        .unwrap_or_default();
       return Err(UploadError::UploadFailed(format!(
         "HTTP {}: {}",
         status, body
@@ -238,7 +302,9 @@ impl BackupDestination for B2Backend {
 
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-      let body = response.text().await.unwrap_or_default();
+      let body = read_bounded_response_text(response, MAX_ERROR_RESPONSE_BYTES)
+        .await
+        .unwrap_or_default();
       return Err(UploadError::AuthFailed(format!(
         "HTTP {}: {}",
         status, body
@@ -246,17 +312,18 @@ impl BackupDestination for B2Backend {
     }
 
     if !status.is_success() {
-      let body = response.text().await.unwrap_or_default();
+      let body = read_bounded_response_text(response, MAX_ERROR_RESPONSE_BYTES)
+        .await
+        .unwrap_or_default();
       return Err(UploadError::UploadFailed(format!(
         "HTTP {}: {}",
         status, body
       )));
     }
 
-    // B2 S3-compatible API returns XML; for now return empty vec.
-    // Full XML parsing will be added when we integrate with real B2.
-    warn!("B2 list_files XML parsing not yet implemented, returning empty");
-    Ok(Vec::new())
+    let body = read_bounded_response_text(response, MAX_LIST_RESPONSE_BYTES).await?;
+
+    parse_s3_list_bucket_xml(&body, &self.user_prefix)
   }
 
   async fn delete_file(&self, key: &str) -> Result<(), UploadError> {
@@ -273,7 +340,9 @@ impl BackupDestination for B2Backend {
 
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-      let body = response.text().await.unwrap_or_default();
+      let body = read_bounded_response_text(response, MAX_ERROR_RESPONSE_BYTES)
+        .await
+        .unwrap_or_default();
       return Err(UploadError::AuthFailed(format!(
         "HTTP {}: {}",
         status, body
@@ -281,7 +350,9 @@ impl BackupDestination for B2Backend {
     }
 
     if !status.is_success() {
-      let body = response.text().await.unwrap_or_default();
+      let body = read_bounded_response_text(response, MAX_ERROR_RESPONSE_BYTES)
+        .await
+        .unwrap_or_default();
       return Err(UploadError::UploadFailed(format!(
         "HTTP {}: {}",
         status, body
@@ -293,9 +364,9 @@ impl BackupDestination for B2Backend {
 
   async fn get_usage(&self) -> Result<StorageUsage, UploadError> {
     // B2 doesn't have a direct usage endpoint via S3 API.
-    // List all files and sum sizes.
+    // List all files and sum sizes using saturating arithmetic.
     let files = self.list_files(None).await?;
-    let used_bytes = files.iter().map(|f| f.size_bytes).sum();
+    let used_bytes = sum_file_sizes_saturating(&files);
     let file_count = files.len() as u64;
 
     Ok(StorageUsage {
@@ -447,7 +518,7 @@ impl BackupDestination for LocalBackend {
 
   async fn get_usage(&self) -> Result<StorageUsage, UploadError> {
     let files = self.list_files(None).await?;
-    let used_bytes = files.iter().map(|f| f.size_bytes).sum();
+    let used_bytes = sum_file_sizes_saturating(&files);
     let file_count = files.len() as u64;
 
     Ok(StorageUsage {
@@ -538,6 +609,204 @@ fn collect_files(
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+/// Append `chunk` to `target` while enforcing [`MAX_XML_FIELD_BYTES`].
+fn append_bounded_field(
+  target: &mut String,
+  chunk: &str,
+  field_name: &str,
+) -> Result<(), UploadError> {
+  if target.len().saturating_add(chunk.len()) > MAX_XML_FIELD_BYTES {
+    return Err(UploadError::UploadFailed(format!(
+      "S3/B2 XML <{field_name}> field exceeded maximum length of {MAX_XML_FIELD_BYTES} bytes"
+    )));
+  }
+  target.push_str(chunk);
+  Ok(())
+}
+
+/// Validate that a relative object key returned from S3/B2 does not escape via
+/// absolute paths, backslashes, control characters, or `.` / `..` segments.
+fn is_safe_relative_key(key: &str) -> bool {
+  !key.is_empty()
+    && !key.starts_with('/')
+    && !key.starts_with('\\')
+    && !key.contains('\\')
+    && !key.chars().any(char::is_control)
+    && key
+      .split('/')
+      .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
+/// Parse an S3/Backblaze B2 `ListObjectsV2` XML response into `RemoteFileInfo` items.
+///
+/// Strips `user_prefix/` from returned keys so callers receive user-relative keys
+/// matching `LocalBackend::list_files`.
+///
+/// Security invariants:
+/// - Enforces [`MAX_LIST_BUCKET_ENTRIES`] on `<Contents>` entries and
+///   [`MAX_XML_FIELD_BYTES`] on each parsed text field.
+/// - Tracks XML nesting depth inside `<Contents>` so only direct children
+///   (`depth == 1`) populate `Key`, `Size`, `ETag`, and `LastModified`, ignoring
+///   nested structures such as `<Owner><ID>`.
+/// - Filters out any `<Key>` outside `user_prefix/` (when non-empty) or containing
+///   `..` / unsafe path traversal segments instead of falling back to the raw key.
+pub fn parse_s3_list_bucket_xml(
+  xml: &str,
+  user_prefix: &str,
+) -> Result<Vec<RemoteFileInfo>, UploadError> {
+  use quick_xml::Reader;
+  use quick_xml::events::Event;
+
+  let mut reader = Reader::from_str(xml);
+  // Do NOT trim text globally so S3 keys with leading/trailing spaces stay intact.
+  reader.config_mut().trim_text(false);
+
+  let mut files = Vec::new();
+  let mut entries_seen: usize = 0;
+  let mut saw_list_bucket_result = false;
+  let mut in_contents = false;
+  let mut contents_depth: usize = 0;
+  let mut current_tag = String::new();
+  let mut key = String::new();
+  let mut size_raw = String::new();
+  let mut content_hash = String::new();
+  let mut uploaded_at = String::new();
+
+  let normalized_prefix = user_prefix.trim_matches('/');
+  let strip_prefix = if normalized_prefix.is_empty() {
+    String::new()
+  } else {
+    format!("{normalized_prefix}/")
+  };
+
+  loop {
+    match reader.read_event() {
+      Ok(Event::Start(e)) => {
+        let tag = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+        if !in_contents {
+          if tag == "ListBucketResult" {
+            saw_list_bucket_result = true;
+          } else if tag == "Contents" {
+            entries_seen = entries_seen.saturating_add(1);
+            if entries_seen > MAX_LIST_BUCKET_ENTRIES {
+              return Err(UploadError::UploadFailed(format!(
+                "S3/B2 XML response exceeded maximum of {MAX_LIST_BUCKET_ENTRIES} entries"
+              )));
+            }
+            in_contents = true;
+            contents_depth = 0;
+            current_tag.clear();
+            key.clear();
+            size_raw.clear();
+            content_hash.clear();
+            uploaded_at.clear();
+          }
+        } else {
+          contents_depth = contents_depth.saturating_add(1);
+          if contents_depth == 1 {
+            current_tag = tag;
+          } else {
+            // Ignore nested elements (e.g. <Owner><ID> or nested <Key>/<Size>).
+            current_tag.clear();
+          }
+        }
+      }
+      Ok(Event::Empty(e)) => {
+        if !in_contents && e.local_name().as_ref() == b"ListBucketResult" {
+          saw_list_bucket_result = true;
+        }
+      }
+      Ok(Event::Text(e)) if in_contents && contents_depth == 1 && !current_tag.is_empty() => {
+        let text = e
+          .unescape()
+          .map_err(|err| UploadError::UploadFailed(format!("XML unescape error: {err}")))?;
+        match current_tag.as_str() {
+          "Key" => append_bounded_field(&mut key, &text, "Key")?,
+          "Size" => append_bounded_field(&mut size_raw, &text, "Size")?,
+          "ETag" => append_bounded_field(&mut content_hash, &text, "ETag")?,
+          "LastModified" => append_bounded_field(&mut uploaded_at, &text, "LastModified")?,
+          _ => {}
+        }
+      }
+      Ok(Event::CData(e)) if in_contents && contents_depth == 1 && !current_tag.is_empty() => {
+        let text = String::from_utf8_lossy(e.as_ref());
+        match current_tag.as_str() {
+          "Key" => append_bounded_field(&mut key, &text, "Key")?,
+          "Size" => append_bounded_field(&mut size_raw, &text, "Size")?,
+          "ETag" => append_bounded_field(&mut content_hash, &text, "ETag")?,
+          "LastModified" => append_bounded_field(&mut uploaded_at, &text, "LastModified")?,
+          _ => {}
+        }
+      }
+      Ok(Event::End(_)) => {
+        if in_contents {
+          if contents_depth == 0 {
+            in_contents = false;
+            current_tag.clear();
+            if !key.is_empty() {
+              let relative_key = if !strip_prefix.is_empty() {
+                let Some(stripped) = key.strip_prefix(&strip_prefix) else {
+                  warn!(
+                    key = %key,
+                    prefix = %strip_prefix,
+                    "skipping S3/B2 listing key outside user_prefix"
+                  );
+                  continue;
+                };
+                stripped.to_string()
+              } else {
+                key.clone()
+              };
+
+              if !is_safe_relative_key(&relative_key) {
+                warn!(
+                  key = %key,
+                  "skipping S3/B2 listing key containing disallowed path traversal or control chars"
+                );
+                continue;
+              }
+
+              let size_bytes = size_raw.trim().parse::<u64>().map_err(|_| {
+                UploadError::UploadFailed(format!(
+                  "invalid S3/B2 XML <Size> value: '{}'",
+                  size_raw.trim()
+                ))
+              })?;
+
+              files.push(RemoteFileInfo {
+                key: relative_key,
+                size_bytes,
+                content_hash: content_hash.trim().trim_matches('"').to_string(),
+                uploaded_at: uploaded_at.trim().to_string(),
+              });
+            }
+          } else {
+            contents_depth -= 1;
+            if contents_depth == 0 {
+              current_tag.clear();
+            }
+          }
+        }
+      }
+      Ok(Event::Eof) => break,
+      Err(err) => {
+        return Err(UploadError::UploadFailed(format!(
+          "invalid S3/B2 XML response: {err}"
+        )));
+      }
+      _ => {}
+    }
+  }
+
+  if !saw_list_bucket_result {
+    return Err(UploadError::UploadFailed(
+      "S3/B2 XML response missing <ListBucketResult> root element".into(),
+    ));
+  }
+
+  Ok(files)
+}
 
 #[cfg(test)]
 mod tests {
@@ -887,5 +1156,220 @@ mod tests {
         "delete_file should reject {bad:?}"
       );
     }
+  }
+
+  #[test]
+  fn parse_s3_list_bucket_xml_extracts_objects_and_strips_prefix() {
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Name>justfixit-backups</Name>
+  <Contents>
+    <Key>user-42/docs/notes.enc</Key>
+    <LastModified>2026-12-05T06:00:00.000Z</LastModified>
+    <ETag>&quot;abc123def456&quot;</ETag>
+    <Size>4096</Size>
+  </Contents>
+  <Contents>
+    <Key>user-42/photos/pic.enc</Key>
+    <LastModified>2026-12-05T06:05:00.000Z</LastModified>
+    <ETag>"deadbeef"</ETag>
+    <Size>8192</Size>
+  </Contents>
+</ListBucketResult>"#;
+
+    let items = parse_s3_list_bucket_xml(xml, "user-42").expect("parse S3 XML");
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].key, "docs/notes.enc");
+    assert_eq!(items[0].size_bytes, 4096);
+    assert_eq!(items[0].content_hash, "abc123def456");
+    assert_eq!(items[0].uploaded_at, "2026-12-05T06:00:00.000Z");
+    assert_eq!(items[1].key, "photos/pic.enc");
+    assert_eq!(items[1].content_hash, "deadbeef");
+  }
+
+  #[tokio::test]
+  async fn usage_sum_saturates_on_u64_overflow() {
+    let huge_files = vec![
+      RemoteFileInfo {
+        key: "a.enc".to_string(),
+        size_bytes: u64::MAX - 10,
+        content_hash: "h1".to_string(),
+        uploaded_at: String::new(),
+      },
+      RemoteFileInfo {
+        key: "b.enc".to_string(),
+        size_bytes: 100,
+        content_hash: "h2".to_string(),
+        uploaded_at: String::new(),
+      },
+    ];
+    assert_eq!(sum_file_sizes_saturating(&huge_files), u64::MAX);
+
+    // Also verify LocalBackend::get_usage saturates on huge sidecar metadata instead of aborting.
+    let tmp = TempDir::new().unwrap();
+    let backend = local_backend(&tmp);
+    backend.upload_file("a.enc", b"a", "h1").await.unwrap();
+    backend.upload_file("b.enc", b"b", "h2").await.unwrap();
+    std::fs::write(
+      tmp.path().join("a.enc.meta.json"),
+      serde_json::to_string(&huge_files[0]).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+      tmp.path().join("b.enc.meta.json"),
+      serde_json::to_string(&huge_files[1]).unwrap(),
+    )
+    .unwrap();
+
+    let usage = backend.get_usage().await.unwrap();
+    assert_eq!(usage.file_count, 2);
+    assert_eq!(usage.used_bytes, u64::MAX);
+  }
+
+  #[test]
+  fn parse_s3_list_bucket_xml_enforces_entry_cap() {
+    let mut xml = String::from("<ListBucketResult>");
+    for i in 0..=MAX_LIST_BUCKET_ENTRIES {
+      xml.push_str(&format!(
+        "<Contents><Key>user-1/f{i}.enc</Key><Size>1</Size></Contents>"
+      ));
+    }
+    xml.push_str("</ListBucketResult>");
+
+    let err = parse_s3_list_bucket_xml(&xml, "user-1").unwrap_err();
+    assert!(
+      err.to_string().contains("exceeded maximum"),
+      "unexpected error: {err}"
+    );
+  }
+
+  #[test]
+  fn parse_s3_list_bucket_xml_enforces_field_length_cap() {
+    let oversized_key = format!("user-1/{}", "a".repeat(MAX_XML_FIELD_BYTES + 1));
+    let xml = format!(
+      "<ListBucketResult><Contents><Key>{oversized_key}</Key><Size>1</Size></Contents></ListBucketResult>"
+    );
+    let err = parse_s3_list_bucket_xml(&xml, "user-1").unwrap_err();
+    assert!(
+      err.to_string().contains("exceeded maximum length"),
+      "unexpected error: {err}"
+    );
+  }
+
+  #[test]
+  fn parse_s3_list_bucket_xml_ignores_nested_owner_and_non_direct_children() {
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult>
+  <Contents>
+    <Owner>
+      <ID>owner-should-be-ignored</ID>
+      <Key>user-42/poisoned.enc</Key>
+      <Size>999999</Size>
+      <ETag>"bad"</ETag>
+      <LastModified>1999-01-01T00:00:00Z</LastModified>
+    </Owner>
+    <Key>user-42/docs/clean.enc</Key>
+    <LastModified>2026-12-06T00:00:00Z</LastModified>
+    <ETag>"goodhash"</ETag>
+    <Size>512</Size>
+  </Contents>
+</ListBucketResult>"#;
+
+    let items = parse_s3_list_bucket_xml(xml, "user-42").expect("parse S3 XML with <Owner>");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].key, "docs/clean.enc");
+    assert_eq!(items[0].size_bytes, 512);
+    assert_eq!(items[0].content_hash, "goodhash");
+    assert_eq!(items[0].uploaded_at, "2026-12-06T00:00:00Z");
+  }
+
+  #[test]
+  fn parse_s3_list_bucket_xml_filters_outside_prefix_and_traversal_keys() {
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult>
+  <Contents>
+    <Key>other-user/secret.enc</Key>
+    <Size>100</Size>
+  </Contents>
+  <Contents>
+    <Key>user-42/../other-user/secret.enc</Key>
+    <Size>200</Size>
+  </Contents>
+  <Contents>
+    <Key>user-42/docs/../escape.enc</Key>
+    <Size>300</Size>
+  </Contents>
+  <Contents>
+    <Key>user-42/</Key>
+    <Size>0</Size>
+  </Contents>
+  <Contents>
+    <Key>user-42/valid/report.enc</Key>
+    <Size>400</Size>
+  </Contents>
+</ListBucketResult>"#;
+
+    let items = parse_s3_list_bucket_xml(xml, "user-42").expect("parse S3 XML");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].key, "valid/report.enc");
+    assert_eq!(items[0].size_bytes, 400);
+  }
+
+  #[tokio::test]
+  async fn read_bounded_response_text_rejects_oversized_content_length_and_stream() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // 1. Oversized Content-Length header rejected immediately.
+    let listener1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr1 = listener1.local_addr().unwrap();
+    let server1 = tokio::spawn(async move {
+      let (mut socket, _) = listener1.accept().await.unwrap();
+      let mut req_buf = [0u8; 512];
+      let _ = socket.read(&mut req_buf).await;
+      let resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        MAX_LIST_RESPONSE_BYTES + 1
+      );
+      let _ = socket.write_all(resp.as_bytes()).await;
+    });
+
+    let b2 = B2Backend::new(&format!("http://{addr1}"), "bkt", "k", "s", "user-1");
+    let err = b2.list_files(None).await.unwrap_err();
+    assert!(
+      err.to_string().contains("exceeds maximum allowed size"),
+      "expected Content-Length cap error, got: {err}"
+    );
+    let _ = server1.await;
+
+    // 2. Chunked stream without Content-Length exceeding byte cap rejected mid-stream.
+    let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let server2 = tokio::spawn(async move {
+      let (mut socket, _) = listener2.accept().await.unwrap();
+      let mut req_buf = [0u8; 512];
+      let _ = socket.read(&mut req_buf).await;
+      let body = "x".repeat(256);
+      let resp = format!(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+        body.len(),
+        body
+      );
+      let _ = socket.write_all(resp.as_bytes()).await;
+    });
+
+    let resp = reqwest::Client::new()
+      .get(format!("http://{addr2}/"))
+      .send()
+      .await
+      .unwrap();
+    let stream_err = read_bounded_response_text(resp, 128).await.unwrap_err();
+    assert!(
+      stream_err
+        .to_string()
+        .contains("exceeded maximum allowed size"),
+      "expected streaming cap error, got: {stream_err}"
+    );
+    let _ = server2.await;
   }
 }

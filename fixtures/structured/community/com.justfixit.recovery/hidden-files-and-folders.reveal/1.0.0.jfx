@@ -1,0 +1,119 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.recovery.hidden-files-and-folders.reveal",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Where Did My Pictures Go? Unhide Hidden Files & Restore Photo Previews",
+    "description": "Helps locate 'vanished' photos, folders, or USB drive pictures that were accidentally hidden by malware or Explorer settings: enables showing hidden files and file extensions in File Explorer and rebuilds the thumbnail cache so pictures show real image previews.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "disk",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "missing-pictures",
+      "hidden-files",
+      "photos",
+      "explorer",
+      "recovery",
+      "disk",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\Hidden' == '2'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Enabling hidden file visibility, file extensions, and rebuilding photo thumbnails'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\Hidden' 'REG_DWORD' '1'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\HideFileExt' 'REG_DWORD' '0'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 4,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\Hidden' == '1' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\HideFileExt' == '0' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 6,
+        "op": "CLEAR_THUMBNAIL_CACHE",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Hidden files and extensions are now visible in File Explorer.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\Hidden' 'REG_DWORD' '2'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 2,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\HideFileExt' 'REG_DWORD' '1'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Restored default Windows hidden-file and extension visibility.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\Hidden' == '1'",
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\HideFileExt' == '0'"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "5288258c846a1b187d37720dedb5ae3db618aae6b2a63a8bd44e664493f702960667e2154fbe801aae2631c3c9005c8aff626e15bcc3ab69212fc35551ee6507",
+      "certificate": "production-ed25519-vendor-com-justfixit-recovery-hidden-files-and-folders-reveal"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "5288258c846a1b187d37720dedb5ae3db618aae6b2a63a8bd44e664493f702960667e2154fbe801aae2631c3c9005c8aff626e15bcc3ab69212fc35551ee6507",
+      "certificate": "production-ed25519-platform-com-justfixit-recovery-hidden-files-and-folders-reveal"
+    },
+    "content_hash": "sha256:8a7b9b3cc0e738a53c9ad77273d7e778decee579e613f0750a2d34e2a3438d79"
+  }
+}

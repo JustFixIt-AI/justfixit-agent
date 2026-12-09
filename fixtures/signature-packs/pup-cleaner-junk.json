@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "pack_id": "pup-cleaner-junk",
+  "version": "2026.12.05",
+  "sequence": 1,
+  "ring": "production",
+  "min_agent": "0.1.0",
+  "license": "Apache-2.0",
+  "rules": [
+    {
+      "id": "pup.adware.browser-toolbar-bundle",
+      "category": "pup",
+      "severity": "high",
+      "description": "Detects bundled potentially unwanted adware/toolbar installers eligible for malware/PUP cleanup",
+      "pattern": "pup:adware_bundle_detected",
+      "recommended_package_id": "com.justfixit.partner.adwcleaner.install"
+    },
+    {
+      "id": "cleaner.windows.temp-cache-bloat",
+      "category": "cleaner",
+      "severity": "medium",
+      "description": "Detects excessive Windows temp, crash-dump, and Delivery Optimization cache growth (>2 GB)",
+      "pattern": "disk:windows_temp_bloat_high",
+      "recommended_package_id": "com.justfixit.performance.windows-disk-deep-clean"
+    },
+    {
+      "id": "cleaner.windows.bleachbit-community-cleanup",
+      "category": "cleaner",
+      "severity": "low",
+      "description": "Detects multi-application temporary junk files eligible for automated temp cleanup",
+      "pattern": "cleaner:multi_app_junk_detected",
+      "recommended_package_id": "com.justfixit.partner.bleachbit.install-ready"
+    },
+    {
+      "id": "cleaner.windows.ccleaner-stale-install",
+      "category": "cleaner",
+      "severity": "low",
+      "description": "Detects stale startup/cleaner remnants slowing boot performance",
+      "pattern": "partner:ccleaner_outdated",
+      "recommended_package_id": "com.justfixit.partner.ccleaner.update-and-prep"
+    },
+    {
+      "id": "cleaner.macos.privacy-and-cache-bloat",
+      "category": "cleaner",
+      "severity": "medium",
+      "description": "Detects accumulated macOS browser caches, session artifacts, and privacy trace bloat",
+      "pattern": "macos:privacy_cache_bloat",
+      "recommended_package_id": "com.apple.macos-privacy.cleaner"
+    },
+    {
+      "id": "perf.windows.search-indexer-runaway-cpu",
+      "category": "performance",
+      "severity": "medium",
+      "description": "Detects runaway Windows SearchIndexer background CPU consumption slowing the desktop",
+      "pattern": "proc:SearchIndexer.exe:cpu_high",
+      "recommended_package_id": "com.justfixit.performance.windows-high-cpu-search-and-store"
+    },
+    {
+      "id": "cleaner.windows.storage-sense-disabled-low-disk",
+      "category": "cleaner",
+      "severity": "medium",
+      "description": "Detects critically low Windows system drive free space with Storage Sense disabled",
+      "pattern": "disk:low_free_space_storage_sense_off",
+      "recommended_package_id": "com.justfixit.performance.windows-storage-sense.enable"
+    }
+  ]
+}

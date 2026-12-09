@@ -46,7 +46,7 @@
 
   <div class="categories">
     {#each categories as cat}
-      <button data-testid="category-picker-select" class="cat-card" onclick={() => handleSelect(cat.id)}>
+      <button data-testid={`category-picker-select-${cat.id}`} class="cat-card" onclick={() => handleSelect(cat.id)}>
         <div class="cat-icon">
           {@html iconSvgs[cat.icon]}
         </div>

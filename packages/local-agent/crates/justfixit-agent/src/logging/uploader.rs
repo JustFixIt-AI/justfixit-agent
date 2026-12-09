@@ -80,10 +80,9 @@ pub async fn upload_to_gcs(
     encoded_name
   );
 
-  let client = reqwest::Client::builder()
-    .pool_max_idle_per_host(10)
-    .pool_idle_timeout(std::time::Duration::from_secs(90))
-    .timeout(std::time::Duration::from_secs(30))
+  let client = crate::security::tls::hardened_http_client_builder()
+    .expect("hardened TLS config should initialize")
+    .https_only(true)
     .build()
     .expect("reqwest client build should not fail");
   let response = client

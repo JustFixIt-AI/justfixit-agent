@@ -6,8 +6,8 @@ JustFixIt.AI's core agent, JFX fix language, MCP server, SDKs, and **JustFixIt C
 
 A self-hosted deployment has three independent pieces:
 
-1. **Local Agent (`justfixit-agent`):** Runs on Windows, macOS, or Linux, executes only typed JFX operations (zero arbitrary shell commands), and verifies SHA-256 + Ed25519 signatures before running any package.
-2. **Community Management Server (`@justfixit/cloud-ce`):** Serves your signed static `.jfx` catalog (`catalog.json` + `packages/<id>/<version>.jfx`), handles `/api/v1/*` API calls (compatible with `@justfixit/sdk` and `justfixit` Python SDK), and optionally calls your own local **Ollama** instance for diagnosis fallback.
+1. **Local Agent (`justfixit-agent`):** Runs on Windows, macOS, or Linux, executes only typed JFX operations (zero arbitrary shell commands), creates pre-fix snapshots (including Linux LVM/Btrfs snapshots), verifies Ed25519 v1 and Hybrid PQC v2 (`ML-DSA-87 + ECDSA P-384` / `SHA-384`) signatures before running any package, enforces a signed remote `security_policy.toml` monotonic safety floor, supports live `.jfxsig.gz` signature packs, and includes an on-device `Phi-4` / `Phi-4-mini` triage router with background auto-fix defaulted **OFF**.
+2. **Community Management Server (`@justfixit/cloud-ce`):** Serves your signed static `.jfx` catalog (`catalog.json` + `packages/<id>/<version>.jfx`), handles `/api/v1/*` API calls (compatible with `@justfixit/sdk` — including the 4 reference IoT `ExecutionAgent` plugins: `NetworkSshSnmpAgent`, `PrinterIppMdnsAgent`, `SmartHomePairingAgent`, `MobileCompanionAgent` — and the `justfixit` Python SDK), and optionally routes diagnosis fallback via your own local **Ollama** or `OssFallbackRouter` (`@justfixit/ai-providers`).
 3. **Static Catalog Hosting (Optional):** You can serve `catalog.json` and `packages/<id>/<version>.jfx` directly from `cloud-ce`, GitHub Releases, Firebase Hosting, or a Google Cloud Storage bucket in your own project.
 
 ## Option 1: Local Homelab (Docker Compose + BYO Ollama)
@@ -88,3 +88,5 @@ matches = client.search_sync("dns")
 | Continuously QA-Tested Certified Fix Catalog | Build & sign your own | Included |
 | Fine-Tuned Local GGUF Models & Multi-LLM Consensus | BYO models/keys | Included |
 | Multi-Tenant MSP Fleet Console & Compliance Audit | Single-tenant status UI | Included (MSP / Team) |
+
+Public legal terms (Terms of Service, Privacy Policy, and Legal FAQ) are published at [legal.justfixit.ai](https://legal.justfixit.ai).

@@ -21,29 +21,51 @@ pub(crate) struct OtelConfig {
   service_name: String,
 }
 
-/// Check whether outbound telemetry is enabled (matches `main.rs::telemetry_enabled`
-/// and desktop `telemetry.rs`): disabled by `JUSTFIXIT_TELEMETRY=0|off|false|no`,
-/// non-zero `DO_NOT_TRACK`, or `"telemetry": false` in `~/.justfixit/settings.json` (#197).
-pub(crate) fn is_telemetry_enabled() -> bool {
-  let off = |v: String| {
-    matches!(
-      v.trim().to_ascii_lowercase().as_str(),
-      "0" | "off" | "false" | "no"
-    )
-  };
-  if std::env::var("JUSTFIXIT_TELEMETRY").is_ok_and(off) {
+/// Evaluate fail-closed opt-in telemetry policy from env vars and raw
+/// `settings.json` text (matches desktop `telemetry.rs`, `BUG-046`):
+/// - `JUSTFIXIT_TELEMETRY=0|off|false|no` or non-zero `DO_NOT_TRACK` -> `false`
+/// - `JUSTFIXIT_TELEMETRY=1|on|true|yes` -> `true`
+/// - Otherwise `"telemetry": true` in `~/.justfixit/settings.json` -> `true`
+/// - Missing, unset, or malformed settings -> `false` (strict opt-in).
+pub fn evaluate_telemetry_opt_in(
+  jfx_telemetry_env: Option<&str>,
+  do_not_track_env: Option<&str>,
+  settings_json: Option<&str>,
+) -> bool {
+  if let Some(raw) = jfx_telemetry_env {
+    match raw.trim().to_ascii_lowercase().as_str() {
+      "0" | "off" | "false" | "no" => return false,
+      "1" | "on" | "true" | "yes" => {
+        if do_not_track_env.is_some_and(|v| !v.trim().is_empty() && v.trim() != "0") {
+          return false;
+        }
+        return true;
+      }
+      _ => {}
+    }
+  }
+  if do_not_track_env.is_some_and(|v| !v.trim().is_empty() && v.trim() != "0") {
     return false;
   }
-  if std::env::var("DO_NOT_TRACK").is_ok_and(|v| !v.trim().is_empty() && v.trim() != "0") {
-    return false;
-  }
-  let settings = dirs::home_dir().map(|h| h.join(".justfixit").join("settings.json"));
-  let disabled_in_settings = settings
-    .and_then(|p| std::fs::read_to_string(p).ok())
-    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+  settings_json
+    .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
     .and_then(|v| v.get("telemetry").and_then(serde_json::Value::as_bool))
-    == Some(false);
-  !disabled_in_settings
+    == Some(true)
+}
+
+/// Check whether outbound telemetry is enabled (matches desktop `telemetry.rs`
+/// fail-closed opt-in policy, `BUG-046`).
+pub fn is_telemetry_enabled() -> bool {
+  let jfx_env = std::env::var("JUSTFIXIT_TELEMETRY").ok();
+  let dnt_env = std::env::var("DO_NOT_TRACK").ok();
+  let settings_json = dirs::home_dir()
+    .map(|h| h.join(".justfixit").join("settings.json"))
+    .and_then(|p| std::fs::read_to_string(p).ok());
+  evaluate_telemetry_opt_in(
+    jfx_env.as_deref(),
+    dnt_env.as_deref(),
+    settings_json.as_deref(),
+  )
 }
 
 impl OtelConfig {
@@ -180,5 +202,36 @@ mod tests {
   fn otel_config_default_service_name() {
     let config = OtelConfig::new("http://localhost:4317", "justfixit-agent");
     assert_eq!(config.service_name(), "justfixit-agent");
+  }
+
+  #[test]
+  fn telemetry_is_fail_closed_opt_in_and_honors_env_overrides() {
+    // Missing / empty / malformed settings default OFF (strict opt-in).
+    assert!(!evaluate_telemetry_opt_in(None, None, None));
+    assert!(!evaluate_telemetry_opt_in(None, None, Some("{}")));
+    assert!(!evaluate_telemetry_opt_in(None, None, Some("not-json")));
+    assert!(!evaluate_telemetry_opt_in(
+      None,
+      None,
+      Some(r#"{"telemetry": false}"#)
+    ));
+    // Explicit opt-in enables telemetry unless DNT or JUSTFIXIT_TELEMETRY=0 disables it.
+    assert!(evaluate_telemetry_opt_in(
+      None,
+      None,
+      Some(r#"{"telemetry": true}"#)
+    ));
+    assert!(!evaluate_telemetry_opt_in(
+      None,
+      Some("1"),
+      Some(r#"{"telemetry": true}"#)
+    ));
+    assert!(!evaluate_telemetry_opt_in(
+      Some("0"),
+      None,
+      Some(r#"{"telemetry": true}"#)
+    ));
+    assert!(evaluate_telemetry_opt_in(Some("1"), None, None));
+    assert!(!evaluate_telemetry_opt_in(Some("1"), Some("1"), None));
   }
 }

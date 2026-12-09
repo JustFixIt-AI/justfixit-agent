@@ -6,6 +6,7 @@
 
 pub mod command_whitelist;
 pub mod prompt_sanitizer;
+pub mod remote_policy;
 pub mod safe_executor;
 pub mod signatures;
 pub mod tls;

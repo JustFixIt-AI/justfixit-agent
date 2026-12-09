@@ -42,7 +42,8 @@ struct ConsentGrant {
 }
 
 fn build_mcp_http_client() -> reqwest::Client {
-  let builder = reqwest::Client::builder()
+  let builder = crate::security::tls::hardened_http_client_builder()
+    .expect("hardened TLS config should initialize")
     .connect_timeout(MCP_HTTP_CONNECT_TIMEOUT)
     .timeout(MCP_HTTP_REQUEST_TIMEOUT)
     .redirect(reqwest::redirect::Policy::none());

@@ -160,6 +160,11 @@ pub enum HelperRequest {
     /// pure-system packages.
     #[serde(default)]
     step_indices: Option<Vec<usize>>,
+    /// Explicit backup scope requested by the user/agent (`targeted_files`,
+    /// `full_machine`, or `skip_malware_safe`). Defaults to `None` when omitted
+    /// by older callers (which falls back to `FullMachine`).
+    #[serde(default)]
+    backup_scope: Option<crate::agent::snapshot::BackupScope>,
   },
   /// Roll back a previously recorded helper-owned undo handle.
   ///
@@ -194,11 +199,17 @@ pub struct HelperUndoResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum HelperResponse {
-  /// Liveness response reporting agent crate version, elevation state, and OS.
+  /// Liveness response reporting agent crate version, elevation state, OS,
+  /// and whether this helper enforces `ExecuteSignedPackage.backup_scope`.
   Health {
     version: String,
     elevated: bool,
     platform: String,
+    /// `true` on `FEAT-011`+ helpers that honor `backup_scope`. Legacy helpers
+    /// omit this field, which deserializes to `false` so clients never
+    /// downgrade `skip_malware_safe`/`targeted_files` to a legacy helper.
+    #[serde(default)]
+    supports_backup_scope: bool,
   },
   /// Signed JFX execution completed; payload carries the resulting outcome.
   Executed { outcome: ExecutionOutcome },
@@ -488,5 +499,39 @@ mod tests {
       .await
       .expect("valid CRLF frame must succeed");
     assert_eq!(line, "{\"op\":\"health\"}");
+  }
+
+  #[test]
+  fn legacy_health_response_defaults_supports_backup_scope_to_false_and_rejects_bad_scope() {
+    let legacy_json =
+      r#"{"status":"health","version":"0.1.5","elevated":true,"platform":"windows"}"#;
+    let parsed: HelperResponse = serde_json::from_str(legacy_json).expect("legacy health parses");
+    match parsed {
+      HelperResponse::Health {
+        supports_backup_scope,
+        ..
+      } => assert!(
+        !supports_backup_scope,
+        "legacy helper omitting supports_backup_scope must deserialize as false"
+      ),
+      other => panic!("expected Health, got {other:?}"),
+    }
+
+    let modern_json = r#"{"status":"health","version":"0.1.5","elevated":true,"platform":"windows","supports_backup_scope":true}"#;
+    let parsed_modern: HelperResponse =
+      serde_json::from_str(modern_json).expect("modern health parses");
+    match parsed_modern {
+      HelperResponse::Health {
+        supports_backup_scope,
+        ..
+      } => assert!(supports_backup_scope),
+      other => panic!("expected Health, got {other:?}"),
+    }
+
+    let bad_req = r#"{"op":"execute_signed_package","package_json":"{}","expected_content_hash":"sha256:00","backup_scope":"not_a_real_scope"}"#;
+    assert!(
+      serde_json::from_str::<HelperRequest>(bad_req).is_err(),
+      "unknown backup_scope must fail deserialization fail-closed"
+    );
   }
 }

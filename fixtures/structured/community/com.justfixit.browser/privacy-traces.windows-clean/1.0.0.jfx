@@ -1,0 +1,151 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.browser.privacy-traces.windows-clean",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Windows Browser & Activity Privacy Trace Cleanup",
+    "description": "Safely cleans everyday Windows browsing and activity traces: closes Chrome, Edge, and Firefox cleanly, clears browser caches, thumbnail previews, and temporary files, and turns off Windows Activity History feed logging without touching any personal documents or photos.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "privacy",
+    "risk_level": "medium",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "privacy",
+      "cleaner",
+      "history",
+      "thumbnails",
+      "browser",
+      "cache",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_DISK free 'C:' 1 == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Closing browsers and clearing regenerable privacy caches'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "KILL_PROCESS 'chrome.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "KILL_PROCESS 'msedge.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "KILL_PROCESS 'firefox.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "CLEAR_BROWSER_CACHE 'chrome'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 7,
+        "op": "CLEAR_BROWSER_CACHE 'edge'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 8,
+        "op": "CLEAR_BROWSER_CACHE 'firefox'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 9,
+        "op": "CLEAR_THUMBNAIL_CACHE",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 10,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 11,
+        "op": "SET_REGISTRY 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\System\\EnableActivityFeed' 'REG_DWORD' '0'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 12,
+        "op": "VERIFY READ_REGISTRY 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\System\\EnableActivityFeed' == '0' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 13,
+        "op": "FLUSH_DNS",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 14,
+        "op": "LOG 'Windows privacy traces and browser caches cleaned safely.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "DELETE_REGISTRY 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\System\\EnableActivityFeed'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Restored default Windows Activity History policy; caches regenerate automatically.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "READ_REGISTRY 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\System\\EnableActivityFeed' == '0'"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "2d970ed2a5b02dc8785d18d5e4fdb494ca8e906612cec482e22565dcf17d1a8b86fc8d5909e03381317cd4efa4238233f235d4cd24a0fc3dd760e79c7544850b",
+      "certificate": "production-ed25519-vendor-com-justfixit-browser-privacy-traces-windows-clean"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "2d970ed2a5b02dc8785d18d5e4fdb494ca8e906612cec482e22565dcf17d1a8b86fc8d5909e03381317cd4efa4238233f235d4cd24a0fc3dd760e79c7544850b",
+      "certificate": "production-ed25519-platform-com-justfixit-browser-privacy-traces-windows-clean"
+    },
+    "content_hash": "sha256:e7aee0ec5a7be0928027841213ea1ebf7f777422f1b42f59538e4311f63e645d"
+  }
+}

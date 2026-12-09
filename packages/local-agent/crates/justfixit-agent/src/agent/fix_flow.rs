@@ -112,21 +112,22 @@ pub enum VerifiedPackage {
   Legacy(JfxPackage),
 }
 
-/// Load and verify a certified package by id from the local cache, returning
-/// both the verified package and the exact hex SHA-256 of the verified bytes
-/// from a single read (eliminating double-read TOCTOU).
+/// Load and verify a certified package by id from the local cache against one
+/// or more trusted Ed25519 keys (primary + validated rotation keys, `BUG-041`),
+/// returning both the verified package and the exact hex SHA-256 of the
+/// verified bytes from a single read (eliminating double-read TOCTOU).
 ///
 /// Enforces:
-/// 1. Non-empty trust anchor (`NoTrustedKey` fail-closed).
-/// 2. Load-time Ed25519 SignatureGate (`justfixit_jfx::load_verified`, RFC 8785 JCS).
+/// 1. Non-empty trust anchor list (`NoTrustedKey` fail-closed).
+/// 2. Load-time Ed25519 SignatureGate (`load_verified_with_trusted_keys`, RFC 8785 JCS).
 /// 3. Exact `loaded.package_id == fix_package_id` binding (prevents cross-package
 ///    cache substitution attacks).
-pub fn load_cached_verified_package_with_hash(
+pub fn load_cached_verified_package_with_keys_and_hash(
   cache: &PackageCache,
   fix_package_id: &str,
-  trusted_key_hex: &str,
+  trusted_keys: &[String],
 ) -> Result<(VerifiedPackage, String), FixFlowError> {
-  if trusted_key_hex.trim().is_empty() {
+  if !trusted_keys.iter().any(|k| !k.trim().is_empty()) {
     return Err(FixFlowError::NoTrustedKey);
   }
 
@@ -141,12 +142,13 @@ pub fn load_cached_verified_package_with_hash(
   use sha2::{Digest, Sha256};
   let sha256_hex = format!("{:x}", Sha256::digest(&bytes));
 
-  let loaded = justfixit_jfx::load_verified(&bytes, trusted_key_hex).map_err(|e| {
-    FixFlowError::SignatureRejected {
-      id: fix_package_id.to_string(),
-      reason: e.to_string(),
-    }
-  })?;
+  let loaded =
+    crate::cache::load_verified_with_trusted_keys(&bytes, trusted_keys).map_err(|reason| {
+      FixFlowError::SignatureRejected {
+        id: fix_package_id.to_string(),
+        reason,
+      }
+    })?;
 
   if loaded.package_id != fix_package_id {
     return Err(FixFlowError::SignatureRejected {
@@ -175,6 +177,34 @@ pub fn load_cached_verified_package_with_hash(
       reason: e.to_string(),
     })?;
   Ok((VerifiedPackage::Legacy(legacy), sha256_hex))
+}
+
+/// Load and verify a certified package by id from the local cache against a
+/// single `trusted_key_hex`, returning `(VerifiedPackage, sha256_hex)`.
+pub fn load_cached_verified_package_with_hash(
+  cache: &PackageCache,
+  fix_package_id: &str,
+  trusted_key_hex: &str,
+) -> Result<(VerifiedPackage, String), FixFlowError> {
+  if trusted_key_hex.trim().is_empty() {
+    return Err(FixFlowError::NoTrustedKey);
+  }
+  load_cached_verified_package_with_keys_and_hash(
+    cache,
+    fix_package_id,
+    &[trusted_key_hex.to_string()],
+  )
+}
+
+/// Load a certified package by id from the local cache against one or more
+/// trusted Ed25519 keys (`BUG-041`).
+pub fn load_cached_verified_package_with_keys(
+  cache: &PackageCache,
+  fix_package_id: &str,
+  trusted_keys: &[String],
+) -> Result<VerifiedPackage, FixFlowError> {
+  load_cached_verified_package_with_keys_and_hash(cache, fix_package_id, trusted_keys)
+    .map(|(pkg, _)| pkg)
 }
 
 /// Load a certified package by id from the local cache: resolve the bytes
@@ -206,6 +236,158 @@ pub fn load_cached_package(
   }
 }
 
+/// Optional caller-supplied symptom/problem context unioned with the verified
+/// signed package metadata when computing a post-routing [`BackupScope`]
+/// (`BUG-036`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BackupScopeContext<'a> {
+  pub category: &'a str,
+  pub title: &'a str,
+  pub summary: &'a str,
+}
+
+/// Resolve the effective [`ExecutionGates`] for a verified package.
+///
+/// When `gates.explicit_backup_scope()` is `Some(scope)`, preserves the caller's
+/// explicit scope. When `None` (no caller override), derives the scope AFTER
+/// routing and Ed25519 verification from the signed package's own metadata
+/// unioned with `context` (`BUG-036`), preventing pre-routing callers from
+/// freezing `TargetedFiles` on malware/security or deep-system packages.
+fn resolve_gates_for_verified_package(
+  verified: &VerifiedPackage,
+  gates: &ExecutionGates,
+  context: Option<&BackupScopeContext<'_>>,
+) -> (ExecutionGates, crate::agent::snapshot::BackupScope) {
+  if let Some(explicit) = gates.explicit_backup_scope() {
+    return (gates.clone(), explicit);
+  }
+  let ctx = context.copied().unwrap_or_default();
+  let rec = crate::agent::snapshot::recommend_backup_scope_for_verified_package(
+    verified,
+    ctx.category,
+    ctx.title,
+    ctx.summary,
+    false,
+    false,
+  );
+  (
+    gates.clone().with_backup_scope(rec.recommended_scope),
+    rec.recommended_scope,
+  )
+}
+
+/// Decode a hex string into bytes, returning `None` on odd length or invalid hex.
+fn decode_hex_bytes(hex_str: &str) -> Option<Vec<u8>> {
+  let s = hex_str.trim();
+  if !s.len().is_multiple_of(2) {
+    return None;
+  }
+  let mut out = Vec::with_capacity(s.len() / 2);
+  for chunk in s.as_bytes().chunks_exact(2) {
+    let pair = std::str::from_utf8(chunk).ok()?;
+    out.push(u8::from_str_radix(pair, 16).ok()?);
+  }
+  Some(out)
+}
+
+/// Decode a 64-character hex Ed25519 public key into 32 bytes.
+fn decode_ed25519_pubkey_hex(hex_str: &str) -> Option<[u8; 32]> {
+  let bytes = decode_hex_bytes(hex_str)?;
+  bytes.try_into().ok()
+}
+
+/// Execute a cached certified package verified against one or more trusted
+/// Ed25519 keys (primary + validated rotation keys, `BUG-041`), resolving
+/// `BackupScope` from verified signed package metadata unioned with `context`
+/// whenever `gates.explicit_backup_scope()` is `None` (`BUG-036`).
+pub async fn execute_cached_package_with_keys_and_context(
+  cache: &PackageCache,
+  fix_package_id: &str,
+  trusted_keys: &[String],
+  gates: &ExecutionGates,
+  context: Option<&BackupScopeContext<'_>>,
+  dry_run: bool,
+) -> Result<(crate::ExecutionOutcome, crate::agent::snapshot::BackupScope), FixFlowError> {
+  let verified = load_cached_verified_package_with_keys(cache, fix_package_id, trusted_keys)?;
+  let (resolved_gates, resolved_scope) =
+    resolve_gates_for_verified_package(&verified, gates, context);
+  let outcome = match verified {
+    VerifiedPackage::Wire(loaded) => {
+      crate::agent::jfx_runner::execute_wire_package_gated(&loaded, &resolved_gates, dry_run)
+        .await?
+    }
+    VerifiedPackage::Legacy(package) => {
+      let decoded: Vec<[u8; 32]> = trusted_keys
+        .iter()
+        .filter_map(|k| decode_ed25519_pubkey_hex(k))
+        .collect();
+      if decoded.is_empty() {
+        return Err(FixFlowError::NoTrustedKey);
+      }
+      let canonical = executor::canonical_package_bytes(&package);
+      let sig_bytes = decode_hex_bytes(&package.signature);
+      let chosen = sig_bytes
+        .as_deref()
+        .and_then(|sig| {
+          decoded
+            .iter()
+            .find(|pk| crate::security::signatures::verify_signature(pk, &canonical, sig).is_ok())
+        })
+        .unwrap_or(&decoded[0]);
+      executor::execute_package_gated(&package, chosen, dry_run, &resolved_gates).await?
+    }
+  };
+  Ok((outcome, resolved_scope))
+}
+
+/// Execute a cached certified package verified against one or more trusted
+/// Ed25519 keys (primary + validated rotation keys, `BUG-041`).
+pub async fn execute_cached_package_with_keys(
+  cache: &PackageCache,
+  fix_package_id: &str,
+  trusted_keys: &[String],
+  gates: &ExecutionGates,
+  dry_run: bool,
+) -> Result<crate::ExecutionOutcome, FixFlowError> {
+  execute_cached_package_with_keys_and_context(
+    cache,
+    fix_package_id,
+    trusted_keys,
+    gates,
+    None,
+    dry_run,
+  )
+  .await
+  .map(|(outcome, _)| outcome)
+}
+
+/// Execute a cached certified package through the single gated entry point,
+/// resolving `BackupScope` from the verified signed package metadata unioned with
+/// `context` whenever `gates.explicit_backup_scope()` is `None`.
+pub async fn execute_cached_package_with_context(
+  cache: &PackageCache,
+  fix_package_id: &str,
+  trust: &TrustContext<'_>,
+  gates: &ExecutionGates,
+  context: Option<&BackupScopeContext<'_>>,
+  dry_run: bool,
+) -> Result<(crate::ExecutionOutcome, crate::agent::snapshot::BackupScope), FixFlowError> {
+  let verified = load_cached_verified_package(cache, fix_package_id, trust.trusted_key_hex)?;
+  let (resolved_gates, resolved_scope) =
+    resolve_gates_for_verified_package(&verified, gates, context);
+  let outcome = match verified {
+    VerifiedPackage::Wire(loaded) => {
+      crate::agent::jfx_runner::execute_wire_package_gated(&loaded, &resolved_gates, dry_run)
+        .await?
+    }
+    VerifiedPackage::Legacy(package) => {
+      executor::execute_package_gated(&package, trust.executor_pubkey, dry_run, &resolved_gates)
+        .await?
+    }
+  };
+  Ok((outcome, resolved_scope))
+}
+
 /// Execute a cached certified package through the single gated entry point
 /// (kill switch + consent + whitelist + snapshot + auto-rollback). Shared by
 /// `discover_and_fix`, `RepairLoop`, and the Fix It path (`approve_and_execute_fix`).
@@ -216,14 +398,149 @@ pub async fn execute_cached_package(
   gates: &ExecutionGates,
   dry_run: bool,
 ) -> Result<crate::ExecutionOutcome, FixFlowError> {
-  match load_cached_verified_package(cache, fix_package_id, trust.trusted_key_hex)? {
-    VerifiedPackage::Wire(loaded) => {
-      Ok(crate::agent::jfx_runner::execute_wire_package_gated(&loaded, gates, dry_run).await?)
-    }
-    VerifiedPackage::Legacy(package) => {
-      Ok(executor::execute_package_gated(&package, trust.executor_pubkey, dry_run, gates).await?)
-    }
+  execute_cached_package_with_context(cache, fix_package_id, trust, gates, None, dry_run)
+    .await
+    .map(|(outcome, _)| outcome)
+}
+
+/// Run the generic discover -> load -> execute loop with optional caller
+/// problem/symptom context for post-routing backup-scope resolution, returning
+/// both the [`FixFlowOutcome`] and the resolved [`BackupScope`] (when executed).
+#[allow(clippy::too_many_arguments)]
+pub async fn diagnose_and_fix_with_context(
+  router: &DiagnosticRouter,
+  cache: &PackageCache,
+  symptoms: &[String],
+  platform: &str,
+  trust: &TrustContext<'_>,
+  gates: &ExecutionGates,
+  context: Option<&BackupScopeContext<'_>>,
+  dry_run: bool,
+) -> Result<(FixFlowOutcome, Option<crate::agent::snapshot::BackupScope>), FixFlowError> {
+  if trust.trusted_key_hex.trim().is_empty() {
+    return Err(FixFlowError::NoTrustedKey);
   }
+
+  // 1. Diagnose / route.
+  let decision = router.route(symptoms, platform).await?;
+
+  // 2. Only the JFX-index fast path yields a directly-executable certified
+  //    package. Anything else (local LLM, cloud) is an AI-path fallback.
+  let fix_package_id = match (decision.source.as_str(), &decision.fix_package_id) {
+    (JFX_INDEX_SOURCE, Some(id)) => id.clone(),
+    _ => return Ok((FixFlowOutcome::LlmFallback { decision }, None)),
+  };
+
+  // 3-5. Resolve from the cache, verify, derive post-routing BackupScope from
+  //      verified package metadata + symptom context when no explicit override
+  //      was supplied, and run through the gated executor.
+  let symptom_summary = symptoms.join(" ");
+  let merged_summary = match context {
+    Some(ctx) if !ctx.summary.is_empty() => format!("{} {symptom_summary}", ctx.summary),
+    _ => symptom_summary,
+  };
+  let effective_ctx = BackupScopeContext {
+    category: context.map_or("", |c| c.category),
+    title: context.map_or("", |c| c.title),
+    summary: &merged_summary,
+  };
+  let (outcome, resolved_scope) = execute_cached_package_with_context(
+    cache,
+    &fix_package_id,
+    trust,
+    gates,
+    Some(&effective_ctx),
+    dry_run,
+  )
+  .await?;
+
+  Ok((
+    FixFlowOutcome::Executed {
+      fix_package_id,
+      decision,
+      outcome,
+    },
+    Some(resolved_scope),
+  ))
+}
+
+/// Run the generic discover -> load -> execute loop against one or more trusted
+/// Ed25519 keys (primary + validated rotation keys, `BUG-041`) with optional
+/// caller problem/symptom context for post-routing backup-scope resolution (`BUG-036`).
+#[allow(clippy::too_many_arguments)]
+pub async fn diagnose_and_fix_with_keys_and_context(
+  router: &DiagnosticRouter,
+  cache: &PackageCache,
+  symptoms: &[String],
+  platform: &str,
+  trusted_keys: &[String],
+  gates: &ExecutionGates,
+  context: Option<&BackupScopeContext<'_>>,
+  dry_run: bool,
+) -> Result<(FixFlowOutcome, Option<crate::agent::snapshot::BackupScope>), FixFlowError> {
+  if !trusted_keys.iter().any(|k| !k.trim().is_empty()) {
+    return Err(FixFlowError::NoTrustedKey);
+  }
+
+  let decision = router.route(symptoms, platform).await?;
+  let fix_package_id = match (decision.source.as_str(), &decision.fix_package_id) {
+    (JFX_INDEX_SOURCE, Some(id)) => id.clone(),
+    _ => return Ok((FixFlowOutcome::LlmFallback { decision }, None)),
+  };
+
+  let symptom_summary = symptoms.join(" ");
+  let merged_summary = match context {
+    Some(ctx) if !ctx.summary.is_empty() => format!("{} {symptom_summary}", ctx.summary),
+    _ => symptom_summary,
+  };
+  let effective_ctx = BackupScopeContext {
+    category: context.map_or("", |c| c.category),
+    title: context.map_or("", |c| c.title),
+    summary: &merged_summary,
+  };
+  let (outcome, resolved_scope) = execute_cached_package_with_keys_and_context(
+    cache,
+    &fix_package_id,
+    trusted_keys,
+    gates,
+    Some(&effective_ctx),
+    dry_run,
+  )
+  .await?;
+
+  Ok((
+    FixFlowOutcome::Executed {
+      fix_package_id,
+      decision,
+      outcome,
+    },
+    Some(resolved_scope),
+  ))
+}
+
+/// Run the generic discover -> load -> execute loop against one or more trusted
+/// Ed25519 keys (primary + validated rotation keys, `BUG-041`).
+pub async fn diagnose_and_fix_with_keys(
+  router: &DiagnosticRouter,
+  cache: &PackageCache,
+  symptoms: &[String],
+  platform: &str,
+  trusted_keys: &[String],
+  gates: &ExecutionGates,
+  dry_run: bool,
+) -> Result<FixFlowOutcome, FixFlowError> {
+  diagnose_and_fix_with_keys_and_context(
+    router,
+    cache,
+    symptoms,
+    platform,
+    trusted_keys,
+    gates,
+    None,
+    dry_run,
+  )
+  .await
+  .map(|(outcome, _)| outcome)
 }
 
 /// Run the generic discover -> load -> execute loop for a diagnosed problem.
@@ -236,26 +553,9 @@ pub async fn diagnose_and_fix(
   gates: &ExecutionGates,
   dry_run: bool,
 ) -> Result<FixFlowOutcome, FixFlowError> {
-  if trust.trusted_key_hex.trim().is_empty() {
-    return Err(FixFlowError::NoTrustedKey);
-  }
-
-  // 1. Diagnose / route.
-  let decision = router.route(symptoms, platform).await?;
-
-  // 2. Only the JFX-index fast path yields a directly-executable certified
-  //    package. Anything else (local LLM, cloud) is an AI-path fallback.
-  let fix_package_id = match (decision.source.as_str(), &decision.fix_package_id) {
-    (JFX_INDEX_SOURCE, Some(id)) => id.clone(),
-    _ => return Ok(FixFlowOutcome::LlmFallback { decision }),
-  };
-
-  // 3-5. Resolve from the cache, verify, and run through the gated executor.
-  let outcome = execute_cached_package(cache, &fix_package_id, trust, gates, dry_run).await?;
-
-  Ok(FixFlowOutcome::Executed {
-    fix_package_id,
-    decision,
-    outcome,
-  })
+  diagnose_and_fix_with_context(
+    router, cache, symptoms, platform, trust, gates, None, dry_run,
+  )
+  .await
+  .map(|(outcome, _)| outcome)
 }

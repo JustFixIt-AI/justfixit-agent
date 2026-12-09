@@ -156,6 +156,7 @@ fn context<'a>(
     router,
     cache: Some(&fixture.cache),
     trusted_key_hex: Some(&fixture.trusted_hex),
+    rotation_keys: &[],
     base_dir: Some(fixture.dir.path()),
     dry_run: true,
     rescan,
@@ -1053,4 +1054,112 @@ async fn cloud_matching_certified_package_uses_signed_cache_first() {
   assert_eq!(proposed["actionable"], true);
   assert_eq!(proposed["source"], "jfx_package");
   assert_eq!(proposed["fix_package_id"], PACKAGE_ID);
+}
+
+/// FEAT-015: A verified `.jfxsig.gz` signature-pack match surfaced by the live
+/// scan IPC path maps its `recommended_package_id` directly to a verified
+/// catalog package in `propose_fix`, while domain collisions (`notevil.com`)
+/// produce zero false positives.
+#[tokio::test]
+async fn signature_pack_scan_finding_routes_directly_to_verified_catalog_package() {
+  use justfixit_agent::cache::{
+    IndicatorKind, RolloutRing, SIGPACK_SIG_DOMAIN, SignaturePack, SignatureRule,
+    encode_signature_pack, save_verified_signature_pack,
+  };
+  use sha2::{Digest, Sha256};
+
+  let k = key();
+  let dir = tempfile::tempdir().unwrap();
+  let cache_dir = dir.path().join("cache");
+  let mut cache = PackageCache::new(dir.path()).unwrap();
+  let bytes = serde_json::to_vec_pretty(&signed_package(PACKAGE_ID, &k)).unwrap();
+  cache
+    .save_package(PACKAGE_ID, "1.0.0", 1, &[], &[], &bytes)
+    .unwrap();
+
+  let pk_hex = hex(&k.verifying_key().to_bytes());
+  let pack = SignaturePack {
+    schema_version: 1,
+    pack_id: "integration-annoyware".into(),
+    version: "2026.12.06".into(),
+    sequence: 1,
+    rules: vec![SignatureRule {
+      id: "annoyware.evil.domain".into(),
+      category: "annoyware".into(),
+      severity: "high".into(),
+      description: "Detects evil.com browser hijack origin".into(),
+      pattern: "evil.com".into(),
+      recommended_package_id: Some(PACKAGE_ID.to_string()),
+      indicator_kind: Some(IndicatorKind::BrowserOrigin),
+    }],
+  };
+  let gz = encode_signature_pack(&pack).unwrap();
+  let hash = format!("sha256:{}", hex(&Sha256::digest(&gz)));
+  let mut sig_msg = Vec::with_capacity(SIGPACK_SIG_DOMAIN.len() + gz.len());
+  sig_msg.extend_from_slice(SIGPACK_SIG_DOMAIN);
+  sig_msg.extend_from_slice(&gz);
+  let sig_hex = hex(&k.sign(&sig_msg).to_bytes());
+  save_verified_signature_pack(
+    &cache_dir.join("signature-packs"),
+    &pack.pack_id,
+    &pack.version,
+    &hash,
+    &gz,
+    sig_hex.as_bytes(),
+    std::slice::from_ref(&pk_hex),
+  )
+  .unwrap();
+
+  let base_scan = justfixit_agent::scanner::ScanResult {
+    diagnostic_id: "scan-int-001".into(),
+    issues_found: 0,
+    issues: vec![],
+    checks_run: vec![],
+    scan_duration_ms: 4,
+  };
+  let scan_resp = ipc_server::build_scan_response_with_signature_packs(
+    json!(10),
+    base_scan,
+    ipc_server::SignatureEvalContext {
+      base_dir: Some(dir.path()),
+      device_ring: RolloutRing::Production,
+      trusted_pubkeys_hex: std::slice::from_ref(&pk_hex),
+    },
+    &[
+      "https://sub.evil.com:443/push".into(),
+      "https://notevil.com/benign".into(),
+    ],
+  );
+  let scan_body = result(&scan_resp);
+  assert_eq!(scan_body["issues_found"], 1);
+  assert_eq!(scan_body["signature_matches"][0]["catalog_verified"], true);
+
+  let matched_problem = &scan_body["problems"][0];
+  let params = ProblemParams::from_params(Some(&json!({
+    "problem_id": matched_problem["id"],
+    "title": matched_problem["title"],
+    "description": matched_problem["description"],
+    "category": matched_problem["category"],
+    "evidence": matched_problem["evidence"],
+    "fix_package_id": matched_problem["fix_package_id"],
+  })))
+  .unwrap();
+
+  let r = router(None);
+  let ctx = FixContext {
+    router: &r,
+    cache: Some(&cache),
+    trusted_key_hex: Some(&pk_hex),
+    rotation_keys: &[],
+    base_dir: Some(dir.path()),
+    dry_run: true,
+    rescan: None,
+    minecraft_instance: None,
+    ai_llm: None,
+  };
+  let proposed = result(&ipc_server::propose_fix_dispatch(&params, &ctx, json!(11)).await);
+  assert_eq!(proposed["actionable"], true);
+  assert_eq!(proposed["source"], "jfx_package");
+  assert_eq!(proposed["fix_package_id"], PACKAGE_ID);
+  assert!(proposed["consent_token"].is_string());
 }

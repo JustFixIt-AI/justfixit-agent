@@ -1,0 +1,118 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.performance.windows-storage-sense.enable",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Enable Automatic Windows Storage Sense Cleanup",
+    "description": "Turns on Windows built-in Storage Sense automatic cleanup so temporary files and old junk no longer silently fill up the drive and slow down the PC. Enables Storage Sense and temporary-file cleanup via user registry policy and runs an immediate temp cleanup.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "disk",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "storage-sense",
+      "cleaner",
+      "storage",
+      "disk",
+      "automatic-cleanup",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_DISK free 'C:' 20 == false"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Enabling Windows Storage Sense automatic temporary-file cleanup'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy\\01' 'REG_DWORD' '1'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy\\04' 'REG_DWORD' '1'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 4,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy\\01' == '1' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy\\04' == '1' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 6,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Windows Storage Sense enabled and current temp files cleared.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy\\01' 'REG_DWORD' '0'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 2,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy\\04' 'REG_DWORD' '0'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Restored Storage Sense to disabled.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy\\01' == '1'",
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy\\04' == '1'"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "944f28a2e02140dd40579824083ce2832cd4f6e068e9d3ef30f3001bfa1227d712802c571557b9e8996bc3079b2b176ba598fa904ad6211a721ba8525d243e09",
+      "certificate": "production-ed25519-vendor-com-justfixit-performance-windows-storage-sense-enable"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "944f28a2e02140dd40579824083ce2832cd4f6e068e9d3ef30f3001bfa1227d712802c571557b9e8996bc3079b2b176ba598fa904ad6211a721ba8525d243e09",
+      "certificate": "production-ed25519-platform-com-justfixit-performance-windows-storage-sense-enable"
+    },
+    "content_hash": "sha256:1106337315c21cafe039b11c02f5b40c684cb221e75aa707f13aa6e2287e85fb"
+  }
+}

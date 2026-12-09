@@ -3,6 +3,6 @@ source: crates/justfixit-jfx/tests/snapshot_platform.rs
 expression: "snapshot_cmd(&t, &op)"
 ---
 executable: winget.exe
-args: ["install", "--id", "Mozilla.Firefox", "--silent", "--accept-package-agreements"]
+args: ["install", "--id", "Mozilla.Firefox", "--exact", "--source", "winget", "--silent", "--accept-package-agreements", "--disable-interactivity"]
 requires_admin: true
 description: Install package Mozilla.Firefox

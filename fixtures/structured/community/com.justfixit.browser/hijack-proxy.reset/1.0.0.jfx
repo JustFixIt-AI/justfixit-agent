@@ -1,0 +1,109 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.browser.hijack-proxy.reset",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Remove Malicious Browser Proxy & Search Redirect Hijacks",
+    "description": "Removes unauthorized Windows Internet proxy and AutoConfigURL PAC script hijacks commonly injected by adware to redirect web traffic or inject pop-up ads. Disables ProxyEnable, removes rogue AutoConfigURL, flushes DNS, and verifies direct internet connectivity.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "security",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "proxy",
+      "hijack",
+      "redirect",
+      "adware",
+      "popups",
+      "security",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ProxyEnable' == '1'",
+      "CHECK_REGISTRY exists 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\AutoConfigURL' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Checking and clearing unauthorized Windows browser proxy hijack settings'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ProxyEnable' 'REG_DWORD' '0'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "op": "DELETE_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\AutoConfigURL'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 4,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ProxyEnable' == '0' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Cleared rogue proxy settings and flushed DNS cache.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Flushed DNS cache. If your workplace requires a manual corporate proxy, re-enable it in Windows Settings > Network & Internet > Proxy.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ProxyEnable' == '0'",
+      "CHECK_NETWORK connectivity '1.1.1.1' == true"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "ea4233388375b851f1317e70b421f9faff11eda1f9b85f948fe515b1b8a9f4d9ad49d69d3e86a13c75dcaacf810d7350a127b7f2eadf4f73bb2deaa053ed150a",
+      "certificate": "production-ed25519-vendor-com-justfixit-browser-hijack-proxy-reset"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "ea4233388375b851f1317e70b421f9faff11eda1f9b85f948fe515b1b8a9f4d9ad49d69d3e86a13c75dcaacf810d7350a127b7f2eadf4f73bb2deaa053ed150a",
+      "certificate": "production-ed25519-platform-com-justfixit-browser-hijack-proxy-reset"
+    },
+    "content_hash": "sha256:256ce4c05a9fef30de80b90af3dfe70b4bbe63ecf47849cdec1e37377d810e7d"
+  }
+}

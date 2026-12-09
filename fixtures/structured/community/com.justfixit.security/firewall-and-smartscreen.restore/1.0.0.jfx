@@ -1,0 +1,127 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.security.firewall-and-smartscreen.restore",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Re-Enable Windows Firewall & SmartScreen After Malware Tampering",
+    "description": "Restores core Windows defenses often disabled by adware or malware: turns Windows Defender Firewall ON across Domain, Private, and Public profiles, enables mpssvc and Security Center (wscsvc), and restores Microsoft Edge SmartScreen phishing/malware filtering.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "security",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "firewall",
+      "smartscreen",
+      "virus",
+      "malware",
+      "hardening",
+      "security",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_SERVICE 'mpssvc' == 'stopped'",
+      "CHECK_SERVICE 'wscsvc' == 'stopped'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Re-enabling Windows Firewall service, profiles, and SmartScreen protection'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "ENABLE_SERVICE 'mpssvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "START_SERVICE 'mpssvc'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "ENABLE_SERVICE 'wscsvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "START_SERVICE 'wscsvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'advfirewall set allprofiles state on'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 7,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Policies\\Microsoft\\Edge\\SmartScreenEnabled' 'REG_DWORD' '1'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 8,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Policies\\Microsoft\\Edge\\SmartScreenEnabled' == '1' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 9,
+        "op": "LOG 'Windows Defender Firewall and SmartScreen are enabled.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "DELETE_REGISTRY 'HKCU\\Software\\Policies\\Microsoft\\Edge\\SmartScreenEnabled'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Removed custom SmartScreen policy override; Windows Firewall remains safely enabled.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE 'mpssvc' == 'running'",
+      "CHECK_SERVICE 'wscsvc' == 'running'"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "c130febf676fe6c7ef96f8a2d67aab79d0e3d982aa3fabc7a3a2276eaadb36f758c1db5f60524a51f9f0ccff7116b3990c2c8e16c31d00e7365d08964bf6a70e",
+      "certificate": "production-ed25519-vendor-com-justfixit-security-firewall-and-smartscreen-restore"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "c130febf676fe6c7ef96f8a2d67aab79d0e3d982aa3fabc7a3a2276eaadb36f758c1db5f60524a51f9f0ccff7116b3990c2c8e16c31d00e7365d08964bf6a70e",
+      "certificate": "production-ed25519-platform-com-justfixit-security-firewall-and-smartscreen-restore"
+    },
+    "content_hash": "sha256:a406772a2596218f58c8a1dd99894845d6dfa2e0b3986e9e6251ec73438e6268"
+  }
+}

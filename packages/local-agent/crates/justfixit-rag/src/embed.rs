@@ -45,8 +45,14 @@ pub struct OllamaEmbedder {
 impl OllamaEmbedder {
   #[must_use]
   pub fn new(base_url: &str, model: &str) -> Self {
+    let client = crate::tls::hardened_http_client_builder()
+      .expect("hardened TLS config should not fail")
+      .connect_timeout(std::time::Duration::from_secs(10))
+      .timeout(std::time::Duration::from_secs(30))
+      .build()
+      .expect("OllamaEmbedder HTTP client build should not fail");
     Self {
-      client: reqwest::Client::new(),
+      client,
       base_url: base_url.trim_end_matches('/').to_string(),
       model: model.to_string(),
     }

@@ -10,6 +10,7 @@ pub mod jfx_index;
 pub mod learning;
 pub mod schema;
 pub mod sync;
+pub mod tls;
 pub mod types;
 pub mod vec;
 

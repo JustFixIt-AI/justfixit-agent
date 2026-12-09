@@ -52,6 +52,11 @@ pub struct BackedUpFile {
   /// before restoring so tampered backup blobs are never written back over user files.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub sha256: Option<String>,
+  /// Original Unix permission bits (`mode & 0o777`) captured at backup time so
+  /// rollback/Undo preserves private permissions (e.g. `0o600`) instead of
+  /// widening them to `0o644` (`BUG-037`).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub unix_mode: Option<u32>,
 }
 
 /// Summary returned after a backup session completes.
@@ -229,11 +234,33 @@ impl FileBackup {
   /// instance. The name now carries microseconds and a random suffix, and a
   /// name whose directory or descriptor already exists is never reused.
   pub fn new(instance_root: &str, fs: &dyn FileSystem) -> Result<Self, String> {
+    if fs.is_symlink(instance_root) {
+      return Err(format!(
+        "refusing to create backup session under symlinked root: {instance_root}"
+      ));
+    }
+    // Fail closed if `<root>/.justfixit-backups` already exists as a symlink or
+    // non-directory BEFORE creating any directory inside it (`BUG-037`).
+    let parent = format!("{}/{}", instance_root, Self::BACKUP_DIR_NAME);
+    if fs.is_symlink(&parent) {
+      return Err(format!(
+        "refusing to create backup session under symlinked backup root: {parent}"
+      ));
+    }
+    if fs.path_exists(&parent) && !fs.is_directory(&parent) {
+      return Err(format!(
+        "backup root exists and is not a directory: {parent}"
+      ));
+    }
+    fs.ensure_private_dir(&parent)?;
+    if fs.is_symlink(&parent) {
+      return Err(format!(
+        "refusing to create backup session under symlinked backup root: {parent}"
+      ));
+    }
     // The session directory is claimed with an atomic create (create_dir, not
     // check-then-create_dir_all), so two processes that pick the same name
     // cannot both own it: the loser sees AlreadyExists and picks again.
-    let parent = format!("{}/{}", instance_root, Self::BACKUP_DIR_NAME);
-    fs.create_dir_all(&parent)?;
     let mut backup_dir = String::new();
     for _ in 0..16 {
       let candidate = format!("{}/{}", parent, session_name());
@@ -252,7 +279,7 @@ impl FileBackup {
       ));
     }
 
-    fs.create_dir_all(&backup_dir)?;
+    fs.ensure_private_dir(&backup_dir)?;
 
     info!(
         backup_dir = %backup_dir,
@@ -272,12 +299,38 @@ impl FileBackup {
 
   /// Back up a single file before modifying it.
   pub fn backup_file(&mut self, path: &str, fs: &dyn FileSystem) -> Result<String, String> {
+    self
+      .backup_file_bounded(path, fs, None)
+      .map(|(dest, _)| dest)
+  }
+
+  /// Back up a single file while enforcing an optional hard byte cap
+  /// (`max_bytes`), storing the backup blob privately (`0o600` on Unix) and
+  /// recording the original file's Unix mode for faithful restoration (`BUG-037`).
+  /// Returns `(backup_dest_path, bytes_copied)`.
+  pub fn backup_file_bounded(
+    &mut self,
+    path: &str,
+    fs: &dyn FileSystem,
+    max_bytes: Option<u64>,
+  ) -> Result<(String, u64), String> {
     if fs.is_symlink(path) {
       return Err(format!("refusing to back up symlink: {path}"));
+    }
+    if Self::strip_instance_root(path, &self.instance_root).is_some() {
+      Self::verify_no_symlink_ancestors(&self.instance_root, path, true, fs)?;
     }
     if !fs.path_exists(path) {
       warn!(path = %path, "file does not exist, skipping backup");
       return Err(format!("file not found: {}", path));
+    }
+    if let Some(limit) = max_bytes
+      && let Some(sz) = fs.file_size(path)
+      && sz > limit
+    {
+      return Err(format!(
+        "file {path} ({sz} bytes) exceeds remaining backup limit ({limit} bytes)"
+      ));
     }
 
     // Canonical forward-slash relative key (matches the backup key
@@ -316,18 +369,23 @@ impl FileBackup {
 
     let dest = format!("{}/{}", self.backup_dir, relative);
 
-    // Create parent directory
+    // Create private (0o700 on Unix) parent directories inside backup_dir.
     if let Some(last_slash) = dest.rfind('/') {
       let parent = &dest[..last_slash];
-      fs.create_dir_all(parent)?;
+      fs.ensure_private_dir(parent)?;
     }
+    Self::verify_no_symlink_ancestors(&self.backup_dir, &dest, true, fs)?;
 
-    fs.copy_file(path, &dest)?;
+    // Capture original Unix permission bits before copying; always store the
+    // backup copy itself as `0o600` so private files are never world-readable.
+    let unix_mode = fs.file_mode(path).map(|m| m & 0o777);
+    let copied = fs.copy_file_verified_bounded(path, &dest, None, max_bytes, Some(0o600))?;
     let sha256 = fs.sha256_file(&dest)?;
 
     info!(
         original = %path,
         backup = %dest,
+        bytes = copied,
         "backed up file"
     );
 
@@ -336,9 +394,10 @@ impl FileBackup {
       backup: dest.clone(),
       relative,
       sha256: Some(sha256),
+      unix_mode,
     });
 
-    Ok(dest)
+    Ok((dest, copied))
   }
 
   /// Directory name holding backup sessions, skipped when recursing so a
@@ -367,6 +426,21 @@ impl FileBackup {
     fs: &dyn FileSystem,
     max_bytes: u64,
   ) -> Result<usize, String> {
+    self
+      .backup_tree_tracked(dir, fs, max_bytes)
+      .map(|(count, _)| count)
+  }
+
+  /// Like [`Self::backup_tree`], returning `(files_backed_up, total_bytes_copied)`
+  /// so multi-target callers (`backup_fix_targets`) can enforce a single
+  /// cumulative byte budget across all `backup_tree` and `backup_file` calls
+  /// (`BUG-037`).
+  pub fn backup_tree_tracked(
+    &mut self,
+    dir: &str,
+    fs: &dyn FileSystem,
+    max_bytes: u64,
+  ) -> Result<(usize, u64), String> {
     let dir = dir.trim_end_matches(['/', '\\']);
     if dir.is_empty() {
       return Err("refusing to back up empty directory path".to_string());
@@ -422,22 +496,34 @@ impl FileBackup {
           continue;
         }
 
-        total_bytes = total_bytes.saturating_add(fs.file_size(&entry.path).unwrap_or(0));
-        if total_bytes > max_bytes {
+        let est_size = fs.file_size(&entry.path).unwrap_or(0);
+        let projected = total_bytes.saturating_add(est_size);
+        if projected > max_bytes {
           return Err(format!(
-            "instance exceeds the {max_bytes}-byte backup limit (reached {total_bytes} bytes at \
+            "instance exceeds the {max_bytes}-byte backup limit (reached {projected} bytes at \
              {path}); refusing to run a fix with only a partial rollback net — re-run with \
              dry_run to preview, or raise the limit deliberately",
             path = entry.path
           ));
         }
 
-        match self.backup_file(&entry.path, fs) {
-          Ok(_) => count += 1,
+        let remaining = max_bytes.saturating_sub(total_bytes);
+        match self.backup_file_bounded(&entry.path, fs, Some(remaining)) {
+          Ok((_, copied)) => {
+            total_bytes = total_bytes.saturating_add(copied);
+            if total_bytes > max_bytes {
+              return Err(format!(
+                "instance exceeds the {max_bytes}-byte backup limit (copied {total_bytes} bytes at \
+                 {path}); refusing to run a fix with only a partial rollback net",
+                path = entry.path
+              ));
+            }
+            count += 1;
+          }
           Err(e) => {
             // A file that vanished between listing and copying is survivable;
-            // anything else is not, because we would be reporting a net we do
-            // not have.
+            // anything else (including streaming byte-cap exhaustion) is not,
+            // because we would be reporting a net we do not have.
             if fs.path_exists(&entry.path) {
               return Err(format!("failed to back up {}: {e}", entry.path));
             }
@@ -453,7 +539,7 @@ impl FileBackup {
       bytes = total_bytes,
       "backed up instance tree"
     );
-    Ok(count)
+    Ok((count, total_bytes))
   }
 
   /// Back up an entire directory (e.g., `mods/` before quarantining).
@@ -622,9 +708,17 @@ impl FileBackup {
     if fs.is_directory(&file.original) {
       self.displace(&file.original, fs)?;
     }
-    // Single-FD verified copy + atomic rename eliminates hash-then-copy TOCTOU
-    // and hardlink in-place clobber (#192).
-    fs.copy_file_verified(&file.backup, &file.original, file.sha256.as_deref())
+    // Single-FD verified copy + pinned atomic rename eliminates hash-then-copy
+    // TOCTOU, hardlink in-place clobber (#192), and permission widening
+    // (`BUG-037`: preserves `file.unix_mode`, defaulting to `0o600` if absent).
+    fs.copy_file_verified_bounded(
+      &file.backup,
+      &file.original,
+      file.sha256.as_deref(),
+      None,
+      file.unix_mode.map(|m| m & 0o777),
+    )
+    .map(|_| ())
   }
 
   /// Move an entry that blocks a restore into `<session>.displaced/`.
@@ -635,7 +729,7 @@ impl FileBackup {
         "refusing to displace into symlinked store: {store}"
       ));
     }
-    fs.create_dir_all(&store)?;
+    fs.ensure_private_dir(&store)?;
     let rel = path
       .strip_prefix(&self.instance_root)
       .unwrap_or(path)
@@ -1523,5 +1617,41 @@ mod tests {
       "restore through symlinked parent must fail: {err}"
     );
     assert!(!outside.path().join("good.jar").exists());
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn bug037_new_rejects_symlinked_backup_root_and_bounded_backup_enforces_cap() {
+    use std::os::unix::fs::symlink;
+    let fs = NativeFs;
+    let tmp = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    let root = tmp.path().display().to_string();
+
+    // Plant `<root>/.justfixit-backups` as a symlink pointing outside.
+    symlink(outside.path(), tmp.path().join(FileBackup::BACKUP_DIR_NAME)).unwrap();
+    let err = FileBackup::new(&root, &fs).unwrap_err();
+    assert!(
+      err.contains("symlinked backup root"),
+      "expected symlinked backup root rejection, got: {err}"
+    );
+    assert!(
+      std::fs::read_dir(outside.path()).unwrap().next().is_none(),
+      "nothing must be created in symlink target"
+    );
+
+    // Clean symlink and verify backup_file_bounded enforces byte cap.
+    std::fs::remove_file(tmp.path().join(FileBackup::BACKUP_DIR_NAME)).unwrap();
+    let mut backup = FileBackup::new(&root, &fs).unwrap();
+    let big = tmp.path().join("big.dat");
+    std::fs::write(&big, vec![b'x'; 256]).unwrap();
+    let err = backup
+      .backup_file_bounded(&big.display().to_string(), &fs, Some(100))
+      .unwrap_err();
+    assert!(err.contains("exceeds"), "got: {err}");
+    let (_, copied) = backup
+      .backup_file_bounded(&big.display().to_string(), &fs, Some(256))
+      .unwrap();
+    assert_eq!(copied, 256);
   }
 }

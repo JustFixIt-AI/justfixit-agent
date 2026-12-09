@@ -11,6 +11,15 @@ pub mod detection;
 pub mod engine;
 pub mod health_signals;
 pub mod jfx_scanner;
+pub mod signature_eval;
 
 pub use checks::{CheckOutcome, CheckStatus};
 pub use engine::{CheckStatusEntry, Issue, ScanCategory, ScanEngine, ScanResult};
+pub use signature_eval::{
+  EnrichedSignatureMatch, ResolvedRecommendedPackage, collect_indicators_from_issues,
+  collect_indicators_from_problem_values, collect_indicators_from_system_state,
+  enrich_diagnose_with_signature_packs, enrich_matches_with_catalog_verification,
+  enrich_scan_result_with_signature_packs, resolve_device_ring_fail_closed,
+  resolve_verified_recommended_package, signature_matches_to_diagnose_problems,
+  signature_matches_to_issues, signature_pack_status_summary,
+};

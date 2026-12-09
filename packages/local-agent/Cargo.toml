@@ -15,6 +15,7 @@ members = [
     "crates/justfixit-desktop/src-tauri",
     "crates/justfixit-jfx",
     "crates/justfixit-rag",
+    "crates/justfixit-privacy-cleaner",
 ]
 
 # ─── Workspace-level lints ───────────────────────────────────────
@@ -60,6 +61,16 @@ codegen-units = 1
 panic = "abort"
 overflow-checks = true  # Prevent silent integer overflow — security-critical
 
+# Size-trimmed thin-shell desktop release profile (see docs/plans/2026-05-07-thin-shell-binary.md)
+[profile.release-desktop]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+overflow-checks = true
+
 [profile.dev]
 opt-level = 0
 debug = true
@@ -81,7 +92,7 @@ opt-level = 0
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
-toml = "0.8"
+toml = "1.1"
 indexmap = { version = "2", features = ["serde"] }
 
 # Error handling
@@ -91,7 +102,7 @@ anyhow = "1"
 # Logging & tracing
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-tracing-opentelemetry = "0.29"
+tracing-opentelemetry = "0.34"
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
@@ -100,6 +111,9 @@ futures = "0.3"
 
 # HTTP
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = { version = "1", features = ["std"] }
+webpki-roots = "1"
 
 # CLI
 clap = { version = "4", features = ["derive", "color", "env"] }
@@ -120,12 +134,14 @@ hex = "0.4"
 serde_jcs = "0.1"          # RFC 8785 (JCS) canonical JSON — cross-language content_hash agreement
 hmac = "0.12"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
+fips204 = { version = "0.5.0", default-features = false, features = ["ml-dsa-87", "default-rng"] }
+ring = "0.17"
 aes-gcm = "0.10"
 argon2 = "0.5"
 base64 = "0.22"
 rand = "0.8"
 secrecy = { version = "0.10", features = ["serde"] }
-shlex = "1"            # Shell word escaping — replaces manual .replace() chains for osascript
+shlex = "2"            # Shell word escaping — replaces manual .replace() chains for osascript
 subtle = "2"          # Constant-time comparisons (ConstantTimeEq) — prevents timing side-channels
 zeroize = { version = "1", features = ["derive"] }  # Zero sensitive data on drop
 
@@ -146,9 +162,9 @@ arrow-array = "57"
 arrow-schema = "57"
 
 # Observability
-opentelemetry = "0.28"
-opentelemetry_sdk = { version = "0.28", features = ["rt-tokio"] }
-opentelemetry-otlp = { version = "0.28", features = ["grpc-tonic", "metrics"] }
+opentelemetry = "0.33"
+opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"] }
+opentelemetry-otlp = { version = "0.33", features = ["grpc-tonic", "metrics"] }
 sentry = { version = "0.38", default-features = false, features = ["backtrace", "contexts", "reqwest", "rustls", "panic", "log", "release-health"] }
 sentry-tracing = "0.38"
 
@@ -188,8 +204,9 @@ windows = { version = "0.58", features = [
 ] }
 winreg = "0.55"
 
-# XML parsing
+# XML parsing & embedded SQLite persistence
 quick-xml = "0.37"
+rusqlite = { version = "0.32", features = ["bundled", "modern_sqlite"] }
 
 # Testing (workspace dev-dependencies)
 proptest = "1"

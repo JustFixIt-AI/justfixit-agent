@@ -16,6 +16,7 @@ use crate::agent::AgentState;
 use crate::agent::diagnostics;
 use crate::agent::executor;
 use crate::agent::health;
+use crate::agent::state_store::StateStore;
 use crate::llm::RepairPhase;
 use crate::llm::model_manager::ModelManager;
 use crate::routing::DiagnosticRouter;
@@ -45,6 +46,7 @@ pub struct RepairLoop {
   config: RepairLoopConfig,
   consecutive_failures: Arc<RwLock<u32>>,
   corpus: Option<Arc<std::sync::Mutex<justfixit_rag::CorpusBuilder>>>,
+  state_store: Option<Arc<StateStore>>,
 }
 
 impl RepairLoop {
@@ -63,6 +65,7 @@ impl RepairLoop {
       config,
       consecutive_failures: Arc::new(RwLock::new(0)),
       corpus: None,
+      state_store: None,
     }
   }
 
@@ -83,7 +86,15 @@ impl RepairLoop {
       config,
       consecutive_failures: Arc::new(RwLock::new(0)),
       corpus,
+      state_store: None,
     }
+  }
+
+  /// Attach a durable SQLite [`StateStore`] for crash-recovery checkpoints,
+  /// 24-hour failed-signature suppression, and per-package outcome ranking.
+  pub fn with_state_store(mut self, store: Arc<StateStore>) -> Self {
+    self.state_store = Some(store);
+    self
   }
 
   /// Run the repair loop until the shutdown signal fires.
@@ -105,6 +116,21 @@ impl RepairLoop {
       "repair loop starting"
     );
 
+    if let Some(ref store) = self.state_store {
+      if let Ok(incomplete) = store.list_incomplete_checkpoints() {
+        for cp in incomplete {
+          warn!(
+            run_id = %cp.run_id,
+            package_id = %cp.package_id,
+            step_index = cp.step_index,
+            "detected incomplete repair checkpoint from prior run; marking reconciled"
+          );
+          let _ = store.complete_checkpoint(&cp.run_id);
+        }
+      }
+      let _ = store.clear_expired_suppressions(chrono::Utc::now());
+    }
+
     loop {
       tokio::select! {
           _ = shutdown.changed() => {
@@ -119,6 +145,157 @@ impl RepairLoop {
     }
 
     Ok(())
+  }
+
+  /// Evaluate active verified `.jfxsig.gz` signature packs under
+  /// `self.config.kill_switch_base_dir` against live indicators collected from
+  /// `system_state` plus `extra_indicators` (`FEAT-015`).
+  ///
+  /// Returns `None` when `kill_switch_base_dir` is unset. Never panics or
+  /// crashes the loop when active packs are corrupt, tampered, or missing.
+  pub fn evaluate_signature_packs_for_state(
+    &self,
+    system_state: &SystemState,
+    extra_indicators: &[String],
+  ) -> Option<crate::cache::SignatureEvaluation> {
+    let base_dir = self.config.kill_switch_base_dir.as_deref()?;
+    let trusted_keys = self
+      .config
+      .signature_pack_trusted_keys
+      .clone()
+      .unwrap_or_else(crate::cache::resolve_all_trusted_jfx_keys);
+    let mut indicators = crate::scanner::collect_indicators_from_system_state(system_state);
+    for extra in extra_indicators {
+      let trimmed = extra.trim();
+      if !trimmed.is_empty() && !indicators.iter().any(|existing| existing == trimmed) {
+        indicators.push(trimmed.to_string());
+      }
+    }
+    Some(crate::cache::evaluate_active_signature_packs_for_ring(
+      base_dir,
+      self.config.signature_pack_ring,
+      &trusted_keys,
+      &indicators,
+    ))
+  }
+
+  /// Returns `true` if a verified signature-pack match requires explicit user
+  /// consent (and malware-safe backup-scope selection) rather than silent
+  /// background auto-execution (`FEAT-015`, `FEAT-011`, `BUG-036`).
+  fn signature_match_requires_consent(m: &crate::cache::SignatureMatch) -> bool {
+    matches!(
+      m.category.to_ascii_lowercase().as_str(),
+      "malware"
+        | "security"
+        | "browser-hijack"
+        | "browser_hijack"
+        | "annoyware"
+        | "pup"
+        | "privacy"
+    ) || matches!(
+      m.severity.to_ascii_lowercase().as_str(),
+      "critical" | "high"
+    )
+  }
+
+  /// Convert verified [`crate::cache::SignatureMatch`] hits into ranked
+  /// [`FixCandidate`]s while respecting global `kill_switch.json` revocations,
+  /// cached package Ed25519 verification, and mandatory user-consent /
+  /// malware-safe backup-scope boundaries (`FEAT-015`, `FEAT-011`, `BUG-036`).
+  ///
+  /// When multiple matched rules reference the same `fix_id`, merges them and
+  /// promotes `tier_override` to `Some(SafetyTier::Consent)` if ANY rule
+  /// requires consent.
+  fn signature_match_fix_candidates(
+    &self,
+    matches: &[crate::cache::SignatureMatch],
+  ) -> Vec<FixCandidate> {
+    let Some(base_dir) = self.config.kill_switch_base_dir.as_deref() else {
+      return Vec::new();
+    };
+    let trusted_keys = self
+      .config
+      .signature_pack_trusted_keys
+      .clone()
+      .unwrap_or_else(crate::cache::resolve_all_trusted_jfx_keys);
+
+    let mut out: Vec<FixCandidate> = Vec::new();
+    for m in matches {
+      let resolved = crate::scanner::resolve_verified_recommended_package(
+        base_dir,
+        &trusted_keys,
+        m.recommended_package_id.as_deref(),
+      );
+      let Some(fix_id) = resolved.effective_fix_package_id else {
+        continue;
+      };
+
+      // Security/malware/annoyware/PUP and critical/high signature findings
+      // MUST surface as Consent so the user explicitly approves execution and
+      // malware-safe backup scope (`skip_malware_safe`) rather than running
+      // silently in the background.
+      let requires_consent = Self::signature_match_requires_consent(m);
+
+      if let Some(existing) = out.iter_mut().find(|c| c.fix_id == fix_id) {
+        if requires_consent {
+          existing.tier_override = Some(crate::safety::tier_classifier::SafetyTier::Consent);
+        }
+      } else {
+        out.push(FixCandidate {
+          fix_id,
+          score: 0.95,
+          tier_override: requires_consent
+            .then_some(crate::safety::tier_classifier::SafetyTier::Consent),
+        });
+      }
+    }
+    out
+  }
+
+  /// Execute a single Observe -> Think -> Act -> Verify cycle against an
+  /// explicit [`SystemState`] snapshot and optional `extra_indicators`
+  /// (`FEAT-015`), evaluating active verified signature packs alongside live
+  /// health metrics while preserving kill-switch, opt-in auto-fix, and
+  /// malware-safe consent gates.
+  pub async fn run_cycle_with_state(
+    &self,
+    system_state: &SystemState,
+    extra_indicators: &[String],
+  ) -> RepairAction {
+    let health_before = health::compute_health_score(system_state);
+    debug!(health = health_before.value(), "observe phase complete");
+
+    {
+      let mut s = self.state.write().await;
+      s.health_score = health_before;
+    }
+
+    let sig_eval = self.evaluate_signature_packs_for_state(system_state, extra_indicators);
+    let sig_matches = sig_eval
+      .as_ref()
+      .map(|e| e.matches.as_slice())
+      .unwrap_or(&[]);
+
+    if health_before.value() >= self.config.anomaly_threshold && sig_matches.is_empty() {
+      debug!(
+        score = health_before.value(),
+        threshold = self.config.anomaly_threshold,
+        "system healthy and zero signature-pack matches, no action needed"
+      );
+      return RepairAction::Healthy;
+    }
+
+    let mut symptoms = extract_symptoms(system_state);
+    for m in sig_matches {
+      symptoms.push(format!(
+        "signature match [{} / {}]: {} ({})",
+        m.pack_id, m.rule_id, m.description, m.matched_indicator
+      ));
+    }
+    let sig_candidates = self.signature_match_fix_candidates(sig_matches);
+    self
+      .diagnose_and_fix_with_candidates(&symptoms, &[], &sig_candidates, sig_matches)
+      .await
   }
 
   /// Execute a single cycle with goal-oriented recovery on failure.
@@ -147,7 +324,13 @@ impl RepairLoop {
       s.health_score = health_before;
     }
 
-    if health_before.value() >= self.config.anomaly_threshold {
+    let sig_eval = self.evaluate_signature_packs_for_state(&system_state, &[]);
+    let sig_matches = sig_eval
+      .as_ref()
+      .map(|e| e.matches.as_slice())
+      .unwrap_or(&[]);
+
+    if health_before.value() >= self.config.anomaly_threshold && sig_matches.is_empty() {
       debug!(
         score = health_before.value(),
         threshold = self.config.anomaly_threshold,
@@ -159,10 +342,18 @@ impl RepairLoop {
     info!(
       score = health_before.value(),
       threshold = self.config.anomaly_threshold,
-      "anomaly detected, entering diagnosis"
+      signature_matches = sig_matches.len(),
+      "anomaly or signature-pack finding detected, entering diagnosis"
     );
 
-    let base_symptoms = extract_symptoms(&system_state);
+    let mut base_symptoms = extract_symptoms(&system_state);
+    for m in sig_matches {
+      base_symptoms.push(format!(
+        "signature match [{} / {}]: {} ({})",
+        m.pack_id, m.rule_id, m.description, m.matched_indicator
+      ));
+    }
+    let sig_candidates = self.signature_match_fix_candidates(sig_matches);
     let mut ctx = RecoveryContext::default();
 
     // ── Recovery loop ────────────────────────────────────────────
@@ -202,13 +393,19 @@ impl RepairLoop {
       symptoms.extend(ctx.extra_symptoms.iter().cloned());
 
       let action = self
-        .diagnose_and_fix(&symptoms, &ctx.excluded_fix_ids)
+        .diagnose_and_fix_with_candidates(
+          &symptoms,
+          &ctx.excluded_fix_ids,
+          &sig_candidates,
+          sig_matches,
+        )
         .await;
 
       match &action {
         // Non-recoverable outcomes — return immediately
         RepairAction::Healthy
         | RepairAction::CircuitBreakerOpen
+        | RepairAction::Proposed { .. }
         | RepairAction::FixApplied { .. } => {
           return action;
         }
@@ -278,20 +475,7 @@ impl RepairLoop {
       }
     };
 
-    let health_before = health::compute_health_score(&system_state);
-    debug!(health = health_before.value(), "observe phase complete");
-
-    {
-      let mut s = self.state.write().await;
-      s.health_score = health_before;
-    }
-
-    if health_before.value() >= self.config.anomaly_threshold {
-      return RepairAction::Healthy;
-    }
-
-    let symptoms = extract_symptoms(&system_state);
-    self.diagnose_and_fix(&symptoms, &[]).await
+    self.run_cycle_with_state(&system_state, &[]).await
   }
 
   /// Think -> Act -> Verify with optional recovery context.
@@ -303,10 +487,31 @@ impl RepairLoop {
   /// this method iterates through them in ranked order (highest score first),
   /// trying each fix until one succeeds or all are exhausted (D-01 to D-03).
   #[instrument(skip(self, symptoms, excluded_fix_ids), fields(symptom_count = symptoms.len(), excluded = excluded_fix_ids.len()))]
+  #[cfg_attr(not(test), allow(dead_code))]
   async fn diagnose_and_fix(
     &self,
     symptoms: &[String],
     excluded_fix_ids: &[String],
+  ) -> RepairAction {
+    self
+      .diagnose_and_fix_with_candidates(symptoms, excluded_fix_ids, &[], &[])
+      .await
+  }
+
+  #[instrument(
+    skip(self, symptoms, excluded_fix_ids, sig_candidates, sig_matches),
+    fields(
+      symptom_count = symptoms.len(),
+      excluded = excluded_fix_ids.len(),
+      sig_candidates = sig_candidates.len()
+    )
+  )]
+  async fn diagnose_and_fix_with_candidates(
+    &self,
+    symptoms: &[String],
+    excluded_fix_ids: &[String],
+    sig_candidates: &[FixCandidate],
+    sig_matches: &[crate::cache::SignatureMatch],
   ) -> RepairAction {
     let platform = std::env::consts::OS;
 
@@ -317,14 +522,59 @@ impl RepairLoop {
 
     debug!(symptoms = ?symptoms, platform, "routing symptoms");
 
+    let build_sig_fallback_decision = || -> Option<crate::routing::RouteDecision> {
+      let first_match = sig_matches.first()?;
+      Some(crate::routing::RouteDecision {
+        strategy: crate::routing::RouteStrategy::SignatureMatch,
+        confidence: 0.95,
+        diagnosis: format!(
+          "Verified signature pack match ({} / {}): {}",
+          first_match.pack_id, first_match.rule_id, first_match.description
+        ),
+        fix_package_id: sig_candidates.first().map(|c| c.fix_id.clone()),
+        latency_ms: 0,
+        source: format!("signature_pack:{}", first_match.pack_id),
+        rag_context: None,
+        // Keep `rag_confidence = None` so candidates without an explicit tier
+        // override still fail closed to Consent unless opted-in & verified.
+        rag_confidence: None,
+        candidate_jfx_plan: None,
+      })
+    };
+
     let decision = match self.router.route(symptoms, platform).await {
-      Ok(d) => d,
+      Ok(d) if d.confidence >= self.config.min_confidence => d,
+      Ok(d) => {
+        if let Some(sig_decision) = build_sig_fallback_decision() {
+          info!(
+            router_confidence = d.confidence,
+            sig_fix = ?sig_decision.fix_package_id,
+            "router confidence below threshold; using verified signature-pack decision"
+          );
+          sig_decision
+        } else {
+          let _ = self.model_manager.enter_phase(RepairPhase::Idle).await;
+          return RepairAction::LowConfidence {
+            confidence: d.confidence,
+            diagnosis: d.diagnosis.clone(),
+          };
+        }
+      }
       Err(e) => {
-        warn!(error = %e, "all routing stages failed");
-        let _ = self.model_manager.enter_phase(RepairPhase::Idle).await;
-        return RepairAction::DiagnosisFailed {
-          error: e.to_string(),
-        };
+        if let Some(sig_decision) = build_sig_fallback_decision() {
+          warn!(
+            error = %e,
+            sig_fix = ?sig_decision.fix_package_id,
+            "routing stages failed; falling back to verified signature-pack decision"
+          );
+          sig_decision
+        } else {
+          warn!(error = %e, "all routing stages failed");
+          let _ = self.model_manager.enter_phase(RepairPhase::Idle).await;
+          return RepairAction::DiagnosisFailed {
+            error: e.to_string(),
+          };
+        }
       }
     };
 
@@ -335,14 +585,6 @@ impl RepairLoop {
         fix_package_id = ?decision.fix_package_id,
         "routing decision received"
     );
-
-    if decision.confidence < self.config.min_confidence {
-      let _ = self.model_manager.enter_phase(RepairPhase::Idle).await;
-      return RepairAction::LowConfidence {
-        confidence: decision.confidence,
-        diagnosis: decision.diagnosis.clone(),
-      };
-    }
 
     // ── ACT ──────────────────────────────────────────────────────
     {
@@ -364,6 +606,21 @@ impl RepairLoop {
     // If resolve_all() returns empty, fall back to single-fix path.
     let mut candidates = self.fix_resolver.resolve_all(symptoms, platform).await;
 
+    // Merge verified signature-pack candidates, preserving stricter `Consent`
+    // overrides if the same package ID was also returned by `fix_resolver`.
+    for sig_cand in sig_candidates {
+      if let Some(existing) = candidates.iter_mut().find(|c| c.fix_id == sig_cand.fix_id) {
+        if sig_cand.tier_override == Some(crate::safety::tier_classifier::SafetyTier::Consent) {
+          existing.tier_override = Some(crate::safety::tier_classifier::SafetyTier::Consent);
+        }
+        if sig_cand.score > existing.score {
+          existing.score = sig_cand.score;
+        }
+      } else {
+        candidates.push(sig_cand.clone());
+      }
+    }
+
     // Ensure the router's primary fix is included (backward compatible)
     if let Some(ref primary_id) = decision.fix_package_id {
       if !candidates.iter().any(|c| c.fix_id == *primary_id) {
@@ -379,12 +636,70 @@ impl RepairLoop {
       }
     }
 
-    // Sort by score descending (highest first)
-    candidates.sort_by(|a, b| {
-      b.score
-        .partial_cmp(&a.score)
-        .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    // If ANY verified signature-pack match in this cycle is a security/malware/
+    // annoyware/PUP/privacy or critical/high finding, enforce `SafetyTier::Consent`
+    // across ALL candidates in the cycle (including non-signature router/resolver
+    // candidates, even if the signature rule's own recommended package was
+    // revoked) so silent background auto-execution never runs on a malware- or
+    // security-flagged endpoint cycle (`FEAT-015`, `FEAT-011`, `BUG-036`).
+    let cycle_requires_consent = sig_matches
+      .iter()
+      .any(Self::signature_match_requires_consent);
+    if cycle_requires_consent {
+      for candidate in &mut candidates {
+        if candidate.tier_override != Some(crate::safety::tier_classifier::SafetyTier::Block) {
+          candidate.tier_override = Some(crate::safety::tier_classifier::SafetyTier::Consent);
+        }
+      }
+    }
+
+    // Filter out candidates suppressed for 24h after a prior live failure
+    // (evaluated per candidate so alternative fallback packages can still run
+    // and `run_with_recovery()` exclusion loops are preserved).
+    let mut suppressed_any = false;
+    if let Some(ref store) = self.state_store {
+      let now = chrono::Utc::now();
+      candidates.retain(|c| {
+        let suppressed = store
+          .is_signature_suppressed(&c.fix_id, now)
+          .unwrap_or(false);
+        if suppressed {
+          suppressed_any = true;
+          info!(
+            fix_id = %c.fix_id,
+            "skipping candidate: suppressed for 24h after prior failure"
+          );
+        }
+        !suppressed
+      });
+    }
+
+    if candidates.is_empty() && suppressed_any {
+      let _ = self.model_manager.enter_phase(RepairPhase::Idle).await;
+      return RepairAction::NoFixAvailable {
+        diagnosis: format!(
+          "{} (suppressed for 24h after prior failure)",
+          decision.diagnosis
+        ),
+      };
+    }
+
+    // Pre-compute combined scores once outside `sort_by` so we don't lock the
+    // SQLite mutex O(N log N) times or risk violating strict weak ordering.
+    let mut scored: Vec<(f64, FixCandidate)> = candidates
+      .into_iter()
+      .map(|c| {
+        let history = self
+          .state_store
+          .as_ref()
+          .and_then(|s| s.package_outcome(&c.fix_id).ok().flatten())
+          .map_or(0.5, |stats| stats.ranking_score());
+        let combined = f64::from(c.score) * 0.8 + history * 0.2;
+        (combined, c)
+      })
+      .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut candidates: Vec<FixCandidate> = scored.into_iter().map(|(_, c)| c).collect();
 
     // Filter out excluded fixes
     candidates.retain(|c| !excluded_fix_ids.contains(&c.fix_id));
@@ -475,12 +790,50 @@ impl RepairLoop {
         "fix chain: trying executable candidate"
       );
 
+      let run_id = uuid::Uuid::new_v4().to_string();
+      // Only mutate durable StateStore during real execution (never poison DB in dry_run).
+      let record_state = !self.config.dry_run;
+      if record_state {
+        if let Some(ref store) = self.state_store {
+          let _ = store.save_checkpoint(&run_id, &candidate.fix_id, 0, None);
+        }
+      }
+
       let action = self
         .try_single_fix(&candidate.fix_id, &decision, symptoms, &chain_ctx)
         .await;
 
+      // Always close the checkpoint on EVERY return path so ConsentRequired /
+      // TierBlocked / CircuitBreakerOpen never leak incomplete checkpoints.
+      if record_state {
+        if let Some(ref store) = self.state_store {
+          let _ = store.complete_checkpoint(&run_id);
+        }
+      }
+
       match &action {
+        RepairAction::Proposed { .. } => {
+          // ISSUE-006: Dry-run proposals never mutate durable StateStore outcomes.
+          fix_chain.push(FixAttempt {
+            fix_id: candidate.fix_id.clone(),
+            score: candidate.score,
+            success: true,
+            error: None,
+          });
+          info!(
+            fix_id = %candidate.fix_id,
+            attempt = idx + 1,
+            "fix chain: dry-run candidate proposed (no system changes applied), stopping chain"
+          );
+          let _ = self.model_manager.enter_phase(RepairPhase::Idle).await;
+          return action;
+        }
         RepairAction::FixApplied { .. } => {
+          if record_state {
+            if let Some(ref store) = self.state_store {
+              let _ = store.record_package_outcome(&candidate.fix_id, true, false);
+            }
+          }
           fix_chain.push(FixAttempt {
             fix_id: candidate.fix_id.clone(),
             score: candidate.score,
@@ -496,6 +849,13 @@ impl RepairLoop {
           return action;
         }
         RepairAction::FixFailed { error, .. } => {
+          if record_state {
+            if let Some(ref store) = self.state_store {
+              let rolled_back = error.contains("[rolled_back=true]");
+              let _ = store.record_package_outcome(&candidate.fix_id, false, rolled_back);
+              let _ = store.suppress_signature_24h(&candidate.fix_id, error);
+            }
+          }
           fix_chain.push(FixAttempt {
             fix_id: candidate.fix_id.clone(),
             score: candidate.score,
@@ -724,8 +1084,12 @@ impl RepairLoop {
       Legacy(#[allow(dead_code)] crate::JfxPackage),
     }
 
-    let resolved_wire = if let Some(trusted_key) = justfixit_jfx::resolve_trusted_key() {
-      self.fix_resolver.resolve_wire(fix_id, &trusted_key).await
+    let trusted_keys = crate::cache::resolve_all_trusted_jfx_keys();
+    let resolved_wire = if !trusted_keys.is_empty() {
+      self
+        .fix_resolver
+        .resolve_wire_with_keys(fix_id, &trusted_keys)
+        .await
     } else {
       None
     };
@@ -831,9 +1195,29 @@ impl RepairLoop {
       s.is_executing = true;
     }
 
-    let kill_switch = dirs::home_dir()
-      .map(|home| crate::safety::kill_switch::KillSwitch::new(&home.join(".justfixit")));
-    let gates = executor::ExecutionGates::new(kill_switch, executor::ConsentGate::NotRequired);
+    let ks_base_dir = self
+      .config
+      .kill_switch_base_dir
+      .clone()
+      .or_else(|| dirs::home_dir().map(|home| home.join(".justfixit")));
+    let gates = match ks_base_dir {
+      Some(base_dir) => {
+        let kill_switch = crate::safety::kill_switch::KillSwitch::new(&base_dir);
+        executor::ExecutionGates::new(Some(kill_switch), executor::ConsentGate::NotRequired)
+          .with_catalog_auto_fix_halt(base_dir)
+      }
+      None => {
+        // Fail closed if no kill-switch base directory can be resolved at all.
+        warn!("cannot resolve kill-switch base directory; refusing autonomous execution");
+        let mut s = self.state.write().await;
+        s.is_executing = false;
+        drop(s);
+        return RepairAction::FixFailed {
+          error: "execution refused: cannot resolve kill-switch base directory".to_string(),
+          decision: decision.clone(),
+        };
+      }
+    };
 
     let exec_result = match resolved {
       ResolvedFix::Wire(ref loaded) => {
@@ -891,32 +1275,51 @@ impl RepairLoop {
 
     let action = match exec_result {
       Ok(outcome) if outcome.status == crate::ExecutionStatus::Success => {
-        info!(
-            status = ?outcome.status,
-            health_before = outcome.health_before.value(),
-            health_after = outcome.health_after.value(),
-            "fix execution completed"
-        );
+        if self.config.dry_run {
+          // ISSUE-006: Dry-run never reports `FixApplied` so UI, state store,
+          // and telemetry/learning never mistake a proposal for a real fix.
+          info!(
+              status = ?outcome.status,
+              fix_id = %fix_id,
+              "dry-run fix proposal verified (no system changes applied)"
+          );
+          RepairAction::Proposed {
+            outcome,
+            decision: decision.clone(),
+          }
+        } else {
+          info!(
+              status = ?outcome.status,
+              health_before = outcome.health_before.value(),
+              health_after = outcome.health_after.value(),
+              "fix execution completed"
+          );
 
-        {
-          let mut failures = self.consecutive_failures.write().await;
-          *failures = 0;
-        }
-        {
-          let mut s = self.state.write().await;
-          s.consecutive_failures = 0;
-        }
+          {
+            let mut failures = self.consecutive_failures.write().await;
+            *failures = 0;
+          }
+          {
+            let mut s = self.state.write().await;
+            s.consecutive_failures = 0;
+          }
 
-        RepairAction::FixApplied {
-          outcome,
-          decision: decision.clone(),
+          RepairAction::FixApplied {
+            outcome,
+            decision: decision.clone(),
+          }
         }
       }
       Ok(outcome) => {
-        let err_msg = outcome
+        let base_err = outcome
           .error
           .clone()
           .unwrap_or_else(|| format!("fix execution ended with status {:?}", outcome.status));
+        let err_msg = if outcome.rolled_back {
+          format!("{base_err} [rolled_back=true]")
+        } else {
+          base_err
+        };
         warn!(
           status = ?outcome.status,
           rolled_back = outcome.rolled_back,
@@ -992,6 +1395,16 @@ impl RepairLoop {
       Some(c) => c,
       None => return,
     };
+
+    // ISSUE-006: Never record a dry-run proposal as an applied fix outcome in
+    // the RAG learning corpus so proposals cannot inflate real fix success rates.
+    if matches!(action, RepairAction::Proposed { .. }) {
+      debug!(
+        fix_id = %fix_id,
+        "skipping RAG outcome recording for dry-run proposal"
+      );
+      return;
+    }
 
     let success = matches!(action, RepairAction::FixApplied { .. });
 
@@ -1101,6 +1514,13 @@ impl RepairLoop {
         warn!("cycle result: circuit breaker open, execution halted");
         let mut s = self.state.write().await;
         s.requires_manual_approval = true;
+      }
+      RepairAction::Proposed { outcome, decision } => {
+        info!(
+            status = ?outcome.status,
+            strategy = %decision.strategy,
+            "cycle result: fix proposed (dry-run, no system changes applied)"
+        );
       }
       RepairAction::FixApplied { outcome, decision } => {
         info!(
@@ -1838,22 +2258,24 @@ mod tests {
 
     let action = repair_loop.run_once().await;
     match action {
-      RepairAction::FixApplied { outcome, decision } => {
+      RepairAction::Proposed { outcome, decision } => {
         assert_eq!(decision.strategy, RouteStrategy::SignatureMatch);
         assert!((decision.confidence - 0.92).abs() < f32::EPSILON);
         assert_eq!(outcome.status, crate::ExecutionStatus::Success);
       }
-      other => panic!("expected FixApplied, got {:?}", other),
+      other => panic!("expected Proposed in dry_run mode, got {:?}", other),
     }
 
-    // Consecutive failures should be reset
+    // Consecutive failures should remain zero
     let failures = *repair_loop.consecutive_failures.read().await;
     assert_eq!(failures, 0);
   }
 
   #[tokio::test]
   async fn dry_run_skips_execution() {
-    let repair_loop = build_test_loop(
+    let corpus = justfixit_rag::CorpusBuilder::open_in_memory().expect("open");
+    let corpus = Arc::new(std::sync::Mutex::new(corpus));
+    let repair_loop = build_test_loop_with_corpus(
       Some(MatchResult {
         signature_id: "SIG-006".into(),
         description: "Disk cleanup needed".into(),
@@ -1871,14 +2293,25 @@ mod tests {
         dry_run: true,
         ..RepairLoopConfig::default()
       },
+      Some(Arc::clone(&corpus)),
     );
 
     let action = repair_loop.run_once().await;
-    // Dry run should still produce FixApplied (executor handles dry_run internally)
+    // ISSUE-006: Dry-run MUST emit `Proposed`, NEVER `FixApplied`, and MUST NOT
+    // record a fake applied-fix outcome in the RAG corpus.
     assert!(
-      matches!(action, RepairAction::FixApplied { .. }),
-      "expected FixApplied in dry_run mode, got {:?}",
+      matches!(action, RepairAction::Proposed { .. }),
+      "expected Proposed in dry_run mode, got {:?}",
       action
+    );
+    assert!(
+      !matches!(action, RepairAction::FixApplied { .. }),
+      "dry_run must NEVER report FixApplied"
+    );
+    let stats = corpus.lock().unwrap().corpus_stats().expect("stats");
+    assert_eq!(
+      stats.outcomes, 0,
+      "dry-run proposal must not pollute RAG outcomes"
     );
   }
 
@@ -1978,8 +2411,8 @@ mod tests {
     // executed correctly.
     let action = repair_loop.run_once().await;
     assert!(
-      matches!(action, RepairAction::FixApplied { .. }),
-      "full cycle with phase transitions should complete, got {:?}",
+      matches!(action, RepairAction::Proposed { .. }),
+      "full cycle with phase transitions should complete as Proposed in dry_run, got {:?}",
       action
     );
   }
@@ -2175,8 +2608,8 @@ mod tests {
 
     let action = repair_loop.run_with_recovery().await;
     assert!(
-      matches!(action, RepairAction::FixApplied { .. }),
-      "expected FixApplied on first recovery attempt, got {:?}",
+      matches!(action, RepairAction::Proposed { .. }),
+      "expected Proposed on first recovery attempt in dry_run, got {:?}",
       action
     );
   }
@@ -2253,16 +2686,33 @@ mod tests {
     );
 
     let action = repair_loop.run_once().await;
-    assert!(
-      matches!(action, RepairAction::FixApplied { .. }),
-      "expected FixApplied, got {:?}",
-      action
+    // ISSUE-006: dry_run emits Proposed and does NOT record a fake applied outcome.
+    let (outcome, decision) = match action {
+      RepairAction::Proposed { outcome, decision } => (outcome, decision),
+      other => panic!("expected Proposed in dry_run, got {:?}", other),
+    };
+    let stats_dry = corpus.lock().unwrap().corpus_stats().expect("stats");
+    assert_eq!(
+      stats_dry.outcomes, 0,
+      "dry-run proposal must not record an applied outcome"
     );
 
+    // Real FixApplied outcome records into the RAG corpus.
+    let applied_action = RepairAction::FixApplied { outcome, decision };
+    repair_loop
+      .record_outcome(
+        &["DNS problem".into()],
+        "FIX-DNS",
+        "signature",
+        &applied_action,
+        Duration::from_millis(25),
+        &ChainContext::default(),
+      )
+      .await;
     let stats = corpus.lock().unwrap().corpus_stats().expect("stats");
     assert_eq!(
       stats.outcomes, 1,
-      "outcome should be recorded after successful fix"
+      "outcome should be recorded after real FixApplied"
     );
   }
 
@@ -2332,8 +2782,8 @@ mod tests {
 
     let action = repair_loop.run_once().await;
     assert!(
-      matches!(action, RepairAction::FixApplied { .. }),
-      "expected FixApplied without corpus, got {:?}",
+      matches!(action, RepairAction::Proposed { .. }),
+      "expected Proposed without corpus in dry_run, got {:?}",
       action
     );
   }
@@ -2365,7 +2815,21 @@ mod tests {
     );
 
     let action = repair_loop.run_once().await;
-    assert!(matches!(action, RepairAction::FixApplied { .. }));
+    let (outcome, decision) = match action {
+      RepairAction::Proposed { outcome, decision } => (outcome, decision),
+      other => panic!("expected Proposed in dry_run, got {:?}", other),
+    };
+    let applied_action = RepairAction::FixApplied { outcome, decision };
+    repair_loop
+      .record_outcome(
+        &["Slow boot detected".into()],
+        "FIX-BOOT",
+        "signature",
+        &applied_action,
+        Duration::from_millis(15),
+        &ChainContext::default(),
+      )
+      .await;
 
     // Verify outcome was recorded with correct data
     let c = corpus.lock().unwrap();
@@ -2561,8 +3025,8 @@ mod tests {
 
     let action = repair_loop.run_with_recovery().await;
     assert!(
-      matches!(action, RepairAction::FixApplied { .. }),
-      "expected FixApplied after second fix succeeds, got {:?}",
+      matches!(action, RepairAction::Proposed { .. }),
+      "expected Proposed after second fix succeeds in dry_run, got {:?}",
       action
     );
   }
@@ -2595,14 +3059,14 @@ mod tests {
 
     let action = repair_loop.run_with_recovery().await;
     match action {
-      RepairAction::FixApplied { decision, .. } => {
+      RepairAction::Proposed { decision, .. } => {
         assert_eq!(
           decision.fix_package_id,
           Some("FIX-A".into()),
           "should use highest-scored candidate first"
         );
       }
-      other => panic!("expected FixApplied with FIX-A, got {:?}", other),
+      other => panic!("expected Proposed with FIX-A in dry_run, got {:?}", other),
     }
   }
 
@@ -2724,15 +3188,17 @@ mod tests {
 
     let action = repair_loop.run_with_recovery().await;
     assert!(
-      matches!(action, RepairAction::FixApplied { .. }),
-      "expected FixApplied after second fix succeeds, got {:?}",
+      matches!(action, RepairAction::Proposed { .. }),
+      "expected Proposed after second fix succeeds in dry_run, got {:?}",
       action
     );
 
+    // First candidate failed resolution (1 failure recorded); second candidate
+    // was a dry-run proposal (not recorded as a fake applied fix).
     let stats = corpus.lock().unwrap().corpus_stats().expect("stats");
-    assert!(
-      stats.outcomes >= 2,
-      "expected at least 2 outcomes recorded (one per fix attempt), got {}",
+    assert_eq!(
+      stats.outcomes, 1,
+      "expected 1 failure outcome (dry-run proposal must not record fake success), got {}",
       stats.outcomes
     );
   }
@@ -2885,14 +3351,17 @@ mod tests {
 
     let action = repair_loop.run_with_recovery().await;
     match action {
-      RepairAction::FixApplied { decision, .. } => {
+      RepairAction::Proposed { decision, .. } => {
         assert_eq!(
           decision.fix_package_id,
           Some("FIX-AUTO-1".into()),
           "should use Tier 1 (Auto) candidate, not escalate"
         );
       }
-      other => panic!("expected FixApplied with Auto candidate, got {:?}", other),
+      other => panic!(
+        "expected Proposed with Auto candidate in dry_run, got {:?}",
+        other
+      ),
     }
   }
 
@@ -2936,8 +3405,8 @@ mod tests {
     // FIX-NOTIFY-1 is Tier 2 (Notify), succeeds. The chain should
     // escalate from Tier 1 to Tier 2 and apply the Notify fix.
     assert!(
-      matches!(action, RepairAction::FixApplied { .. }),
-      "should escalate to Tier 2 and apply Notify candidate, got {:?}",
+      matches!(action, RepairAction::Proposed { .. }),
+      "should escalate to Tier 2 and propose Notify candidate in dry_run, got {:?}",
       action
     );
   }
@@ -3019,27 +3488,33 @@ mod tests {
     // First cycle: should use Tier 1 (Auto)
     let action1 = repair_loop.run_with_recovery().await;
     match &action1 {
-      RepairAction::FixApplied { decision, .. } => {
+      RepairAction::Proposed { decision, .. } => {
         assert_eq!(
           decision.fix_package_id,
           Some("FIX-AUTO-1".into()),
           "first cycle should use Tier 1"
         );
       }
-      other => panic!("expected FixApplied on first cycle, got {:?}", other),
+      other => panic!(
+        "expected Proposed on first cycle in dry_run, got {:?}",
+        other
+      ),
     }
 
     // Second cycle: should ALSO start from Tier 1, not carry over escalation
     let action2 = repair_loop.run_with_recovery().await;
     match &action2 {
-      RepairAction::FixApplied { decision, .. } => {
+      RepairAction::Proposed { decision, .. } => {
         assert_eq!(
           decision.fix_package_id,
           Some("FIX-AUTO-1".into()),
           "second cycle should reset to Tier 1"
         );
       }
-      other => panic!("expected FixApplied on second cycle, got {:?}", other),
+      other => panic!(
+        "expected Proposed on second cycle in dry_run, got {:?}",
+        other
+      ),
     }
   }
 
@@ -3496,11 +3971,35 @@ mod tests {
     );
 
     let action = repair_loop.run_with_recovery().await;
-    assert!(
-      matches!(action, RepairAction::FixApplied { .. }),
-      "third fix should succeed, got {:?}",
-      action
+    let (outcome, decision) = match action {
+      RepairAction::Proposed { outcome, decision } => (outcome, decision),
+      other => panic!("third fix should be Proposed in dry_run, got {:?}", other),
+    };
+    // Dry-run proposal must NOT inflate corpus with a fake success; now record
+    // a real FixApplied outcome for FIX-SF-C and verify 2 failures + 1 success.
+    assert_eq!(
+      corpus
+        .lock()
+        .unwrap()
+        .corpus_stats()
+        .expect("stats")
+        .outcomes,
+      2
     );
+    repair_loop
+      .record_outcome(
+        &["chain symptom".into()],
+        "FIX-SF-C",
+        "signature",
+        &RepairAction::FixApplied { outcome, decision },
+        Duration::from_millis(30),
+        &ChainContext {
+          attempt_number: 3,
+          total_candidates: 3,
+          tier: "Auto".into(),
+        },
+      )
+      .await;
 
     // Check outcomes: 2 failures (FIX-SF-A, FIX-SF-B) + 1 success (FIX-SF-C)
     let c = corpus.lock().unwrap();
@@ -3676,7 +4175,24 @@ mod tests {
     );
 
     let action = repair_loop.run_with_recovery().await;
-    assert!(matches!(action, RepairAction::FixApplied { .. }));
+    let (outcome, decision) = match action {
+      RepairAction::Proposed { outcome, decision } => (outcome, decision),
+      other => panic!("expected Proposed in dry_run, got {:?}", other),
+    };
+    repair_loop
+      .record_outcome(
+        &["rank symptom".into()],
+        "FIX-RANK-B",
+        "signature",
+        &RepairAction::FixApplied { outcome, decision },
+        Duration::from_millis(20),
+        &ChainContext {
+          attempt_number: 2,
+          total_candidates: 2,
+          tier: "Auto".into(),
+        },
+      )
+      .await;
 
     // Check learning engine: FIX-RANK-A should have 0% success, FIX-RANK-B 100%
     let c = corpus.lock().unwrap();
@@ -3756,6 +4272,398 @@ mod tests {
     assert!(
       matches!(action, RepairAction::ConsentRequired { .. }),
       "missing RAG confidence must fail closed to ConsentRequired, got {action:?}"
+    );
+  }
+
+  /// FEAT-015: `RepairLoop` evaluates active verified `.jfxsig.gz` packs
+  /// against live `SystemState` observations, surfaces malware/security
+  /// findings as `ConsentRequired` (never silently auto-executing malware fixes
+  /// without user consent & malware-safe backup scope), honors `kill_switch.json`
+  /// revocations, and fails closed on tampered packs without crashing.
+  #[tokio::test]
+  async fn repair_loop_evaluates_active_signature_packs_with_consent_and_fail_closed_tamper() {
+    use crate::cache::{
+      IndicatorKind, KillSwitch, RevokedPackage, SIGPACK_SIG_DOMAIN, SignaturePack, SignatureRule,
+      encode_signature_pack, save_kill_switch, save_verified_signature_pack,
+    };
+    use ed25519_dalek::{Signer, SigningKey};
+    use sha2::{Digest, Sha256};
+
+    let key = SigningKey::generate(&mut rand::rngs::OsRng);
+    let pk_hex: String = key
+      .verifying_key()
+      .to_bytes()
+      .iter()
+      .map(|b| format!("{b:02x}"))
+      .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let packs_dir = dir.path().join("cache").join("signature-packs");
+
+    let pack = SignaturePack {
+      schema_version: 1,
+      pack_id: "malware-persistence-indicators".into(),
+      version: "2026.12.06".into(),
+      sequence: 1,
+      rules: vec![SignatureRule {
+        id: "malware.windows.defender-service-disabled".into(),
+        category: "malware".into(),
+        severity: "critical".into(),
+        description: "Windows Defender service disabled".into(),
+        pattern: "service:WinDefend:disabled".into(),
+        recommended_package_id: Some("com.microsoft.defender.repair".into()),
+        indicator_kind: Some(IndicatorKind::ServiceState),
+      }],
+    };
+    let gz = encode_signature_pack(&pack).unwrap();
+    let hash = format!(
+      "sha256:{}",
+      Sha256::digest(&gz)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()
+    );
+    let mut sig_msg = Vec::with_capacity(SIGPACK_SIG_DOMAIN.len() + gz.len());
+    sig_msg.extend_from_slice(SIGPACK_SIG_DOMAIN);
+    sig_msg.extend_from_slice(&gz);
+    let sig_hex: String = key
+      .sign(&sig_msg)
+      .to_bytes()
+      .iter()
+      .map(|b| format!("{b:02x}"))
+      .collect();
+    save_verified_signature_pack(
+      &packs_dir,
+      &pack.pack_id,
+      &pack.version,
+      &hash,
+      &gz,
+      sig_hex.as_bytes(),
+      std::slice::from_ref(&pk_hex),
+    )
+    .unwrap();
+
+    let make_loop = |base_dir: std::path::PathBuf, pk: String| {
+      let router = DiagnosticRouter::new(
+        RoutingConfig {
+          cloud_enabled: false,
+          ..RoutingConfig::default()
+        },
+        Box::new(MockMatcher {
+          result: None,
+          error: None,
+        }),
+        Box::new(MockLlm {
+          result: None,
+          error: None,
+        }),
+        None,
+      );
+      RepairLoop::new(
+        router,
+        test_model_manager(),
+        Arc::new(RwLock::new(AgentState::default())),
+        Box::new(MockFixResolver::new(Ok(sample_jfx_package()))),
+        RepairLoopConfig {
+          anomaly_threshold: 50,
+          min_confidence: 0.70,
+          dry_run: true,
+          auto_exec_max_tier: crate::safety::tier_classifier::SafetyTier::Auto,
+          kill_switch_base_dir: Some(base_dir),
+          signature_pack_trusted_keys: Some(vec![pk]),
+          ..RepairLoopConfig::default()
+        },
+      )
+    };
+
+    let state_with_stopped_defender = make_system_state(
+      10.0,
+      20.0,
+      30.0,
+      vec![ServiceInfo {
+        name: "WinDefend".into(),
+        status: ServiceStatus::Stopped,
+      }],
+    );
+
+    // 1. Healthy CPU/RAM/disk + stopped WinDefend -> signature pack matches and
+    //    surfaces ConsentRequired (never silently auto-executes malware fixes!).
+    let repair_loop = make_loop(dir.path().to_path_buf(), pk_hex.clone());
+    let action = repair_loop
+      .run_cycle_with_state(&state_with_stopped_defender, &[])
+      .await;
+    match action {
+      RepairAction::ConsentRequired { decision, tier } => {
+        assert_eq!(
+          decision.fix_package_id.as_deref(),
+          Some("com.microsoft.defender.repair")
+        );
+        assert_eq!(
+          tier.tier,
+          crate::safety::tier_classifier::SafetyTier::Consent
+        );
+      }
+      other => panic!("expected ConsentRequired for malware signature match, got {other:?}"),
+    }
+
+    // 2. Kill-switch package revocation strips `com.microsoft.defender.repair` fail-closed
+    save_kill_switch(
+      &dir.path().join("cache"),
+      &KillSwitch {
+        revoked_packages: vec![RevokedPackage {
+          package_id: "com.microsoft.defender.repair".into(),
+          versions: vec![],
+          reason: "revoked in test".into(),
+        }],
+        ..KillSwitch::default()
+      },
+    )
+    .unwrap();
+    let revoked_action = repair_loop
+      .run_cycle_with_state(&state_with_stopped_defender, &[])
+      .await;
+    assert!(
+      matches!(revoked_action, RepairAction::NoFixAvailable { .. }),
+      "revoked recommended package must not be offered/executed, got {revoked_action:?}"
+    );
+
+    // 3. Tampered `.jfxsig.gz` fails closed cleanly (zero matches -> Healthy, never crashes!)
+    save_kill_switch(&dir.path().join("cache"), &KillSwitch::default()).unwrap();
+    std::fs::write(
+      packs_dir.join("malware-persistence-indicators.jfxsig.gz"),
+      b"tampered",
+    )
+    .unwrap();
+    let tampered_action = repair_loop
+      .run_cycle_with_state(&state_with_stopped_defender, &[])
+      .await;
+    assert!(
+      matches!(tampered_action, RepairAction::Healthy),
+      "tampered pack must fail closed with zero matches without crashing, got {tampered_action:?}"
+    );
+  }
+
+  /// P1-3 regression:
+  /// 1. Duplicate `fix_id` across a low/cleaner rule and a `browser_hijack` /
+  ///    security rule MUST promote `tier_override` to `SafetyTier::Consent`.
+  /// 2. During a cycle where a malware/security signature match fired (even if
+  ///    that rule's `recommended_package_id` is revoked), ALL non-signature
+  ///    Auto-tier candidates from `fix_resolver` / router MUST be promoted to
+  ///    `SafetyTier::Consent` so silent background execution never runs.
+  #[tokio::test]
+  async fn repair_loop_enforces_consent_on_duplicate_fix_id_and_malware_cycle_candidates() {
+    use crate::cache::{
+      IndicatorKind, KillSwitch, RevokedPackage, SIGPACK_SIG_DOMAIN, SignaturePack, SignatureRule,
+      encode_signature_pack, save_kill_switch, save_verified_signature_pack,
+    };
+    use ed25519_dalek::{Signer, SigningKey};
+    use sha2::{Digest, Sha256};
+
+    let key = SigningKey::generate(&mut rand::rngs::OsRng);
+    let pk_hex: String = key
+      .verifying_key()
+      .to_bytes()
+      .iter()
+      .map(|b| format!("{b:02x}"))
+      .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let packs_dir = dir.path().join("cache").join("signature-packs");
+
+    let shared_pkg = "com.justfixit.browser.hijack-proxy.reset";
+    let revoked_pkg = "com.microsoft.defender.repair";
+
+    let pack = SignaturePack {
+      schema_version: 1,
+      pack_id: "consent-escalation-test".into(),
+      version: "2026.12.06".into(),
+      sequence: 1,
+      rules: vec![
+        SignatureRule {
+          id: "cleaner.low.shared".into(),
+          category: "cleaner".into(),
+          severity: "low".into(),
+          description: "Low-severity cleaner marker".into(),
+          pattern: "shared_marker_hit".into(),
+          recommended_package_id: Some(shared_pkg.into()),
+          indicator_kind: None,
+        },
+        SignatureRule {
+          id: "hijack.underscore.shared".into(),
+          category: "browser_hijack".into(),
+          severity: "medium".into(),
+          description: "Underscore browser_hijack category sharing fix_id".into(),
+          pattern: "shared_marker_hit".into(),
+          recommended_package_id: Some(shared_pkg.into()),
+          indicator_kind: None,
+        },
+        SignatureRule {
+          id: "malware.defender.stopped".into(),
+          category: "malware".into(),
+          severity: "critical".into(),
+          description: "Defender stopped".into(),
+          pattern: "service:WinDefend:disabled".into(),
+          recommended_package_id: Some(revoked_pkg.into()),
+          indicator_kind: Some(IndicatorKind::ServiceState),
+        },
+      ],
+    };
+    let gz = encode_signature_pack(&pack).unwrap();
+    let hash = format!(
+      "sha256:{}",
+      Sha256::digest(&gz)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()
+    );
+    let mut sig_msg = Vec::with_capacity(SIGPACK_SIG_DOMAIN.len() + gz.len());
+    sig_msg.extend_from_slice(SIGPACK_SIG_DOMAIN);
+    sig_msg.extend_from_slice(&gz);
+    let sig_hex: String = key
+      .sign(&sig_msg)
+      .to_bytes()
+      .iter()
+      .map(|b| format!("{b:02x}"))
+      .collect();
+    save_verified_signature_pack(
+      &packs_dir,
+      &pack.pack_id,
+      &pack.version,
+      &hash,
+      &gz,
+      sig_hex.as_bytes(),
+      std::slice::from_ref(&pk_hex),
+    )
+    .unwrap();
+
+    // Resolver that returns an Auto-tier non-signature candidate
+    struct AutoCandidateResolver;
+    impl FixResolver for AutoCandidateResolver {
+      fn resolve<'a>(
+        &'a self,
+        _fix_id: &'a str,
+      ) -> Pin<Box<dyn Future<Output = Result<JfxPackage, String>> + Send + 'a>> {
+        Box::pin(async { Ok(sample_jfx_package()) })
+      }
+      fn resolve_all<'a>(
+        &'a self,
+        _symptoms: &'a [String],
+        _platform: &'a str,
+      ) -> Pin<Box<dyn Future<Output = Vec<FixCandidate>> + Send + 'a>> {
+        Box::pin(async {
+          vec![FixCandidate {
+            fix_id: "com.generic.auto-fallback.fix".into(),
+            score: 0.99,
+            tier_override: Some(crate::safety::tier_classifier::SafetyTier::Auto),
+          }]
+        })
+      }
+    }
+
+    let router = DiagnosticRouter::new(
+      RoutingConfig {
+        cloud_enabled: false,
+        ..RoutingConfig::default()
+      },
+      Box::new(MockMatcher {
+        result: Some(MatchResult {
+          signature_id: "SIG-AUTO".into(),
+          description: "Background auto-fix match".into(),
+          confidence: 0.95,
+          fix_package_id: Some("com.generic.auto-fallback.fix".into()),
+          similarity: 0.95,
+        }),
+        error: None,
+      }),
+      Box::new(MockLlm {
+        result: None,
+        error: None,
+      }),
+      None,
+    );
+    let repair_loop = RepairLoop::new(
+      router,
+      test_model_manager(),
+      Arc::new(RwLock::new(AgentState::default())),
+      Box::new(AutoCandidateResolver),
+      RepairLoopConfig {
+        anomaly_threshold: 50,
+        min_confidence: 0.60,
+        dry_run: true,
+        auto_exec_max_tier: crate::safety::tier_classifier::SafetyTier::Auto,
+        kill_switch_base_dir: Some(dir.path().to_path_buf()),
+        signature_pack_trusted_keys: Some(vec![pk_hex]),
+        ..RepairLoopConfig::default()
+      },
+    );
+
+    // 1. Duplicate `fix_id` where low/cleaner rule appears before `browser_hijack`
+    //    rule MUST promote the merged candidate's `tier_override` to `Consent`.
+    let synthetic_matches = vec![
+      crate::cache::SignatureMatch {
+        pack_id: "consent-escalation-test".into(),
+        pack_version: "2026.12.06".into(),
+        rule_id: "cleaner.low.shared".into(),
+        category: "cleaner".into(),
+        severity: "low".into(),
+        description: "Low cleaner".into(),
+        matched_pattern: "shared_marker_hit".into(),
+        matched_indicator: "shared_marker_hit".into(),
+        recommended_package_id: Some(shared_pkg.into()),
+      },
+      crate::cache::SignatureMatch {
+        pack_id: "consent-escalation-test".into(),
+        pack_version: "2026.12.06".into(),
+        rule_id: "hijack.underscore.shared".into(),
+        category: "browser_hijack".into(),
+        severity: "medium".into(),
+        description: "Browser hijack".into(),
+        matched_pattern: "shared_marker_hit".into(),
+        matched_indicator: "shared_marker_hit".into(),
+        recommended_package_id: Some(shared_pkg.into()),
+      },
+    ];
+    let merged = repair_loop.signature_match_fix_candidates(&synthetic_matches);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].fix_id, shared_pkg);
+    assert_eq!(
+      merged[0].tier_override,
+      Some(crate::safety::tier_classifier::SafetyTier::Consent),
+      "duplicate fix_id must promote tier_override to Consent if any matching rule requires consent"
+    );
+
+    // 2. Revoke the malware rule's recommended package while a non-signature
+    //    `SafetyTier::Auto` candidate exists in `AutoCandidateResolver`: the
+    //    malware-flagged cycle MUST STILL require Consent and NEVER auto-execute!
+    save_kill_switch(
+      &dir.path().join("cache"),
+      &KillSwitch {
+        revoked_packages: vec![RevokedPackage {
+          package_id: revoked_pkg.into(),
+          versions: vec![],
+          reason: "revoked for test".into(),
+        }],
+        ..KillSwitch::default()
+      },
+    )
+    .unwrap();
+    let state_with_stopped_defender = make_system_state(
+      10.0,
+      20.0,
+      30.0,
+      vec![ServiceInfo {
+        name: "WinDefend".into(),
+        status: ServiceStatus::Stopped,
+      }],
+    );
+    let action = repair_loop
+      .run_cycle_with_state(&state_with_stopped_defender, &[])
+      .await;
+    assert!(
+      matches!(
+        action,
+        RepairAction::ConsentRequired { ref tier, .. }
+          if tier.tier == crate::safety::tier_classifier::SafetyTier::Consent
+      ),
+      "non-signature Auto candidates must escalate to ConsentRequired on a malware-flagged cycle, got {action:?}"
     );
   }
 }

@@ -15,222 +15,229 @@ only to build or test it.
 | Package | Version | License | Scope | Note |
 | --- | --- | --- | --- | --- |
 | colored | 3.1.1 | MPL-2.0 | runtime | Weak (file-level) copyleft. Used unmodified from its registry; changes to its own files would have to be shared under the same license. |
-| cssparser | 0.36.0 | MPL-2.0 | runtime | Weak (file-level) copyleft. Used unmodified from its registry; changes to its own files would have to be shared under the same license. |
-| cssparser-macros | 0.6.1 | MPL-2.0 | runtime | Weak (file-level) copyleft. Used unmodified from its registry; changes to its own files would have to be shared under the same license. |
+| cssparser | 0.38.0 | MPL-2.0 | runtime | Weak (file-level) copyleft. Used unmodified from its registry; changes to its own files would have to be shared under the same license. |
+| cssparser-macros | 0.7.1 | MPL-2.0 | runtime | Weak (file-level) copyleft. Used unmodified from its registry; changes to its own files would have to be shared under the same license. |
 | dtoa-short | 0.3.5 | MPL-2.0 | runtime | Weak (file-level) copyleft. Used unmodified from its registry; changes to its own files would have to be shared under the same license. |
 | htmlescape | 0.3.1 | Apache-2.0 / MIT / MPL-2.0 | runtime | Dual-licensed; used under the permissive option. |
 | option-ext | 0.2.0 | MPL-2.0 | runtime | Weak (file-level) copyleft. Used unmodified from its registry; changes to its own files would have to be shared under the same license. |
 | r-efi | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | runtime | Dual-licensed; used under the permissive option. |
 | r-efi | 6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | runtime | Dual-licensed; used under the permissive option. |
-| selectors | 0.36.1 | MPL-2.0 | runtime | Weak (file-level) copyleft. Used unmodified from its registry; changes to its own files would have to be shared under the same license. |
+| selectors | 0.41.0 | MPL-2.0 | runtime | Weak (file-level) copyleft. Used unmodified from its registry; changes to its own files would have to be shared under the same license. |
 
-## All third-party packages (1127)
+## All third-party packages (1140)
 
 | Package | Version | License | Scope |
 | --- | --- | --- | --- |
 | actix-codec | 0.5.4 | MIT OR Apache-2.0 | dev |
-| actix-http | 3.18.12 | MIT OR Apache-2.0 | dev |
-| actix-router | 0.5.4 | MIT OR Apache-2.0 | dev |
-| actix-rt | 2.15.0 | MIT OR Apache-2.0 | dev |
-| actix-server | 2.9.7 | MIT OR Apache-2.0 | dev |
+| actix-http | 3.22.3 | MIT OR Apache-2.0 | dev |
+| actix-router | 0.5.6 | MIT OR Apache-2.0 | dev |
+| actix-rt | 2.16.0 | MIT OR Apache-2.0 | dev |
+| actix-server | 2.10.0 | MIT OR Apache-2.0 | dev |
 | actix-service | 2.0.3 | MIT OR Apache-2.0 | dev |
 | actix-utils | 3.0.2 | MIT OR Apache-2.0 | dev |
-| actix-web | 4.15.0 | MIT OR Apache-2.0 | dev |
-| addr2line | 0.25.1 | Apache-2.0 OR MIT | runtime |
+| actix-web | 4.21.0 | MIT OR Apache-2.0 | dev |
 | addr2line | 0.26.1 | Apache-2.0 OR MIT | dev |
+| addr2line | 0.27.1 | Apache-2.0 OR MIT | runtime |
 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | runtime |
 | aead | 0.5.2 | MIT OR Apache-2.0 | runtime |
 | aes | 0.8.4 | MIT OR Apache-2.0 | runtime |
 | aes-gcm | 0.10.3 | Apache-2.0 OR MIT | runtime |
-| ahash | 0.8.12 | MIT OR Apache-2.0 | runtime |
-| aho-corasick | 1.1.4 | Unlicense OR MIT | runtime |
+| ahash | 0.8.16 | MIT OR Apache-2.0 | runtime |
+| aho-corasick | 1.1.5 | Unlicense OR MIT | runtime |
 | aligned | 0.4.3 | MIT OR Apache-2.0 | runtime |
 | aligned-vec | 0.6.4 | MIT | runtime |
-| alloc-no-stdlib | 2.0.4 | BSD-3-Clause | runtime |
-| alloc-stdlib | 0.2.2 | BSD-3-Clause | runtime |
-| allocator-api2 | 0.2.21 | MIT OR Apache-2.0 | runtime |
+| alloc-no-stdlib | 3.0.0 | BSD-3-Clause | runtime |
+| alloc-stdlib | 0.3.0 | BSD-3-Clause | runtime |
+| allocator-api2 | 0.2.22 | MIT OR Apache-2.0 | runtime |
 | ambient-authority | 0.0.2 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
-| android_system_properties | 0.1.5 | MIT/Apache-2.0 | runtime |
-| anstream | 1.0.0 | MIT OR Apache-2.0 | runtime |
-| anstyle | 1.0.14 | MIT OR Apache-2.0 | runtime |
-| anstyle-parse | 1.0.0 | MIT OR Apache-2.0 | runtime |
-| anstyle-query | 1.1.5 | MIT OR Apache-2.0 | runtime |
-| anstyle-wincon | 3.0.11 | MIT OR Apache-2.0 | runtime |
-| anyhow | 1.0.102 | MIT OR Apache-2.0 | runtime |
-| arbitrary | 1.4.2 | MIT OR Apache-2.0 | runtime |
-| arc-swap | 1.9.1 | MIT OR Apache-2.0 | runtime |
+| android_system_properties | 0.1.7 | MIT OR Apache-2.0 | runtime |
+| anstream | 1.0.1 | MIT OR Apache-2.0 | runtime |
+| anstyle | 1.0.15 | MIT OR Apache-2.0 | runtime |
+| anstyle-parse | 1.0.1 | MIT OR Apache-2.0 | runtime |
+| anstyle-query | 1.1.6 | MIT OR Apache-2.0 | runtime |
+| anstyle-wincon | 3.0.12 | MIT OR Apache-2.0 | runtime |
+| anyhow | 1.0.105 | MIT OR Apache-2.0 | runtime |
+| arbitrary | 1.5.0 | MIT OR Apache-2.0 | runtime |
+| arc-swap | 1.9.5 | MIT OR Apache-2.0 | runtime |
 | arg_enum_proc_macro | 0.3.4 | MIT | runtime |
 | argon2 | 0.5.3 | MIT OR Apache-2.0 | runtime |
 | arrayref | 0.3.9 | BSD-2-Clause | runtime |
-| arrayvec | 0.7.6 | MIT OR Apache-2.0 | runtime |
-| arrow | 57.3.0 | Apache-2.0 | runtime |
-| arrow-arith | 57.3.0 | Apache-2.0 | runtime |
-| arrow-array | 57.3.0 | Apache-2.0 | runtime |
-| arrow-buffer | 57.3.0 | Apache-2.0 | runtime |
-| arrow-cast | 57.3.0 | Apache-2.0 | runtime |
-| arrow-csv | 57.3.0 | Apache-2.0 | runtime |
-| arrow-data | 57.3.0 | Apache-2.0 | runtime |
-| arrow-ipc | 57.3.0 | Apache-2.0 | runtime |
-| arrow-json | 57.3.0 | Apache-2.0 | runtime |
-| arrow-ord | 57.3.0 | Apache-2.0 | runtime |
-| arrow-row | 57.3.0 | Apache-2.0 | runtime |
-| arrow-schema | 57.3.0 | Apache-2.0 | runtime |
-| arrow-select | 57.3.0 | Apache-2.0 | runtime |
-| arrow-string | 57.3.0 | Apache-2.0 | runtime |
+| arrayvec | 0.7.9 | MIT OR Apache-2.0 | runtime |
+| arrow | 57.3.3 | Apache-2.0 | runtime |
+| arrow-arith | 57.3.3 | Apache-2.0 | runtime |
+| arrow-array | 57.3.3 | Apache-2.0 | runtime |
+| arrow-buffer | 57.3.3 | Apache-2.0 | runtime |
+| arrow-cast | 57.3.3 | Apache-2.0 | runtime |
+| arrow-csv | 57.3.3 | Apache-2.0 | runtime |
+| arrow-data | 57.3.3 | Apache-2.0 | runtime |
+| arrow-ipc | 57.3.3 | Apache-2.0 | runtime |
+| arrow-json | 57.3.3 | Apache-2.0 | runtime |
+| arrow-ord | 57.3.3 | Apache-2.0 | runtime |
+| arrow-row | 57.3.3 | Apache-2.0 | runtime |
+| arrow-schema | 57.3.3 | Apache-2.0 | runtime |
+| arrow-select | 57.3.3 | Apache-2.0 | runtime |
+| arrow-string | 57.3.3 | Apache-2.0 | runtime |
 | as-slice | 0.2.1 | MIT OR Apache-2.0 | runtime |
 | async-broadcast | 0.7.2 | MIT OR Apache-2.0 | runtime |
 | async-channel | 2.5.0 | Apache-2.0 OR MIT | runtime |
-| async-compression | 0.4.42 | MIT OR Apache-2.0 | runtime |
-| async-executor | 1.14.0 | Apache-2.0 OR MIT | runtime |
+| async-compression | 0.4.54 | MIT OR Apache-2.0 | runtime |
+| async-executor | 1.14.1 | Apache-2.0 OR MIT | runtime |
 | async-io | 2.6.0 | Apache-2.0 OR MIT | runtime |
-| async-lock | 3.4.2 | Apache-2.0 OR MIT | runtime |
-| async-process | 2.5.0 | Apache-2.0 OR MIT | runtime |
-| async-recursion | 1.1.1 | MIT OR Apache-2.0 | runtime |
-| async-signal | 0.2.14 | Apache-2.0 OR MIT | runtime |
-| async-stream | 0.3.6 | MIT | runtime |
-| async-stream-impl | 0.3.6 | MIT | runtime |
-| async-task | 4.7.1 | Apache-2.0 OR MIT | runtime |
-| async-trait | 0.1.89 | MIT OR Apache-2.0 | runtime |
+| async-lock | 3.5.0 | Apache-2.0 OR MIT | runtime |
+| async-process | 2.6.0 | Apache-2.0 OR MIT | runtime |
+| async-recursion | 1.2.0 | MIT OR Apache-2.0 | runtime |
+| async-signal | 0.2.15 | Apache-2.0 OR MIT | runtime |
+| async-task | 4.8.0 | Apache-2.0 OR MIT | runtime |
+| async-trait | 0.1.92 | MIT OR Apache-2.0 | runtime |
 | async_cell | 0.2.3 | MIT | runtime |
-| atk | 0.18.2 | MIT | runtime |
-| atk-sys | 0.18.2 | MIT | runtime |
+| atk | 0.19.0 | MIT | runtime |
+| atk-sys | 0.19.0 | MIT | runtime |
 | atoi | 2.0.0 | MIT | runtime |
 | atomic-waker | 1.1.2 | Apache-2.0 OR MIT | runtime |
-| auto-launch | 0.5.0 | MIT | runtime |
-| autocfg | 1.5.0 | Apache-2.0 OR MIT | runtime |
+| auto-launch | 0.6.1 | MIT | runtime |
+| autocfg | 1.5.1 | Apache-2.0 OR MIT | runtime |
 | av-scenechange | 0.14.1 | MIT | runtime |
 | av1-grain | 0.2.5 | BSD-2-Clause | runtime |
-| avif-serialize | 0.8.8 | BSD-3-Clause | runtime |
-| axum | 0.7.9 | MIT | runtime |
-| axum-core | 0.4.5 | MIT | runtime |
-| backon | 1.6.0 | Apache-2.0 | runtime |
-| backtrace | 0.3.76 | MIT OR Apache-2.0 | runtime |
+| avif-serialize | 0.8.9 | BSD-3-Clause | runtime |
+| backon | 1.7.0 | Apache-2.0 | runtime |
+| backtrace | 0.3.77 | MIT OR Apache-2.0 | runtime |
 | base64 | 0.13.1 | MIT/Apache-2.0 | runtime |
 | base64 | 0.21.7 | MIT OR Apache-2.0 | runtime |
 | base64 | 0.22.1 | MIT OR Apache-2.0 | runtime |
+| base64 | 0.23.1 | MIT OR Apache-2.0 | runtime |
 | base64ct | 1.8.3 | Apache-2.0 OR MIT | runtime |
-| bigdecimal | 0.4.10 | MIT/Apache-2.0 | runtime |
+| bigdecimal | 0.4.11 | MIT/Apache-2.0 | runtime |
 | bindgen | 0.72.1 | BSD-3-Clause | runtime |
-| bit-set | 0.8.0 | Apache-2.0 OR MIT | runtime |
-| bit-vec | 0.8.0 | Apache-2.0 OR MIT | runtime |
-| bit_field | 0.10.3 | Apache-2.0/MIT | runtime |
+| bit-set | 0.11.1 | Apache-2.0 OR MIT | runtime |
+| bit-vec | 0.10.2 | Apache-2.0 OR MIT | runtime |
+| bit_field | 0.10.4 | MIT OR Apache-2.0 | runtime |
 | bitflags | 1.3.2 | MIT/Apache-2.0 | runtime |
-| bitflags | 2.11.1 | MIT OR Apache-2.0 | runtime |
+| bitflags | 2.13.2 | MIT OR Apache-2.0 | runtime |
 | bitpacking | 0.9.3 | MIT | runtime |
 | bitstream-io | 4.10.0 | MIT/Apache-2.0 | runtime |
-| bitvec | 1.0.1 | MIT | runtime |
+| bitvec | 1.1.1 | MIT | runtime |
 | blake2 | 0.10.6 | MIT OR Apache-2.0 | runtime |
-| blake3 | 1.8.5 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | runtime |
+| blake3 | 1.8.9 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | runtime |
 | block-buffer | 0.10.4 | MIT OR Apache-2.0 | runtime |
+| block-buffer | 0.12.1 | MIT OR Apache-2.0 | runtime |
 | block2 | 0.6.2 | MIT | runtime |
-| blocking | 1.6.2 | Apache-2.0 OR MIT | runtime |
-| bon | 3.9.1 | MIT OR Apache-2.0 | runtime |
-| bon-macros | 3.9.1 | MIT OR Apache-2.0 | runtime |
-| brotli | 8.0.2 | BSD-3-Clause AND MIT | runtime |
-| brotli-decompressor | 5.0.0 | BSD-3-Clause/MIT | runtime |
-| bstr | 1.12.1 | MIT OR Apache-2.0 | runtime |
-| built | 0.8.0 | MIT | runtime |
-| bumpalo | 3.20.2 | MIT OR Apache-2.0 | runtime |
-| bytemuck | 1.25.0 | Zlib OR Apache-2.0 OR MIT | runtime |
-| byteorder | 1.5.0 | Unlicense OR MIT | runtime |
+| blocking | 1.7.0 | Apache-2.0 OR MIT | runtime |
+| bon | 3.10.3 | MIT OR Apache-2.0 | runtime |
+| bon-macros | 3.10.3 | MIT OR Apache-2.0 | runtime |
+| borsh | 1.8.1 | MIT OR Apache-2.0 | dev |
+| borsh-derive | 1.8.1 | Apache-2.0 | dev |
+| brotli | 9.1.5 | BSD-3-Clause AND MIT | runtime |
+| brotli-decompressor | 6.4.2 | BSD-3-Clause/MIT | runtime |
+| bs58 | 0.5.1 | MIT/Apache-2.0 | dev |
+| bstr | 1.14.0 | MIT OR Apache-2.0 | runtime |
+| built | 0.8.1 | MIT | runtime |
+| bumpalo | 3.20.4 | MIT OR Apache-2.0 | runtime |
+| bytemuck | 1.25.2 | Zlib OR Apache-2.0 OR MIT | runtime |
+| byteorder | 1.5.1 | Unlicense OR MIT | runtime |
 | byteorder-lite | 0.1.0 | Unlicense OR MIT | runtime |
-| bytes | 1.11.1 | MIT | runtime |
-| bytestring | 1.5.1 | MIT OR Apache-2.0 | dev |
-| cairo-rs | 0.18.5 | MIT | runtime |
-| cairo-sys-rs | 0.18.2 | MIT | runtime |
-| camino | 1.2.2 | MIT OR Apache-2.0 | runtime |
-| cap-fs-ext | 3.4.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
-| cap-net-ext | 3.4.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
-| cap-primitives | 3.4.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
-| cap-rand | 3.4.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
-| cap-std | 3.4.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
-| cap-time-ext | 3.4.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
-| cargo-platform | 0.1.9 | MIT OR Apache-2.0 | runtime |
-| cargo_metadata | 0.19.2 | MIT | runtime |
-| cargo_toml | 0.22.3 | Apache-2.0 OR MIT | runtime |
+| bytes | 1.12.2 | MIT | runtime |
+| bytestring | 1.6.1 | MIT OR Apache-2.0 | dev |
+| cairo-rs | 0.22.11 | MIT | runtime |
+| cairo-sys-rs | 0.22.9 | MIT | runtime |
+| camino | 1.2.6 | MIT OR Apache-2.0 | runtime |
+| cap-fs-ext | 3.4.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
+| cap-net-ext | 3.4.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
+| cap-primitives | 3.4.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
+| cap-rand | 3.4.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
+| cap-std | 3.4.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
+| cap-time-ext | 3.4.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
+| cargo-platform | 0.3.3 | MIT OR Apache-2.0 | runtime |
+| cargo_metadata | 0.23.1 | MIT | runtime |
+| cargo_toml | 1.0.1 | Apache-2.0 OR MIT | runtime |
 | castaway | 0.2.4 | MIT | runtime |
-| cc | 1.2.61 | MIT OR Apache-2.0 | runtime |
+| cc | 1.13.0 | MIT OR Apache-2.0 | runtime |
 | census | 0.4.2 | MIT | runtime |
 | cesu8 | 1.1.0 | Apache-2.0/MIT | runtime |
 | cexpr | 0.6.0 | Apache-2.0/MIT | runtime |
-| cfb | 0.7.3 | MIT | runtime |
-| cfg-expr | 0.15.8 | MIT OR Apache-2.0 | runtime |
-| cfg-if | 1.0.4 | MIT OR Apache-2.0 | runtime |
-| cfg_aliases | 0.2.1 | MIT | runtime |
-| chrono | 0.4.44 | MIT OR Apache-2.0 | runtime |
+| cfb | 0.14.0 | MIT | runtime |
+| cfg-expr | 0.17.2 | MIT OR Apache-2.0 | runtime |
+| cfg-if | 1.0.5 | MIT OR Apache-2.0 | runtime |
+| cfg_aliases | 0.2.2 | MIT | runtime |
+| chacha20 | 0.10.2 | MIT OR Apache-2.0 | runtime |
+| chrono | 0.4.45 | MIT OR Apache-2.0 | runtime |
 | chrono-tz | 0.10.4 | MIT OR Apache-2.0 | runtime |
 | cipher | 0.4.4 | MIT OR Apache-2.0 | runtime |
-| clang-sys | 1.8.1 | Apache-2.0 | runtime |
-| clap | 4.6.1 | MIT OR Apache-2.0 | runtime |
-| clap_builder | 4.6.0 | MIT OR Apache-2.0 | runtime |
-| clap_derive | 4.6.1 | MIT OR Apache-2.0 | runtime |
-| clap_lex | 1.1.0 | MIT OR Apache-2.0 | runtime |
+| clang-sys | 1.9.1 | Apache-2.0 | runtime |
+| clap | 4.6.10 | MIT OR Apache-2.0 | runtime |
+| clap_builder | 4.6.10 | MIT OR Apache-2.0 | runtime |
+| clap_derive | 4.6.9 | MIT OR Apache-2.0 | runtime |
+| clap_lex | 1.1.2 | MIT OR Apache-2.0 | runtime |
 | cmake | 0.1.58 | MIT OR Apache-2.0 | runtime |
 | cobs | 0.3.0 | MIT OR Apache-2.0 | runtime |
 | color_quant | 1.1.0 | MIT | runtime |
-| colorchoice | 1.0.5 | MIT OR Apache-2.0 | runtime |
+| colorchoice | 1.0.6 | MIT OR Apache-2.0 | runtime |
 | colored | 3.1.1 | MPL-2.0 | runtime |
-| combine | 4.6.7 | MIT | runtime |
+| combine | 4.6.9 | MIT | runtime |
 | comfy-table | 7.2.2 | MIT | runtime |
-| compact_str | 0.9.0 | MIT | runtime |
-| compression-codecs | 0.4.38 | MIT OR Apache-2.0 | runtime |
-| compression-core | 0.4.32 | MIT OR Apache-2.0 | runtime |
+| compact_str | 0.9.1 | MIT | runtime |
+| compression-codecs | 0.4.49 | MIT OR Apache-2.0 | runtime |
+| compression-core | 0.4.34 | MIT OR Apache-2.0 | runtime |
 | concurrent-queue | 2.5.0 | Apache-2.0 OR MIT | runtime |
 | console | 0.15.11 | MIT | runtime |
-| console | 0.16.3 | MIT | dev |
+| console | 0.16.7 | MIT | dev |
+| const-oid | 0.10.3 | Apache-2.0 OR MIT | runtime |
 | const-oid | 0.9.6 | Apache-2.0 OR MIT | dev |
-| const-random | 0.1.18 | MIT OR Apache-2.0 | runtime |
-| const-random-macro | 0.1.16 | MIT OR Apache-2.0 | runtime |
-| constant_time_eq | 0.4.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 | runtime |
+| const-random | 0.1.20 | MIT OR Apache-2.0 | runtime |
+| const-random-macro | 0.1.18 | MIT OR Apache-2.0 | runtime |
+| constant_time_eq | 0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 | runtime |
 | convert_case | 0.10.0 | MIT | dev |
-| cookie | 0.18.1 | MIT OR Apache-2.0 | runtime |
+| cookie | 0.18.3 | MIT OR Apache-2.0 | runtime |
 | core-foundation | 0.10.1 | MIT OR Apache-2.0 | runtime |
 | core-foundation | 0.9.4 | MIT OR Apache-2.0 | runtime |
 | core-foundation-sys | 0.8.7 | MIT OR Apache-2.0 | runtime |
 | core-graphics | 0.25.0 | MIT OR Apache-2.0 | runtime |
 | core-graphics-types | 0.2.0 | MIT OR Apache-2.0 | runtime |
+| core_detect | 1.0.0 | MIT/Apache-2.0 | runtime |
 | cpp_demangle | 0.4.5 | MIT OR Apache-2.0 | dev |
 | cpufeatures | 0.2.17 | MIT OR Apache-2.0 | runtime |
-| cpufeatures | 0.3.0 | MIT OR Apache-2.0 | runtime |
-| cranelift-assembler-x64 | 0.131.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| cranelift-assembler-x64-meta | 0.131.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| cranelift-bforest | 0.131.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| cranelift-bitset | 0.131.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| cranelift-codegen | 0.131.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| cranelift-codegen-meta | 0.131.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| cranelift-codegen-shared | 0.131.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| cranelift-control | 0.131.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| cranelift-entity | 0.131.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| cranelift-frontend | 0.131.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| cranelift-isle | 0.131.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| cranelift-native | 0.131.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| cranelift-srcgen | 0.131.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| crc32fast | 1.5.0 | MIT OR Apache-2.0 | runtime |
-| crossbeam-channel | 0.5.15 | MIT OR Apache-2.0 | runtime |
-| crossbeam-deque | 0.8.6 | MIT OR Apache-2.0 | runtime |
-| crossbeam-epoch | 0.9.18 | MIT OR Apache-2.0 | runtime |
-| crossbeam-queue | 0.3.12 | MIT OR Apache-2.0 | runtime |
+| cpufeatures | 0.3.1 | MIT OR Apache-2.0 | runtime |
+| cranelift-assembler-x64 | 0.131.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| cranelift-assembler-x64-meta | 0.131.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| cranelift-bforest | 0.131.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| cranelift-bitset | 0.131.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| cranelift-codegen | 0.131.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| cranelift-codegen-meta | 0.131.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| cranelift-codegen-shared | 0.131.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| cranelift-control | 0.131.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| cranelift-entity | 0.131.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| cranelift-frontend | 0.131.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| cranelift-isle | 0.131.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| cranelift-native | 0.131.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| cranelift-srcgen | 0.131.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| crc32fast | 1.5.6 | MIT OR Apache-2.0 | runtime |
+| crossbeam-channel | 0.5.17 | MIT OR Apache-2.0 | runtime |
+| crossbeam-deque | 0.8.8 | MIT OR Apache-2.0 | runtime |
+| crossbeam-epoch | 0.9.21 | MIT OR Apache-2.0 | runtime |
+| crossbeam-queue | 0.3.14 | MIT OR Apache-2.0 | runtime |
 | crossbeam-skiplist | 0.1.3 | MIT OR Apache-2.0 | runtime |
-| crossbeam-utils | 0.8.21 | MIT OR Apache-2.0 | runtime |
-| crunchy | 0.2.2 | MIT | runtime |
+| crossbeam-utils | 0.8.23 | MIT OR Apache-2.0 | runtime |
+| crunchy | 0.2.4 | MIT | runtime |
 | crypto-common | 0.1.7 | MIT OR Apache-2.0 | runtime |
-| cssparser | 0.36.0 | MPL-2.0 | runtime |
-| cssparser-macros | 0.6.1 | MPL-2.0 | runtime |
+| crypto-common | 0.2.2 | MIT OR Apache-2.0 | runtime |
+| cssparser | 0.38.0 | MPL-2.0 | runtime |
+| cssparser-macros | 0.7.1 | MPL-2.0 | runtime |
 | csv | 1.4.0 | Unlicense/MIT | runtime |
 | csv-core | 0.1.13 | Unlicense/MIT | runtime |
-| ctor | 0.8.0 | Apache-2.0 OR MIT | runtime |
-| ctor-proc-macro | 0.0.7 | Apache-2.0 OR MIT | runtime |
+| ctor | 1.0.14 | Apache-2.0 OR MIT | runtime |
 | ctr | 0.9.2 | MIT OR Apache-2.0 | runtime |
 | curve25519-dalek | 4.1.3 | BSD-3-Clause | runtime |
 | curve25519-dalek-derive | 0.1.1 | MIT/Apache-2.0 | runtime |
 | darling | 0.20.11 | MIT | runtime |
 | darling | 0.23.0 | MIT | runtime |
+| darling | 0.24.1 | MIT | runtime |
 | darling_core | 0.20.11 | MIT | runtime |
 | darling_core | 0.23.0 | MIT | runtime |
+| darling_core | 0.24.1 | MIT | runtime |
 | darling_macro | 0.20.11 | MIT | runtime |
 | darling_macro | 0.23.0 | MIT | runtime |
+| darling_macro | 0.24.1 | MIT | runtime |
 | dary_heap | 0.3.9 | MIT OR Apache-2.0 | runtime |
-| dashmap | 6.1.0 | MIT | runtime |
+| dashmap | 6.2.1 | MIT | runtime |
 | datafusion | 52.5.0 | Apache-2.0 | runtime |
 | datafusion-catalog | 52.5.0 | Apache-2.0 | runtime |
 | datafusion-catalog-listing | 52.5.0 | Apache-2.0 | runtime |
@@ -261,220 +268,227 @@ only to build or test it.
 | datafusion-pruning | 52.5.0 | Apache-2.0 | runtime |
 | datafusion-session | 52.5.0 | Apache-2.0 | runtime |
 | datafusion-sql | 52.5.0 | Apache-2.0 | runtime |
-| dbus | 0.9.11 | Apache-2.0/MIT | runtime |
-| dbus-secret-service | 4.1.0 | MIT OR Apache-2.0 | runtime |
+| dbus | 0.9.12 | Apache-2.0/MIT | runtime |
+| dbus-secret-service | 4.2.0 | MIT OR Apache-2.0 | runtime |
 | debugid | 0.8.0 | Apache-2.0 | runtime |
 | deepsize | 0.2.0 | MIT | runtime |
 | deepsize_derive | 0.1.2 | MIT | runtime |
 | der | 0.7.10 | Apache-2.0 OR MIT | dev |
-| deranged | 0.5.8 | MIT OR Apache-2.0 | runtime |
-| derive_arbitrary | 1.4.2 | MIT OR Apache-2.0 | runtime |
+| deranged | 0.5.9 | MIT OR Apache-2.0 | runtime |
+| derive_arbitrary | 1.5.0 | MIT OR Apache-2.0 | runtime |
 | derive_builder | 0.20.2 | MIT OR Apache-2.0 | runtime |
 | derive_builder_core | 0.20.2 | MIT OR Apache-2.0 | runtime |
 | derive_builder_macro | 0.20.2 | MIT OR Apache-2.0 | runtime |
 | derive_more | 2.1.1 | MIT | runtime |
 | derive_more-impl | 2.1.1 | MIT | runtime |
 | digest | 0.10.7 | MIT OR Apache-2.0 | runtime |
-| dirs | 4.0.0 | MIT OR Apache-2.0 | runtime |
+| digest | 0.11.3 | MIT OR Apache-2.0 | runtime |
 | dirs | 5.0.1 | MIT OR Apache-2.0 | runtime |
 | dirs | 6.0.0 | MIT OR Apache-2.0 | runtime |
-| dirs-sys | 0.3.7 | MIT OR Apache-2.0 | runtime |
+| dirs | 7.0.0 | MIT OR Apache-2.0 | runtime |
 | dirs-sys | 0.4.1 | MIT OR Apache-2.0 | runtime |
 | dirs-sys | 0.5.0 | MIT OR Apache-2.0 | runtime |
 | dispatch2 | 0.3.1 | Zlib OR Apache-2.0 OR MIT | runtime |
-| displaydoc | 0.2.5 | MIT OR Apache-2.0 | runtime |
+| displaydoc | 0.2.7 | MIT OR Apache-2.0 | runtime |
 | dlopen2 | 0.8.2 | MIT | runtime |
 | dlopen2_derive | 0.4.3 | MIT | runtime |
-| dom_query | 0.27.0 | MIT | runtime |
+| dom_query | 0.30.0 | MIT | runtime |
 | downcast-rs | 2.0.2 | MIT OR Apache-2.0 | runtime |
 | dpi | 0.1.2 | Apache-2.0 AND MIT | runtime |
 | dtoa | 1.0.11 | MIT OR Apache-2.0 | runtime |
 | dtoa-short | 0.3.5 | MPL-2.0 | runtime |
-| dtor | 0.3.0 | Apache-2.0 OR MIT | dev |
-| dtor-proc-macro | 0.0.6 | Apache-2.0 OR MIT | dev |
 | dunce | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 | runtime |
 | dyn-clone | 1.0.20 | MIT OR Apache-2.0 | runtime |
 | ed25519 | 2.2.3 | Apache-2.0 OR MIT | runtime |
 | ed25519-dalek | 2.2.0 | BSD-3-Clause | runtime |
-| either | 1.15.0 | MIT OR Apache-2.0 | runtime |
-| embed-resource | 3.0.9 | MIT | runtime |
+| either | 1.19.0 | MIT OR Apache-2.0 | runtime |
+| embed-resource | 3.0.12 | MIT | runtime |
 | embed_plist | 1.2.2 | MIT OR Apache-2.0 | runtime |
 | embedded-io | 0.4.0 | MIT OR Apache-2.0 | dev |
 | embedded-io | 0.6.1 | MIT OR Apache-2.0 | dev |
 | encode_unicode | 1.0.0 | Apache-2.0 OR MIT | runtime |
-| encoding_rs | 0.8.35 | (Apache-2.0 OR MIT) AND BSD-3-Clause | runtime |
+| encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | runtime |
 | endi | 1.1.1 | MIT | runtime |
 | enumflags2 | 0.7.12 | MIT OR Apache-2.0 | runtime |
 | enumflags2_derive | 0.7.12 | MIT OR Apache-2.0 | runtime |
-| env_filter | 2.0.0 | MIT OR Apache-2.0 | runtime |
-| env_logger | 0.11.11 | MIT OR Apache-2.0 | runtime |
+| env_filter | 2.1.0 | MIT OR Apache-2.0 | runtime |
+| env_logger | 0.11.12 | MIT OR Apache-2.0 | runtime |
 | equator | 0.4.2 | MIT | runtime |
 | equator-macro | 0.4.2 | MIT | runtime |
-| equivalent | 1.0.2 | Apache-2.0 OR MIT | runtime |
-| erased-serde | 0.4.10 | MIT OR Apache-2.0 | runtime |
-| errno | 0.3.14 | MIT OR Apache-2.0 | runtime |
+| equivalent | 1.0.3 | Apache-2.0 OR MIT | runtime |
+| erased-serde | 0.4.11 | MIT OR Apache-2.0 | runtime |
+| errno | 0.3.15 | MIT OR Apache-2.0 | runtime |
 | esaxx-rs | 0.1.10 | Apache-2.0 | runtime |
 | ethnum | 1.5.3 | MIT OR Apache-2.0 | runtime |
-| event-listener | 5.4.1 | Apache-2.0 OR MIT | runtime |
+| event-listener | 5.4.2 | Apache-2.0 OR MIT | runtime |
 | event-listener-strategy | 0.5.4 | Apache-2.0 OR MIT | runtime |
-| exr | 1.74.0 | BSD-3-Clause | runtime |
+| exr | 1.74.3 | BSD-3-Clause | runtime |
 | fallible-iterator | 0.3.0 | MIT/Apache-2.0 | runtime |
 | fallible-streaming-iterator | 0.1.9 | MIT/Apache-2.0 | runtime |
-| fast-float2 | 0.2.3 | MIT OR Apache-2.0 | runtime |
+| fast-float2 | 0.2.4 | MIT OR Apache-2.0 | runtime |
 | fastdivide | 0.4.2 | zlib-acknowledgement OR MIT | runtime |
 | fastembed | 4.9.1 | Apache-2.0 | runtime |
-| fastrand | 2.4.1 | Apache-2.0 OR MIT | runtime |
+| fastrand | 2.5.0 | Apache-2.0 OR MIT | runtime |
 | fax | 0.2.7 | MIT | runtime |
 | fd-lock | 4.0.4 | MIT OR Apache-2.0 | runtime |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 | runtime |
 | fiat-crypto | 0.2.9 | MIT OR Apache-2.0 OR BSD-1-Clause | runtime |
 | field-offset | 0.3.6 | MIT OR Apache-2.0 | runtime |
-| filetime | 0.2.27 | MIT/Apache-2.0 | runtime |
-| find-msvc-tools | 0.1.9 | MIT OR Apache-2.0 | runtime |
+| filetime | 0.2.30 | MIT/Apache-2.0 | runtime |
+| find-msvc-tools | 0.1.17 | MIT OR Apache-2.0 | runtime |
 | find_cuda_helper | 0.2.0 | MIT OR Apache-2.0 | runtime |
-| fixedbitset | 0.5.7 | MIT OR Apache-2.0 | runtime |
+| fips204 | 0.5.0 | MIT OR Apache-2.0 | runtime |
+| fixedbitset | 0.5.9 | MIT OR Apache-2.0 | runtime |
 | flatbuffers | 25.12.19 | Apache-2.0 | runtime |
-| flate2 | 1.1.9 | MIT OR Apache-2.0 | runtime |
+| flate2 | 1.1.11 | MIT OR Apache-2.0 | runtime |
 | fnv | 1.0.7 | Apache-2.0 / MIT | runtime |
 | foldhash | 0.1.5 | Zlib | runtime |
 | foldhash | 0.2.0 | Zlib | runtime |
 | foreign-types | 0.3.2 | MIT/Apache-2.0 | runtime |
 | foreign-types | 0.5.0 | MIT/Apache-2.0 | runtime |
-| foreign-types-macros | 0.2.3 | MIT/Apache-2.0 | runtime |
+| foreign-types-macros | 0.2.4 | MIT/Apache-2.0 | runtime |
 | foreign-types-shared | 0.1.1 | MIT/Apache-2.0 | runtime |
 | foreign-types-shared | 0.3.1 | MIT/Apache-2.0 | runtime |
-| form_urlencoded | 1.2.2 | MIT OR Apache-2.0 | runtime |
-| fs-set-times | 0.20.3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
+| form_urlencoded | 1.2.3 | MIT OR Apache-2.0 | runtime |
+| fs-set-times | 0.20.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
 | fs4 | 0.8.4 | MIT OR Apache-2.0 | runtime |
 | fsevent-sys | 4.1.0 | MIT | runtime |
 | fsst | 4.0.0 | Apache-2.0 | runtime |
 | fst | 0.4.7 | Unlicense/MIT | runtime |
 | funty | 2.0.0 | MIT | runtime |
-| futures | 0.3.32 | MIT OR Apache-2.0 | runtime |
-| futures-channel | 0.3.32 | MIT OR Apache-2.0 | runtime |
-| futures-core | 0.3.32 | MIT OR Apache-2.0 | runtime |
-| futures-executor | 0.3.32 | MIT OR Apache-2.0 | runtime |
-| futures-io | 0.3.32 | MIT OR Apache-2.0 | runtime |
-| futures-lite | 2.6.1 | Apache-2.0 OR MIT | runtime |
-| futures-macro | 0.3.32 | MIT OR Apache-2.0 | runtime |
-| futures-sink | 0.3.32 | MIT OR Apache-2.0 | runtime |
-| futures-task | 0.3.32 | MIT OR Apache-2.0 | runtime |
-| futures-util | 0.3.32 | MIT OR Apache-2.0 | runtime |
-| gdk | 0.18.2 | MIT | runtime |
-| gdk-pixbuf | 0.18.5 | MIT | runtime |
-| gdk-pixbuf-sys | 0.18.0 | MIT | runtime |
-| gdk-sys | 0.18.2 | MIT | runtime |
-| gdkwayland-sys | 0.18.2 | MIT | runtime |
-| gdkx11 | 0.18.2 | MIT | runtime |
-| gdkx11-sys | 0.18.2 | MIT | runtime |
-| generator | 0.8.8 | MIT/Apache-2.0 | runtime |
+| futures | 0.3.34 | MIT OR Apache-2.0 | runtime |
+| futures-channel | 0.3.34 | MIT OR Apache-2.0 | runtime |
+| futures-core | 0.3.34 | MIT OR Apache-2.0 | runtime |
+| futures-executor | 0.3.34 | MIT OR Apache-2.0 | runtime |
+| futures-io | 0.3.34 | MIT OR Apache-2.0 | runtime |
+| futures-lite | 2.7.0 | Apache-2.0 OR MIT | runtime |
+| futures-macro | 0.3.34 | MIT OR Apache-2.0 | runtime |
+| futures-sink | 0.3.34 | MIT OR Apache-2.0 | runtime |
+| futures-task | 0.3.34 | MIT OR Apache-2.0 | runtime |
+| futures-util | 0.3.34 | MIT OR Apache-2.0 | runtime |
+| gdk | 0.19.0 | MIT | runtime |
+| gdk-pixbuf | 0.22.11 | MIT | runtime |
+| gdk-pixbuf-sys | 0.22.9 | MIT | runtime |
+| gdk-sys | 0.19.0 | MIT | runtime |
+| gdkwayland-sys | 0.19.0 | MIT | runtime |
+| gdkx11 | 0.19.0 | MIT | runtime |
+| gdkx11-sys | 0.19.0 | MIT | runtime |
+| generator | 0.8.13 | MIT/Apache-2.0 | runtime |
 | generic-array | 0.14.7 | MIT | runtime |
 | getrandom | 0.2.17 | MIT OR Apache-2.0 | runtime |
 | getrandom | 0.3.4 | MIT OR Apache-2.0 | runtime |
-| getrandom | 0.4.2 | MIT OR Apache-2.0 | runtime |
+| getrandom | 0.4.3 | MIT OR Apache-2.0 | runtime |
 | ghash | 0.5.1 | Apache-2.0 OR MIT | runtime |
 | gif | 0.14.2 | MIT OR Apache-2.0 | runtime |
-| gimli | 0.32.3 | MIT OR Apache-2.0 | runtime |
 | gimli | 0.33.0 | MIT OR Apache-2.0 | runtime |
-| gio | 0.18.4 | MIT | runtime |
-| gio-sys | 0.18.1 | MIT | runtime |
-| glib | 0.18.5 | MIT | runtime |
-| glib-macros | 0.18.5 | MIT | runtime |
-| glib-sys | 0.18.1 | MIT | runtime |
-| glob | 0.3.3 | MIT OR Apache-2.0 | runtime |
-| globset | 0.4.18 | Unlicense OR MIT | runtime |
-| gloo-timers | 0.3.0 | MIT OR Apache-2.0 | runtime |
-| gobject-sys | 0.18.0 | MIT | runtime |
-| gtk | 0.18.2 | MIT | runtime |
-| gtk-sys | 0.18.2 | MIT | runtime |
-| gtk3-macros | 0.18.2 | MIT | runtime |
-| h2 | 0.4.14 | MIT | runtime |
+| gimli | 0.34.0 | MIT OR Apache-2.0 | runtime |
+| gio | 0.22.11 | MIT | runtime |
+| gio-sys | 0.22.11 | MIT | runtime |
+| glib | 0.22.11 | MIT | runtime |
+| glib-macros | 0.22.11 | MIT | runtime |
+| glib-sys | 0.22.11 | MIT | runtime |
+| glob | 0.3.4 | MIT OR Apache-2.0 | runtime |
+| globset | 0.4.22 | Unlicense OR MIT | runtime |
+| gloo-timers | 0.4.1 | MIT OR Apache-2.0 | runtime |
+| gobject-sys | 0.22.9 | MIT | runtime |
+| gtk | 0.19.0 | MIT | runtime |
+| gtk-sys | 0.19.0 | MIT | runtime |
+| gtk3-macros | 0.19.0 | MIT | runtime |
+| h2 | 0.4.21 | MIT | runtime |
 | half | 2.7.1 | MIT OR Apache-2.0 | runtime |
 | hashbrown | 0.12.3 | MIT OR Apache-2.0 | runtime |
 | hashbrown | 0.14.5 | MIT OR Apache-2.0 | runtime |
 | hashbrown | 0.15.5 | MIT OR Apache-2.0 | runtime |
 | hashbrown | 0.16.1 | MIT OR Apache-2.0 | runtime |
-| hashbrown | 0.17.0 | MIT OR Apache-2.0 | runtime |
+| hashbrown | 0.17.2 | MIT OR Apache-2.0 | runtime |
 | hashlink | 0.9.1 | MIT OR Apache-2.0 | runtime |
-| heck | 0.4.1 | MIT OR Apache-2.0 | runtime |
 | heck | 0.5.0 | MIT OR Apache-2.0 | runtime |
-| hermit-abi | 0.5.2 | MIT OR Apache-2.0 | runtime |
+| hermit-abi | 0.5.3 | MIT OR Apache-2.0 | runtime |
 | hex | 0.4.3 | MIT OR Apache-2.0 | runtime |
 | hf-hub | 0.4.3 | Apache-2.0 | runtime |
 | hostname | 0.4.2 | MIT | runtime |
-| html5ever | 0.38.0 | MIT OR Apache-2.0 | runtime |
+| html5ever | 0.40.1 | MIT OR Apache-2.0 | runtime |
 | htmlescape | 0.3.1 | Apache-2.0 / MIT / MPL-2.0 | runtime |
 | http | 0.2.12 | MIT OR Apache-2.0 | dev |
-| http | 1.4.0 | MIT OR Apache-2.0 | runtime |
-| http-body | 1.0.1 | MIT | runtime |
-| http-body-util | 0.1.3 | MIT | runtime |
+| http | 1.6.0 | MIT OR Apache-2.0 | runtime |
+| http-body | 1.1.0 | MIT | runtime |
+| http-body-util | 0.1.5 | MIT | runtime |
 | httparse | 1.10.1 | MIT OR Apache-2.0 | runtime |
 | httpdate | 1.0.3 | MIT OR Apache-2.0 | runtime |
-| humantime | 2.3.0 | MIT OR Apache-2.0 | runtime |
-| hyper | 1.9.0 | MIT | runtime |
-| hyper-rustls | 0.27.9 | Apache-2.0 OR ISC OR MIT | runtime |
+| humantime | 2.4.0 | MIT OR Apache-2.0 | runtime |
+| hybrid-array | 0.4.15 | MIT OR Apache-2.0 | runtime |
+| hyper | 1.13.0 | MIT | runtime |
+| hyper-rustls | 0.27.10 | Apache-2.0 OR ISC OR MIT | runtime |
 | hyper-timeout | 0.5.2 | MIT OR Apache-2.0 | runtime |
 | hyper-tls | 0.6.0 | MIT/Apache-2.0 | runtime |
-| hyper-util | 0.1.20 | MIT | runtime |
+| hyper-util | 0.1.21 | MIT | runtime |
 | hyperloglogplus | 0.4.1 | MIT | runtime |
 | iana-time-zone | 0.1.65 | MIT OR Apache-2.0 | runtime |
 | iana-time-zone-haiku | 0.1.2 | MIT OR Apache-2.0 | runtime |
-| ico | 0.5.0 | MIT | runtime |
-| icu_collections | 2.2.0 | Unicode-3.0 | runtime |
-| icu_locale_core | 2.2.0 | Unicode-3.0 | runtime |
-| icu_normalizer | 2.2.0 | Unicode-3.0 | runtime |
-| icu_normalizer_data | 2.2.0 | Unicode-3.0 | runtime |
-| icu_properties | 2.2.0 | Unicode-3.0 | runtime |
-| icu_properties_data | 2.2.0 | Unicode-3.0 | runtime |
-| icu_provider | 2.2.0 | Unicode-3.0 | runtime |
+| ico | 0.6.0 | MIT | runtime |
+| icu_collections | 2.4.0 | Unicode-3.0 | runtime |
+| icu_locale_core | 2.4.0 | Unicode-3.0 | runtime |
+| icu_normalizer | 2.4.0 | Unicode-3.0 | runtime |
+| icu_normalizer_data | 2.4.0 | Unicode-3.0 | runtime |
+| icu_properties | 2.4.0 | Unicode-3.0 | runtime |
+| icu_properties_data | 2.4.0 | Unicode-3.0 | runtime |
+| icu_provider | 2.4.0 | Unicode-3.0 | runtime |
 | id-arena | 2.3.0 | MIT/Apache-2.0 | runtime |
 | ident_case | 1.0.1 | MIT/Apache-2.0 | runtime |
 | idna | 1.1.0 | MIT OR Apache-2.0 | runtime |
 | idna_adapter | 1.2.2 | Apache-2.0 OR MIT | runtime |
 | image | 0.25.10 | MIT OR Apache-2.0 | runtime |
-| image-webp | 0.2.4 | MIT OR Apache-2.0 | runtime |
-| imgref | 1.12.1 | CC0-1.0 OR Apache-2.0 | runtime |
-| impl-more | 0.3.8 | MIT OR Apache-2.0 | dev |
+| image-webp | 0.2.5 | MIT OR Apache-2.0 | runtime |
+| imgref | 1.12.3 | CC0-1.0 OR Apache-2.0 | runtime |
+| impl-more | 0.3.11 | MIT OR Apache-2.0 | dev |
 | indexmap | 1.9.3 | Apache-2.0 OR MIT | runtime |
-| indexmap | 2.14.0 | Apache-2.0 OR MIT | runtime |
+| indexmap | 2.14.2 | Apache-2.0 OR MIT | runtime |
 | indicatif | 0.17.11 | MIT | runtime |
-| infer | 0.19.0 | MIT | runtime |
+| infer | 0.22.0 | MIT | runtime |
 | inotify | 0.10.2 | ISC | runtime |
-| inotify-sys | 0.1.5 | ISC | runtime |
+| inotify-sys | 0.1.8 | ISC | runtime |
 | inout | 0.1.4 | MIT OR Apache-2.0 | runtime |
-| insta | 1.47.2 | Apache-2.0 | dev |
+| insta | 1.49.0 | Apache-2.0 | dev |
 | instant | 0.1.13 | BSD-3-Clause | runtime |
 | interpolate_name | 0.2.4 | MIT | runtime |
 | io-extras | 0.18.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
 | io-lifetimes | 2.0.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
-| ipnet | 2.12.0 | MIT OR Apache-2.0 | runtime |
+| ipnet | 2.12.3 | MIT OR Apache-2.0 | runtime |
 | is-docker | 0.2.0 | MIT | runtime |
 | is-wsl | 0.4.0 | MIT | runtime |
 | is_terminal_polyfill | 1.70.2 | MIT OR Apache-2.0 | runtime |
 | itertools | 0.13.0 | MIT OR Apache-2.0 | runtime |
 | itertools | 0.14.0 | MIT OR Apache-2.0 | runtime |
-| itoa | 1.0.18 | MIT OR Apache-2.0 | runtime |
-| javascriptcore-rs | 1.1.2 | MIT | runtime |
-| javascriptcore-rs-sys | 1.1.1 | MIT | runtime |
-| jiff | 0.2.24 | Unlicense OR MIT | runtime |
-| jiff-static | 0.2.24 | Unlicense OR MIT | runtime |
-| jiff-tzdb | 0.1.6 | Unlicense OR MIT | runtime |
+| itertools | 0.15.0 | MIT OR Apache-2.0 | runtime |
+| itoa | 1.0.19 | MIT OR Apache-2.0 | runtime |
+| javascriptcore-rs | 2.1.0 | MIT | runtime |
+| javascriptcore-rs-sys | 2.1.0 | MIT | runtime |
+| jiff | 0.2.46 | Unlicense OR MIT | runtime |
+| jiff | 1.1.0 | Unlicense OR MIT | runtime |
+| jiff-core | 0.1.8 | Unlicense OR MIT | runtime |
+| jiff-core | 1.1.0 | Unlicense OR MIT | runtime |
+| jiff-static | 0.2.46 | Unlicense OR MIT | runtime |
+| jiff-static | 1.1.0 | Unlicense OR MIT | runtime |
+| jiff-tzdb | 0.1.10 | Unlicense OR MIT | runtime |
+| jiff-tzdb | 1.0.0 | Unlicense OR MIT | dev |
 | jiff-tzdb-platform | 0.1.3 | Unlicense OR MIT | runtime |
+| jiff-tzdb-platform | 1.0.0 | Unlicense OR MIT | dev |
 | jni | 0.21.1 | MIT/Apache-2.0 | runtime |
 | jni | 0.22.4 | MIT OR Apache-2.0 | runtime |
 | jni-macros | 0.22.4 | MIT OR Apache-2.0 | runtime |
 | jni-sys | 0.3.1 | MIT OR Apache-2.0 | runtime |
 | jni-sys | 0.4.1 | MIT OR Apache-2.0 | runtime |
 | jni-sys-macros | 0.4.1 | MIT OR Apache-2.0 | runtime |
-| jobserver | 0.1.34 | MIT OR Apache-2.0 | runtime |
-| js-sys | 0.3.98 | MIT OR Apache-2.0 | runtime |
-| json-patch | 3.0.1 | MIT/Apache-2.0 | runtime |
+| jobserver | 0.1.35 | MIT OR Apache-2.0 | runtime |
+| js-sys | 0.3.107 | MIT OR Apache-2.0 | runtime |
+| json-patch | 5.0.0 | MIT/Apache-2.0 | runtime |
 | jsonb | 0.5.6 | Apache-2.0 | runtime |
-| jsonptr | 0.6.3 | MIT OR Apache-2.0 | runtime |
-| keyboard-types | 0.7.0 | MIT OR Apache-2.0 | runtime |
+| jsonptr | 0.8.2 | MIT OR Apache-2.0 | runtime |
+| keccak | 0.1.6 | Apache-2.0 OR MIT | runtime |
+| keyboard-types | 0.8.3 | MIT OR Apache-2.0 | runtime |
 | keyring | 3.6.3 | MIT OR Apache-2.0 | runtime |
-| kqueue | 1.1.1 | MIT | runtime |
-| kqueue-sys | 1.1.0 | MIT | runtime |
+| kqueue | 1.2.1 | MIT | runtime |
+| kqueue-sys | 1.1.2 | MIT | runtime |
 | lance | 4.0.0 | Apache-2.0 | runtime |
 | lance-arrow | 4.0.0 | Apache-2.0 | runtime |
 | lance-bitpacking | 4.0.0 | Apache-2.0 | runtime |
@@ -493,8 +507,8 @@ only to build or test it.
 | lance-testing | 4.0.0 | Apache-2.0 | runtime |
 | lancedb | 0.27.2 | Apache-2.0 | runtime |
 | language-tags | 0.3.2 | MIT/Apache-2.0 | dev |
-| lazy_static | 1.5.0 | MIT OR Apache-2.0 | runtime |
-| leb128 | 0.2.6 | MIT OR Apache-2.0 | runtime |
+| lazy_static | 1.5.1 | MIT OR Apache-2.0 | runtime |
+| leb128 | 0.2.7 | MIT OR Apache-2.0 | runtime |
 | leb128fmt | 0.1.0 | MIT OR Apache-2.0 | runtime |
 | lebe | 0.5.3 | BSD-3-Clause | runtime |
 | levenshtein_automata | 0.2.1 | MIT | runtime |
@@ -504,89 +518,95 @@ only to build or test it.
 | lexical-util | 1.0.7 | MIT/Apache-2.0 | runtime |
 | lexical-write-float | 1.0.6 | MIT/Apache-2.0 | runtime |
 | lexical-write-integer | 1.0.6 | MIT/Apache-2.0 | runtime |
-| libappindicator | 0.9.0 | Apache-2.0 OR MIT | runtime |
-| libappindicator-sys | 0.9.0 | Apache-2.0 OR MIT | runtime |
-| libc | 0.2.186 | MIT OR Apache-2.0 | runtime |
+| libappindicator | 0.10.0 | Apache-2.0 OR MIT | runtime |
+| libappindicator-sys | 0.10.0 | Apache-2.0 OR MIT | runtime |
+| libc | 0.2.191 | MIT OR Apache-2.0 | runtime |
 | libdbus-sys | 0.2.7 | Apache-2.0/MIT | runtime |
-| libfuzzer-sys | 0.4.12 | (MIT OR Apache-2.0) AND NCSA | runtime |
-| libloading | 0.7.4 | ISC | runtime |
+| libfuzzer-sys | 0.4.13 | (MIT OR Apache-2.0) AND NCSA | runtime |
 | libloading | 0.8.9 | ISC | runtime |
+| libloading | 0.9.1 | ISC | runtime |
 | libm | 0.2.16 | MIT | runtime |
-| libredox | 0.1.16 | MIT | runtime |
+| libredox | 0.1.25 | MIT | runtime |
 | libsqlite3-sys | 0.30.1 | MIT | runtime |
+| link-section | 0.19.4 | Apache-2.0 OR MIT | runtime |
 | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
 | linux-raw-sys | 0.4.15 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
-| litemap | 0.8.2 | Unicode-3.0 | runtime |
+| litemap | 0.8.3 | Unicode-3.0 | runtime |
 | llama-cpp-2 | 0.1.146 | MIT OR Apache-2.0 | runtime |
-| llama-cpp-sys-2 | 0.1.146 | MIT OR Apache-2.0 | runtime |
-| local-waker | 0.1.4 | MIT OR Apache-2.0 | dev |
+| llama-cpp-sys-2 | 0.1.161 | MIT OR Apache-2.0 | runtime |
+| local-waker | 0.1.5 | MIT OR Apache-2.0 | dev |
 | lock_api | 0.4.14 | MIT OR Apache-2.0 | runtime |
-| log | 0.4.29 | MIT OR Apache-2.0 | runtime |
-| loom | 0.7.2 | MIT | runtime |
+| log | 0.4.35 | MIT OR Apache-2.0 | runtime |
+| loom | 0.7.3 | MIT | runtime |
 | loop9 | 0.1.5 | MIT | runtime |
 | lru | 0.12.5 | MIT | runtime |
-| lru-slab | 0.1.2 | MIT OR Apache-2.0 OR Zlib | dev |
+| lru-slab | 0.1.3 | MIT OR Apache-2.0 OR Zlib | dev |
 | lz4 | 1.28.1 | MIT | runtime |
 | lz4-sys | 1.11.1+lz4-1.10.0 | MIT | runtime |
-| lz4_flex | 0.11.6 | MIT | runtime |
-| lz4_flex | 0.12.1 | MIT | runtime |
-| mac-notification-sys | 0.6.12 | MIT/Apache-2.0 | runtime |
+| lz4_flex | 0.11.7 | MIT | runtime |
+| lz4_flex | 0.12.3 | MIT | runtime |
+| mac-notification-sys | 0.6.15 | MIT/Apache-2.0 | runtime |
 | mach2 | 0.4.3 | BSD-2-Clause OR MIT OR Apache-2.0 | runtime |
-| macro_rules_attribute | 0.2.2 | Apache-2.0 OR MIT OR Zlib | runtime |
-| macro_rules_attribute-proc_macro | 0.2.2 | Apache-2.0 OR MIT OR Zlib | runtime |
-| markup5ever | 0.38.0 | MIT OR Apache-2.0 | runtime |
+| macro_rules_attribute | 0.2.3 | Apache-2.0 OR MIT OR Zlib | runtime |
+| macro_rules_attribute-proc_macro | 0.2.3 | Apache-2.0 OR MIT OR Zlib | runtime |
+| markup5ever | 0.40.0 | MIT OR Apache-2.0 | runtime |
 | matchers | 0.2.0 | MIT | runtime |
-| matchit | 0.7.3 | MIT AND BSD-3-Clause | runtime |
-| matrixmultiply | 0.3.10 | MIT/Apache-2.0 | runtime |
+| matrixmultiply | 0.3.11 | MIT/Apache-2.0 | runtime |
 | maybe-owned | 0.3.4 | MIT OR Apache-2.0 | runtime |
 | maybe-rayon | 0.1.1 | MIT | runtime |
 | md-5 | 0.10.6 | MIT OR Apache-2.0 | runtime |
 | measure_time | 0.9.0 | MIT | runtime |
-| memchr | 2.8.0 | Unlicense OR MIT | runtime |
-| memfd | 0.6.5 | MIT OR Apache-2.0 | runtime |
-| memmap2 | 0.9.10 | MIT OR Apache-2.0 | runtime |
+| memchr | 2.8.4 | Unlicense OR MIT | runtime |
+| memfd | 0.6.6 | MIT OR Apache-2.0 | runtime |
+| memmap2 | 0.9.12 | MIT OR Apache-2.0 | runtime |
 | memoffset | 0.9.1 | MIT | runtime |
-| mime | 0.3.17 | MIT OR Apache-2.0 | runtime |
+| mime | 0.3.18 | MIT OR Apache-2.0 | runtime |
 | mime_guess | 2.0.5 | MIT | runtime |
 | minimal-lexical | 0.2.1 | MIT/Apache-2.0 | runtime |
-| minisign-verify | 0.2.5 | MIT | runtime |
+| minisign-verify | 0.3.0 | MIT | runtime |
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 | runtime |
-| mio | 1.2.0 | MIT | runtime |
-| mock_instant | 0.6.0 | 0BSD | runtime |
-| moka | 0.12.15 | (MIT OR Apache-2.0) AND Apache-2.0 | runtime |
+| miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 | runtime |
+| mio | 1.2.5 | MIT | runtime |
+| mock_instant | 0.6.1 | 0BSD | runtime |
+| moka | 0.12.16 | (MIT OR Apache-2.0) AND Apache-2.0 | runtime |
 | monostate | 0.1.18 | MIT OR Apache-2.0 | runtime |
 | monostate-impl | 0.1.18 | MIT OR Apache-2.0 | runtime |
 | moxcms | 0.8.1 | BSD-3-Clause OR Apache-2.0 | runtime |
-| muda | 0.19.1 | Apache-2.0 OR MIT | runtime |
+| muda | 0.22.2 | Apache-2.0 OR MIT | runtime |
 | multimap | 0.10.1 | MIT OR Apache-2.0 | runtime |
+| multiversion | 0.8.1 | MIT OR Apache-2.0 | runtime |
+| multiversion-macros | 0.8.1 | MIT OR Apache-2.0 | runtime |
+| multiversion_no_op | 1.0.0 | Apache-2.0 OR MIT | runtime |
 | murmurhash32 | 0.3.1 | MIT | runtime |
 | native-tls | 0.2.18 | MIT OR Apache-2.0 | runtime |
 | ndarray | 0.16.1 | MIT OR Apache-2.0 | runtime |
 | ndk | 0.9.0 | MIT OR Apache-2.0 | runtime |
+| ndk-context | 0.1.1 | MIT OR Apache-2.0 | runtime |
 | ndk-sys | 0.6.0+11769913 | MIT OR Apache-2.0 | runtime |
 | new_debug_unreachable | 1.0.6 | MIT | runtime |
-| nix | 0.30.1 | MIT | runtime |
+| nix | 0.31.4 | MIT | runtime |
+| nix | 0.32.0 | MIT | runtime |
 | no_std_io2 | 0.9.4 | Apache-2.0 OR MIT | runtime |
 | nom | 7.1.3 | MIT | runtime |
 | nom | 8.0.0 | MIT | runtime |
 | noop_proc_macro | 0.3.0 | MIT | runtime |
 | notify | 7.0.0 | CC0-1.0 | runtime |
-| notify-rust | 4.17.0 | MIT/Apache-2.0 | runtime |
+| notify-rust | 4.19.0 | MIT OR Apache-2.0 | runtime |
 | notify-types | 1.0.1 | MIT OR Apache-2.0 | runtime |
 | ntapi | 0.4.3 | Apache-2.0 OR MIT | runtime |
 | nu-ansi-term | 0.50.3 | MIT | runtime |
-| num-bigint | 0.4.6 | MIT OR Apache-2.0 | runtime |
+| num-bigint | 0.4.8 | MIT OR Apache-2.0 | runtime |
 | num-complex | 0.4.6 | MIT OR Apache-2.0 | runtime |
-| num-conv | 0.2.1 | MIT OR Apache-2.0 | runtime |
+| num-conv | 0.2.2 | MIT OR Apache-2.0 | runtime |
 | num-derive | 0.4.2 | MIT OR Apache-2.0 | runtime |
-| num-integer | 0.1.46 | MIT OR Apache-2.0 | runtime |
+| num-integer | 0.1.47 | MIT OR Apache-2.0 | runtime |
 | num-rational | 0.4.2 | MIT OR Apache-2.0 | runtime |
 | num-traits | 0.2.19 | MIT OR Apache-2.0 | runtime |
 | num_cpus | 1.17.0 | MIT OR Apache-2.0 | runtime |
 | num_enum | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 | runtime |
 | num_enum_derive | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 | runtime |
 | number_prefix | 0.4.0 | MIT | runtime |
-| objc2 | 0.6.4 | MIT | runtime |
+| objc2 | 0.6.5 | MIT | runtime |
 | objc2-app-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | runtime |
 | objc2-cloud-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | runtime |
 | objc2-core-data | 0.3.2 | Zlib OR Apache-2.0 OR MIT | runtime |
@@ -601,11 +621,14 @@ only to build or test it.
 | objc2-io-surface | 0.3.2 | Zlib OR Apache-2.0 OR MIT | dev |
 | objc2-osa-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | runtime |
 | objc2-quartz-core | 0.3.2 | Zlib OR Apache-2.0 OR MIT | runtime |
+| objc2-security | 0.3.2 | Zlib OR Apache-2.0 OR MIT | runtime |
+| objc2-service-management | 0.3.2 | Zlib OR Apache-2.0 OR MIT | runtime |
 | objc2-ui-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | runtime |
+| objc2-uniform-type-identifiers | 0.3.2 | Zlib OR Apache-2.0 OR MIT | runtime |
 | objc2-user-notifications | 0.3.2 | Zlib OR Apache-2.0 OR MIT | runtime |
 | objc2-web-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | runtime |
-| object | 0.37.3 | Apache-2.0 OR MIT | runtime |
 | object | 0.39.1 | Apache-2.0 OR MIT | runtime |
+| object | 0.40.0 | Apache-2.0 OR MIT | runtime |
 | object_store | 0.12.5 | MIT/Apache-2.0 | runtime |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 | runtime |
 | once_cell_polyfill | 1.70.2 | MIT OR Apache-2.0 | runtime |
@@ -613,108 +636,103 @@ only to build or test it.
 | onig | 6.5.3 | MIT | runtime |
 | onig_sys | 69.9.3 | MIT | runtime |
 | opaque-debug | 0.3.1 | MIT OR Apache-2.0 | runtime |
-| open | 5.3.4 | MIT | runtime |
-| openssl | 0.10.79 | Apache-2.0 | runtime |
+| open | 5.4.5 | MIT | runtime |
+| openssl | 0.10.82 | Apache-2.0 | runtime |
 | openssl-macros | 0.1.1 | MIT/Apache-2.0 | runtime |
-| openssl-probe | 0.2.1 | MIT OR Apache-2.0 | runtime |
-| openssl-sys | 0.9.115 | MIT | runtime |
-| opentelemetry | 0.28.0 | Apache-2.0 | runtime |
-| opentelemetry-http | 0.28.0 | Apache-2.0 | runtime |
-| opentelemetry-otlp | 0.28.0 | Apache-2.0 | runtime |
-| opentelemetry-proto | 0.28.0 | Apache-2.0 | runtime |
-| opentelemetry_sdk | 0.28.0 | Apache-2.0 | runtime |
+| openssl-probe | 0.2.2 | MIT OR Apache-2.0 | runtime |
+| openssl-sys | 0.9.118 | MIT | runtime |
+| opentelemetry | 0.33.1 | Apache-2.0 | runtime |
+| opentelemetry-http | 0.33.1 | Apache-2.0 | runtime |
+| opentelemetry-otlp | 0.33.1 | Apache-2.0 | runtime |
+| opentelemetry-proto | 0.33.1 | Apache-2.0 | runtime |
+| opentelemetry_sdk | 0.33.1 | Apache-2.0 | runtime |
 | option-ext | 0.2.0 | MPL-2.0 | runtime |
-| ordered-float | 5.3.0 | MIT | runtime |
+| ordered-float | 5.5.1 | MIT | runtime |
 | ordered-stream | 0.2.0 | MIT OR Apache-2.0 | runtime |
 | ort | 2.0.0-rc.9 | MIT OR Apache-2.0 | runtime |
 | ort-sys | 2.0.0-rc.9 | MIT OR Apache-2.0 | runtime |
-| os_info | 3.14.0 | MIT | runtime |
-| os_pipe | 1.2.3 | MIT | runtime |
+| os_info | 3.15.0 | MIT | runtime |
+| os_pipe | 1.2.4 | MIT | runtime |
 | osakit | 0.3.1 | MIT OR Apache-2.0 | runtime |
 | ownedbytes | 0.9.0 | MIT | runtime |
-| pango | 0.18.3 | MIT | runtime |
-| pango-sys | 0.18.0 | MIT | runtime |
+| pango | 0.22.9 | MIT | runtime |
+| pango-sys | 0.22.11 | MIT | runtime |
 | parking | 2.2.1 | Apache-2.0 OR MIT | runtime |
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 | runtime |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 | runtime |
 | password-hash | 0.5.0 | MIT OR Apache-2.0 | runtime |
 | paste | 1.0.15 | MIT OR Apache-2.0 | runtime |
 | pastey | 0.1.1 | MIT OR Apache-2.0 | runtime |
-| pastey | 0.2.2 | MIT OR Apache-2.0 | runtime |
+| pastey | 0.2.3 | MIT OR Apache-2.0 | runtime |
 | path_abs | 0.5.1 | MIT OR Apache-2.0 | runtime |
-| pathdiff | 0.2.3 | MIT/Apache-2.0 | runtime |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 | runtime |
 | permutation | 0.4.1 | Apache-2.0/MIT | runtime |
 | petgraph | 0.8.3 | MIT OR Apache-2.0 | runtime |
 | phf | 0.12.1 | MIT | runtime |
-| phf | 0.13.1 | MIT | runtime |
-| phf_codegen | 0.13.1 | MIT | runtime |
-| phf_generator | 0.13.1 | MIT | runtime |
-| phf_macros | 0.13.1 | MIT | runtime |
+| phf | 0.14.0 | MIT | runtime |
+| phf_codegen | 0.14.0 | MIT | runtime |
+| phf_generator | 0.14.0 | MIT | runtime |
+| phf_macros | 0.14.0 | MIT | runtime |
 | phf_shared | 0.12.1 | MIT | runtime |
-| phf_shared | 0.13.1 | MIT | runtime |
-| pin-project | 1.1.12 | Apache-2.0 OR MIT | runtime |
-| pin-project-internal | 1.1.12 | Apache-2.0 OR MIT | runtime |
-| pin-project-lite | 0.2.17 | Apache-2.0 OR MIT | runtime |
+| phf_shared | 0.14.0 | MIT | runtime |
+| pin-project | 1.2.0 | Apache-2.0 OR MIT | runtime |
+| pin-project-internal | 1.2.0 | Apache-2.0 OR MIT | runtime |
+| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | runtime |
 | piper | 0.2.5 | MIT OR Apache-2.0 | runtime |
 | pkcs8 | 0.10.2 | Apache-2.0 OR MIT | dev |
-| pkg-config | 0.3.33 | MIT OR Apache-2.0 | runtime |
-| plain | 0.2.3 | MIT/Apache-2.0 | runtime |
-| plist | 1.9.0 | MIT | runtime |
-| png | 0.17.16 | MIT OR Apache-2.0 | runtime |
+| pkg-config | 0.3.34 | MIT OR Apache-2.0 | runtime |
+| plist | 1.10.5 | MIT | runtime |
 | png | 0.18.1 | MIT OR Apache-2.0 | runtime |
-| polling | 3.11.0 | Apache-2.0 OR MIT | runtime |
+| polling | 3.12.0 | Apache-2.0 OR MIT | runtime |
 | polyval | 0.6.2 | Apache-2.0 OR MIT | runtime |
-| portable-atomic | 1.13.1 | Apache-2.0 OR MIT | runtime |
-| portable-atomic-util | 0.2.7 | Apache-2.0 OR MIT | runtime |
-| postcard | 1.1.3 | MIT OR Apache-2.0 | runtime |
-| potential_utf | 0.1.5 | Unicode-3.0 | runtime |
-| powerfmt | 0.2.0 | MIT OR Apache-2.0 | runtime |
+| portable-atomic | 1.15.0 | Apache-2.0 OR MIT | runtime |
+| portable-atomic-util | 0.2.8 | Apache-2.0 OR MIT | runtime |
+| postcard | 1.2.0 | MIT OR Apache-2.0 | runtime |
+| potential_utf | 0.1.6 | Unicode-3.0 | runtime |
+| powerfmt | 0.2.1 | MIT OR Apache-2.0 | runtime |
 | ppv-lite86 | 0.2.21 | MIT OR Apache-2.0 | runtime |
 | precomputed-hash | 0.1.1 | MIT | runtime |
 | prettyplease | 0.2.37 | MIT OR Apache-2.0 | runtime |
-| proc-macro-crate | 1.3.1 | MIT OR Apache-2.0 | runtime |
-| proc-macro-crate | 2.0.2 | MIT OR Apache-2.0 | runtime |
+| prettyplease | 0.3.0 | MIT OR Apache-2.0 | runtime |
 | proc-macro-crate | 3.5.0 | MIT OR Apache-2.0 | runtime |
-| proc-macro-error | 1.0.4 | MIT OR Apache-2.0 | runtime |
-| proc-macro-error-attr | 1.0.4 | MIT OR Apache-2.0 | runtime |
-| proc-macro2 | 1.0.106 | MIT OR Apache-2.0 | runtime |
+| proc-macro2 | 1.0.107 | MIT OR Apache-2.0 | runtime |
 | profiling | 1.0.18 | MIT OR Apache-2.0 | runtime |
 | profiling-procmacros | 1.0.18 | MIT OR Apache-2.0 | runtime |
-| proptest | 1.11.0 | MIT OR Apache-2.0 | dev |
-| prost | 0.13.5 | Apache-2.0 | runtime |
-| prost | 0.14.3 | Apache-2.0 | runtime |
-| prost-build | 0.14.3 | Apache-2.0 | runtime |
-| prost-derive | 0.13.5 | Apache-2.0 | runtime |
-| prost-derive | 0.14.3 | Apache-2.0 | runtime |
-| prost-types | 0.14.3 | Apache-2.0 | runtime |
-| pulley-interpreter | 44.0.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| pulley-macros | 44.0.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| pxfm | 0.1.29 | BSD-3-Clause OR Apache-2.0 | runtime |
+| proptest | 1.12.0 | MIT OR Apache-2.0 | dev |
+| prost | 0.14.6 | Apache-2.0 | runtime |
+| prost-build | 0.14.6 | Apache-2.0 | runtime |
+| prost-derive | 0.14.6 | Apache-2.0 | runtime |
+| prost-types | 0.14.6 | Apache-2.0 | runtime |
+| pulley-interpreter | 44.0.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| pulley-macros | 44.0.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| pxfm | 0.1.30 | BSD-3-Clause OR Apache-2.0 | runtime |
 | qoi | 0.4.1 | MIT/Apache-2.0 | runtime |
 | quick-error | 1.2.3 | MIT/Apache-2.0 | dev |
 | quick-error | 2.0.1 | MIT/Apache-2.0 | runtime |
 | quick-xml | 0.37.5 | MIT | runtime |
-| quick-xml | 0.39.3 | MIT | runtime |
-| quinn | 0.11.9 | MIT OR Apache-2.0 | dev |
-| quinn-proto | 0.11.14 | MIT OR Apache-2.0 | dev |
-| quinn-udp | 0.5.14 | MIT OR Apache-2.0 | dev |
-| quote | 1.0.45 | MIT OR Apache-2.0 | runtime |
+| quick-xml | 0.42.0 | MIT | runtime |
+| quinn | 0.11.12 | MIT OR Apache-2.0 | dev |
+| quinn-proto | 0.11.19 | MIT OR Apache-2.0 | dev |
+| quinn-udp | 0.5.16 | MIT OR Apache-2.0 | dev |
+| quote | 1.0.47 | MIT OR Apache-2.0 | runtime |
 | r-efi | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | runtime |
 | r-efi | 6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | runtime |
 | radium | 0.7.0 | MIT | runtime |
-| rand | 0.8.6 | MIT OR Apache-2.0 | runtime |
-| rand | 0.9.4 | MIT OR Apache-2.0 | runtime |
+| rand | 0.10.4 | MIT OR Apache-2.0 | runtime |
+| rand | 0.8.8 | MIT OR Apache-2.0 | runtime |
+| rand | 0.9.5 | MIT OR Apache-2.0 | runtime |
 | rand_chacha | 0.3.1 | MIT OR Apache-2.0 | runtime |
 | rand_chacha | 0.9.0 | MIT OR Apache-2.0 | runtime |
+| rand_core | 0.10.1 | MIT OR Apache-2.0 | runtime |
 | rand_core | 0.6.4 | MIT OR Apache-2.0 | runtime |
 | rand_core | 0.9.5 | MIT OR Apache-2.0 | runtime |
 | rand_distr | 0.4.3 | MIT OR Apache-2.0 | runtime |
 | rand_distr | 0.5.1 | MIT OR Apache-2.0 | runtime |
-| rand_xorshift | 0.4.0 | MIT OR Apache-2.0 | dev |
+| rand_pcg | 0.10.3 | MIT OR Apache-2.0 | dev |
+| rand_xorshift | 0.5.0 | MIT OR Apache-2.0 | dev |
 | rand_xoshiro | 0.7.0 | MIT OR Apache-2.0 | runtime |
-| random_word | 0.5.2 | MIT | runtime |
-| rangemap | 1.7.1 | MIT/Apache-2.0 | runtime |
+| random_word | 0.5.3 | MIT | runtime |
+| rangemap | 1.9.0 | MIT/Apache-2.0 | runtime |
 | rav1e | 0.8.1 | BSD-2-Clause | runtime |
 | ravif | 0.13.0 | BSD-3-Clause | runtime |
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib | runtime |
@@ -723,56 +741,55 @@ only to build or test it.
 | rayon-cond | 0.4.0 | Apache-2.0/MIT | runtime |
 | rayon-core | 1.13.0 | MIT OR Apache-2.0 | runtime |
 | redox_syscall | 0.5.18 | MIT | runtime |
-| redox_syscall | 0.7.5 | MIT | runtime |
 | redox_users | 0.4.6 | MIT | runtime |
-| redox_users | 0.5.2 | MIT | runtime |
-| ref-cast | 1.0.25 | MIT OR Apache-2.0 | runtime |
-| ref-cast-impl | 1.0.25 | MIT OR Apache-2.0 | runtime |
-| regalloc2 | 0.15.1 | Apache-2.0 WITH LLVM-exception | runtime |
-| regex | 1.12.3 | MIT OR Apache-2.0 | runtime |
-| regex-automata | 0.4.14 | MIT OR Apache-2.0 | runtime |
+| redox_users | 0.5.3 | MIT | runtime |
+| ref-cast | 1.0.27 | MIT OR Apache-2.0 | runtime |
+| ref-cast-impl | 1.0.27 | MIT OR Apache-2.0 | runtime |
+| regalloc2 | 0.15.4 | Apache-2.0 WITH LLVM-exception | runtime |
+| regex | 1.13.2 | MIT OR Apache-2.0 | runtime |
+| regex-automata | 0.4.19 | MIT OR Apache-2.0 | runtime |
 | regex-lite | 0.1.9 | MIT OR Apache-2.0 | dev |
-| regex-syntax | 0.8.10 | MIT OR Apache-2.0 | runtime |
+| regex-syntax | 0.8.12 | MIT OR Apache-2.0 | runtime |
 | reqwest | 0.12.28 | MIT OR Apache-2.0 | runtime |
-| reqwest | 0.13.3 | MIT OR Apache-2.0 | runtime |
-| rfd | 0.16.0 | MIT | runtime |
+| reqwest | 0.13.5 | MIT OR Apache-2.0 | runtime |
+| rfd | 0.18.0 | MIT | runtime |
 | rgb | 0.8.53 | MIT | runtime |
 | ring | 0.17.14 | Apache-2.0 AND ISC | runtime |
-| rmcp | 1.6.0 | Apache-2.0 | runtime |
-| rmcp-macros | 1.6.0 | Apache-2.0 | runtime |
-| roaring | 0.11.4 | MIT OR Apache-2.0 | runtime |
+| rmcp | 1.8.0 | Apache-2.0 | runtime |
+| rmcp-macros | 1.8.0 | Apache-2.0 | runtime |
+| roaring | 0.11.5 | MIT OR Apache-2.0 | runtime |
 | rusqlite | 0.32.1 | MIT | runtime |
 | rust-stemmers | 1.2.0 | MIT/BSD-3-Clause | runtime |
-| rustc-demangle | 0.1.27 | MIT/Apache-2.0 | runtime |
-| rustc-hash | 2.1.2 | Apache-2.0 OR MIT | runtime |
+| rustc-demangle | 0.1.28 | MIT/Apache-2.0 | runtime |
+| rustc-hash | 2.1.4 | Apache-2.0 OR MIT | runtime |
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 | runtime |
 | rustix | 0.38.44 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
-| rustix | 1.1.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
+| rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
 | rustix-linux-procfs | 0.1.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
-| rustls | 0.23.40 | Apache-2.0 OR ISC OR MIT | runtime |
-| rustls-native-certs | 0.8.3 | Apache-2.0 OR ISC OR MIT | runtime |
-| rustls-pki-types | 1.14.1 | MIT OR Apache-2.0 | runtime |
-| rustls-platform-verifier | 0.7.0 | MIT OR Apache-2.0 | runtime |
-| rustls-platform-verifier-android | 0.1.1 | MIT OR Apache-2.0 | runtime |
-| rustls-webpki | 0.103.13 | ISC | runtime |
-| rustversion | 1.0.22 | MIT OR Apache-2.0 | runtime |
+| rustls | 0.23.48 | Apache-2.0 OR ISC OR MIT | runtime |
+| rustls-native-certs | 0.8.5 | Apache-2.0 OR ISC OR MIT | runtime |
+| rustls-pki-types | 1.16.0 | MIT OR Apache-2.0 | runtime |
+| rustls-platform-verifier | 0.7.1 | MIT OR Apache-2.0 | runtime |
+| rustls-platform-verifier-android | 0.2.0 | MIT OR Apache-2.0 | runtime |
+| rustls-webpki | 0.103.17 | ISC | runtime |
+| rustversion | 1.0.23 | MIT OR Apache-2.0 | runtime |
 | rusty-fork | 0.3.1 | MIT/Apache-2.0 | dev |
 | ryu | 1.0.23 | Apache-2.0 OR BSL-1.0 | runtime |
 | ryu-js | 0.2.2 | Apache-2.0 OR BSL-1.0 | runtime |
 | same-file | 1.0.6 | Unlicense/MIT | runtime |
-| schannel | 0.1.29 | MIT | runtime |
+| schannel | 0.1.30 | MIT | runtime |
 | schemars | 0.8.22 | MIT | runtime |
 | schemars | 0.9.0 | MIT | dev |
-| schemars | 1.2.1 | MIT | runtime |
+| schemars | 1.2.3 | MIT | runtime |
 | schemars_derive | 0.8.22 | MIT | runtime |
-| schemars_derive | 1.2.1 | MIT | runtime |
+| schemars_derive | 1.2.3 | MIT | runtime |
 | scoped-tls | 1.0.1 | MIT/Apache-2.0 | runtime |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 | runtime |
 | secrecy | 0.10.3 | Apache-2.0 OR MIT | runtime |
 | security-framework | 2.11.1 | MIT OR Apache-2.0 | runtime |
 | security-framework | 3.7.0 | MIT OR Apache-2.0 | runtime |
 | security-framework-sys | 2.17.0 | MIT OR Apache-2.0 | runtime |
-| selectors | 0.36.1 | MPL-2.0 | runtime |
+| selectors | 0.41.0 | MPL-2.0 | runtime |
 | semver | 1.0.28 | MIT OR Apache-2.0 | runtime |
 | sentry | 0.38.1 | MIT | runtime |
 | sentry-actix | 0.38.1 | MIT | dev |
@@ -784,51 +801,52 @@ only to build or test it.
 | sentry-tracing | 0.38.1 | MIT | runtime |
 | sentry-types | 0.38.1 | MIT | runtime |
 | seq-macro | 0.3.6 | MIT OR Apache-2.0 | runtime |
-| serde | 1.0.228 | MIT OR Apache-2.0 | runtime |
+| serde | 1.0.229 | MIT OR Apache-2.0 | runtime |
 | serde-untagged | 0.1.9 | MIT OR Apache-2.0 | runtime |
-| serde_core | 1.0.228 | MIT OR Apache-2.0 | runtime |
-| serde_derive | 1.0.228 | MIT OR Apache-2.0 | runtime |
+| serde_core | 1.0.229 | MIT OR Apache-2.0 | runtime |
+| serde_derive | 1.0.229 | MIT OR Apache-2.0 | runtime |
 | serde_derive_internals | 0.29.1 | MIT OR Apache-2.0 | runtime |
+| serde_derive_internals | 0.30.0 | MIT OR Apache-2.0 | runtime |
 | serde_jcs | 0.1.0 | MIT OR Apache-2.0 | runtime |
-| serde_json | 1.0.149 | MIT OR Apache-2.0 | runtime |
-| serde_repr | 0.1.20 | MIT OR Apache-2.0 | runtime |
-| serde_spanned | 0.6.9 | MIT OR Apache-2.0 | runtime |
-| serde_spanned | 1.1.1 | MIT OR Apache-2.0 | runtime |
+| serde_json | 1.0.154 | MIT OR Apache-2.0 | runtime |
+| serde_repr | 0.1.21 | MIT OR Apache-2.0 | runtime |
+| serde_spanned | 1.1.3 | MIT OR Apache-2.0 | runtime |
 | serde_urlencoded | 0.7.1 | MIT/Apache-2.0 | runtime |
-| serde_with | 3.19.0 | MIT OR Apache-2.0 | runtime |
-| serde_with_macros | 3.19.0 | MIT OR Apache-2.0 | runtime |
+| serde_with | 3.25.0 | MIT OR Apache-2.0 | runtime |
+| serde_with_macros | 3.25.0 | MIT OR Apache-2.0 | runtime |
 | serde_yaml_ng | 0.10.0 | MIT | runtime |
 | serialize-to-javascript | 0.1.2 | MIT OR Apache-2.0 | runtime |
 | serialize-to-javascript-impl | 0.1.2 | MIT OR Apache-2.0 | runtime |
-| servo_arc | 0.4.3 | MIT OR Apache-2.0 | runtime |
+| servo_arc | 0.5.0 | MIT OR Apache-2.0 | runtime |
 | sha1_smol | 1.0.1 | BSD-3-Clause | runtime |
 | sha2 | 0.10.9 | MIT OR Apache-2.0 | runtime |
+| sha2 | 0.11.3 | MIT OR Apache-2.0 | runtime |
+| sha3 | 0.10.9 | MIT OR Apache-2.0 | runtime |
 | sharded-slab | 0.1.7 | MIT | runtime |
-| shared_child | 1.1.1 | MIT | runtime |
+| shared_child | 1.1.2 | MIT | runtime |
 | shlex | 1.3.0 | MIT OR Apache-2.0 | runtime |
-| sigchld | 0.2.4 | MIT | runtime |
-| signal-hook | 0.3.18 | Apache-2.0/MIT | runtime |
-| signal-hook-registry | 1.4.8 | MIT OR Apache-2.0 | runtime |
+| shlex | 2.0.1 | MIT OR Apache-2.0 | runtime |
+| signal-hook-registry | 1.4.9 | MIT OR Apache-2.0 | runtime |
 | signature | 2.2.0 | Apache-2.0 OR MIT | runtime |
-| simd-adler32 | 0.3.9 | MIT | runtime |
-| simd_cesu8 | 1.1.1 | Apache-2.0 OR MIT | runtime |
-| simd_helpers | 0.1.0 | MIT | runtime |
+| simd-adler32 | 0.3.10 | MIT | runtime |
+| simd_cesu8 | 1.2.0 | Apache-2.0 OR MIT | runtime |
+| simd_helpers | 0.1.1 | MIT | runtime |
 | simdutf8 | 0.1.5 | MIT OR Apache-2.0 | runtime |
 | similar | 2.7.0 | Apache-2.0 | dev |
-| siphasher | 1.0.3 | MIT/Apache-2.0 | runtime |
-| sketches-ddsketch | 0.3.1 | Apache-2.0 | runtime |
+| siphasher | 1.0.4 | MIT OR Apache-2.0 | runtime |
+| sketches-ddsketch | 0.3.2 | Apache-2.0 | runtime |
 | slab | 0.4.12 | MIT | runtime |
-| smallvec | 1.15.1 | MIT OR Apache-2.0 | runtime |
+| smallvec | 1.16.6 | MIT OR Apache-2.0 | runtime |
+| smappservice-rs | 0.1.3 | MIT | runtime |
 | snafu | 0.8.9 | MIT OR Apache-2.0 | runtime |
-| snafu | 0.9.0 | MIT OR Apache-2.0 | runtime |
+| snafu | 0.9.2 | MIT OR Apache-2.0 | runtime |
 | snafu-derive | 0.8.9 | MIT OR Apache-2.0 | runtime |
-| snafu-derive | 0.9.0 | MIT OR Apache-2.0 | runtime |
-| socket2 | 0.5.10 | MIT OR Apache-2.0 | runtime |
-| socket2 | 0.6.3 | MIT OR Apache-2.0 | runtime |
+| snafu-derive | 0.9.2 | MIT OR Apache-2.0 | runtime |
+| socket2 | 0.6.5 | MIT OR Apache-2.0 | runtime |
 | socks | 0.3.4 | MIT/Apache-2.0 | runtime |
 | softbuffer | 0.4.8 | MIT OR Apache-2.0 | runtime |
-| soup3 | 0.5.0 | MIT | runtime |
-| soup3-sys | 0.5.0 | MIT | runtime |
+| soup3 | 0.9.0 | MIT | runtime |
+| soup3-sys | 0.9.0 | MIT | runtime |
 | spki | 0.7.3 | Apache-2.0 OR MIT | dev |
 | spm_precompiled | 0.1.4 | Apache-2.0 | runtime |
 | sqlite-vec | 0.1.9 | MIT/Apache-2.0 | runtime |
@@ -836,24 +854,27 @@ only to build or test it.
 | sqlparser_derive | 0.3.0 | Apache-2.0 | runtime |
 | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 | runtime |
 | static_assertions | 1.1.0 | MIT OR Apache-2.0 | runtime |
+| static_vcruntime | 3.0.0 | MIT OR Apache-2.0 OR Zlib | runtime |
 | std_prelude | 0.2.12 | MIT | runtime |
 | stfu8 | 0.2.7 | MIT OR Apache-2.0 | runtime |
-| string_cache | 0.9.0 | MIT OR Apache-2.0 | runtime |
-| string_cache_codegen | 0.6.1 | MIT OR Apache-2.0 | runtime |
+| string_cache | 0.11.0 | MIT OR Apache-2.0 | runtime |
+| string_cache_codegen | 0.11.2 | MIT OR Apache-2.0 | runtime |
 | strsim | 0.11.1 | MIT | runtime |
 | strum | 0.26.3 | MIT | runtime |
 | strum_macros | 0.26.4 | MIT | runtime |
 | subtle | 2.6.1 | BSD-3-Clause | runtime |
-| swift-rs | 1.0.7 | MIT OR Apache-2.0 | runtime |
+| swift-rs | 1.0.9 | MIT OR Apache-2.0 | runtime |
 | syn | 1.0.109 | MIT OR Apache-2.0 | runtime |
-| syn | 2.0.117 | MIT OR Apache-2.0 | runtime |
-| sync_wrapper | 1.0.2 | Apache-2.0 | runtime |
-| synstructure | 0.13.2 | MIT | runtime |
+| syn | 2.0.119 | MIT OR Apache-2.0 | runtime |
+| syn | 3.0.10 | MIT OR Apache-2.0 | runtime |
+| sync_wrapper | 1.0.3 | Apache-2.0 | runtime |
+| synstructure | 0.14.0 | MIT | runtime |
 | sysinfo | 0.32.1 | MIT | runtime |
 | system-configuration | 0.7.0 | MIT OR Apache-2.0 | runtime |
 | system-configuration-sys | 0.6.0 | MIT OR Apache-2.0 | runtime |
-| system-deps | 6.2.2 | MIT OR Apache-2.0 | runtime |
-| system-interface | 0.27.3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
+| system-deps | 7.0.8 | MIT OR Apache-2.0 | runtime |
+| system-deps | 9.0.1 | MIT OR Apache-2.0 | runtime |
+| system-interface | 0.27.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
 | tagptr | 0.2.0 | MIT/Apache-2.0 | runtime |
 | tantivy | 0.24.2 | MIT | runtime |
 | tantivy-bitpacker | 0.8.0 | MIT | runtime |
@@ -864,110 +885,101 @@ only to build or test it.
 | tantivy-sstable | 0.5.0 | MIT | runtime |
 | tantivy-stacker | 0.5.0 | MIT | runtime |
 | tantivy-tokenizer-api | 0.5.0 | MIT | runtime |
-| tao | 0.35.2 | Apache-2.0 | runtime |
-| tao-macros | 0.1.3 | MIT OR Apache-2.0 | runtime |
+| tao | 0.38.0 | Apache-2.0 | runtime |
+| tao-macros | 0.1.4 | MIT OR Apache-2.0 | runtime |
 | tap | 1.0.1 | MIT | runtime |
-| tar | 0.4.45 | MIT OR Apache-2.0 | runtime |
+| tar | 0.4.46 | MIT OR Apache-2.0 | runtime |
+| target-features | 0.1.6 | MIT OR Apache-2.0 | runtime |
 | target-lexicon | 0.12.16 | Apache-2.0 WITH LLVM-exception | runtime |
-| target-lexicon | 0.13.5 | Apache-2.0 WITH LLVM-exception | runtime |
-| tauri | 2.11.1 | Apache-2.0 OR MIT | runtime |
-| tauri-build | 2.6.1 | Apache-2.0 OR MIT | runtime |
-| tauri-codegen | 2.6.1 | Apache-2.0 OR MIT | runtime |
-| tauri-macros | 2.6.1 | Apache-2.0 OR MIT | runtime |
-| tauri-plugin | 2.6.1 | Apache-2.0 OR MIT | runtime |
-| tauri-plugin-autostart | 2.5.1 | Apache-2.0 OR MIT | runtime |
-| tauri-plugin-dialog | 2.7.2 | Apache-2.0 OR MIT | runtime |
-| tauri-plugin-fs | 2.5.1 | Apache-2.0 OR MIT | runtime |
-| tauri-plugin-notification | 2.3.3 | Apache-2.0 OR MIT | runtime |
-| tauri-plugin-shell | 2.3.5 | Apache-2.0 OR MIT | runtime |
-| tauri-plugin-updater | 2.10.1 | Apache-2.0 OR MIT | runtime |
-| tauri-plugin-window-state | 2.4.1 | Apache-2.0 OR MIT | runtime |
-| tauri-runtime | 2.11.1 | Apache-2.0 OR MIT | runtime |
-| tauri-runtime-wry | 2.11.1 | Apache-2.0 OR MIT | runtime |
-| tauri-utils | 2.9.1 | Apache-2.0 OR MIT | runtime |
-| tauri-winres | 0.3.6 | MIT | runtime |
-| tauri-winrt-notification | 0.7.2 | MIT OR Apache-2.0 | runtime |
+| target-lexicon | 0.13.6 | Apache-2.0 WITH LLVM-exception | runtime |
+| tauri | 2.13.0 | Apache-2.0 OR MIT | runtime |
+| tauri-build | 2.8.0 | Apache-2.0 OR MIT | runtime |
+| tauri-codegen | 2.8.0 | Apache-2.0 OR MIT | runtime |
+| tauri-macros | 2.8.0 | Apache-2.0 OR MIT | runtime |
+| tauri-plugin | 2.8.0 | Apache-2.0 OR MIT | runtime |
+| tauri-plugin-autostart | 2.7.0 | Apache-2.0 OR MIT | runtime |
+| tauri-plugin-dialog | 2.9.0 | Apache-2.0 OR MIT | runtime |
+| tauri-plugin-fs | 2.8.0 | Apache-2.0 OR MIT | runtime |
+| tauri-plugin-notification | 2.8.1 | Apache-2.0 OR MIT | runtime |
+| tauri-plugin-shell | 2.6.0 | Apache-2.0 OR MIT | runtime |
+| tauri-plugin-updater | 2.14.1 | Apache-2.0 OR MIT | runtime |
+| tauri-plugin-window-state | 2.5.1 | Apache-2.0 OR MIT | runtime |
+| tauri-runtime | 2.13.0 | Apache-2.0 OR MIT | runtime |
+| tauri-runtime-wry | 2.13.0 | Apache-2.0 OR MIT | runtime |
+| tauri-utils | 2.11.0 | Apache-2.0 OR MIT | runtime |
+| tauri-winres | 0.3.7 | MIT | runtime |
+| tauri-winrt-notification | 0.8.1 | MIT OR Apache-2.0 | runtime |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 | runtime |
-| tendril | 0.5.0 | MIT OR Apache-2.0 | runtime |
+| tendril | 0.5.1 | MIT OR Apache-2.0 | runtime |
 | termcolor | 1.4.1 | Unlicense OR MIT | runtime |
 | thiserror | 1.0.69 | MIT OR Apache-2.0 | runtime |
-| thiserror | 2.0.18 | MIT OR Apache-2.0 | runtime |
+| thiserror | 2.0.21 | MIT OR Apache-2.0 | runtime |
 | thiserror-impl | 1.0.69 | MIT OR Apache-2.0 | runtime |
-| thiserror-impl | 2.0.18 | MIT OR Apache-2.0 | runtime |
+| thiserror-impl | 2.0.21 | MIT OR Apache-2.0 | runtime |
 | thread-tree | 0.3.3 | MIT OR Apache-2.0 | runtime |
-| thread_local | 1.1.9 | MIT OR Apache-2.0 | runtime |
+| thread_local | 1.1.10 | MIT OR Apache-2.0 | runtime |
 | tiff | 0.11.3 | MIT | runtime |
-| time | 0.3.47 | MIT OR Apache-2.0 | runtime |
-| time-core | 0.1.8 | MIT OR Apache-2.0 | runtime |
-| time-macros | 0.2.27 | MIT OR Apache-2.0 | runtime |
+| time | 0.3.55 | MIT OR Apache-2.0 | runtime |
+| time-core | 0.1.9 | MIT OR Apache-2.0 | runtime |
+| time-macros | 0.2.32 | MIT OR Apache-2.0 | runtime |
 | tiny-keccak | 2.0.2 | CC0-1.0 | runtime |
-| tinystr | 0.8.3 | Unicode-3.0 | runtime |
-| tinyvec | 1.11.0 | Zlib OR Apache-2.0 OR MIT | dev |
-| tinyvec_macros | 0.1.1 | MIT OR Apache-2.0 OR Zlib | dev |
+| tinystr | 0.8.5 | Unicode-3.0 | runtime |
+| tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT | dev |
 | tokenizers | 0.21.4 | Apache-2.0 | runtime |
-| tokio | 1.52.2 | MIT | runtime |
-| tokio-macros | 2.7.0 | MIT | runtime |
+| tokio | 1.54.1 | MIT | runtime |
+| tokio-macros | 2.7.2 | MIT | runtime |
 | tokio-native-tls | 0.3.1 | MIT | runtime |
-| tokio-rustls | 0.26.4 | MIT OR Apache-2.0 | runtime |
-| tokio-stream | 0.1.18 | MIT | runtime |
-| tokio-test | 0.4.5 | MIT | dev |
-| tokio-util | 0.7.18 | MIT | runtime |
-| toml | 0.8.2 | MIT OR Apache-2.0 | runtime |
-| toml | 0.9.12+spec-1.1.0 | MIT OR Apache-2.0 | runtime |
-| toml | 1.1.2+spec-1.1.0 | MIT OR Apache-2.0 | runtime |
-| toml_datetime | 0.6.3 | MIT OR Apache-2.0 | runtime |
-| toml_datetime | 0.7.5+spec-1.1.0 | MIT OR Apache-2.0 | runtime |
-| toml_datetime | 1.1.1+spec-1.1.0 | MIT OR Apache-2.0 | runtime |
-| toml_edit | 0.19.15 | MIT OR Apache-2.0 | runtime |
-| toml_edit | 0.20.2 | MIT OR Apache-2.0 | runtime |
-| toml_edit | 0.25.11+spec-1.1.0 | MIT OR Apache-2.0 | runtime |
-| toml_parser | 1.1.2+spec-1.1.0 | MIT OR Apache-2.0 | runtime |
-| toml_writer | 1.1.1+spec-1.1.0 | MIT OR Apache-2.0 | runtime |
-| tonic | 0.12.3 | MIT | runtime |
-| tower | 0.4.13 | MIT | runtime |
+| tokio-rustls | 0.26.6 | MIT OR Apache-2.0 | runtime |
+| tokio-stream | 0.1.19 | MIT | runtime |
+| tokio-test | 0.4.6 | MIT | dev |
+| tokio-util | 0.7.20 | MIT | runtime |
+| toml | 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 | runtime |
+| toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | runtime |
+| toml_edit | 0.25.21+spec-1.1.0 | MIT OR Apache-2.0 | runtime |
+| toml_parser | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | runtime |
+| toml_writer | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 | runtime |
+| tonic | 0.14.9 | MIT | runtime |
+| tonic-prost | 0.14.9 | MIT | runtime |
+| tonic-types | 0.14.9 | MIT | runtime |
 | tower | 0.5.3 | MIT | runtime |
-| tower-http | 0.6.10 | MIT | runtime |
+| tower-http | 0.6.11 | MIT | runtime |
 | tower-layer | 0.3.3 | MIT | runtime |
 | tower-service | 0.3.3 | MIT | runtime |
 | tracing | 0.1.44 | MIT | runtime |
 | tracing-attributes | 0.1.31 | MIT | runtime |
 | tracing-core | 0.1.36 | MIT | runtime |
 | tracing-log | 0.2.0 | MIT | runtime |
-| tracing-opentelemetry | 0.29.0 | MIT | runtime |
+| tracing-opentelemetry | 0.34.0 | MIT | runtime |
 | tracing-serde | 0.2.0 | MIT | runtime |
 | tracing-subscriber | 0.3.23 | MIT | runtime |
-| tray-icon | 0.23.1 | MIT OR Apache-2.0 | runtime |
+| tray-icon | 0.27.0 | MIT OR Apache-2.0 | runtime |
 | try-lock | 0.2.5 | MIT | runtime |
-| twox-hash | 2.1.2 | MIT | runtime |
+| twox-hash | 2.1.5 | MIT | runtime |
+| typed-path | 0.13.0 | MIT OR Apache-2.0 | runtime |
 | typeid | 1.0.3 | MIT OR Apache-2.0 | runtime |
-| typenum | 1.20.0 | MIT OR Apache-2.0 | runtime |
+| typenum | 1.20.1 | MIT OR Apache-2.0 | runtime |
 | uds_windows | 1.2.1 | MIT | runtime |
 | uname | 0.1.1 | MIT/Apache-2.0 | runtime |
 | unarray | 0.1.4 | MIT OR Apache-2.0 | dev |
-| unic-char-property | 0.9.0 | MIT/Apache-2.0 | runtime |
-| unic-char-range | 0.9.0 | MIT/Apache-2.0 | runtime |
-| unic-common | 0.9.0 | MIT/Apache-2.0 | runtime |
-| unic-ucd-ident | 0.9.0 | MIT/Apache-2.0 | runtime |
-| unic-ucd-version | 0.9.0 | MIT/Apache-2.0 | runtime |
-| unicase | 2.9.0 | MIT OR Apache-2.0 | runtime |
-| unicode-ident | 1.0.24 | (MIT OR Apache-2.0) AND Unicode-3.0 | runtime |
+| unicase | 2.10.0 | MIT OR Apache-2.0 | runtime |
+| unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | runtime |
 | unicode-normalization-alignments | 0.1.12 | MIT/Apache-2.0 | runtime |
-| unicode-segmentation | 1.13.2 | MIT OR Apache-2.0 | runtime |
-| unicode-width | 0.2.2 | MIT OR Apache-2.0 | runtime |
+| unicode-segmentation | 1.13.3 | MIT OR Apache-2.0 | runtime |
+| unicode-width | 0.2.3 | MIT OR Apache-2.0 | runtime |
 | unicode-xid | 0.2.6 | MIT OR Apache-2.0 | runtime |
 | unicode_categories | 0.1.1 | MIT OR Apache-2.0 | runtime |
 | universal-hash | 0.5.1 | MIT OR Apache-2.0 | runtime |
 | unsafe-libyaml | 0.2.11 | MIT | runtime |
 | untrusted | 0.9.0 | ISC | runtime |
 | ureq | 2.12.1 | MIT OR Apache-2.0 | runtime |
-| url | 2.5.8 | MIT OR Apache-2.0 | runtime |
+| url | 2.5.9 | MIT OR Apache-2.0 | runtime |
 | urlencoding | 2.1.3 | MIT | runtime |
-| urlpattern | 0.3.0 | MIT | runtime |
-| utf-8 | 0.7.6 | MIT OR Apache-2.0 | runtime |
+| urlpattern | 0.6.0 | MIT | runtime |
 | utf8-ranges | 1.0.5 | Unlicense/MIT | runtime |
-| utf8_iter | 1.0.4 | Apache-2.0 OR MIT | runtime |
+| utf8_iter | 1.1.0 | Apache-2.0 OR MIT | runtime |
 | utf8parse | 0.2.2 | Apache-2.0 OR MIT | runtime |
-| uuid | 1.23.1 | Apache-2.0 OR MIT | runtime |
+| utf_types | 1.0.0 | Apache-2.0 OR MIT | runtime |
+| uuid | 1.29.3 | Apache-2.0 OR MIT | runtime |
 | v_frame | 0.3.9 | BSD-2-Clause | runtime |
 | valuable | 0.1.1 | MIT | dev |
 | vcpkg | 0.2.15 | MIT/Apache-2.0 | runtime |
@@ -976,92 +988,95 @@ only to build or test it.
 | vswhom | 0.1.0 | MIT | runtime |
 | vswhom-sys | 0.1.3 | MIT | runtime |
 | wait-timeout | 0.2.1 | MIT/Apache-2.0 | dev |
-| walkdir | 2.5.0 | Unlicense/MIT | runtime |
-| want | 0.3.1 | MIT | runtime |
+| walkdir | 2.5.1 | Unlicense/MIT | runtime |
+| want | 0.3.2 | MIT | runtime |
 | wasi | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
-| wasip2 | 1.0.3+wasi-0.2.9 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
-| wasip3 | 0.4.0+wasi-0.3.0-rc-2026-01-06 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
-| wasm-bindgen | 0.2.121 | MIT OR Apache-2.0 | runtime |
-| wasm-bindgen-futures | 0.4.71 | MIT OR Apache-2.0 | runtime |
-| wasm-bindgen-macro | 0.2.121 | MIT OR Apache-2.0 | runtime |
-| wasm-bindgen-macro-support | 0.2.121 | MIT OR Apache-2.0 | runtime |
-| wasm-bindgen-shared | 0.2.121 | MIT OR Apache-2.0 | runtime |
-| wasm-encoder | 0.244.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | dev |
+| wasip2 | 1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
+| wasm-bindgen | 0.2.130 | MIT OR Apache-2.0 | runtime |
+| wasm-bindgen-futures | 0.4.80 | MIT OR Apache-2.0 | runtime |
+| wasm-bindgen-macro | 0.2.130 | MIT OR Apache-2.0 | runtime |
+| wasm-bindgen-macro-support | 0.2.130 | MIT OR Apache-2.0 | runtime |
+| wasm-bindgen-shared | 0.2.130 | MIT OR Apache-2.0 | runtime |
 | wasm-encoder | 0.246.2 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
-| wasm-metadata | 0.244.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | dev |
 | wasm-streams | 0.4.2 | MIT OR Apache-2.0 | runtime |
 | wasm-streams | 0.5.0 | MIT OR Apache-2.0 | runtime |
-| wasmparser | 0.244.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | dev |
 | wasmparser | 0.246.2 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
 | wasmprinter | 0.246.2 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
-| wasmtime | 44.0.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| wasmtime-environ | 44.0.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| wasmtime-internal-component-macro | 44.0.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| wasmtime-internal-component-util | 44.0.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| wasmtime-internal-core | 44.0.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| wasmtime-internal-cranelift | 44.0.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| wasmtime-internal-fiber | 44.0.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| wasmtime-internal-jit-debug | 44.0.2 | Apache-2.0 WITH LLVM-exception | dev |
-| wasmtime-internal-jit-icache-coherence | 44.0.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| wasmtime-internal-unwinder | 44.0.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| wasmtime-internal-versioned-export-macros | 44.0.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| wasmtime-internal-winch | 44.0.2 | Apache-2.0 WITH LLVM-exception | dev |
-| wasmtime-internal-wit-bindgen | 44.0.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| wasmtime-wasi | 44.0.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| wasmtime-wasi-io | 44.0.2 | Apache-2.0 WITH LLVM-exception | runtime |
+| wasmtime | 44.0.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| wasmtime-environ | 44.0.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| wasmtime-internal-component-macro | 44.0.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| wasmtime-internal-component-util | 44.0.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| wasmtime-internal-core | 44.0.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| wasmtime-internal-cranelift | 44.0.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| wasmtime-internal-fiber | 44.0.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| wasmtime-internal-jit-debug | 44.0.3 | Apache-2.0 WITH LLVM-exception | dev |
+| wasmtime-internal-jit-icache-coherence | 44.0.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| wasmtime-internal-unwinder | 44.0.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| wasmtime-internal-versioned-export-macros | 44.0.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| wasmtime-internal-winch | 44.0.3 | Apache-2.0 WITH LLVM-exception | dev |
+| wasmtime-internal-wit-bindgen | 44.0.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| wasmtime-wasi | 44.0.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| wasmtime-wasi-io | 44.0.3 | Apache-2.0 WITH LLVM-exception | runtime |
 | wast | 35.0.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| web-sys | 0.3.98 | MIT OR Apache-2.0 | runtime |
+| web-sys | 0.3.107 | MIT OR Apache-2.0 | runtime |
 | web-time | 1.1.0 | MIT OR Apache-2.0 | runtime |
-| web_atoms | 0.2.4 | MIT OR Apache-2.0 | runtime |
-| webkit2gtk | 2.0.2 | MIT | runtime |
-| webkit2gtk-sys | 2.0.2 | MIT | runtime |
-| webpki-root-certs | 1.0.7 | CDLA-Permissive-2.0 | runtime |
+| web_atoms | 0.3.0 | MIT OR Apache-2.0 | runtime |
+| webkit2gtk | 3.1.0 | MIT | runtime |
+| webkit2gtk-sys | 3.1.0 | MIT | runtime |
+| webpki-root-certs | 1.0.12 | CDLA-Permissive-2.0 | runtime |
 | webpki-roots | 0.26.11 | CDLA-Permissive-2.0 | runtime |
-| webpki-roots | 1.0.7 | CDLA-Permissive-2.0 | runtime |
-| webview2-com | 0.38.2 | MIT | runtime |
+| webpki-roots | 1.0.12 | CDLA-Permissive-2.0 | runtime |
+| webview2-com | 0.39.1 | MIT | runtime |
 | webview2-com-macros | 0.8.1 | MIT | runtime |
-| webview2-com-sys | 0.38.2 | MIT | runtime |
+| webview2-com-sys | 0.39.1 | MIT | runtime |
 | weezl | 0.1.12 | MIT OR Apache-2.0 | runtime |
 | widestring | 1.2.1 | MIT OR Apache-2.0 | runtime |
-| wiggle | 44.0.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| wiggle-generate | 44.0.2 | Apache-2.0 WITH LLVM-exception | runtime |
-| wiggle-macro | 44.0.2 | Apache-2.0 WITH LLVM-exception | runtime |
+| wiggle | 44.0.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| wiggle-generate | 44.0.3 | Apache-2.0 WITH LLVM-exception | runtime |
+| wiggle-macro | 44.0.3 | Apache-2.0 WITH LLVM-exception | runtime |
 | winapi | 0.3.9 | MIT/Apache-2.0 | runtime |
 | winapi-i686-pc-windows-gnu | 0.4.0 | MIT/Apache-2.0 | runtime |
 | winapi-util | 0.1.11 | Unlicense OR MIT | runtime |
 | winapi-x86_64-pc-windows-gnu | 0.4.0 | MIT/Apache-2.0 | runtime |
-| winch-codegen | 44.0.2 | Apache-2.0 WITH LLVM-exception | dev |
-| window-vibrancy | 0.6.0 | Apache-2.0 OR MIT | runtime |
+| winch-codegen | 44.0.3 | Apache-2.0 WITH LLVM-exception | dev |
+| window-vibrancy | 0.8.1 | Apache-2.0 OR MIT | runtime |
 | windows | 0.57.0 | MIT OR Apache-2.0 | runtime |
 | windows | 0.58.0 | MIT OR Apache-2.0 | runtime |
 | windows | 0.59.0 | MIT OR Apache-2.0 | runtime |
-| windows | 0.61.3 | MIT OR Apache-2.0 | runtime |
-| windows-collections | 0.2.0 | MIT OR Apache-2.0 | runtime |
+| windows | 0.62.2 | MIT OR Apache-2.0 | runtime |
+| windows-collections | 0.3.2 | MIT OR Apache-2.0 | runtime |
+| windows-core | 0.100.0 | MIT OR Apache-2.0 | runtime |
 | windows-core | 0.57.0 | MIT OR Apache-2.0 | runtime |
 | windows-core | 0.58.0 | MIT OR Apache-2.0 | runtime |
 | windows-core | 0.59.0 | MIT OR Apache-2.0 | runtime |
-| windows-core | 0.61.2 | MIT OR Apache-2.0 | runtime |
-| windows-future | 0.2.1 | MIT OR Apache-2.0 | runtime |
+| windows-core | 0.62.2 | MIT OR Apache-2.0 | runtime |
+| windows-future | 0.3.2 | MIT OR Apache-2.0 | runtime |
+| windows-implement | 0.100.0 | MIT OR Apache-2.0 | runtime |
 | windows-implement | 0.57.0 | MIT OR Apache-2.0 | runtime |
 | windows-implement | 0.58.0 | MIT OR Apache-2.0 | runtime |
 | windows-implement | 0.59.0 | MIT OR Apache-2.0 | runtime |
 | windows-implement | 0.60.2 | MIT OR Apache-2.0 | runtime |
+| windows-interface | 0.100.0 | MIT OR Apache-2.0 | runtime |
 | windows-interface | 0.57.0 | MIT OR Apache-2.0 | runtime |
 | windows-interface | 0.58.0 | MIT OR Apache-2.0 | runtime |
 | windows-interface | 0.59.3 | MIT OR Apache-2.0 | runtime |
 | windows-link | 0.1.3 | MIT OR Apache-2.0 | runtime |
+| windows-link | 0.100.0 | MIT OR Apache-2.0 | runtime |
+| windows-link | 0.101.0 | MIT OR Apache-2.0 | runtime |
 | windows-link | 0.2.1 | MIT OR Apache-2.0 | runtime |
-| windows-numerics | 0.2.0 | MIT OR Apache-2.0 | runtime |
+| windows-numerics | 0.3.1 | MIT OR Apache-2.0 | runtime |
 | windows-registry | 0.6.1 | MIT OR Apache-2.0 | runtime |
 | windows-result | 0.1.2 | MIT OR Apache-2.0 | runtime |
+| windows-result | 0.100.0 | MIT OR Apache-2.0 | runtime |
 | windows-result | 0.2.0 | MIT OR Apache-2.0 | runtime |
 | windows-result | 0.3.4 | MIT OR Apache-2.0 | runtime |
 | windows-result | 0.4.1 | MIT OR Apache-2.0 | runtime |
 | windows-service | 0.7.0 | MIT OR Apache-2.0 | runtime |
 | windows-strings | 0.1.0 | MIT OR Apache-2.0 | runtime |
+| windows-strings | 0.100.0 | MIT OR Apache-2.0 | runtime |
 | windows-strings | 0.3.1 | MIT OR Apache-2.0 | runtime |
-| windows-strings | 0.4.2 | MIT OR Apache-2.0 | runtime |
 | windows-strings | 0.5.1 | MIT OR Apache-2.0 | runtime |
+| windows-sys | 0.101.0 | MIT OR Apache-2.0 | runtime |
 | windows-sys | 0.45.0 | MIT OR Apache-2.0 | runtime |
 | windows-sys | 0.48.0 | MIT OR Apache-2.0 | runtime |
 | windows-sys | 0.52.0 | MIT OR Apache-2.0 | runtime |
@@ -1072,7 +1087,7 @@ only to build or test it.
 | windows-targets | 0.48.5 | MIT OR Apache-2.0 | runtime |
 | windows-targets | 0.52.6 | MIT OR Apache-2.0 | runtime |
 | windows-targets | 0.53.5 | MIT OR Apache-2.0 | runtime |
-| windows-threading | 0.1.0 | MIT OR Apache-2.0 | runtime |
+| windows-threading | 0.2.1 | MIT OR Apache-2.0 | runtime |
 | windows-version | 0.1.7 | MIT OR Apache-2.0 | runtime |
 | windows_aarch64_gnullvm | 0.42.2 | MIT OR Apache-2.0 | runtime |
 | windows_aarch64_gnullvm | 0.48.5 | MIT OR Apache-2.0 | runtime |
@@ -1104,54 +1119,52 @@ only to build or test it.
 | windows_x86_64_msvc | 0.48.5 | MIT OR Apache-2.0 | runtime |
 | windows_x86_64_msvc | 0.52.6 | MIT OR Apache-2.0 | runtime |
 | windows_x86_64_msvc | 0.53.1 | MIT OR Apache-2.0 | runtime |
-| winnow | 0.5.40 | MIT | runtime |
-| winnow | 0.7.15 | MIT | runtime |
-| winnow | 1.0.2 | MIT | runtime |
-| winreg | 0.10.1 | MIT | runtime |
+| winnow | 1.0.5 | MIT | runtime |
 | winreg | 0.55.0 | MIT | runtime |
-| winx | 0.36.4 | Apache-2.0 WITH LLVM-exception | runtime |
-| wit-bindgen | 0.51.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
+| winreg | 0.56.0 | MIT | runtime |
+| winx | 0.36.5 | Apache-2.0 WITH LLVM-exception | runtime |
 | wit-bindgen | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
-| wit-bindgen-core | 0.51.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | dev |
-| wit-bindgen-rust | 0.51.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | dev |
-| wit-bindgen-rust-macro | 0.51.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | dev |
-| wit-component | 0.244.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | dev |
-| wit-parser | 0.244.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | dev |
 | wit-parser | 0.246.2 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | runtime |
 | witx | 0.9.1 | Apache-2.0 | runtime |
 | wmi | 0.14.5 | MIT OR Apache-2.0 | runtime |
-| writeable | 0.6.3 | Unicode-3.0 | runtime |
-| wry | 0.55.1 | Apache-2.0 OR MIT | runtime |
+| writeable | 0.6.4 | Unicode-3.0 | runtime |
+| wry | 0.58.2 | Apache-2.0 OR MIT | runtime |
 | wyz | 0.5.1 | MIT | runtime |
 | x11 | 2.21.0 | MIT | runtime |
 | x11-dl | 2.21.0 | MIT | runtime |
-| xattr | 1.6.1 | MIT OR Apache-2.0 | runtime |
-| xxhash-rust | 0.8.15 | BSL-1.0 | runtime |
+| xattr | 1.7.0 | MIT OR Apache-2.0 | runtime |
+| xxhash-rust | 0.8.21 | BSL-1.0 | runtime |
 | y4m | 0.8.0 | MIT | runtime |
-| yoke | 0.8.2 | Unicode-3.0 | runtime |
-| yoke-derive | 0.8.2 | Unicode-3.0 | runtime |
-| zbus | 5.15.0 | MIT | runtime |
-| zbus_macros | 5.15.0 | MIT | runtime |
-| zbus_names | 4.3.2 | MIT | runtime |
-| zerocopy | 0.8.48 | BSD-2-Clause OR Apache-2.0 OR MIT | runtime |
-| zerocopy-derive | 0.8.48 | BSD-2-Clause OR Apache-2.0 OR MIT | runtime |
-| zerofrom | 0.1.7 | Unicode-3.0 | runtime |
-| zerofrom-derive | 0.1.7 | Unicode-3.0 | runtime |
-| zeroize | 1.8.2 | Apache-2.0 OR MIT | runtime |
+| yoke | 0.8.4 | Unicode-3.0 | runtime |
+| yoke-derive | 0.8.4 | Unicode-3.0 | runtime |
+| zbus | 5.19.0 | MIT | runtime |
+| zbus | 6.6.0 | MIT | runtime |
+| zbus_macros | 5.19.0 | MIT | runtime |
+| zbus_macros | 6.6.0 | MIT | runtime |
+| zbus_names | 4.3.5 | MIT | runtime |
+| zbus_utils | 6.2.0 | MIT | runtime |
+| zcheapstr | 1.4.0 | MIT | runtime |
+| zerocopy | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | runtime |
+| zerocopy-derive | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | runtime |
+| zerofrom | 0.1.8 | Unicode-3.0 | runtime |
+| zerofrom-derive | 0.1.8 | Unicode-3.0 | runtime |
+| zeroize | 1.9.2 | Apache-2.0 OR MIT | runtime |
 | zeroize_derive | 1.5.0 | Apache-2.0 OR MIT | runtime |
-| zerotrie | 0.2.4 | Unicode-3.0 | runtime |
-| zerovec | 0.11.6 | Unicode-3.0 | runtime |
-| zerovec-derive | 0.11.3 | Unicode-3.0 | runtime |
-| zip | 2.4.2 | MIT | runtime |
-| zip | 4.6.1 | MIT | runtime |
-| zmij | 1.0.21 | MIT | runtime |
-| zopfli | 0.8.3 | Apache-2.0 | runtime |
-| zstd | 0.13.3 | MIT | runtime |
-| zstd-safe | 7.2.4 | MIT OR Apache-2.0 | runtime |
-| zstd-sys | 2.0.16+zstd.1.5.7 | MIT/Apache-2.0 | runtime |
-| zune-core | 0.5.1 | MIT OR Apache-2.0 OR Zlib | runtime |
+| zerotrie | 0.2.5 | Unicode-3.0 | runtime |
+| zerovec | 0.11.9 | Unicode-3.0 | runtime |
+| zerovec-derive | 0.11.7 | Unicode-3.0 | runtime |
+| zip | 2.6.1 | MIT | runtime |
+| zip | 9.9.0 | MIT | runtime |
+| zlib-rs | 0.6.9 | Zlib | dev |
+| zmij | 1.0.23 | MIT | runtime |
+| zopfli | 0.8.4 | Apache-2.0 | runtime |
+| zruntime | 0.2.4 | MIT | runtime |
+| zstd | 0.13.6 | BSD-3-Clause | runtime |
+| zstd-safe | 7.4.2 | BSD-3-Clause | runtime |
+| zstd-sys | 2.2.0+zstd.1.6.0 | BSD-3-Clause AND BSD-2-Clause | runtime |
+| zune-core | 0.5.4 | MIT OR Apache-2.0 OR Zlib | runtime |
 | zune-inflate | 0.2.54 | MIT OR Apache-2.0 OR Zlib | runtime |
 | zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib | runtime |
-| zvariant | 5.11.0 | MIT | runtime |
-| zvariant_derive | 5.11.0 | MIT | runtime |
-| zvariant_utils | 3.3.1 | MIT | runtime |
+| zvariant | 5.15.1 | MIT | runtime |
+| zvariant_derive | 5.15.1 | MIT | runtime |
+| zvariant_utils | 4.2.0 | MIT | runtime |

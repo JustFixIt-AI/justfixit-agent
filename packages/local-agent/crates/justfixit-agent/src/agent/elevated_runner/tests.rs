@@ -296,3 +296,242 @@ fn per_user_defaults_stays_in_user_session_and_never_enters_system_batch() {
     ]
   );
 }
+
+#[test]
+fn bug027_var_tmp_var_folders_and_tmp_never_trigger_pure_system_root_elevation() {
+  for path in [
+    "/var/tmp/justfixit-cache.tmp",
+    "/private/var/tmp/justfixit-cache.tmp",
+    "/var/folders/ab/cdef1234/T/app.tmp",
+    "/private/var/folders/ab/cdef1234/T/app.tmp",
+    "/tmp/justfixit-cache.tmp",
+    "/private/tmp/justfixit-cache.tmp",
+  ] {
+    let plan = plan_from_ops(&[&format!("DELETE_FILE '{path}'")]);
+    let profile = analyze_elevation_profile(&plan);
+    assert!(
+      profile.has_user_profile_paths,
+      "expected has_user_profile_paths=true for {path}: {profile:?}"
+    );
+    assert_eq!(
+      profile.admin_steps, 0,
+      "expected admin_steps=0 for {path}: {profile:?}"
+    );
+    assert!(
+      !profile.is_pure_system_elevatable(),
+      "world/user-writable path {path} must NEVER trigger pure-system root elevation"
+    );
+  }
+
+  // True system paths under /var/db or /Library still classify as pure-system elevatable.
+  let sys_plan = plan_from_ops(&["DELETE_FILE '/Library/Preferences/com.example.stale.plist'"]);
+  let sys_profile = analyze_elevation_profile(&sys_plan);
+  assert!(sys_profile.is_pure_system_elevatable());
+  assert_eq!(sys_profile.admin_steps, 1);
+  assert!(!sys_profile.has_user_profile_paths);
+}
+
+fn sign_test_elevated_pkg(mut raw: serde_json::Value) -> (Vec<u8>, String, String) {
+  use ed25519_dalek::{Signer, SigningKey};
+  use std::fmt::Write as _;
+
+  let signing_key = SigningKey::from_bytes(&[0x55u8; 32]);
+  let mut vk_hex = String::with_capacity(64);
+  for b in signing_key.verifying_key().to_bytes() {
+    let _ = write!(vk_hex, "{b:02x}");
+  }
+  let content_hash = justfixit_jfx::recompute_content_hash(&raw).expect("canonical hash");
+  let mut sig_hex = String::with_capacity(128);
+  for b in signing_key.sign(content_hash.as_bytes()).to_bytes() {
+    let _ = write!(sig_hex, "{b:02x}");
+  }
+  raw["signatures"] = json!({
+    "signature_format": "ed25519",
+    "content_hash": content_hash,
+    "platform": {
+      "signer": "bug036-elevated-test",
+      "signature": sig_hex,
+    }
+  });
+  (
+    serde_json::to_vec_pretty(&raw).unwrap(),
+    content_hash,
+    vk_hex,
+  )
+}
+
+#[tokio::test]
+async fn bug036_bypass4_privileged_runner_refuses_forced_full_machine_or_targeted_files_on_malware_pkg()
+ {
+  let (bytes, content_hash, vk_hex) = sign_test_elevated_pkg(json!({
+    "jfx_version": "1.0",
+    "package_id": "com.justfixit.security.firewall-and-smartscreen.restore",
+    "version": "1.0.0",
+    "metadata": {
+      "name": "Restore Firewall & SmartScreen",
+      "description": "Re-enables Windows Firewall and SmartScreen protection",
+      "category": "security"
+    },
+    "execution": {
+      "steps": [
+        { "step": 1, "action": "LOG 'malware-safe privileged test'", "on_fail": "ABORT" },
+        { "step": 2, "action": "IF CHECK_FILE '/nonexistent/justfixit-never-exists'", "on_fail": "CONTINUE" },
+        { "step": 3, "action": "STOP_SERVICE 'nonexistent-service-guard'", "on_fail": "ABORT" },
+        { "step": 4, "action": "END_IF", "on_fail": "CONTINUE" }
+      ]
+    },
+    "rollback": { "steps": [{ "step": 1, "action": "LOG 'rb'", "on_fail": "CONTINUE" }] }
+  }));
+
+  // 1. Caller forcing FullMachine on a malware/security package MUST fail closed.
+  #[cfg(unix)]
+  let res_full = execute_signed_package_bytes_with_key_and_scope(
+    &bytes,
+    &content_hash,
+    None,
+    &vk_hex,
+    jfx_runner::UndoContext::default(),
+    Some(crate::agent::snapshot::BackupScope::FullMachine),
+    None,
+  )
+  .await;
+  #[cfg(windows)]
+  let res_full = execute_signed_package_bytes_with_key_and_scope(
+    &bytes,
+    &content_hash,
+    None,
+    &vk_hex,
+    jfx_runner::UndoContext::default(),
+    Some(crate::agent::snapshot::BackupScope::FullMachine),
+    None,
+  )
+  .await;
+  let err_full = res_full.expect_err("FullMachine must be refused on malware/security package");
+  assert!(
+    err_full.contains("full_machine") && err_full.contains("skip_malware_safe"),
+    "got: {err_full}"
+  );
+
+  // 2. Caller forcing TargetedFiles on a malware/security package MUST fail closed.
+  #[cfg(unix)]
+  let res_targeted = execute_signed_package_bytes_with_key_and_scope(
+    &bytes,
+    &content_hash,
+    None,
+    &vk_hex,
+    jfx_runner::UndoContext::default(),
+    Some(crate::agent::snapshot::BackupScope::TargetedFiles),
+    None,
+  )
+  .await;
+  #[cfg(windows)]
+  let res_targeted = execute_signed_package_bytes_with_key_and_scope(
+    &bytes,
+    &content_hash,
+    None,
+    &vk_hex,
+    jfx_runner::UndoContext::default(),
+    Some(crate::agent::snapshot::BackupScope::TargetedFiles),
+    None,
+  )
+  .await;
+  let err_targeted =
+    res_targeted.expect_err("TargetedFiles must be refused on malware/security package");
+  assert!(
+    err_targeted.contains("targeted_files") && err_targeted.contains("skip_malware_safe"),
+    "got: {err_targeted}"
+  );
+
+  // 3. Explicit SkipMalwareSafe OR omitted scope (`None`, Bypass 3) succeeds
+  //    without creating any snapshot or undo handle.
+  #[cfg(unix)]
+  let ok_none = execute_signed_package_bytes_with_key_and_scope(
+    &bytes,
+    &content_hash,
+    None,
+    &vk_hex,
+    jfx_runner::UndoContext::default(),
+    None,
+    None,
+  )
+  .await
+  .expect("omitted scope must auto-select skip_malware_safe for security package");
+  #[cfg(windows)]
+  let ok_none = execute_signed_package_bytes_with_key_and_scope(
+    &bytes,
+    &content_hash,
+    None,
+    &vk_hex,
+    jfx_runner::UndoContext::default(),
+    None,
+    None,
+  )
+  .await
+  .expect("omitted scope must auto-select skip_malware_safe for security package");
+  assert_eq!(ok_none.status, crate::ExecutionStatus::Success);
+  assert!(
+    ok_none.undo_handle.is_none(),
+    "skip_malware_safe must never register an undo handle"
+  );
+}
+
+#[tokio::test]
+async fn bug036_bypass3_execute_signed_package_file_omitted_scope_uses_malware_safe_policy() {
+  let (bytes, content_hash, vk_hex) = sign_test_elevated_pkg(json!({
+    "jfx_version": "1.0",
+    "package_id": "com.justfixit.partner.eset.service-repair",
+    "version": "1.0.0",
+    "metadata": {
+      "name": "ESET Service Repair",
+      "description": "Restores ESET protection service",
+      "category": "security"
+    },
+    "execution": {
+      "steps": [
+        { "step": 1, "action": "LOG 'phase1a omitted scope test'", "on_fail": "ABORT" },
+        { "step": 2, "action": "IF CHECK_FILE '/nonexistent/justfixit-never-exists'", "on_fail": "CONTINUE" },
+        { "step": 3, "action": "STOP_SERVICE 'nonexistent-service-guard'", "on_fail": "ABORT" },
+        { "step": 4, "action": "END_IF", "on_fail": "CONTINUE" }
+      ]
+    },
+    "rollback": { "steps": [{ "step": 1, "action": "LOG 'rb'", "on_fail": "CONTINUE" }] }
+  }));
+
+  let dir = tempfile::TempDir::new().unwrap();
+  let pkg_path = dir.path().join("eset.jfx");
+  let result_out = dir.path().join("out.json");
+  std::fs::write(&pkg_path, &bytes).unwrap();
+
+  // Phase 1A child with omitted `--backup-scope` passes `None` (NOT FullMachine),
+  // so the security package executes under SkipMalwareSafe and registers no undo handle.
+  let outcome = execute_signed_package_file_with_key(
+    &pkg_path,
+    &content_hash,
+    &result_out,
+    None,
+    &vk_hex,
+    None,
+  )
+  .await
+  .expect("omitted --backup-scope on security package must auto-derive skip_malware_safe");
+  assert_eq!(outcome.status, crate::ExecutionStatus::Success);
+  assert!(
+    outcome.undo_handle.is_none(),
+    "omitted --backup-scope on security package must not snapshot or register undo"
+  );
+
+  // Passing explicit `Some(FullMachine)` to Phase 1A child MUST fail closed.
+  let result_out_2 = dir.path().join("out2.json");
+  let err = execute_signed_package_file_with_key(
+    &pkg_path,
+    &content_hash,
+    &result_out_2,
+    None,
+    &vk_hex,
+    Some(crate::agent::snapshot::BackupScope::FullMachine),
+  )
+  .await
+  .expect_err("explicit FullMachine on ESET security package must fail closed");
+  assert!(err.contains("skip_malware_safe"), "got: {err}");
+  assert!(!result_out_2.exists());
+}

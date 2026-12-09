@@ -1456,25 +1456,207 @@ async fn handle_diagnose(id: serde_json::Value) -> JsonRpcResponse {
     }
   }
 
+  // --- Active verified signature pack evaluation (ADR-018 Phase 4 / FEAT-015) ---
+  // Pass cloned problem indicators rather than moving `problems` so native
+  // diagnostic findings survive intact even if `spawn_blocking` returns JoinError.
+  let (sig_eval, signature_matches) =
+    if let Some(base_dir) = dirs::home_dir().map(|h| h.join(".justfixit")) {
+      let diag_id = diagnostic_id.clone();
+      let state_for_sig = system_state.clone();
+      let problem_indicators = crate::scanner::collect_indicators_from_problem_values(&problems);
+      match tokio::task::spawn_blocking(move || {
+        let ring = crate::scanner::resolve_device_ring_fail_closed();
+        let trusted_keys = crate::cache::resolve_all_trusted_jfx_keys();
+        let mut sig_problems = Vec::new();
+        let (eval, enriched) = crate::scanner::enrich_diagnose_with_signature_packs(
+          &diag_id,
+          &state_for_sig,
+          &mut sig_problems,
+          &base_dir,
+          ring,
+          &trusted_keys,
+          &problem_indicators,
+        );
+        (sig_problems, eval, enriched)
+      })
+      .await
+      {
+        Ok((sig_problems, eval, enriched)) => {
+          problems.extend(sig_problems);
+          (Some(eval), enriched)
+        }
+        Err(e) => {
+          warn!(error = %e, "diagnose signature-pack task failed closed");
+          (
+            Some(crate::cache::SignatureEvaluation {
+              status: crate::cache::SignatureEvaluationStatus::FailedClosed,
+              packs_loaded: 0,
+              rules_evaluated: 0,
+              matches: Vec::new(),
+              error: Some(format!("signature-pack evaluation task failed: {e}")),
+            }),
+            Vec::new(),
+          )
+        }
+      }
+    } else {
+      (None, Vec::new())
+    };
+
   // Read-only `diagnose` must NOT mint executable consent tokens in `AI_CONSENT_TOKENS` (#193).
   // Mutating fix flows mint kind-isolated, plan-bound tokens via `propose_fix` / `request_*_consent`.
   let _ = consent_tokens;
-  let empty_consent_tokens = serde_json::Map::new();
 
   debug!(
       diagnostic_id = %diagnostic_id,
       score = score.value(),
       problem_count = problems.len(),
+      signature_match_count = signature_matches.len(),
       "diagnose response"
   );
 
+  build_diagnose_response(
+    id,
+    diagnostic_id,
+    problems,
+    sig_eval.as_ref(),
+    &signature_matches,
+  )
+}
+
+fn signature_pack_status_json(
+  eval: Option<&crate::cache::SignatureEvaluation>,
+) -> serde_json::Value {
+  match eval {
+    Some(e) => serde_json::json!({
+      "status": e.status,
+      "packs_loaded": e.packs_loaded,
+      "rules_evaluated": e.rules_evaluated,
+      "error": e.error,
+    }),
+    None => serde_json::json!({
+      "status": "unavailable",
+      "packs_loaded": 0,
+      "rules_evaluated": 0,
+      "error": "agent data directory unavailable",
+    }),
+  }
+}
+
+fn build_diagnose_response(
+  id: serde_json::Value,
+  diagnostic_id: String,
+  problems: Vec<serde_json::Value>,
+  sig_eval: Option<&crate::cache::SignatureEvaluation>,
+  signature_matches: &[crate::scanner::EnrichedSignatureMatch],
+) -> JsonRpcResponse {
+  let empty_consent_tokens = serde_json::Map::new();
   JsonRpcResponse::success(
     id,
     serde_json::json!({
         "diagnostic_id": diagnostic_id,
         "problems": problems,
+        "signature_matches": signature_matches,
+        "signature_pack_status": signature_pack_status_json(sig_eval),
         "consent_tokens": empty_consent_tokens
     }),
+  )
+}
+
+/// Context for evaluating active verified `.jfxsig.gz` signature packs in
+/// `scan` / `diagnose` IPC response builders (`FEAT-015`).
+#[derive(Debug, Clone, Copy)]
+pub struct SignatureEvalContext<'a> {
+  pub base_dir: Option<&'a std::path::Path>,
+  pub device_ring: crate::cache::RolloutRing,
+  pub trusted_pubkeys_hex: &'a [String],
+}
+
+fn build_scan_response(
+  id: serde_json::Value,
+  result: crate::scanner::ScanResult,
+  sig_eval: Option<&crate::cache::SignatureEvaluation>,
+  signature_matches: &[crate::scanner::EnrichedSignatureMatch],
+) -> JsonRpcResponse {
+  // Read-only `scan` must NOT mint executable consent tokens in `AI_CONSENT_TOKENS` (#193).
+  let empty_consent_tokens = serde_json::Map::new();
+
+  JsonRpcResponse::success(
+    id,
+    serde_json::json!({
+        "diagnostic_id": result.diagnostic_id,
+        "scan_type": "native",
+        "issues_found": result.issues_found,
+        "scan_duration_ms": result.scan_duration_ms,
+        "checks_run": result.checks_run,
+        "problems": result.issues,
+        "signature_matches": signature_matches,
+        "signature_pack_status": signature_pack_status_json(sig_eval),
+        "consent_tokens": empty_consent_tokens,
+    }),
+  )
+}
+
+/// Evaluate active verified `.jfxsig.gz` signature packs against a [`ScanResult`]
+/// and construct the canonical `scan` JSON-RPC response (`FEAT-015`).
+///
+/// Exposed for deterministic integration testing with explicit [`SignatureEvalContext`].
+pub fn build_scan_response_with_signature_packs(
+  id: serde_json::Value,
+  mut result: crate::scanner::ScanResult,
+  sig_ctx: SignatureEvalContext<'_>,
+  extra_indicators: &[String],
+) -> JsonRpcResponse {
+  let (sig_eval, signature_matches) = match sig_ctx.base_dir {
+    Some(dir) => {
+      let (eval, enriched) = crate::scanner::enrich_scan_result_with_signature_packs(
+        &mut result,
+        dir,
+        sig_ctx.device_ring,
+        sig_ctx.trusted_pubkeys_hex,
+        extra_indicators,
+      );
+      (Some(eval), enriched)
+    }
+    None => (None, Vec::new()),
+  };
+
+  build_scan_response(id, result, sig_eval.as_ref(), &signature_matches)
+}
+
+/// Evaluate active verified `.jfxsig.gz` signature packs against a `diagnose`
+/// snapshot and construct the canonical `diagnose` JSON-RPC response (`FEAT-015`).
+///
+/// Exposed for deterministic integration testing with explicit [`SignatureEvalContext`].
+pub fn build_diagnose_response_with_signature_packs(
+  id: serde_json::Value,
+  diagnostic_id: String,
+  system_state: &crate::SystemState,
+  mut problems: Vec<serde_json::Value>,
+  sig_ctx: SignatureEvalContext<'_>,
+  extra_indicators: &[String],
+) -> JsonRpcResponse {
+  let (sig_eval, signature_matches) = match sig_ctx.base_dir {
+    Some(dir) => {
+      let (eval, enriched) = crate::scanner::enrich_diagnose_with_signature_packs(
+        &diagnostic_id,
+        system_state,
+        &mut problems,
+        dir,
+        sig_ctx.device_ring,
+        sig_ctx.trusted_pubkeys_hex,
+        extra_indicators,
+      );
+      (Some(eval), enriched)
+    }
+    None => (None, Vec::new()),
+  };
+  build_diagnose_response(
+    id,
+    diagnostic_id,
+    problems,
+    sig_eval.as_ref(),
+    &signature_matches,
   )
 }
 
@@ -1486,26 +1668,31 @@ async fn handle_scan(params: Option<&serde_json::Value>, id: serde_json::Value) 
     .and_then(|v| v.as_str())
     .map(|s| crate::scanner::ScanCategory::from_str(s));
 
-  let scan_result =
-    tokio::task::spawn_blocking(move || crate::scanner::engine::ScanEngine::scan(category)).await;
+  let scan_result = tokio::task::spawn_blocking(move || {
+    let mut result = crate::scanner::engine::ScanEngine::scan(category);
+    let base_dir = dirs::home_dir().map(|h| h.join(".justfixit"));
+    let (sig_eval, signature_matches) = match base_dir.as_deref() {
+      Some(dir) => {
+        let ring = crate::scanner::resolve_device_ring_fail_closed();
+        let trusted_keys = crate::cache::resolve_all_trusted_jfx_keys();
+        let (eval, enriched) = crate::scanner::enrich_scan_result_with_signature_packs(
+          &mut result,
+          dir,
+          ring,
+          &trusted_keys,
+          &[],
+        );
+        (Some(eval), enriched)
+      }
+      None => (None, Vec::new()),
+    };
+    (result, sig_eval, signature_matches)
+  })
+  .await;
 
   match scan_result {
-    Ok(result) => {
-      // Read-only `scan` must NOT mint executable consent tokens in `AI_CONSENT_TOKENS` (#193).
-      let empty_consent_tokens = serde_json::Map::new();
-
-      JsonRpcResponse::success(
-        id,
-        serde_json::json!({
-            "diagnostic_id": result.diagnostic_id,
-            "scan_type": "native",
-            "issues_found": result.issues_found,
-            "scan_duration_ms": result.scan_duration_ms,
-            "checks_run": result.checks_run,
-            "problems": result.issues,
-            "consent_tokens": empty_consent_tokens,
-        }),
-      )
+    Ok((result, sig_eval, signature_matches)) => {
+      build_scan_response(id, result, sig_eval.as_ref(), &signature_matches)
     }
     Err(e) => JsonRpcResponse::error(id, INTERNAL_ERROR, format!("scan failed: {e}")),
   }
@@ -1617,8 +1804,11 @@ pub enum FixPlan {
 pub struct FixContext<'a> {
   pub router: &'a crate::routing::DiagnosticRouter,
   pub cache: Option<&'a crate::cache::PackageCache>,
-  /// Trusted Ed25519 public key (64-char hex) for catalog packages.
+  /// Primary trusted Ed25519 public key (64-char hex) for catalog packages.
   pub trusted_key_hex: Option<&'a str>,
+  /// Optional additional Ed25519 rotation public keys (64-char hex) loaded from
+  /// the admin-owned system `CatalogPolicyConfig` (`BUG-041`).
+  pub rotation_keys: &'a [String],
   /// Agent data dir holding the kill switch (`~/.justfixit`).
   pub base_dir: Option<&'a std::path::Path>,
   pub dry_run: bool,
@@ -1634,12 +1824,22 @@ pub struct FixContext<'a> {
   pub ai_llm: Option<&'a dyn crate::jfx::ai_loop::AiLlmProvider>,
 }
 
+impl FixContext<'_> {
+  /// Effective deduplicated list of trusted Ed25519 public keys (primary +
+  /// rotation keys) for JFX package verification (`BUG-041`).
+  pub fn effective_trusted_keys(&self) -> Vec<String> {
+    crate::cache::collect_trusted_jfx_keys(self.trusted_key_hex, self.rotation_keys)
+  }
+}
+
 /// A proposed fix plan cached between `propose_fix` and `approve_and_execute_fix`,
-/// tagged with its canonical SHA-256 digest and issuance time (#193).
+/// tagged with its canonical SHA-256 digest, server-computed backup recommendation,
+/// and issuance time (#193, FEAT-011).
 #[derive(Debug, Clone)]
 struct PendingFixPlan {
   plan: FixPlan,
   digest: String,
+  backup_recommendation: crate::agent::snapshot::BackupRecommendation,
   issued_at: Instant,
 }
 
@@ -1790,12 +1990,13 @@ pub async fn resolve_fix_plan(problem: &ProblemParams, ctx: &FixContext<'_>) -> 
   use crate::agent::fix_flow::{self, FixFlowError};
   use crate::routing::RouteStrategy;
 
+  let trusted_keys = ctx.effective_trusted_keys();
   let load_package_plan =
     |fix_package_id: &str, cache: &crate::cache::PackageCache| -> Result<FixPlan, FixFlowError> {
-      let (verified, package_sha256) = fix_flow::load_cached_verified_package_with_hash(
+      let (verified, package_sha256) = fix_flow::load_cached_verified_package_with_keys_and_hash(
         cache,
         fix_package_id,
-        ctx.trusted_key_hex.unwrap_or(""),
+        &trusted_keys,
       )?;
       info!(
         problem_id = %problem.problem_id,
@@ -2071,7 +2272,7 @@ pub fn minecraft_proposal(
   ai_fix::ProposedFix {
     issue_id: issue_id.to_string(),
     summary: format!(
-      "Repair your Minecraft instance ({n} problem{} found). Your instance is backed up first, so you can undo it.",
+      "Repair your Minecraft instance ({n} problem{} found).",
       if n == 1 { "" } else { "s" }
     ),
     steps,
@@ -2115,7 +2316,11 @@ async fn minecraft_fix_plan(problem: &ProblemParams, ctx: &FixContext<'_>) -> Op
   })
 }
 
-fn remember_fix_plan(problem_id: &str, plan: &FixPlan) -> String {
+fn remember_fix_plan(
+  problem_id: &str,
+  plan: &FixPlan,
+  backup_recommendation: &crate::agent::snapshot::BackupRecommendation,
+) -> String {
   let digest = plan.digest();
   if let Ok(mut plans) = PENDING_FIX_PLANS.lock() {
     let now = Instant::now();
@@ -2134,6 +2339,7 @@ fn remember_fix_plan(problem_id: &str, plan: &FixPlan) -> String {
       PendingFixPlan {
         plan: plan.clone(),
         digest: digest.clone(),
+        backup_recommendation: backup_recommendation.clone(),
         issued_at: now,
       },
     );
@@ -2141,10 +2347,158 @@ fn remember_fix_plan(problem_id: &str, plan: &FixPlan) -> String {
   digest
 }
 
+/// Parse an optional caller-supplied `backup_scope` JSON-RPC parameter strictly.
+///
+/// Returns `Ok(None)` when absent or `null`, `Ok(Some(scope))` for one of the
+/// three canonical `snake_case` scope strings, and `Err(msg)` fail-closed for
+/// any unrecognized string or non-string JSON value.
+fn parse_optional_backup_scope(
+  params: Option<&serde_json::Value>,
+) -> Result<Option<crate::agent::snapshot::BackupScope>, String> {
+  match params.and_then(|p| p.get("backup_scope")) {
+    None | Some(serde_json::Value::Null) => Ok(None),
+    Some(serde_json::Value::String(raw)) => {
+      crate::agent::snapshot::BackupScope::parse_strict(raw).map(Some)
+    }
+    Some(_) => Err(
+      "backup_scope must be a string ('targeted_files', 'full_machine', or 'skip_malware_safe')"
+        .to_string(),
+    ),
+  }
+}
+
+/// Compute the deterministic [`crate::agent::snapshot::BackupRecommendation`]
+/// for a resolved [`FixPlan`].
+///
+/// Security invariant (`BUG-036`): When the plan carries a signature-verified
+/// `LoadedPackage` (`proposal.jfx_package`), its own signed `metadata`
+/// (`category`, `package_id`, `name`/`title`, `description`, `tags`,
+/// `requires_admin`, `risk_level`) is ALWAYS unioned with the caller-supplied
+/// `problem` fields so misleading caller metadata (e.g., `category: "other"`,
+/// `title: "Slow PC"`) can never downgrade a signed security/malware package
+/// away from `SkipMalwareSafe`.
+fn recommend_backup_for_plan(
+  problem: &ProblemParams,
+  plan: &FixPlan,
+) -> crate::agent::snapshot::BackupRecommendation {
+  match plan {
+    FixPlan::Package {
+      fix_package_id,
+      proposal,
+      ..
+    } => {
+      let extra_summary = if problem.description.is_empty() {
+        proposal.summary.clone()
+      } else {
+        format!("{} {}", problem.description, proposal.summary)
+      };
+      let high_risk = matches!(proposal.risk_level, ai_fix::RiskLevel::High);
+      if let Some(loaded) = proposal.jfx_package.as_ref() {
+        crate::agent::snapshot::recommend_backup_scope_for_loaded_package(
+          loaded,
+          &problem.category,
+          &problem.title,
+          &extra_summary,
+          proposal.requires_admin,
+          high_risk,
+        )
+      } else {
+        crate::agent::snapshot::recommend_backup_scope(
+          &problem.category,
+          Some(fix_package_id.as_str()),
+          &problem.title,
+          &format!("{extra_summary} {}", proposal.diagnosis),
+          proposal.requires_admin,
+          high_risk,
+        )
+      }
+    }
+    FixPlan::Ai(proposal) => {
+      let extra_summary = if problem.description.is_empty() {
+        proposal.summary.clone()
+      } else {
+        format!("{} {}", problem.description, proposal.summary)
+      };
+      let high_risk = matches!(proposal.risk_level, ai_fix::RiskLevel::High);
+      if let Some(loaded) = proposal.jfx_package.as_ref() {
+        crate::agent::snapshot::recommend_backup_scope_for_loaded_package(
+          loaded,
+          &problem.category,
+          &problem.title,
+          &extra_summary,
+          proposal.requires_admin,
+          high_risk,
+        )
+      } else {
+        crate::agent::snapshot::recommend_backup_scope(
+          &problem.category,
+          problem.fix_package_id.as_deref(),
+          &problem.title,
+          &extra_summary,
+          proposal.requires_admin,
+          high_risk,
+        )
+      }
+    }
+    FixPlan::Minecraft { proposal, .. } => crate::agent::snapshot::recommend_backup_scope(
+      &problem.category,
+      Some("minecraft_native"),
+      &problem.title,
+      &proposal.summary,
+      false,
+      false,
+    ),
+    FixPlan::NotActionable { reason } => crate::agent::snapshot::recommend_backup_scope(
+      &problem.category,
+      problem.fix_package_id.as_deref(),
+      &problem.title,
+      reason,
+      false,
+      false,
+    ),
+  }
+}
+
+/// Like [`recommend_backup_for_plan`], additionally inspecting the verified
+/// cached package from `ctx` when a `FixPlan::Package` (or `problem.fix_package_id`)
+/// lacks an in-memory `LoadedPackage` (e.g., legacy packages) (`BUG-036`).
+fn recommend_backup_for_plan_with_ctx(
+  problem: &ProblemParams,
+  plan: &FixPlan,
+  ctx: &FixContext<'_>,
+) -> crate::agent::snapshot::BackupRecommendation {
+  if let FixPlan::Package {
+    fix_package_id,
+    proposal,
+    ..
+  } = plan
+    && proposal.jfx_package.is_none()
+    && let (Some(cache), Some(trusted_key)) = (ctx.cache, ctx.trusted_key_hex)
+    && let Ok(verified) =
+      crate::agent::fix_flow::load_cached_verified_package(cache, fix_package_id, trusted_key)
+  {
+    let extra_summary = if problem.description.is_empty() {
+      proposal.summary.clone()
+    } else {
+      format!("{} {}", problem.description, proposal.summary)
+    };
+    return crate::agent::snapshot::recommend_backup_scope_for_verified_package(
+      &verified,
+      &problem.category,
+      &problem.title,
+      &extra_summary,
+      proposal.requires_admin,
+      matches!(proposal.risk_level, ai_fix::RiskLevel::High),
+    );
+  }
+  recommend_backup_for_plan(problem, plan)
+}
+
 /// `propose_fix` core. Result fields: `issue_id`, `summary`, `steps`,
 /// `risk_level`, `requires_admin`, `diagnosis`, `confidence`, `consent_token`,
-/// plus `actionable` (bool), `no_fix_reason` (string|null), `source`
-/// ("jfx_package" | "ai" | "none") and `fix_package_id` (string|null).
+/// `backup_recommendation`, plus `actionable` (bool), `no_fix_reason`
+/// (string|null), `source` ("jfx_package" | "ai" | "none") and
+/// `fix_package_id` (string|null).
 pub async fn propose_fix_dispatch(
   problem: &ProblemParams,
   ctx: &FixContext<'_>,
@@ -2159,7 +2513,8 @@ pub async fn propose_fix_dispatch(
   }
 
   let plan = resolve_fix_plan(problem, ctx).await;
-  let plan_digest = remember_fix_plan(&problem.problem_id, &plan);
+  let backup_recommendation = recommend_backup_for_plan_with_ctx(problem, &plan, ctx);
+  let plan_digest = remember_fix_plan(&problem.problem_id, &plan, &backup_recommendation);
 
   let (proposal, source, fix_package_id) = match &plan {
     FixPlan::Package {
@@ -2185,6 +2540,7 @@ pub async fn propose_fix_dispatch(
             "no_fix_reason": reason,
             "source": "none",
             "fix_package_id": serde_json::Value::Null,
+            "backup_recommendation": backup_recommendation,
         }),
       );
     }
@@ -2203,6 +2559,8 @@ pub async fn propose_fix_dispatch(
       jfx_package = fix_package_id.as_deref().unwrap_or("none"),
       source,
       confidence = proposal.confidence,
+      recommended_backup_scope = %backup_recommendation.recommended_scope,
+      malware_risk = backup_recommendation.malware_risk,
       "JFX fix proposed"
   );
 
@@ -2222,6 +2580,7 @@ pub async fn propose_fix_dispatch(
         "source": source,
         "source_detail": proposal.source,
         "fix_package_id": fix_package_id,
+        "backup_recommendation": backup_recommendation,
     }),
   )
 }
@@ -2231,6 +2590,7 @@ struct ProductionFixDeps {
   router: std::sync::Arc<crate::routing::DiagnosticRouter>,
   cache: Option<crate::cache::PackageCache>,
   trusted_key_hex: Option<String>,
+  rotation_keys: Vec<String>,
   base_dir: Option<PathBuf>,
   local_ai_llm: crate::routing::LocalAiLlmProvider,
 }
@@ -2238,12 +2598,16 @@ struct ProductionFixDeps {
 impl ProductionFixDeps {
   fn resolve() -> Self {
     let base_dir = dirs::home_dir().map(|h| h.join(".justfixit"));
+    let mut keys_iter = crate::cache::resolve_all_trusted_jfx_keys().into_iter();
+    let trusted_key_hex = keys_iter.next();
+    let rotation_keys: Vec<String> = keys_iter.collect();
     Self {
       router: shared_diagnostic_router(),
       cache: base_dir
         .as_deref()
-        .and_then(|dir| crate::cache::PackageCache::new(dir).ok()),
-      trusted_key_hex: justfixit_jfx::resolve_trusted_key(),
+        .and_then(|dir| crate::cache::PackageCache::open_active(dir).ok()),
+      trusted_key_hex,
+      rotation_keys,
       base_dir,
       local_ai_llm: crate::routing::LocalAiLlmProvider::new(),
     }
@@ -2254,6 +2618,7 @@ impl ProductionFixDeps {
       router: &self.router,
       cache: self.cache.as_ref(),
       trusted_key_hex: self.trusted_key_hex.as_deref(),
+      rotation_keys: &self.rotation_keys,
       base_dir: self.base_dir.as_deref(),
       dry_run: false,
       rescan: None,
@@ -2380,16 +2745,18 @@ struct FixRun {
 async fn run_fix_plan(
   plan: &FixPlan,
   consent_token: &str,
+  backup_scope: crate::agent::snapshot::BackupScope,
   ctx: &FixContext<'_>,
 ) -> Result<FixRun, String> {
   match plan {
     FixPlan::NotActionable { reason } => Err(reason.clone()),
     FixPlan::Ai(proposal) => {
-      let outcome = ai_fix::execute_approved_fix_with_options(
+      let outcome = ai_fix::execute_approved_fix_with_scope(
         proposal,
         consent_token,
         ctx.base_dir,
         ctx.dry_run,
+        backup_scope,
       )
       .await
       .map_err(|e| format!("fix execution failed: {e}"))?;
@@ -2411,7 +2778,8 @@ async fn run_fix_plan(
           .base_dir
           .map(crate::safety::kill_switch::KillSwitch::new),
         crate::agent::executor::ConsentGate::NotRequired,
-      );
+      )
+      .with_backup_scope(backup_scope);
       gates.check().map_err(|e| e.to_string())?;
       let (report, system_ram) = diagnose_minecraft_instance(instance_path.clone()).await?;
       if report.issues.is_empty() {
@@ -2426,13 +2794,14 @@ async fn run_fix_plan(
         });
       }
       let issues_found = report.issues.len();
-      let run = run_minecraft_repair(
+      let run = run_minecraft_repair_with_scope(
         instance_path,
         &report,
         system_ram,
         issues_found,
         ctx.dry_run,
         false,
+        backup_scope,
       )
       .await?;
       let failed = run.outcome.packages_failed;
@@ -2474,12 +2843,14 @@ async fn run_fix_plan(
           );
         }
       }
-      let trusted_key_hex = ctx
-        .trusted_key_hex
-        .ok_or("no trust anchor available for certified packages")?;
-      let executor_pubkey = decode_pubkey_hex(trusted_key_hex)
-        .ok_or("trusted public key is not a valid 32-byte hex key")?;
-      let gates = crate::agent::executor::ExecutionGates::new(
+      let trusted_keys = ctx.effective_trusted_keys();
+      if trusted_keys.is_empty() {
+        return Err("no trust anchor available for certified packages".to_string());
+      }
+      if !trusted_keys.iter().any(|k| decode_pubkey_hex(k).is_some()) {
+        return Err("trusted public key is not a valid 32-byte hex key".to_string());
+      }
+      let mut gates = crate::agent::executor::ExecutionGates::new(
         ctx
           .base_dir
           .map(crate::safety::kill_switch::KillSwitch::new),
@@ -2487,14 +2858,16 @@ async fn run_fix_plan(
           consent_token.to_string(),
           consent_token.to_string(),
         ),
-      );
-      let outcome = crate::agent::fix_flow::execute_cached_package(
+      )
+      .with_backup_scope(backup_scope)
+      .with_catalog_kill_switch_dir(cache.kill_switch_dir().to_path_buf());
+      if let Some(dir) = ctx.base_dir {
+        gates = gates.with_catalog_revocation_check(dir.to_path_buf());
+      }
+      let outcome = crate::agent::fix_flow::execute_cached_package_with_keys(
         cache,
         fix_package_id,
-        &crate::agent::fix_flow::TrustContext {
-          trusted_key_hex,
-          executor_pubkey: &executor_pubkey,
-        },
+        &trusted_keys,
         &gates,
         ctx.dry_run,
       )
@@ -2516,31 +2889,61 @@ async fn run_fix_plan(
 /// `approve_and_execute_fix` core, after the consent token was validated.
 ///
 /// Executes the plan the user was shown by `propose_fix` (or resolves it now
-/// for a caller that skipped propose). A non-actionable problem is a JSON-RPC
-/// error ([`NOT_ACTIONABLE`]) and nothing runs. The result carries
-/// `verification` ("passed" | "failed" | "pending") and `verification_note`.
+/// for a caller that skipped propose) using the server-recommended backup scope.
+/// A non-actionable problem is a JSON-RPC error ([`NOT_ACTIONABLE`]) and nothing
+/// runs. The result carries `verification` ("passed" | "failed" | "pending"),
+/// `verification_note`, and `backup_scope`.
 pub async fn approve_and_execute_fix_dispatch(
   problem: &ProblemParams,
   consent_token: &str,
   ctx: &FixContext<'_>,
   id: serde_json::Value,
 ) -> JsonRpcResponse {
+  approve_and_execute_fix_dispatch_with_scope(problem, consent_token, None, ctx, id).await
+}
+
+/// Like [`approve_and_execute_fix_dispatch`], honoring an explicit caller
+/// `backup_scope` override (or defaulting to the server-computed recommendation
+/// when `None`).
+pub async fn approve_and_execute_fix_dispatch_with_scope(
+  problem: &ProblemParams,
+  consent_token: &str,
+  requested_backup_scope: Option<crate::agent::snapshot::BackupScope>,
+  ctx: &FixContext<'_>,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
   let remembered = PENDING_FIX_PLANS.lock().ok().and_then(|mut plans| {
     let now = Instant::now();
     plans.retain(|_, v| now.saturating_duration_since(v.issued_at) <= CONSENT_TOKEN_TTL);
-    plans.remove(&problem.problem_id).map(|p| p.plan)
+    plans.remove(&problem.problem_id)
   });
-  let plan = match remembered {
-    Some(plan) => plan,
-    None => resolve_fix_plan(problem, ctx).await,
+  let (plan, backup_rec) = match remembered {
+    Some(entry) => (entry.plan, entry.backup_recommendation),
+    None => {
+      let plan = resolve_fix_plan(problem, ctx).await;
+      let rec = recommend_backup_for_plan_with_ctx(problem, &plan, ctx);
+      (plan, rec)
+    }
   };
-  approve_and_execute_fix_with_plan(problem, plan, consent_token, ctx, id).await
+  let effective_scope = requested_backup_scope.unwrap_or(backup_rec.recommended_scope);
+  approve_and_execute_fix_with_plan(
+    problem,
+    plan,
+    consent_token,
+    effective_scope,
+    backup_rec.malware_risk,
+    ctx,
+    id,
+  )
+  .await
 }
 
 async fn approve_and_execute_fix_with_plan(
   problem: &ProblemParams,
   plan: FixPlan,
   consent_token: &str,
+  backup_scope: crate::agent::snapshot::BackupScope,
+  backup_malware_risk: bool,
   ctx: &FixContext<'_>,
   id: serde_json::Value,
 ) -> JsonRpcResponse {
@@ -2555,9 +2958,16 @@ async fn approve_and_execute_fix_with_plan(
     }
   };
   let jfx_package = fix_package_id.as_deref().unwrap_or("none");
-  info!(problem_id = %problem.problem_id, jfx_package, source, "fix execution started");
+  info!(
+    problem_id = %problem.problem_id,
+    jfx_package,
+    source,
+    backup_scope = %backup_scope,
+    backup_malware_risk,
+    "fix execution started"
+  );
 
-  let run = match run_fix_plan(&plan, consent_token, ctx).await {
+  let run = match run_fix_plan(&plan, consent_token, backup_scope, ctx).await {
     Ok(run) => run,
     Err(message) => {
       append_audit_record(
@@ -2568,6 +2978,8 @@ async fn approve_and_execute_fix_with_plan(
             "fix_summary": plan_summary,
             "source": source,
             "fix_package_id": fix_package_id,
+            "backup_scope": backup_scope,
+            "backup_malware_risk": backup_malware_risk,
             "success": false,
             "steps_completed": 0,
             "snapshot_name": serde_json::Value::Null,
@@ -2591,6 +3003,7 @@ async fn approve_and_execute_fix_with_plan(
   info!(
       problem_id = %problem.problem_id,
       jfx_package,
+      backup_scope = %backup_scope,
       outcome = if run.success { "success" } else { "failed" },
       verification = ?verification,
       "fix execution completed"
@@ -2604,6 +3017,8 @@ async fn approve_and_execute_fix_with_plan(
         "fix_summary": plan_summary,
         "source": source,
         "fix_package_id": fix_package_id,
+        "backup_scope": backup_scope,
+        "backup_malware_risk": backup_malware_risk,
         "success": run.success,
         "steps_completed": run.steps_completed,
         "snapshot_name": run.snapshot_name,
@@ -2627,6 +3042,7 @@ async fn approve_and_execute_fix_with_plan(
         "rolled_back": run.rolled_back,
         "source": source,
         "fix_package_id": fix_package_id,
+        "backup_scope": backup_scope,
         "verified": verified,
         "verification": verification,
         "verification_note": verification_note,
@@ -2636,7 +3052,8 @@ async fn approve_and_execute_fix_with_plan(
 
 /// Execute the fix the user approved.
 ///
-/// Params: the same problem fields as `propose_fix`, plus `consent_token`.
+/// Params: the same problem fields as `propose_fix`, plus `consent_token` and
+/// optional `backup_scope` (`targeted_files` | `full_machine` | `skip_malware_safe`).
 async fn handle_approve_and_execute_fix(
   params: Option<&serde_json::Value>,
   id: serde_json::Value,
@@ -2652,6 +3069,14 @@ async fn handle_approve_and_execute_fix(
   {
     Some(t) => t.to_string(),
     None => return JsonRpcResponse::error(id, INVALID_PARAMS, "consent_token is required"),
+  };
+
+  // Validate optional backup_scope BEFORE consuming the single-use consent
+  // token so a typo/invalid client param fails closed cleanly without burning
+  // the user's consent token.
+  let requested_backup_scope = match parse_optional_backup_scope(params) {
+    Ok(scope) => scope,
+    Err(msg) => return JsonRpcResponse::error(id, INVALID_PARAMS, msg),
   };
 
   // Reject before touching the consent store: a `problem_id` in the reserved
@@ -2691,7 +3116,7 @@ async fn handle_approve_and_execute_fix(
     plans.retain(|_, v| now.saturating_duration_since(v.issued_at) <= CONSENT_TOKEN_TTL);
     plans.remove(&problem_id)
   });
-  let plan = match pending_plan {
+  let (plan, backup_rec) = match pending_plan {
     Some(entry) => {
       use subtle::ConstantTimeEq;
       let digest_matches: bool = entry
@@ -2710,7 +3135,10 @@ async fn handle_approve_and_execute_fix(
           "proposed fix plan changed since consent was granted; call propose_fix again",
         );
       }
-      entry.plan
+      // Bind backup_recommendation strictly to the server-side PendingFixPlan
+      // computed during `propose_fix` so caller-omitted or mutated approval
+      // params can never downgrade a malware-safe default (#193, FEAT-011).
+      (entry.plan, entry.backup_recommendation)
     }
     None => {
       return JsonRpcResponse::error(
@@ -2720,6 +3148,8 @@ async fn handle_approve_and_execute_fix(
       );
     }
   };
+
+  let effective_backup_scope = requested_backup_scope.unwrap_or(backup_rec.recommended_scope);
 
   // ── Write consent to persistent audit log (~/.justfixit/audit/consent.jsonl) ──
   // Derive summary and risk_level strictly from the approved server-side `plan`,
@@ -2735,16 +3165,32 @@ async fn handle_approve_and_execute_fix(
           "issue_id": problem_id,
           "fix_summary": fix_summary,
           "risk_level": risk,
+          "backup_scope": effective_backup_scope,
+          "backup_malware_risk": backup_rec.malware_risk,
           "consent_token_hash": token_hash,
           "plan_digest": expected_plan_digest,
           "user_action": "approved",
       }),
     );
-    info!(problem_id = %problem_id, consent_type = "fix_it", "user consent received");
+    info!(
+      problem_id = %problem_id,
+      consent_type = "fix_it",
+      backup_scope = %effective_backup_scope,
+      "user consent received"
+    );
   }
 
   let deps = ProductionFixDeps::resolve();
-  approve_and_execute_fix_with_plan(&problem, plan, &consent_token, &deps.context(), id).await
+  approve_and_execute_fix_with_plan(
+    &problem,
+    plan,
+    &consent_token,
+    effective_backup_scope,
+    backup_rec.malware_risk,
+    &deps.context(),
+    id,
+  )
+  .await
 }
 
 // ---------------------------------------------------------------------------
@@ -2776,26 +3222,29 @@ fn decode_pubkey_hex(hex: &str) -> Option<[u8; 32]> {
 /// Threads the same router / cache / trust / gate context as
 /// `fix_flow::diagnose_and_fix`, plus the JSON-RPC `id`, so the arg list mirrors
 /// that established signature rather than hiding it behind a struct.
-#[allow(clippy::too_many_arguments)]
-pub async fn discover_and_fix_dispatch(
-  router: &crate::routing::DiagnosticRouter,
-  cache: &crate::cache::PackageCache,
-  symptoms: &[String],
-  platform: &str,
-  trust: &crate::agent::fix_flow::TrustContext<'_>,
+fn map_discover_and_fix_result(
+  res: Result<
+    (
+      crate::agent::fix_flow::FixFlowOutcome,
+      Option<crate::agent::snapshot::BackupScope>,
+    ),
+    crate::agent::fix_flow::FixFlowError,
+  >,
   gates: &crate::agent::executor::ExecutionGates,
-  dry_run: bool,
   id: serde_json::Value,
 ) -> JsonRpcResponse {
   use crate::agent::executor::ExecutorError;
-  use crate::agent::fix_flow::{self, FixFlowError, FixFlowOutcome};
+  use crate::agent::fix_flow::{FixFlowError, FixFlowOutcome};
 
-  match fix_flow::diagnose_and_fix(router, cache, symptoms, platform, trust, gates, dry_run).await {
-    Ok(FixFlowOutcome::Executed {
-      fix_package_id,
-      decision,
-      outcome,
-    }) => {
+  match res {
+    Ok((
+      FixFlowOutcome::Executed {
+        fix_package_id,
+        decision,
+        outcome,
+      },
+      resolved_scope,
+    )) => {
       let decision_json = serde_json::to_value(&decision).unwrap_or(serde_json::Value::Null);
       let execution_json = serde_json::to_value(&outcome).unwrap_or(serde_json::Value::Null);
       JsonRpcResponse::success(
@@ -2803,12 +3252,13 @@ pub async fn discover_and_fix_dispatch(
         serde_json::json!({
             "outcome": "executed",
             "fix_package_id": fix_package_id,
+            "backup_scope": resolved_scope.unwrap_or_else(|| gates.backup_scope()),
             "decision": decision_json,
             "execution": execution_json,
         }),
       )
     }
-    Ok(FixFlowOutcome::LlmFallback { decision }) => {
+    Ok((FixFlowOutcome::LlmFallback { decision }, _)) => {
       let decision_json = serde_json::to_value(&decision).unwrap_or(serde_json::Value::Null);
       JsonRpcResponse::success(
         id,
@@ -2837,6 +3287,100 @@ pub async fn discover_and_fix_dispatch(
       JsonRpcResponse::error(id, INTERNAL_ERROR, e.to_string())
     }
   }
+}
+
+/// Like [`discover_and_fix_dispatch`], passing optional caller problem/symptom
+/// context so `fix_flow` derives the post-routing [`BackupScope`] from the
+/// verified signed package metadata unioned with caller context (`BUG-036`).
+#[allow(clippy::too_many_arguments)]
+pub async fn discover_and_fix_dispatch_with_context(
+  router: &crate::routing::DiagnosticRouter,
+  cache: &crate::cache::PackageCache,
+  symptoms: &[String],
+  platform: &str,
+  trust: &crate::agent::fix_flow::TrustContext<'_>,
+  gates: &crate::agent::executor::ExecutionGates,
+  context: Option<&crate::agent::fix_flow::BackupScopeContext<'_>>,
+  dry_run: bool,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  let res = crate::agent::fix_flow::diagnose_and_fix_with_context(
+    router, cache, symptoms, platform, trust, gates, context, dry_run,
+  )
+  .await;
+  map_discover_and_fix_result(res, gates, id)
+}
+
+/// Multi-key `discover_and_fix` core verifying packages against primary +
+/// validated rotation keys (`BUG-041`) with post-routing backup-scope resolution (`BUG-036`).
+#[allow(clippy::too_many_arguments)]
+pub async fn discover_and_fix_dispatch_with_keys_and_context(
+  router: &crate::routing::DiagnosticRouter,
+  cache: &crate::cache::PackageCache,
+  symptoms: &[String],
+  platform: &str,
+  trusted_keys: &[String],
+  gates: &crate::agent::executor::ExecutionGates,
+  context: Option<&crate::agent::fix_flow::BackupScopeContext<'_>>,
+  dry_run: bool,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  let res = crate::agent::fix_flow::diagnose_and_fix_with_keys_and_context(
+    router,
+    cache,
+    symptoms,
+    platform,
+    trusted_keys,
+    gates,
+    context,
+    dry_run,
+  )
+  .await;
+  map_discover_and_fix_result(res, gates, id)
+}
+
+/// Multi-key `discover_and_fix` core verifying packages against primary +
+/// validated rotation keys (`BUG-041`).
+#[allow(clippy::too_many_arguments)]
+pub async fn discover_and_fix_dispatch_with_keys(
+  router: &crate::routing::DiagnosticRouter,
+  cache: &crate::cache::PackageCache,
+  symptoms: &[String],
+  platform: &str,
+  trusted_keys: &[String],
+  gates: &crate::agent::executor::ExecutionGates,
+  dry_run: bool,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  discover_and_fix_dispatch_with_keys_and_context(
+    router,
+    cache,
+    symptoms,
+    platform,
+    trusted_keys,
+    gates,
+    None,
+    dry_run,
+    id,
+  )
+  .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn discover_and_fix_dispatch(
+  router: &crate::routing::DiagnosticRouter,
+  cache: &crate::cache::PackageCache,
+  symptoms: &[String],
+  platform: &str,
+  trust: &crate::agent::fix_flow::TrustContext<'_>,
+  gates: &crate::agent::executor::ExecutionGates,
+  dry_run: bool,
+  id: serde_json::Value,
+) -> JsonRpcResponse {
+  discover_and_fix_dispatch_with_context(
+    router, cache, symptoms, platform, trust, gates, None, dry_run, id,
+  )
+  .await
 }
 
 /// Generic certified-fix IPC command (AGNT-03 hookup).
@@ -2888,6 +3432,11 @@ async fn handle_discover_and_fix(
     );
   }
 
+  let requested_backup_scope = match parse_optional_backup_scope(params) {
+    Ok(scope) => scope,
+    Err(msg) => return JsonRpcResponse::error(id, INVALID_PARAMS, msg),
+  };
+
   // Validate consent against the namespaced `discover_and_fix` single-use token
   // (constant-time, TTL-checked) (#193).
   if let Err(msg) = consume_consent_token(&discover_consent_key(&problem_id), &consent_token) {
@@ -2898,6 +3447,45 @@ async fn handle_discover_and_fix(
     .and_then(|p| p.get("dry_run"))
     .and_then(|v| v.as_bool())
     .unwrap_or(false);
+
+  let symptoms: Vec<String> = params
+    .and_then(|p| p.get("symptoms"))
+    .and_then(|v| v.as_array())
+    .map(|arr| {
+      arr
+        .iter()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect()
+    })
+    .unwrap_or_else(|| {
+      params
+        .and_then(|p| p.get("description").or_else(|| p.get("title")))
+        .and_then(|v| v.as_str())
+        .map(|s| vec![s.to_string()])
+        .unwrap_or_default()
+    });
+  let discover_category = params
+    .and_then(|p| p.get("category"))
+    .and_then(|v| v.as_str())
+    .unwrap_or("");
+  let discover_title = params
+    .and_then(|p| p.get("title"))
+    .and_then(|v| v.as_str())
+    .unwrap_or("");
+  let discover_summary = symptoms.join(" ");
+  // Preliminary symptom-only risk hint for consent audit logging. When
+  // `requested_backup_scope` is `None`, the authoritative `BackupScope` is NOT
+  // pre-frozen here — `fix_flow` derives it AFTER routing and Ed25519
+  // verification from the signed package metadata unioned with caller context
+  // (`BUG-036`).
+  let pre_route_hint = crate::agent::snapshot::recommend_backup_scope(
+    discover_category,
+    None,
+    discover_title,
+    &discover_summary,
+    false,
+    false,
+  );
 
   // ── Consent audit log (~/.justfixit/audit/consent.jsonl) ──
   {
@@ -2917,6 +3505,8 @@ async fn handle_discover_and_fix(
         "issue_id": problem_id,
         "fix_summary": fix_summary,
         "risk_level": risk,
+        "backup_scope": requested_backup_scope.map_or("auto_post_route", |s| s.as_str()),
+        "backup_malware_risk": pre_route_hint.malware_risk,
         "consent_token_hash": token_hash,
         "user_action": if dry_run { "preview" } else { "approved" },
         "command": "discover_and_fix",
@@ -2924,50 +3514,29 @@ async fn handle_discover_and_fix(
     append_audit_record("consent.jsonl", &record);
   }
 
-  // Resolve the trust root (env override > compiled-in default; fail-closed
-  // if nothing resolves or the value is malformed).
-  let trusted_hex = match justfixit_jfx::resolve_trusted_key() {
-    Some(h) => h,
-    None => {
-      // The resolver always falls back to a compiled-in default key (see
-      // `justfixit_jfx::resolve_trusted_key`), so reaching this branch is not
-      // a user-fixable misconfiguration — it means the binary was built
-      // without the compiled-in trust anchor.
-      return JsonRpcResponse::error(
-        id,
-        INVALID_PARAMS,
-        "no trust anchor available — build is missing the compiled-in trust anchor; this is a packaging defect",
-      );
-    }
-  };
-  let exec_pubkey = match decode_pubkey_hex(&trusted_hex) {
-    Some(k) => k,
-    None => {
-      return JsonRpcResponse::error(
-        id,
-        INVALID_PARAMS,
-        "trusted public key is not a valid 32-byte hex key",
-      );
-    }
-  };
+  // Resolve all trusted Ed25519 keys (primary trust anchor + validated system
+  // CatalogPolicyConfig rotation keys, fail-closed if empty or malformed — BUG-041).
+  let trusted_keys = crate::cache::resolve_all_trusted_jfx_keys();
+  if trusted_keys.is_empty() {
+    // The resolver always falls back to a compiled-in default key (see
+    // `justfixit_jfx::resolve_trusted_key`), so reaching this branch is not
+    // a user-fixable misconfiguration — it means the binary was built
+    // without the compiled-in trust anchor.
+    return JsonRpcResponse::error(
+      id,
+      INVALID_PARAMS,
+      "no trust anchor available — build is missing the compiled-in trust anchor; this is a packaging defect",
+    );
+  }
+  if !trusted_keys.iter().any(|k| decode_pubkey_hex(k).is_some()) {
+    return JsonRpcResponse::error(
+      id,
+      INVALID_PARAMS,
+      "trusted public key is not a valid 32-byte hex key",
+    );
+  }
 
   // Symptoms: explicit array, else fall back to a description / title string.
-  let symptoms: Vec<String> = params
-    .and_then(|p| p.get("symptoms"))
-    .and_then(|v| v.as_array())
-    .map(|arr| {
-      arr
-        .iter()
-        .filter_map(|v| v.as_str().map(String::from))
-        .collect()
-    })
-    .unwrap_or_else(|| {
-      params
-        .and_then(|p| p.get("description").or_else(|| p.get("title")))
-        .and_then(|v| v.as_str())
-        .map(|s| vec![s.to_string()])
-        .unwrap_or_default()
-    });
   if symptoms.is_empty() {
     return JsonRpcResponse::error(
       id,
@@ -2986,35 +3555,41 @@ async fn handle_discover_and_fix(
     return JsonRpcResponse::error(id, INTERNAL_ERROR, "could not resolve home directory");
   };
   let base_dir = home.join(".justfixit");
-  let cache = match crate::cache::PackageCache::new(&base_dir) {
+  let cache = match crate::cache::PackageCache::open_active(&base_dir) {
     Ok(c) => c,
     Err(e) => {
       return JsonRpcResponse::error(id, INTERNAL_ERROR, format!("cache open failed: {e}"));
     }
   };
 
-  // Gates: kill switch (on-disk) + the validated consent token re-checked by
-  // the executor (defense in depth — strictly stronger than the AI path which
-  // passes NotRequired after its boundary check).
+  // Gates: local kill switch + remote catalog revocation check + validated
+  // consent token. Leave backup_scope `None` when caller omitted it so
+  // `fix_flow` derives it AFTER routing from verified signed package metadata
+  // unioned with caller context (`BUG-036`).
   let gates = crate::agent::executor::ExecutionGates::new(
     Some(crate::safety::kill_switch::KillSwitch::new(&base_dir)),
     crate::agent::executor::ConsentGate::token(consent_token.clone(), consent_token),
-  );
+  )
+  .with_optional_backup_scope(requested_backup_scope)
+  .with_catalog_revocation_check(base_dir.clone());
 
   let router = shared_diagnostic_router();
+  let scope_ctx = crate::agent::fix_flow::BackupScopeContext {
+    category: discover_category,
+    title: discover_title,
+    summary: &discover_summary,
+  };
 
   info!(problem_id = %problem_id, dry_run, "discover_and_fix: running generic certified-fix flow");
 
-  discover_and_fix_dispatch(
+  discover_and_fix_dispatch_with_keys_and_context(
     &router,
     &cache,
     &symptoms,
     &platform,
-    &crate::agent::fix_flow::TrustContext {
-      trusted_key_hex: &trusted_hex,
-      executor_pubkey: &exec_pubkey,
-    },
+    &trusted_keys,
     &gates,
+    Some(&scope_ctx),
     dry_run,
     id,
   )
@@ -3696,18 +4271,36 @@ async fn handle_rollback_fix_gated(
 ///
 /// Returns `None` if no source directory exists, in which case the router runs
 /// without a JFX index (falls straight through to the LLM, as before).
-fn locate_jfx_packages_dir() -> Option<std::path::PathBuf> {
-  if let Ok(dir) = std::env::var("JUSTFIXIT_JFX_PACKAGES_DIR") {
-    let path = std::path::PathBuf::from(dir);
-    if path.is_dir() {
-      return Some(path);
+fn dev_jfx_packages_dir_override() -> Option<std::path::PathBuf> {
+  #[cfg(any(debug_assertions, test, feature = "dev"))]
+  {
+    if let Ok(dir) = std::env::var("JUSTFIXIT_JFX_PACKAGES_DIR") {
+      let path = std::path::PathBuf::from(dir);
+      if path.is_dir() {
+        return Some(path);
+      }
     }
+  }
+  None
+}
+
+fn locate_jfx_packages_dir() -> Option<std::path::PathBuf> {
+  if let Some(path) = dev_jfx_packages_dir_override() {
+    return Some(path);
   }
 
   if let Some(home) = dirs::home_dir() {
-    let cache = home.join(".justfixit").join("cache");
-    if cache.is_dir() {
-      return Some(cache);
+    let base_dir = home.join(".justfixit");
+    // ADR-018 Phase 2: prefer the promoted active A/B generation slot's cache;
+    // falls back to `~/.justfixit/cache` before first signed promotion and fails
+    // closed if `generations/state.json` or the active slot is corrupt/symlinked.
+    match crate::cache::resolve_active_cache_dir(&base_dir) {
+      Ok(cache) if cache.is_dir() => return Some(cache),
+      Ok(_) => {}
+      Err(e) => {
+        warn!(error = %e, "refusing to read cache directory while generation store is invalid");
+        return None;
+      }
     }
   }
 
@@ -3771,6 +4364,54 @@ fn build_jfx_index_outcome() -> Option<JfxIndexOutcome> {
     warn!(error = %e, "could not create JFX index dir; routing without JFX index");
     return None;
   }
+
+  // ADR-018 Phase 2: when no dev env override is set, consult GenerationStore
+  // fail-closed. If a signed generation has been promoted (`active_sequence > 0`),
+  // we MUST open its validated pre-built FTS5 `jfx-index.db` directly (failing
+  // closed if missing/corrupt/symlinked — NEVER silently downgrading to legacy
+  // `~/.justfixit/jfx-index.db`).
+  if dev_jfx_packages_dir_override().is_none() {
+    match crate::cache::GenerationStore::open(&index_dir) {
+      Ok(gen_store) if gen_store.state().active_sequence > 0 => {
+        let slot_index = match crate::cache::resolve_active_index_path(&index_dir) {
+          Ok(p) => p,
+          Err(e) => {
+            warn!(error = %e, "promoted A/B active slot index invalid or symlinked; failing closed");
+            return None;
+          }
+        };
+        if let Err(e) = justfixit_rag::CorpusBuilder::verify_readonly_integrity(&slot_index) {
+          warn!(error = %e, index = %slot_index.display(), "promoted A/B active slot index failed integrity check; failing closed");
+          return None;
+        }
+        match CorpusBuilder::open(&slot_index) {
+          Ok(corpus) => {
+            info!(
+              index = %slot_index.display(),
+              slot = %gen_store.active_slot().dir_name(),
+              sequence = gen_store.state().active_sequence,
+              "opened pre-built A/B active slot JFX index (FTS5-only)"
+            );
+            return Some(JfxIndexOutcome {
+              corpus,
+              vec_available: false,
+              index_path: slot_index,
+            });
+          }
+          Err(e) => {
+            warn!(error = %e, index = %slot_index.display(), "failed to open A/B active slot JFX index; failing closed");
+            return None;
+          }
+        }
+      }
+      Ok(_) => {}
+      Err(e) => {
+        warn!(error = %e, "generation store invalid or symlinked; refusing to build JFX index");
+        return None;
+      }
+    }
+  }
+
   let index_path = index_dir.join("jfx-index.db");
   for db_file in [
     index_path.clone(),
@@ -4013,16 +4654,47 @@ fn catalog_fingerprint() -> String {
       .unwrap_or_else(|| "absent".to_string())
   };
   let packages_dir = locate_jfx_packages_dir();
-  let cache_dir = dirs::home_dir().map(|h| h.join(".justfixit").join("cache"));
-  let (catalog, etag) = match &cache_dir {
-    Some(dir) => (
-      stamp(&dir.join("catalog.json")),
-      std::fs::read_to_string(dir.join("catalog.etag")).unwrap_or_default(),
+  let base_dir = dirs::home_dir().map(|h| h.join(".justfixit"));
+  let cache_dir = base_dir.as_ref().map(|b| b.join("cache"));
+  let (catalog, index_stamp, etag, gen_stamp) = match (&base_dir, &cache_dir) {
+    (Some(base), Some(dir)) => {
+      let active_cache = crate::cache::resolve_active_cache_dir(base).ok();
+      let active_idx = crate::cache::resolve_active_index_path(base).ok();
+      let catalog_stamp = active_cache
+        .as_deref()
+        .map(|c| stamp(&c.join("catalog.json")))
+        .unwrap_or_else(|| "err".to_string());
+      let idx_stamp = active_idx
+        .as_deref()
+        .map(stamp)
+        .unwrap_or_else(|| "err".to_string());
+      let gen_tag = crate::cache::GenerationStore::open(base)
+        .ok()
+        .map(|g| {
+          format!(
+            "{}:{}:{}",
+            g.active_slot().dir_name(),
+            g.state().active_sequence,
+            g.state().rollbacks
+          )
+        })
+        .unwrap_or_else(|| "err".to_string());
+      (
+        catalog_stamp,
+        idx_stamp,
+        std::fs::read_to_string(dir.join("catalog.etag")).unwrap_or_default(),
+        gen_tag,
+      )
+    }
+    _ => (
+      "absent".to_string(),
+      "absent".to_string(),
+      String::new(),
+      "none".to_string(),
     ),
-    None => ("absent".to_string(), String::new()),
   };
   format!(
-    "{}|{catalog}|{}",
+    "{}|{catalog}|{index_stamp}|{}|{gen_stamp}",
     packages_dir
       .map(|p| p.display().to_string())
       .unwrap_or_default(),
@@ -4056,7 +4728,7 @@ pub fn knowledge_status() -> serde_json::Value {
 pub fn knowledge_status_in(base_dir: Option<&std::path::Path>) -> serde_json::Value {
   use crate::scanner::jfx_scanner;
 
-  let cache = base_dir.and_then(|dir| crate::cache::PackageCache::new(dir).ok());
+  let cache = base_dir.and_then(|dir| crate::cache::PackageCache::open_active(dir).ok());
   let cached_packages = cache
     .as_ref()
     .and_then(|c| c.list_cached().ok())
@@ -4067,7 +4739,7 @@ pub fn knowledge_status_in(base_dir: Option<&std::path::Path>) -> serde_json::Va
     .filter(|catalog| !catalog.packages.is_empty())
     .map(|catalog| catalog.updated_at.clone());
 
-  let index_path = base_dir.map(|dir| dir.join("jfx-index.db"));
+  let index_path = base_dir.and_then(|dir| crate::cache::resolve_active_index_path(dir).ok());
   let index_rows = index_path
     .as_deref()
     .filter(|p| p.is_file())
@@ -4101,6 +4773,12 @@ pub fn knowledge_status_in(base_dir: Option<&std::path::Path>) -> serde_json::Va
       })
       .collect();
 
+  let signature_packs = {
+    let ring = crate::scanner::resolve_device_ring_fail_closed();
+    let trusted_keys = crate::cache::resolve_all_trusted_jfx_keys();
+    crate::scanner::signature_pack_status_summary(base_dir, ring, &trusted_keys)
+  };
+
   serde_json::json!({
       "agent_version": env!("CARGO_PKG_VERSION"),
       "catalog": {
@@ -4111,6 +4789,7 @@ pub fn knowledge_status_in(base_dir: Option<&std::path::Path>) -> serde_json::Va
       },
       "diagnostics": diagnostics,
       "disk_diagnostics_enabled": jfx_scanner::disk_diagnostics_enabled(),
+      "signature_packs": signature_packs,
       "last_scan": crate::scanner::engine::last_scan(),
   })
 }
@@ -5016,6 +5695,12 @@ async fn handle_minecraft_apply_fix(
     }
   };
 
+  let backup_scope = match parse_optional_backup_scope(params) {
+    Ok(Some(scope)) => scope,
+    Ok(None) => crate::agent::snapshot::BackupScope::TargetedFiles,
+    Err(msg) => return JsonRpcResponse::error(id, INVALID_PARAMS, msg),
+  };
+
   // SEC-CRIT-1: look up and CONSUME the server-minted token (constant-time + TTL) (#193).
   if let Err(msg) = consume_consent_token(MINECRAFT_CONSENT_KEY, &consent_token) {
     warn!("minecraft_apply_fix: consent check failed: {msg}");
@@ -5032,7 +5717,8 @@ async fn handle_minecraft_apply_fix(
   let gates = crate::agent::executor::ExecutionGates::new(
     Some(crate::safety::kill_switch::KillSwitch::new(&base_dir)),
     crate::agent::executor::ConsentGate::NotRequired,
-  );
+  )
+  .with_backup_scope(backup_scope);
 
   if let Err(e) = gates.check() {
     warn!(error = %e, "minecraft_apply_fix refused by kill-switch gate");
@@ -5121,13 +5807,14 @@ async fn handle_minecraft_apply_fix(
     system_snapshot: snapshot_id_str,
     backup_dir,
     rolled_back,
-  } = match run_minecraft_repair(
+  } = match run_minecraft_repair_with_scope(
     &instance_path,
     &report,
     system_ram,
     issues_found,
     dry_run,
     skip_deps,
+    backup_scope,
   )
   .await
   {
@@ -5150,6 +5837,7 @@ async fn handle_minecraft_apply_fix(
         "changed_paths": outcome.changed_paths,
         "system_snapshot": snapshot_id_str,
         "backup_dir": backup_dir,
+        "backup_scope": backup_scope,
         "rolled_back": rolled_back,
     }),
   )
@@ -5171,36 +5859,26 @@ struct MinecraftRepairRun {
 /// manual-Undo registration and the outcome record. Callers have already
 /// passed the consent and kill-switch gates. Shared by `minecraft_apply_fix`
 /// (Minecraft page) and the problem-card Fix It path ([`FixPlan::Minecraft`]).
-async fn run_minecraft_repair(
+async fn run_minecraft_repair_with_scope(
   instance_path: &str,
   report: &justfixit_minecraft_core::DiagnosticReport,
   system_ram: u64,
   issues_found: usize,
   dry_run: bool,
   skip_deps: bool,
+  backup_scope: crate::agent::snapshot::BackupScope,
 ) -> Result<MinecraftRepairRun, String> {
   use justfixit_minecraft_native::NativeFileSystem;
 
   // ── Pre-flight snapshot ──────────────────────────────────────────────
   // In non-dry-run mode, failure ABORTS the fix (T-29-15). We must not write
-  // files without a rollback net — unlike the old policy of warn+proceed.
-  // dry_run skips the snapshot (no files written).
-  // T-29-15 says never write without a rollback net. It did NOT have to mean a
-  // whole-volume snapshot, and on Windows that distinction is the difference
-  // between a working product and none: the Windows implementation shells
-  // `vssadmin create shadow`, which needs administrator elevation AND is a
-  // Windows Server verb — the elevated VSS test that passes in CI runs on
-  // `windows-latest`, which is Server. On the Windows 11 machine an actual
-  // customer owns, that call fails, and this function used to abort every
-  // Minecraft fix before touching a file.
+  // files without a rollback net — unless the caller explicitly selected
+  // `SkipMalwareSafe`.
   //
-  // A Minecraft fix is scoped to one instance directory, so the net is too: a
-  // recursive copy of that instance, which needs no elevation and exists on
-  // every platform. `backup_tree` REFUSES rather than partially covering, so a
-  // net we report is a net we have. The platform snapshot is still taken when
-  // it works, and still preferred for rollback — it is now a bonus rather than
-  // a precondition.
-  let backup = if dry_run {
+  // A Minecraft fix is scoped to one instance directory, so `TargetedFiles`
+  // backs up ONLY that instance directory (no full-volume OS snapshot).
+  // `FullMachine` additionally takes a platform snapshot when supported.
+  let backup = if dry_run || backup_scope == crate::agent::snapshot::BackupScope::SkipMalwareSafe {
     None
   } else {
     let path = instance_path.to_string();
@@ -5235,7 +5913,9 @@ async fn run_minecraft_repair(
     }
   };
 
-  let snapshot_handle = if dry_run {
+  let snapshot_handle = if dry_run
+    || backup_scope != crate::agent::snapshot::BackupScope::FullMachine
+  {
     None
   } else if crate::fix::file_undo::system_snapshots_disabled() {
     // Test switch (fix/file_undo.rs): the instance backup above is the net.
@@ -5397,6 +6077,7 @@ async fn run_minecraft_repair(
       "steps_completed": outcome.packages_succeeded,
       "snapshot_name": undo_handle.clone(),
       "system_snapshot": snapshot_id_str.clone(),
+      "backup_scope": backup_scope,
       "error": (!all_succeeded).then(|| if outcome.fixed_nothing() {
           "nothing was fixed: no missing dependency could be resolved".to_string()
       } else {
@@ -6675,6 +7356,7 @@ mod tests {
       &FixPlan::NotActionable {
         reason: "different plan".to_string(),
       },
+      &crate::agent::snapshot::recommend_backup_scope("other", None, "", "", false, false),
     );
 
     let resp = handle_approve_and_execute_fix(
@@ -7371,5 +8053,639 @@ mod catalog_override_loading_tests {
     let o = load_catalog_package_overrides(base);
     assert_eq!(o.len(), 1, "{:?}", o.keys().collect::<Vec<_>>());
     assert!(o["com.minecraft.jvm"].contains("1.2.0"));
+  }
+}
+
+#[cfg(test)]
+mod backup_scope_ipc_tests {
+  use super::*;
+  use crate::agent::snapshot::BackupScope;
+
+  #[test]
+  fn parse_optional_backup_scope_accepts_valid_and_rejects_invalid_fail_closed() {
+    assert_eq!(parse_optional_backup_scope(None), Ok(None));
+    assert_eq!(
+      parse_optional_backup_scope(Some(&serde_json::json!({ "backup_scope": null }))),
+      Ok(None)
+    );
+    assert_eq!(
+      parse_optional_backup_scope(Some(
+        &serde_json::json!({ "backup_scope": "targeted_files" })
+      )),
+      Ok(Some(BackupScope::TargetedFiles))
+    );
+    assert_eq!(
+      parse_optional_backup_scope(Some(&serde_json::json!({ "backup_scope": "full_machine" }))),
+      Ok(Some(BackupScope::FullMachine))
+    );
+    assert_eq!(
+      parse_optional_backup_scope(Some(
+        &serde_json::json!({ "backup_scope": "skip_malware_safe" })
+      )),
+      Ok(Some(BackupScope::SkipMalwareSafe))
+    );
+    assert!(
+      parse_optional_backup_scope(Some(&serde_json::json!({ "backup_scope": "bogus" }))).is_err()
+    );
+    assert!(parse_optional_backup_scope(Some(&serde_json::json!({ "backup_scope": 42 }))).is_err());
+  }
+
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn propose_fix_attaches_malware_safe_backup_recommendation_for_security_issues() {
+    let router = shared_diagnostic_router();
+    let problem = ProblemParams {
+      problem_id: "sec-popup-test".into(),
+      title: "Browser pop-up hijack and adware".into(),
+      description: "Irritating popups appearing after browsing".into(),
+      category: "security".into(),
+      evidence: vec!["suspicious adware extension".into()],
+      fix_package_id: None,
+    };
+    let ctx = FixContext {
+      router: &router,
+      cache: None,
+      trusted_key_hex: None,
+      rotation_keys: &[],
+      base_dir: None,
+      dry_run: true,
+      rescan: None,
+      minecraft_instance: None,
+      ai_llm: None,
+    };
+    let resp = propose_fix_dispatch(&problem, &ctx, serde_json::json!(1)).await;
+    let result = resp.result.expect("propose_fix result");
+    let rec = &result["backup_recommendation"];
+    assert_eq!(rec["recommended_scope"], "skip_malware_safe");
+    assert_eq!(rec["malware_risk"], true);
+    assert!(rec["reason"].as_str().is_some_and(|s| !s.is_empty()));
+  }
+
+  #[tokio::test]
+  async fn approve_and_execute_fix_rejects_invalid_backup_scope_before_consuming_token() {
+    let problem_id = format!("backup-scope-reject-{}", uuid::Uuid::new_v4());
+    let token = generate_consent_token();
+    store_consent_token(
+      propose_consent_key(&problem_id),
+      token.clone(),
+      Some("digest-abc".into()),
+    )
+    .unwrap();
+
+    let resp = handle_approve_and_execute_fix(
+      Some(&serde_json::json!({
+        "problem_id": problem_id,
+        "consent_token": token,
+        "backup_scope": "invalid_scope_value",
+      })),
+      serde_json::json!(99),
+    )
+    .await;
+    let err = resp.error.expect("invalid backup_scope must fail closed");
+    assert_eq!(err.code, INVALID_PARAMS);
+    assert!(err.message.contains("invalid backup_scope"));
+
+    // Confirm the single-use consent token was NOT consumed by the rejected call.
+    let consumed = consume_consent_token(&propose_consent_key(&problem_id), &token)
+      .expect("token should still be intact after INVALID_PARAMS rejection");
+    assert_eq!(consumed.as_deref(), Some("digest-abc"));
+  }
+
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn approve_preserves_propose_bound_malware_safe_recommendation_even_when_caller_omits_category()
+   {
+    let problem_id = format!("consent-bound-malware-{}", uuid::Uuid::new_v4());
+    // Admin fix whose summary does NOT repeat malware keywords — only the
+    // original proposed problem's category ("security") marked it malware-safe.
+    let proposal = ai_fix::ProposedFix {
+      issue_id: problem_id.clone(),
+      summary: "Reset service configuration".into(),
+      steps: vec![ai_fix::ProposedStep {
+        description: "Informational verification step".into(),
+        command_preview: None,
+        requires_admin: true,
+        delete_paths: vec![],
+      }],
+      risk_level: ai_fix::RiskLevel::High,
+      requires_admin: true,
+      diagnosis: "Clean service state".into(),
+      confidence: 0.9,
+      source: "ai".into(),
+      jfx_package: None,
+      execute_as_wire_jfx: false,
+    };
+    let plan = FixPlan::Ai(proposal);
+    let proposed_problem = ProblemParams {
+      problem_id: problem_id.clone(),
+      title: "Possible malware persistence".into(),
+      description: "Suspicious entry detected".into(),
+      category: "security".into(),
+      evidence: vec![],
+      fix_package_id: None,
+    };
+    let rec = recommend_backup_for_plan(&proposed_problem, &plan);
+    assert_eq!(rec.recommended_scope, BackupScope::SkipMalwareSafe);
+    assert!(rec.malware_risk);
+    remember_fix_plan(&problem_id, &plan, &rec);
+
+    // Caller calls approve_and_execute_fix with stripped category="other" and
+    // title="Unknown issue", and omits backup_scope.
+    let stripped_approve_problem = ProblemParams {
+      problem_id: problem_id.clone(),
+      title: "Unknown issue".into(),
+      description: String::new(),
+      category: "other".into(),
+      evidence: vec![],
+      fix_package_id: None,
+    };
+    let router = shared_diagnostic_router();
+    let rescan = |_cat: &str| Vec::<String>::new();
+    let ctx = FixContext {
+      router: &router,
+      cache: None,
+      trusted_key_hex: None,
+      rotation_keys: &[],
+      base_dir: None,
+      dry_run: true,
+      rescan: Some(&rescan),
+      minecraft_instance: None,
+      ai_llm: None,
+    };
+    let resp = approve_and_execute_fix_dispatch_with_scope(
+      &stripped_approve_problem,
+      "consent-token-bound",
+      None,
+      &ctx,
+      serde_json::json!(7),
+    )
+    .await;
+    let result = resp
+      .result
+      .expect("dry_run approve_and_execute should succeed");
+    assert_eq!(
+      result["backup_scope"], "skip_malware_safe",
+      "cached PendingFixPlan.backup_recommendation must prevail over stripped approve params"
+    );
+  }
+
+  fn sign_test_wire_package(mut raw: serde_json::Value) -> (Vec<u8>, String, [u8; 32]) {
+    use ed25519_dalek::{Signer, SigningKey};
+    use std::fmt::Write as _;
+
+    let signing_key = SigningKey::from_bytes(&[0x37u8; 32]);
+    let pubkey_bytes = signing_key.verifying_key().to_bytes();
+    let mut pubkey_hex = String::with_capacity(64);
+    for b in pubkey_bytes {
+      let _ = write!(pubkey_hex, "{b:02x}");
+    }
+    let content_hash = justfixit_jfx::recompute_content_hash(&raw).expect("canonical hash");
+    let sig_bytes = signing_key.sign(content_hash.as_bytes()).to_bytes();
+    let mut sig_hex = String::with_capacity(128);
+    for b in sig_bytes {
+      let _ = write!(sig_hex, "{b:02x}");
+    }
+    raw["signatures"] = serde_json::json!({
+      "signature_format": "ed25519",
+      "content_hash": content_hash,
+      "platform": {
+        "signer": "bug036-test-key",
+        "signature": sig_hex,
+      }
+    });
+    let bytes = serde_json::to_vec_pretty(&raw).expect("serialize signed test pkg");
+    (bytes, pubkey_hex, pubkey_bytes)
+  }
+
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn bug036_bypass2_propose_fix_uses_signed_package_metadata_over_spoofed_caller_fields() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cache = crate::cache::PackageCache::new(tmp.path()).unwrap();
+
+    // Signed package with neutral package_id whose ONLY security signal lives
+    // inside its signed `metadata.category` ("security").
+    let pkg_id = "com.justfixit.partner.neutral-service-repair";
+    let (bytes, trusted_hex, _) = sign_test_wire_package(serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": pkg_id,
+      "version": "1.0.0",
+      "metadata": {
+        "name": "Partner Service Repair",
+        "description": "Restores local background service settings",
+        "category": "security",
+        "platform": ["macos", "windows", "linux"],
+        "risk_level": "medium"
+      },
+      "execution": {
+        "steps": [{ "step": 1, "action": "LOG 'repaired'", "on_fail": "ABORT" }]
+      },
+      "rollback": { "steps": [] }
+    }));
+    cache
+      .save_package(pkg_id, "1.0.0", 1, &[], &[], &bytes)
+      .unwrap();
+
+    let router = shared_diagnostic_router();
+    // Caller spoofs category="other" and title="Slow PC" to try to evade malware-safe policy.
+    let problem = ProblemParams {
+      problem_id: format!("bug036-bypass2-{}", uuid::Uuid::new_v4()),
+      title: "Slow PC".into(),
+      description: String::new(),
+      category: "other".into(),
+      evidence: vec![],
+      fix_package_id: Some(pkg_id.into()),
+    };
+    let ctx = FixContext {
+      router: &router,
+      cache: Some(&cache),
+      trusted_key_hex: Some(&trusted_hex),
+      rotation_keys: &[],
+      base_dir: Some(tmp.path()),
+      dry_run: true,
+      rescan: None,
+      minecraft_instance: None,
+      ai_llm: None,
+    };
+    let resp = propose_fix_dispatch(&problem, &ctx, serde_json::json!(11)).await;
+    let result = resp.result.expect("propose_fix result");
+    assert_eq!(result["source"], "jfx_package");
+    assert_eq!(
+      result["backup_recommendation"]["recommended_scope"], "skip_malware_safe",
+      "signed package metadata.category='security' must force skip_malware_safe despite spoofed caller category/title"
+    );
+    assert_eq!(result["backup_recommendation"]["malware_risk"], true);
+  }
+
+  struct NoMatchTestMatcher;
+  impl crate::routing::traits::SymptomMatcher for NoMatchTestMatcher {
+    fn find_match<'a>(
+      &'a self,
+      _symptoms: &'a [String],
+      _platform: &'a str,
+    ) -> std::pin::Pin<
+      Box<
+        dyn std::future::Future<Output = Result<Option<crate::routing::traits::MatchResult>, String>>
+          + Send
+          + 'a,
+      >,
+    > {
+      Box::pin(async { Ok(None) })
+    }
+  }
+
+  struct StubTestLlm;
+  impl crate::routing::traits::LocalInference for StubTestLlm {
+    fn diagnose<'a>(
+      &'a self,
+      _symptoms: &'a [String],
+      _platform: &'a str,
+    ) -> std::pin::Pin<
+      Box<
+        dyn std::future::Future<Output = Result<crate::routing::traits::LlmDiagnosis, String>>
+          + Send
+          + 'a,
+      >,
+    > {
+      Box::pin(async {
+        Ok(crate::routing::traits::LlmDiagnosis {
+          description: "unused".into(),
+          confidence: 0.5,
+          model_name: "stub".into(),
+        })
+      })
+    }
+  }
+
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn bug036_bypass1_discover_and_fix_derives_malware_safe_scope_post_routing() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cache = crate::cache::PackageCache::new(tmp.path()).unwrap();
+    let pkg_id = "com.justfixit.security.firewall-and-smartscreen.restore";
+    let raw = serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": pkg_id,
+      "version": "1.0.0",
+      "metadata": {
+        "name": "Restore Host Policy Defaults",
+        "description": "settings policy defaults broken local host panel disabled",
+        "category": "security",
+        "platform": ["macos", "windows", "linux"],
+        "tags": ["policy", "defaults", "host", "panel", "disabled"]
+      },
+      "diagnostics": {
+        "detection_rules": ["CHECK_FILE '/nonexistent/host-policy-check'"],
+        "applies_when": "ANY"
+      },
+      "execution": {
+        "steps": [{ "step": 1, "action": "LOG 'restored'", "on_fail": "ABORT" }]
+      },
+      "rollback": { "steps": [] }
+    });
+    let (bytes, trusted_hex, pubkey_bytes) = sign_test_wire_package(raw);
+    cache
+      .save_package(pkg_id, "1.0.0", 1, &[], &[], &bytes)
+      .unwrap();
+
+    // Seed an isolated FTS5 index with our signed security package plus 3
+    // unrelated filler packages so SQLite FTS5 BM25 IDF scores are positive.
+    let pkg_dir = tmp.path().join("idx-pkgs");
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    std::fs::write(pkg_dir.join("pkg.json"), &bytes).unwrap();
+    for (idx_i, (fid, topic)) in [
+      ("com.test.filler.printer", "printer spooler paper queue"),
+      ("com.test.filler.audio", "speakers microphone audio volume"),
+      (
+        "com.test.filler.display",
+        "monitor screen resolution refresh",
+      ),
+    ]
+    .iter()
+    .enumerate()
+    {
+      let filler = serde_json::json!({
+        "jfx_version": "1.0",
+        "package_id": fid,
+        "version": "1.0.0",
+        "metadata": {
+          "name": topic,
+          "description": topic,
+          "category": "other",
+          "platform": ["macos", "windows", "linux"],
+          "tags": topic.split_whitespace().collect::<Vec<_>>()
+        },
+        "diagnostics": { "detection_rules": [], "applies_when": "ANY" },
+        "execution": { "steps": [{ "step": 1, "action": "LOG 'ok'", "on_fail": "ABORT" }] },
+        "rollback": { "steps": [] }
+      });
+      std::fs::write(
+        pkg_dir.join(format!("filler-{idx_i}.json")),
+        serde_json::to_vec(&filler).unwrap(),
+      )
+      .unwrap();
+    }
+    let corpus = justfixit_rag::CorpusBuilder::open_in_memory().unwrap();
+    let indexed = justfixit_rag::index_jfx_packages(&corpus, &pkg_dir).unwrap();
+    assert!(
+      indexed >= 4,
+      "expected test packages to be indexed, got {indexed}"
+    );
+    let router = crate::routing::DiagnosticRouter::with_rag(
+      crate::routing::RoutingConfig {
+        rag_match_threshold: 0.1,
+        ..Default::default()
+      },
+      Box::new(NoMatchTestMatcher),
+      Box::new(StubTestLlm),
+      None,
+      Some(Box::new(
+        crate::routing::rag_provider::SqliteRagProvider::new(corpus),
+      )),
+    );
+
+    // Caller omits backup_scope (`None`) and supplies neutral category/title/symptoms.
+    let gates = crate::agent::executor::ExecutionGates::new(
+      Some(crate::safety::kill_switch::KillSwitch::new(tmp.path())),
+      crate::agent::executor::ConsentGate::token("tok".into(), "tok".into()),
+    )
+    .with_optional_backup_scope(None);
+    let ctx = crate::agent::fix_flow::BackupScopeContext {
+      category: "other",
+      title: "Slow PC",
+      summary: "settings policy defaults broken local host panel disabled",
+    };
+
+    let resp = discover_and_fix_dispatch_with_context(
+      &router,
+      &cache,
+      &["settings policy defaults broken local host panel disabled".to_string()],
+      std::env::consts::OS,
+      &crate::agent::fix_flow::TrustContext {
+        trusted_key_hex: &trusted_hex,
+        executor_pubkey: &pubkey_bytes,
+      },
+      &gates,
+      Some(&ctx),
+      true,
+      serde_json::json!(12),
+    )
+    .await;
+
+    let result = resp
+      .result
+      .unwrap_or_else(|| panic!("discover_and_fix must succeed, got error: {:?}", resp.error));
+    assert_eq!(result["outcome"], "executed");
+    assert_eq!(result["fix_package_id"], pkg_id);
+    assert_eq!(
+      result["backup_scope"], "skip_malware_safe",
+      "discover_and_fix must resolve skip_malware_safe post-routing from verified signed package metadata"
+    );
+  }
+
+  /// FEAT-015: IPC `scan` and `diagnose` responses expose matched active
+  /// signature-pack findings with verified `fix_package_id`, enforce
+  /// domain-boundary matching, mint zero consent tokens, and fail closed on
+  /// tampered packs without crashing.
+  #[test]
+  fn ipc_scan_and_diagnose_surface_signature_matches_and_fail_closed_on_tamper() {
+    use crate::cache::{
+      IndicatorKind, RolloutRing, SIGPACK_SIG_DOMAIN, SignaturePack, SignatureRule,
+      encode_signature_pack, save_verified_signature_pack,
+    };
+    use ed25519_dalek::{Signer, SigningKey};
+    use sha2::{Digest, Sha256};
+
+    let key = SigningKey::generate(&mut rand::rngs::OsRng);
+    let pk_hex: String = key
+      .verifying_key()
+      .to_bytes()
+      .iter()
+      .map(|b| format!("{b:02x}"))
+      .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let packs_dir = dir.path().join("cache").join("signature-packs");
+
+    let pkg_id = "com.justfixit.browser.popup-notifications.chrome-reset";
+    // Save signed JFX package into local cache so `catalog_verified` becomes true
+    let mut pkg_body = serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": pkg_id,
+      "version": "1.0.0",
+      "metadata": {
+        "name": "Reset Chrome Popups",
+        "description": "Stops Chrome notification spam",
+        "author": "justfixit.ai",
+        "platform": ["windows", "macos", "linux"],
+        "category": "browser",
+        "tags": ["chrome", "popup"]
+      },
+      "diagnostics": { "detection_rules": [] },
+      "execution": { "steps": [] },
+      "rollback": { "steps": [] }
+    });
+    let content_hash = justfixit_jfx::recompute_content_hash(&pkg_body).unwrap();
+    let pkg_sig: String = key
+      .sign(content_hash.as_bytes())
+      .to_bytes()
+      .iter()
+      .map(|b| format!("{b:02x}"))
+      .collect();
+    pkg_body.as_object_mut().unwrap().insert(
+      "signatures".into(),
+      serde_json::json!({
+        "platform": { "signer": "justfixit.ai", "signature": pkg_sig, "certificate": "cert" },
+        "content_hash": content_hash
+      }),
+    );
+    let mut cache = crate::cache::PackageCache::new(dir.path()).unwrap();
+    cache
+      .save_package(
+        pkg_id,
+        "1.0.0",
+        1,
+        &[],
+        &[],
+        &serde_json::to_vec_pretty(&pkg_body).unwrap(),
+      )
+      .unwrap();
+
+    let pack = SignaturePack {
+      schema_version: 1,
+      pack_id: "ipc-annoyware".into(),
+      version: "2026.12.06".into(),
+      sequence: 1,
+      rules: vec![SignatureRule {
+        id: "annoyware.evil.origin".into(),
+        category: "annoyware".into(),
+        severity: "high".into(),
+        description: "Blocks evil.com popup origin".into(),
+        pattern: "evil.com".into(),
+        recommended_package_id: Some(pkg_id.into()),
+        indicator_kind: Some(IndicatorKind::BrowserOrigin),
+      }],
+    };
+    let gz = encode_signature_pack(&pack).unwrap();
+    let hash = format!(
+      "sha256:{}",
+      Sha256::digest(&gz)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()
+    );
+    let mut sig_msg = Vec::with_capacity(SIGPACK_SIG_DOMAIN.len() + gz.len());
+    sig_msg.extend_from_slice(SIGPACK_SIG_DOMAIN);
+    sig_msg.extend_from_slice(&gz);
+    let sig_hex: String = key
+      .sign(&sig_msg)
+      .to_bytes()
+      .iter()
+      .map(|b| format!("{b:02x}"))
+      .collect();
+    save_verified_signature_pack(
+      &packs_dir,
+      &pack.pack_id,
+      &pack.version,
+      &hash,
+      &gz,
+      sig_hex.as_bytes(),
+      std::slice::from_ref(&pk_hex),
+    )
+    .unwrap();
+
+    // 1. Scan IPC response surfaces matched problem + verified catalog_verified=true + zero consent tokens
+    let base_scan = crate::scanner::ScanResult {
+      diagnostic_id: "scan-12345678".into(),
+      issues_found: 0,
+      issues: vec![],
+      checks_run: vec![],
+      scan_duration_ms: 5,
+    };
+    let sig_ctx = SignatureEvalContext {
+      base_dir: Some(dir.path()),
+      device_ring: RolloutRing::Production,
+      trusted_pubkeys_hex: std::slice::from_ref(&pk_hex),
+    };
+    let resp = build_scan_response_with_signature_packs(
+      serde_json::json!(1),
+      base_scan,
+      sig_ctx,
+      &["https://sub.evil.com:443/sw.js".into()],
+    );
+    let body = resp.result_value().unwrap();
+    assert_eq!(body["issues_found"], 1);
+    assert_eq!(body["signature_pack_status"]["status"], "ok");
+    assert_eq!(body["signature_matches"].as_array().unwrap().len(), 1);
+    assert_eq!(body["signature_matches"][0]["catalog_verified"], true);
+    assert_eq!(body["signature_matches"][0]["fix_package_id"], pkg_id);
+    assert_eq!(body["problems"][0]["fix_package_id"], pkg_id);
+    assert!(body["consent_tokens"].as_object().unwrap().is_empty());
+
+    // 2. Domain false-positive inputs produce zero matches
+    let fp_scan = crate::scanner::ScanResult {
+      diagnostic_id: "scan-fp000001".into(),
+      issues_found: 0,
+      issues: vec![],
+      checks_run: vec![],
+      scan_duration_ms: 5,
+    };
+    let fp_resp = build_scan_response_with_signature_packs(
+      serde_json::json!(2),
+      fp_scan,
+      sig_ctx,
+      &[
+        "https://notevil.com/path".into(),
+        "evil.com.internal".into(),
+        "/tmp/evil.com.txt".into(),
+      ],
+    );
+    let fp_body = fp_resp.result_value().unwrap();
+    assert_eq!(fp_body["issues_found"], 0);
+    assert!(fp_body["signature_matches"].as_array().unwrap().is_empty());
+
+    // 3. Tampered pack fails closed in `diagnose` without erroring out the IPC call
+    std::fs::write(packs_dir.join("ipc-annoyware.jfxsig.gz"), b"tampered").unwrap();
+    let state = crate::SystemState {
+      id: uuid::Uuid::new_v4(),
+      collected_at: chrono::Utc::now(),
+      os_info: crate::OsInfo {
+        name: "TestOS".into(),
+        version: "1.0".into(),
+        arch: "x86_64".into(),
+        hostname: "host".into(),
+      },
+      cpu: crate::CpuMetrics {
+        usage_percent: 5.0,
+        core_count: 4,
+        frequency_mhz: 2000,
+      },
+      memory: crate::MemoryMetrics {
+        total_bytes: 8_000_000_000,
+        used_bytes: 2_000_000_000,
+        available_bytes: 6_000_000_000,
+        usage_percent: 25.0,
+      },
+      disks: vec![],
+      network: vec![],
+      processes: vec![],
+      services: vec![],
+    };
+    let diag_resp = build_diagnose_response_with_signature_packs(
+      serde_json::json!(3),
+      "diag-tampered".into(),
+      &state,
+      vec![],
+      sig_ctx,
+      &["https://evil.com".into()],
+    );
+    let diag_body = diag_resp.result_value().unwrap();
+    assert_eq!(
+      diag_body["signature_pack_status"]["status"],
+      "failed_closed"
+    );
+    assert!(
+      diag_body["signature_matches"]
+        .as_array()
+        .unwrap()
+        .is_empty()
+    );
+    assert!(diag_body["problems"].as_array().unwrap().is_empty());
+    assert!(diag_body["consent_tokens"].as_object().unwrap().is_empty());
   }
 }

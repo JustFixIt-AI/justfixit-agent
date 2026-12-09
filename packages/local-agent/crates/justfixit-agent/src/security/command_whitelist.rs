@@ -66,34 +66,199 @@ fn load_policy_for_build(config_path: Option<&Path>) -> SecurityPolicy {
 // ---------------------------------------------------------------------------
 
 /// Parsed, query-ready security policy.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SecurityPolicy {
   allowed_commands: HashSet<String>,
   shell_interpreters: HashSet<String>,
+  blocked_commands: HashSet<String>,
   denied_paths: Vec<String>,
   denied_read_paths: Vec<String>,
   denied_read_extensions: Vec<String>,
   denied_read_filenames: Vec<String>,
 }
 
+/// Alias for [`SecurityPolicy`] used by callers wiring signed remote policies (`FEAT-022`).
+pub type CommandWhitelist = SecurityPolicy;
+
+impl Default for SecurityPolicy {
+  fn default() -> Self {
+    Self::builtin_default()
+  }
+}
+
+/// Insert a command name (lowercased) and its `.exe`-stripped canonical form
+/// into a deny set (`shell_interpreters` or `blocked_commands`) so entries
+/// declared with `.exe` (e.g. `eviltool.exe`) block both `eviltool.exe` and
+/// bare `eviltool` consistently across platforms.
+fn insert_normalized_denied_command(set: &mut HashSet<String>, raw: &str) {
+  let lower = raw.trim().to_lowercase();
+  if lower.is_empty() {
+    return;
+  }
+  if let Some(stripped) = lower.strip_suffix(".exe")
+    && !stripped.is_empty()
+  {
+    set.insert(stripped.to_string());
+  }
+  set.insert(lower);
+}
+
 impl SecurityPolicy {
+  /// Build the compiled-in baseline [`SecurityPolicy`] embedded via `include_str!`.
+  pub fn builtin_default() -> Self {
+    parse_security_policy_toml(DEFAULT_CONFIG_TOML)
+      .expect("compiled-in security policy must be valid TOML")
+  }
+
+  /// Merge a cryptographically verified remote policy with the compiled-in
+  /// baseline policy, enforcing a **strictly monotonic safety floor** (`FEAT-022`).
+  ///
+  /// Security invariants:
+  /// - Every compiled-in `shell_interpreters`, `blocked_commands`, `denied_paths`,
+  ///   `denied_read_paths`, `denied_read_extensions`, and `denied_read_filenames`
+  ///   entry remains unconditionally enforced (a remote policy can ADD new blocks
+  ///   or update allowed entries, NEVER remove compiled-in safety blocks).
+  /// - Any command in the merged `shell_interpreters` or `blocked_commands` set
+  ///   (with or without `.exe`), or any non-bare/invalid command token, is
+  ///   stripped from `allowed_commands`.
+  pub fn merge_with_builtin_floor(remote: Self) -> Self {
+    let builtin = Self::builtin_default();
+
+    let mut shell_interpreters = HashSet::new();
+    for cmd in builtin
+      .shell_interpreters
+      .iter()
+      .chain(remote.shell_interpreters.iter())
+    {
+      insert_normalized_denied_command(&mut shell_interpreters, cmd);
+    }
+
+    let mut blocked_commands = HashSet::new();
+    for cmd in builtin
+      .blocked_commands
+      .iter()
+      .chain(remote.blocked_commands.iter())
+    {
+      insert_normalized_denied_command(&mut blocked_commands, cmd);
+    }
+
+    let mut denied_paths = builtin.denied_paths;
+    for path in remote.denied_paths {
+      let trimmed = path.trim();
+      if !trimmed.is_empty() && !denied_paths.iter().any(|p| p == trimmed) {
+        denied_paths.push(trimmed.to_string());
+      }
+    }
+
+    let mut denied_read_paths = builtin.denied_read_paths;
+    for path in remote.denied_read_paths {
+      let trimmed = path.trim();
+      if !trimmed.is_empty() && !denied_read_paths.iter().any(|p| p == trimmed) {
+        denied_read_paths.push(trimmed.to_string());
+      }
+    }
+
+    let mut denied_read_extensions = builtin.denied_read_extensions;
+    for ext in remote.denied_read_extensions {
+      let lower = ext.to_lowercase();
+      if !lower.is_empty() && !denied_read_extensions.contains(&lower) {
+        denied_read_extensions.push(lower);
+      }
+    }
+
+    let mut denied_read_filenames = builtin.denied_read_filenames;
+    for name in remote.denied_read_filenames {
+      let lower = name.to_lowercase();
+      if !lower.is_empty() && !denied_read_filenames.contains(&lower) {
+        denied_read_filenames.push(lower);
+      }
+    }
+
+    let allowed_commands = remote
+      .allowed_commands
+      .into_iter()
+      .map(|cmd| cmd.to_lowercase())
+      .filter(|cmd| {
+        if cmd.is_empty()
+          || cmd == "."
+          || cmd == ".."
+          || cmd.contains(':')
+          || cmd.contains('/')
+          || cmd.contains('\\')
+          || cmd.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+          return false;
+        }
+        let stripped = cmd.strip_suffix(".exe").unwrap_or(cmd.as_str());
+        !shell_interpreters.contains(cmd.as_str())
+          && !shell_interpreters.contains(stripped)
+          && !blocked_commands.contains(cmd.as_str())
+          && !blocked_commands.contains(stripped)
+      })
+      .collect();
+
+    Self {
+      allowed_commands,
+      shell_interpreters,
+      blocked_commands,
+      denied_paths,
+      denied_read_paths,
+      denied_read_extensions,
+      denied_read_filenames,
+    }
+  }
+
+  /// Fetch and verify a signed remote security policy via `loader`, falling back
+  /// to verified disk cache and then compiled-in defaults on any error (`FEAT-022`).
+  pub async fn load_verified_or_builtin(
+    loader: &super::remote_policy::RemoteSecurityPolicyLoader,
+  ) -> Self {
+    loader.load_or_builtin().await
+  }
+
+  /// Synchronously load a verified, non-expired cached remote security policy,
+  /// falling back to compiled-in defaults on any error (`FEAT-022`).
+  pub fn load_verified_from_cache_or_builtin(
+    loader: &super::remote_policy::RemoteSecurityPolicyLoader,
+  ) -> Self {
+    loader.load_cached_or_builtin()
+  }
+
   /// Returns `true` if the command's base name (with or without `.exe`) is a
   /// denied shell interpreter.
   pub fn is_shell_interpreter(&self, cmd: &str) -> bool {
     let base_lower = base_command_name(cmd).to_lowercase();
     let stripped = base_lower.strip_suffix(".exe").unwrap_or(&base_lower);
-    self.shell_interpreters.contains(&base_lower) || self.shell_interpreters.contains(stripped)
+    let with_exe = format!("{stripped}.exe");
+    self.shell_interpreters.contains(&base_lower)
+      || self.shell_interpreters.contains(stripped)
+      || self.shell_interpreters.contains(&with_exe)
+  }
+
+  /// Returns `true` if the command's base name (with or without `.exe`) is
+  /// explicitly blocked (either a shell interpreter or in `denied.blocked_commands`).
+  pub fn is_blocked_command(&self, cmd: &str) -> bool {
+    if self.is_shell_interpreter(cmd) {
+      return true;
+    }
+    let base_lower = base_command_name(cmd).to_lowercase();
+    let stripped = base_lower.strip_suffix(".exe").unwrap_or(&base_lower);
+    let with_exe = format!("{stripped}.exe");
+    self.blocked_commands.contains(&base_lower)
+      || self.blocked_commands.contains(stripped)
+      || self.blocked_commands.contains(&with_exe)
   }
 
   /// Returns `true` if the command executable is allowed on the current platform.
   /// Enforces trusted system directory paths (when a path separator is present),
-  /// blocks shell interpreters, and checks the platform command allowlist.
+  /// blocks shell interpreters and explicitly blocked commands, and checks the
+  /// platform command allowlist.
   pub fn is_command_allowed(&self, cmd: &str) -> bool {
     if !is_trusted_command_path(cmd) {
       return false;
     }
 
-    if self.is_shell_interpreter(cmd) {
+    if self.is_blocked_command(cmd) {
       return false;
     }
 
@@ -250,6 +415,8 @@ struct RawConfig {
 #[derive(Debug, Deserialize)]
 struct DeniedSection {
   shell_interpreters: Vec<String>,
+  #[serde(default)]
+  blocked_commands: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -317,20 +484,30 @@ fn load_security_policy(config_path: Option<&Path>) -> SecurityPolicy {
   // Select the platform-appropriate whitelist
   let platform_allowed = current_platform_allowed(&raw);
 
+  let mut shell_interpreters = HashSet::new();
+  for cmd in raw.denied.shell_interpreters {
+    insert_normalized_denied_command(&mut shell_interpreters, &cmd);
+  }
+  let mut blocked_commands = HashSet::new();
+  for cmd in raw.denied.blocked_commands {
+    insert_normalized_denied_command(&mut blocked_commands, &cmd);
+  }
+
   SecurityPolicy {
     allowed_commands: platform_allowed
       .into_iter()
       .map(|s| s.to_lowercase())
       .collect(),
-    shell_interpreters: raw
-      .denied
-      .shell_interpreters
+    shell_interpreters,
+    blocked_commands,
+    denied_paths: raw.denied_paths.paths,
+    denied_read_paths: raw.denied_read_paths.paths,
+    denied_read_extensions: raw
+      .denied_read_patterns
+      .extensions
       .into_iter()
       .map(|s| s.to_lowercase())
       .collect(),
-    denied_paths: raw.denied_paths.paths,
-    denied_read_paths: raw.denied_read_paths.paths,
-    denied_read_extensions: raw.denied_read_patterns.extensions,
     denied_read_filenames: raw
       .denied_read_patterns
       .filenames
@@ -987,17 +1164,92 @@ pub fn check_dangerous_subcommand_flags(base_lower: &str, args: &[&str]) -> Opti
       let first_lower = first.to_lowercase();
       if !matches!(
         first_lower.as_str(),
-        "install" | "uninstall" | "upgrade" | "list" | "show"
+        "install" | "uninstall" | "upgrade" | "repair" | "list" | "show"
       ) {
         return Some(format!(
           "winget subcommand '{}' is not on the safe allowlist",
           first
         ));
       }
-      for arg in args.iter().skip(1) {
+      // Require exact ID matching and official `winget` source pinning on
+      // install/upgrade/repair so malware-registered custom sources or substring
+      // matches cannot hijack package resolution (BUG-035).
+      let mut has_exact = false;
+      let mut source_count = 0usize;
+      let mut has_pinned_winget_source = false;
+      let mut idx = 1;
+      while idx < args.len() {
+        let arg = args[idx];
         let lower = arg.to_lowercase();
-        if lower == "-m" || lower == "--manifest" || lower.starts_with("--manifest=") {
+        if lower == "-m"
+          || lower.starts_with("-m=")
+          || lower == "--manifest"
+          || lower.starts_with("--manifest=")
+          || (lower.starts_with("-m") && lower.len() > 2 && !lower.starts_with("--"))
+        {
           return Some(format!("winget local manifest flag '{}' is forbidden", arg));
+        }
+        if arg == "-e" || lower == "--exact" {
+          has_exact = true;
+          idx += 1;
+          continue;
+        }
+        if lower == "-s" || lower == "--source" {
+          source_count += 1;
+          let Some(src) = args.get(idx + 1) else {
+            return Some(format!(
+              "winget flag '{}' requires 'winget' as its value",
+              arg
+            ));
+          };
+          if !src.eq_ignore_ascii_case("winget") {
+            return Some(format!(
+              "winget source '{}' is forbidden (only '--source winget' is allowed)",
+              src
+            ));
+          }
+          has_pinned_winget_source = true;
+          idx += 2;
+          continue;
+        }
+        if let Some(src) = lower
+          .strip_prefix("--source=")
+          .or_else(|| lower.strip_prefix("-s="))
+        {
+          source_count += 1;
+          if src != "winget" {
+            return Some(format!(
+              "winget source '{}' is forbidden (only '--source winget' is allowed)",
+              arg
+            ));
+          }
+          has_pinned_winget_source = true;
+          idx += 1;
+          continue;
+        }
+        if lower.starts_with("-s") && lower.len() > 2 && !lower.starts_with("--") {
+          return Some(format!(
+            "winget source flag '{}' is forbidden (use '--source winget')",
+            arg
+          ));
+        }
+        idx += 1;
+      }
+      if source_count > 1 {
+        return Some("winget must not specify multiple --source flags".to_string());
+      }
+      if matches!(first_lower.as_str(), "install" | "upgrade" | "repair") {
+        if !has_exact {
+          return Some(format!(
+            "winget {} requires '--exact' (or '-e') to prevent substring package hijacking",
+            first
+          ));
+        }
+        if !has_pinned_winget_source {
+          return Some(format!(
+            "winget {} requires '--source winget' to prevent custom-source package hijacking",
+            first
+          ));
         }
       }
     }
@@ -1923,20 +2175,30 @@ pub fn parse_security_policy_toml(toml_str: &str) -> Result<SecurityPolicy, toml
   let raw: RawConfig = toml::from_str(toml_str)?;
   let platform_allowed = current_platform_allowed(&raw);
 
+  let mut shell_interpreters = HashSet::new();
+  for cmd in raw.denied.shell_interpreters {
+    insert_normalized_denied_command(&mut shell_interpreters, &cmd);
+  }
+  let mut blocked_commands = HashSet::new();
+  for cmd in raw.denied.blocked_commands {
+    insert_normalized_denied_command(&mut blocked_commands, &cmd);
+  }
+
   Ok(SecurityPolicy {
     allowed_commands: platform_allowed
       .into_iter()
       .map(|s| s.to_lowercase())
       .collect(),
-    shell_interpreters: raw
-      .denied
-      .shell_interpreters
+    shell_interpreters,
+    blocked_commands,
+    denied_paths: raw.denied_paths.paths,
+    denied_read_paths: raw.denied_read_paths.paths,
+    denied_read_extensions: raw
+      .denied_read_patterns
+      .extensions
       .into_iter()
       .map(|s| s.to_lowercase())
       .collect(),
-    denied_paths: raw.denied_paths.paths,
-    denied_read_paths: raw.denied_read_paths.paths,
-    denied_read_extensions: raw.denied_read_patterns.extensions,
     denied_read_filenames: raw
       .denied_read_patterns
       .filenames
@@ -3027,6 +3289,273 @@ shell_interpreters = ["bash"]
       );
       assert!(is_command_safe("ipconfig", &["/all".into()]).is_ok());
       assert!(is_command_safe("ipconfig", &[]).is_err());
+    }
+  }
+
+  #[test]
+  fn bug035_winget_requires_exact_and_winget_source_pinning() {
+    // Allowed pinned install/upgrade/repair and safe list/show/uninstall
+    for ok in [
+      &[
+        "install",
+        "--id",
+        "Malwarebytes.AdwCleaner",
+        "--exact",
+        "--source",
+        "winget",
+        "--silent",
+        "--accept-package-agreements",
+        "--disable-interactivity",
+      ][..],
+      &[
+        "upgrade",
+        "--id",
+        "Piriform.CCleaner",
+        "-e",
+        "--source=winget",
+        "--silent",
+      ][..],
+      &[
+        "repair",
+        "--id",
+        "BleachBit.BleachBit",
+        "--exact",
+        "-s",
+        "winget",
+        "--silent",
+      ][..],
+      &[
+        "upgrade",
+        "--id",
+        "SomeApp",
+        "--exact",
+        "--source",
+        "winget",
+        "--force",
+        "--silent",
+        "--accept-package-agreements",
+        "--disable-interactivity",
+      ][..],
+      &["uninstall", "--id", "BleachBit.BleachBit", "--silent"][..],
+      &["list"][..],
+      &["show", "--id", "BleachBit.BleachBit"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("winget", ok).is_none(),
+        "expected winget {ok:?} to be allowed"
+      );
+    }
+
+    // Rejected: missing --exact, missing --source winget, custom source, duplicate source, manifest, disallowed subcommand
+    for bad in [
+      &["install", "--id", "BleachBit.BleachBit", "--silent"][..],
+      &[
+        "install",
+        "--id",
+        "BleachBit.BleachBit",
+        "--exact",
+        "--silent",
+      ][..],
+      &[
+        "install",
+        "--id",
+        "BleachBit.BleachBit",
+        "--source",
+        "winget",
+        "--silent",
+      ][..],
+      &[
+        "install",
+        "--id",
+        "BleachBit.BleachBit",
+        "--exact",
+        "--source",
+        "evil",
+        "--silent",
+      ][..],
+      &[
+        "install",
+        "--id",
+        "BleachBit.BleachBit",
+        "--exact",
+        "--source=evil",
+      ][..],
+      &[
+        "install",
+        "--id",
+        "BleachBit.BleachBit",
+        "--exact",
+        "-s",
+        "evil",
+      ][..],
+      &[
+        "install",
+        "--id",
+        "BleachBit.BleachBit",
+        "--exact",
+        "-sevil",
+      ][..],
+      &[
+        "install",
+        "--id",
+        "BleachBit.BleachBit",
+        "--exact",
+        "--source",
+      ][..],
+      &[
+        "install",
+        "--id",
+        "BleachBit.BleachBit",
+        "--exact",
+        "--source",
+        "winget",
+        "--source",
+        "evil",
+      ][..],
+      &[
+        "install",
+        "--id",
+        "BleachBit.BleachBit",
+        "--exact",
+        "--source",
+        "winget",
+        "--source",
+        "winget",
+      ][..],
+      &["upgrade", "--id", "Piriform.CCleaner", "--silent"][..],
+      &[
+        "upgrade",
+        "--id",
+        "Piriform.CCleaner",
+        "--exact",
+        "--source",
+        "msstore",
+      ][..],
+      &["repair", "--id", "SomeApp", "--exact"][..],
+      &["repair", "--id", "SomeApp", "--source", "winget"][..],
+      &["uninstall", "--id", "SomeApp", "--source", "evil"][..],
+      &[
+        "install",
+        "--id",
+        "SomeApp",
+        "--exact",
+        "--source",
+        "winget",
+        "--manifest",
+        "C:\\evil.yaml",
+      ][..],
+      &["configure", "-f", "C:\\evil.yaml"][..],
+    ] {
+      assert!(
+        check_dangerous_subcommand_flags("winget", bad).is_some(),
+        "expected winget {bad:?} to be rejected"
+      );
+    }
+  }
+
+  #[test]
+  fn merge_with_builtin_floor_normalizes_exe_suffix_in_blocked_and_shell_sets() {
+    let remote = parse_security_policy_toml(
+      r#"
+[denied]
+shell_interpreters = ["CustomShell.EXE"]
+blocked_commands = ["EvilTool.exe"]
+
+[denied_paths]
+paths = []
+
+[windows]
+allowed = ["ping", "customshell", "eviltool"]
+
+[macos]
+allowed = ["ping", "customshell", "eviltool"]
+
+[linux]
+allowed = ["ping", "customshell", "eviltool"]
+"#,
+    )
+    .expect("remote policy parses");
+
+    let merged = SecurityPolicy::merge_with_builtin_floor(remote);
+    assert!(merged.is_shell_interpreter("customshell"));
+    assert!(merged.is_shell_interpreter("CustomShell.exe"));
+    assert!(merged.is_blocked_command("eviltool"));
+    assert!(merged.is_blocked_command("eviltool.exe"));
+    assert!(!merged.is_command_allowed("customshell"));
+    assert!(!merged.is_command_allowed("eviltool"));
+    assert!(merged.is_command_allowed("ping"));
+  }
+
+  #[test]
+  fn merge_with_builtin_floor_filters_blank_remote_denied_paths() {
+    let remote = parse_security_policy_toml(
+      r#"
+[denied]
+shell_interpreters = []
+blocked_commands = []
+
+[denied_paths]
+paths = ["", "   ", "\t\n", "/custom/remote/blocked"]
+
+[denied_read_paths]
+paths = ["", "   ", "/custom/remote/secret"]
+
+[windows]
+allowed = ["ping"]
+
+[macos]
+allowed = ["ping"]
+
+[linux]
+allowed = ["ping"]
+"#,
+    )
+    .expect("remote policy parses");
+
+    let merged = SecurityPolicy::merge_with_builtin_floor(remote);
+    assert!(merged.denied_paths.iter().all(|p| !p.trim().is_empty()));
+    assert!(
+      merged
+        .denied_read_paths
+        .iter()
+        .all(|p| !p.trim().is_empty())
+    );
+    assert!(merged.is_denied_path("/custom/remote/blocked/file.txt"));
+    assert!(merged.is_sensitive_read_path("/custom/remote/secret/token.txt"));
+    assert!(!merged.is_denied_path("/tmp/benign-user-file.txt"));
+  }
+
+  #[test]
+  fn merge_with_builtin_floor_rejects_colon_and_dot_allowed_commands() {
+    let remote = parse_security_policy_toml(
+      r#"
+[denied]
+shell_interpreters = []
+blocked_commands = []
+
+[denied_paths]
+paths = []
+
+[windows]
+allowed = ["ping", ".", "..", "C:ping", "evil:stream", "bad/cmd", "bad\\cmd"]
+
+[macos]
+allowed = ["ping", ".", "..", "C:ping", "evil:stream", "bad/cmd", "bad\\cmd"]
+
+[linux]
+allowed = ["ping", ".", "..", "C:ping", "evil:stream", "bad/cmd", "bad\\cmd"]
+"#,
+    )
+    .expect("remote policy parses");
+
+    let merged = SecurityPolicy::merge_with_builtin_floor(remote);
+    assert!(merged.allowed_commands.contains("ping"));
+    for rejected in [".", "..", "c:ping", "evil:stream", "bad/cmd", "bad\\cmd"] {
+      assert!(
+        !merged.allowed_commands.contains(rejected),
+        "expected '{rejected}' to be stripped from merged allowed_commands"
+      );
+      assert!(!merged.is_command_allowed(rejected));
     }
   }
 }

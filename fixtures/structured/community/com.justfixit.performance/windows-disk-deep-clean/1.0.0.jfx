@@ -1,0 +1,126 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.performance.windows-disk-deep-clean",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Windows Low-Disk & Bloat Deep Cleanup (Disk Cleanup + WinSxS)",
+    "description": "Reclaims gigabytes of wasted space on a nearly full Windows C: drive safely without touching the Recycle Bin or personal files: clears temp files, thumbnail caches, stale Windows Update download caches, runs cleanmgr /autoclean, and compacts superseded Windows Update components via DISM /StartComponentCleanup.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "disk",
+    "risk_level": "medium",
+    "estimated_time_minutes": 10,
+    "requires_reboot": false,
+    "tags": [
+      "disk",
+      "storage",
+      "full-drive",
+      "cleanmgr",
+      "winsxs",
+      "slow-pc",
+      "cleaner",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_DISK free 'C:' 10 == false"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Clearing temp files, thumbnail caches, and Windows Update download cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 90
+      },
+      {
+        "step": 3,
+        "op": "CLEAR_THUMBNAIL_CACHE",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 4,
+        "op": "RESET_WINDOWS_UPDATE_CACHE",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Phase 2: Running non-interactive Disk Cleanup (/autoclean) and WinSxS component store cleanup'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "RUN_SYSTEM_TOOL 'cleanmgr' '/d C: /autoclean'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 240
+      },
+      {
+        "step": 7,
+        "op": "RUN_SYSTEM_TOOL 'dism' '/Online /Cleanup-Image /StartComponentCleanup'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 420
+      },
+      {
+        "step": 8,
+        "op": "START_SERVICE 'wuauserv'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 9,
+        "op": "LOG 'Windows deep disk cleanup complete.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'wuauserv'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Only regenerable caches and superseded update files were removed; Windows Update service verified running.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE 'wuauserv' == 'running'"
+    ],
+    "timeout_minutes": 15
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "4ec7da9bf772455e44c8ee903c7b9445e79cd4145a35ac4ae1bc8ceccceac58e1c9016feed31ab277bf98634877c4beb37b6fd024f00bebd1588c0baafe84d08",
+      "certificate": "production-ed25519-vendor-com-justfixit-performance-windows-disk-deep-clean"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "4ec7da9bf772455e44c8ee903c7b9445e79cd4145a35ac4ae1bc8ceccceac58e1c9016feed31ab277bf98634877c4beb37b6fd024f00bebd1588c0baafe84d08",
+      "certificate": "production-ed25519-platform-com-justfixit-performance-windows-disk-deep-clean"
+    },
+    "content_hash": "sha256:7c3a6a2da43b66e1f6c4dd1d253fd27dfb7e45cead608dac82698568c3cac3c8"
+  }
+}

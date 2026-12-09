@@ -1,0 +1,108 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.recovery.macos-photos-spotlight.reindex",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Where Did My Pictures Go? macOS Photos & Spotlight Search Recovery",
+    "description": "Helps locate missing photos and files on macOS when Finder or Photos search returns empty results: verifies boot volume health (diskutil verifyVolume /), re-enables and triggers a clean Spotlight index rebuild (mdutil), and clears stale QuickLook/thumbnail caches without touching your Photos Library.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "software-repair",
+    "risk_level": "low",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "missing-pictures",
+      "photos",
+      "macos",
+      "spotlight",
+      "finder",
+      "recovery",
+      "thumbnails"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_DISK free '/' 1 == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Verifying macOS boot volume and rebuilding Spotlight & QuickLook photo indexes'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'diskutil' 'verifyVolume /'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 180
+      },
+      {
+        "step": 3,
+        "op": "RUN_SYSTEM_TOOL 'mdutil' '-i on /'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "RUN_SYSTEM_TOOL 'mdutil' '-E /'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "CLEAR_THUMBNAIL_CACHE",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Spotlight re-indexing started and QuickLook thumbnails cleared. Missing photos will reappear as Spotlight finishes indexing.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_SYSTEM_TOOL 'mdutil' '-s /'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Spotlight indexing and QuickLook caches are non-destructive metadata; no personal photos were altered.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DISK free '/' 1 == true"
+    ],
+    "timeout_minutes": 10
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "007e22e91c6997adbc8a772a99942e55cb67a833f40038da0c37af74ae85862fe2331f2f9850d329caa6c7af67fdf084f5cd4fd8a7627a37240060345c87b602",
+      "certificate": "production-ed25519-vendor-com-justfixit-recovery-macos-photos-spotlight-reindex"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "007e22e91c6997adbc8a772a99942e55cb67a833f40038da0c37af74ae85862fe2331f2f9850d329caa6c7af67fdf084f5cd4fd8a7627a37240060345c87b602",
+      "certificate": "production-ed25519-platform-com-justfixit-recovery-macos-photos-spotlight-reindex"
+    },
+    "content_hash": "sha256:5a29e3c264ae1adeda26bbd84160ec0a71082e88f12f949b580ac751e55635ce"
+  }
+}

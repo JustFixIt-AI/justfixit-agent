@@ -66,13 +66,82 @@ const MAX_SIGNED_PACKAGE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_RESULT_JSON_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Shared verified execution core used by BOTH Phase 1A (`--execute-signed-package`)
-/// and Phase 1B (`helper_ipc` privileged helper service).
-pub(crate) async fn execute_signed_package_bytes_with_key(
+/// and Phase 1B (`helper_ipc` privileged helper service), verifying `bytes`
+/// against one or more trusted Ed25519 keys (primary + validated rotation keys, `BUG-041`)
+/// and deriving the safest [`crate::agent::snapshot::BackupScope`] from the verified package metadata.
+#[allow(dead_code)]
+pub(crate) async fn execute_signed_package_bytes_with_keys(
+  bytes: &[u8],
+  expected_content_hash: &str,
+  step_indices: Option<&[usize]>,
+  trusted_pubkeys: &[String],
+  undo_ctx: jfx_runner::UndoContext,
+  #[cfg(unix)] caller_uid: Option<libc::uid_t>,
+  #[cfg(windows)] caller_sid: Option<&str>,
+) -> Result<ExecutionOutcome, String> {
+  execute_signed_package_bytes_with_keys_and_scope(
+    bytes,
+    expected_content_hash,
+    step_indices,
+    trusted_pubkeys,
+    undo_ctx,
+    None,
+    #[cfg(unix)]
+    caller_uid,
+    #[cfg(windows)]
+    caller_sid,
+  )
+  .await
+}
+
+/// Backward-compatible single-key wrapper for tests & callers passing `&str` + optional `BackupScope`.
+#[allow(dead_code, clippy::too_many_arguments)]
+pub(crate) async fn execute_signed_package_bytes_with_key_and_scope(
   bytes: &[u8],
   expected_content_hash: &str,
   step_indices: Option<&[usize]>,
   trusted_pubkey_hex: &str,
   undo_ctx: jfx_runner::UndoContext,
+  backup_scope: Option<crate::agent::snapshot::BackupScope>,
+  #[cfg(unix)] caller_uid: Option<libc::uid_t>,
+  #[cfg(windows)] caller_sid: Option<&str>,
+) -> Result<ExecutionOutcome, String> {
+  execute_signed_package_bytes_with_keys_and_scope(
+    bytes,
+    expected_content_hash,
+    step_indices,
+    &[trusted_pubkey_hex.to_string()],
+    undo_ctx,
+    backup_scope,
+    #[cfg(unix)]
+    caller_uid,
+    #[cfg(windows)]
+    caller_sid,
+  )
+  .await
+}
+
+/// Shared verified execution core honoring multi-key trust rotation (`BUG-041`)
+/// AND optional explicit [`crate::agent::snapshot::BackupScope`] (`FEAT-011`, `BUG-036`).
+///
+/// Security invariants:
+/// - Always classifies the verified signed package's own metadata via
+///   [`crate::agent::snapshot::recommend_backup_scope_for_loaded_package`] first.
+/// - When `backup_scope` is `None`, uses the package-derived `recommended_scope`.
+/// - When `pkg_rec.malware_risk` is `true`, **refuses** `Some(FullMachine)` and
+///   `Some(TargetedFiles)` fail-closed so an unprivileged IPC caller or local
+///   malware process can never force the `root`/`LocalSystem` helper to take a
+///   VSS/APFS snapshot or file archive preserving malware.
+/// - Enforces local kill switch AND remote catalog revocations across EVERY
+///   resolved base dir (machine-wide + invoking caller profile + euid home + process home).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_signed_package_bytes_with_keys_and_scope(
+  bytes: &[u8],
+  expected_content_hash: &str,
+  step_indices: Option<&[usize]>,
+  trusted_pubkeys: &[String],
+  undo_ctx: jfx_runner::UndoContext,
+  backup_scope: Option<crate::agent::snapshot::BackupScope>,
   #[cfg(unix)] caller_uid: Option<libc::uid_t>,
   #[cfg(windows)] caller_sid: Option<&str>,
 ) -> Result<ExecutionOutcome, String> {
@@ -86,13 +155,13 @@ pub(crate) async fn execute_signed_package_bytes_with_key(
   }
 
   #[cfg(unix)]
-  let home_ks = check_helper_kill_switches(caller_uid)?;
+  let ks_ctx = check_helper_kill_switches(caller_uid)?;
   #[cfg(windows)]
-  let home_ks = check_helper_kill_switches(caller_sid)?;
+  let ks_ctx = check_helper_kill_switches(caller_sid)?;
   #[cfg(not(any(unix, windows)))]
-  let home_ks = check_helper_kill_switches()?;
+  let ks_ctx = check_helper_kill_switches()?;
 
-  let loaded = justfixit_jfx::load_verified(bytes, trusted_pubkey_hex)
+  let loaded = crate::cache::load_verified_with_trusted_keys(bytes, trusted_pubkeys)
     .map_err(|e| format!("Ed25519 signature verification failed: {e}"))?;
 
   // Constant-time content_hash binding defeats package-substitution TOCTOU.
@@ -126,13 +195,41 @@ pub(crate) async fn execute_signed_package_bytes_with_key(
     }
   };
 
-  let gates = ExecutionGates::new(Some(home_ks), ConsentGate::NotRequired);
+  // Always classify the verified signed JFX package's own metadata FIRST
+  // (BUG-036). Never let an unprivileged IPC caller or CLI flag force a
+  // privileged `root`/`LocalSystem` runner to take a VSS/APFS snapshot or
+  // local file archive of a malware/security remediation package.
+  let pkg_rec = crate::agent::snapshot::recommend_backup_scope_for_loaded_package(
+    &loaded, "", "", "", true, false,
+  );
+  let resolved_scope = match backup_scope {
+    None => pkg_rec.recommended_scope,
+    Some(requested) => {
+      if pkg_rec.malware_risk && requested != crate::agent::snapshot::BackupScope::SkipMalwareSafe {
+        return Err(format!(
+          "refusing backup_scope '{}' for malware/security remediation package '{}': privileged execution requires 'skip_malware_safe'",
+          requested, loaded.package_id
+        ));
+      }
+      requested
+    }
+  };
+
+  // Enforce local kill switch, remote catalog revocations across EVERY
+  // resolved base dir (machine-wide + invoking caller profile + euid home + process home),
+  // AND the verified backup scope (`BUG-036` + `BUG-041`).
+  let mut gates = ExecutionGates::new(Some(ks_ctx.home_ks), ConsentGate::NotRequired)
+    .with_backup_scope(resolved_scope);
+  for base_dir in ks_ctx.catalog_base_dirs {
+    gates = gates.with_catalog_revocation_check(base_dir);
+  }
 
   info!(
     package_id = %loaded.package_id,
     version = %loaded.version,
     elevated = PrivilegeEscalation::is_process_elevated(),
     sliced = step_indices.is_some(),
+    backup_scope = %resolved_scope,
     "executing verified signed JFX package in privileged runner"
   );
 
@@ -161,14 +258,38 @@ pub async fn execute_signed_package_file_with_steps(
   result_out: &Path,
   step_indices: Option<&[usize]>,
 ) -> Result<ExecutionOutcome, String> {
-  let trusted_key = justfixit_jfx::trust::resolve_trusted_key()
-    .ok_or_else(|| "no trusted Ed25519 signing key configured; refusing execution".to_string())?;
-  execute_signed_package_file_with_key(
+  execute_signed_package_file_with_steps_and_scope(
     pkg_path,
     expected_content_hash,
     result_out,
     step_indices,
-    &trusted_key,
+    None,
+  )
+  .await
+}
+
+/// Elevated child entrypoint with optional `step_indices` slice and optional
+/// [`crate::agent::snapshot::BackupScope`] (`None` derives the scope from the
+/// verified signed package's own metadata via `recommend_backup_scope`),
+/// verifying against primary + validated rotation keys (`BUG-041`).
+pub async fn execute_signed_package_file_with_steps_and_scope(
+  pkg_path: &Path,
+  expected_content_hash: &str,
+  result_out: &Path,
+  step_indices: Option<&[usize]>,
+  backup_scope: Option<crate::agent::snapshot::BackupScope>,
+) -> Result<ExecutionOutcome, String> {
+  let trusted_keys = crate::cache::resolve_all_trusted_jfx_keys();
+  if trusted_keys.is_empty() {
+    return Err("no trusted Ed25519 signing key configured; refusing execution".to_string());
+  }
+  execute_signed_package_file_with_keys_and_scope(
+    pkg_path,
+    expected_content_hash,
+    result_out,
+    step_indices,
+    &trusted_keys,
+    backup_scope,
   )
   .await
 }
@@ -185,71 +306,101 @@ pub async fn execute_signed_package_file_with_key_for_test(
   result_out: &Path,
   trusted_pubkey_hex: &str,
 ) -> Result<ExecutionOutcome, String> {
-  execute_signed_package_file_with_key(
+  execute_signed_package_file_with_keys_and_scope(
     pkg_path,
     expected_content_hash,
     result_out,
     None,
-    trusted_pubkey_hex,
+    &[trusted_pubkey_hex.to_string()],
+    None,
   )
   .await
 }
 
-/// Inner implementation parameterized by `trusted_pubkey_hex` and optional `step_indices`.
+/// Backward-compatible single-key test helper parameterized by `trusted_pubkey_hex` and `backup_scope`.
+#[cfg(test)]
 async fn execute_signed_package_file_with_key(
   pkg_path: &Path,
   expected_content_hash: &str,
   result_out: &Path,
   step_indices: Option<&[usize]>,
   trusted_pubkey_hex: &str,
+  backup_scope: Option<crate::agent::snapshot::BackupScope>,
+) -> Result<ExecutionOutcome, String> {
+  execute_signed_package_file_with_keys_and_scope(
+    pkg_path,
+    expected_content_hash,
+    result_out,
+    step_indices,
+    &[trusted_pubkey_hex.to_string()],
+    backup_scope,
+  )
+  .await
+}
+
+/// Inner implementation parameterized by `trusted_pubkeys`, optional `step_indices`,
+/// and optional [`crate::agent::snapshot::BackupScope`].
+async fn execute_signed_package_file_with_keys_and_scope(
+  pkg_path: &Path,
+  expected_content_hash: &str,
+  result_out: &Path,
+  step_indices: Option<&[usize]>,
+  trusted_pubkeys: &[String],
+  backup_scope: Option<crate::agent::snapshot::BackupScope>,
 ) -> Result<ExecutionOutcome, String> {
   if !PrivilegeEscalation::is_valid_sha256_content_hash(expected_content_hash) {
     return Err("invalid --expected-content-hash format".into());
   }
 
   // 1. Pre-validate `result_out` BEFORE reading/executing anything so an invalid
-  //    or pre-existing output path never causes OS mutations before failing.
+  //    or pre-existing output path never causes OS mutations before failing,
+  //    and derive the invoking caller's identity from the validated staging dir.
   #[cfg(unix)]
   let staging_owner_uid = unix_pinned::prevalidate_result_out(result_out)?;
   #[cfg(windows)]
-  windows_pinned::prevalidate_result_out(result_out)?;
+  let staging_owner_sid = windows_pinned::prevalidate_result_out(result_out)?;
 
   // 2. Enforce machine-wide + invoking-user + current-user kill switches fail-closed
   //    BEFORE reading the staged package.
   #[cfg(unix)]
   let _ = check_elevated_kill_switches(staging_owner_uid)?;
-  #[cfg(not(unix))]
+  #[cfg(windows)]
+  let _ = check_elevated_kill_switches(&staging_owner_sid)?;
+  #[cfg(not(any(unix, windows)))]
   let _ = check_elevated_kill_switches()?;
 
   // 3. Read bounded regular non-reparse package file and execute through shared verified core.
   let bytes = read_regular_file_bounded(pkg_path, MAX_SIGNED_PACKAGE_BYTES, "signed JFX package")?;
   #[cfg(unix)]
-  let outcome = execute_signed_package_bytes_with_key(
+  let outcome = execute_signed_package_bytes_with_keys_and_scope(
     &bytes,
     expected_content_hash,
     step_indices,
-    trusted_pubkey_hex,
+    trusted_pubkeys,
     jfx_runner::UndoContext::default(),
+    backup_scope,
     Some(staging_owner_uid),
   )
   .await?;
   #[cfg(windows)]
-  let outcome = execute_signed_package_bytes_with_key(
+  let outcome = execute_signed_package_bytes_with_keys_and_scope(
     &bytes,
     expected_content_hash,
     step_indices,
-    trusted_pubkey_hex,
+    trusted_pubkeys,
     jfx_runner::UndoContext::default(),
-    None,
+    backup_scope,
+    Some(staging_owner_sid.as_str()),
   )
   .await?;
   #[cfg(not(any(unix, windows)))]
-  let outcome = execute_signed_package_bytes_with_key(
+  let outcome = execute_signed_package_bytes_with_keys_and_scope(
     &bytes,
     expected_content_hash,
     step_indices,
-    trusted_pubkey_hex,
+    trusted_pubkeys,
     jfx_runner::UndoContext::default(),
+    backup_scope,
   )
   .await?;
 
@@ -355,12 +506,14 @@ fn create_private_staging_dir() -> Result<StagingDirGuard, String> {
 }
 
 /// Verify that `loaded` is production-signed under the compiled-in trust anchor
+/// (or a validated system `CatalogPolicyConfig.rotation_public_keys` entry, `BUG-041`)
 /// and within `MAX_SIGNED_PACKAGE_BYTES`, returning `(pkg_bytes, expected_hash)`.
 fn prepare_verified_delegation_payload(loaded: &LoadedPackage) -> Option<(Vec<u8>, String)> {
   // In dev/debug builds on macOS, `osascript` strips user environment
   // variables (including `JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX`), so only
-  // delegate when the package verifies under the compiled-in trust anchor.
-  let trusted_key = {
+  // delegate when the package verifies under the compiled-in trust anchor or
+  // admin-owned system policy rotation keys (loaded from disk).
+  let trusted_keys = {
     #[cfg(all(target_os = "macos", any(debug_assertions, test)))]
     {
       let resolved = justfixit_jfx::trust::resolve_trusted_key()?;
@@ -368,13 +521,16 @@ fn prepare_verified_delegation_payload(loaded: &LoadedPackage) -> Option<(Vec<u8
       if resolved != default_key {
         return None;
       }
-      resolved
+      crate::cache::resolve_all_trusted_jfx_keys()
     }
     #[cfg(not(all(target_os = "macos", any(debug_assertions, test))))]
     {
-      justfixit_jfx::trust::resolve_trusted_key()?
+      crate::cache::resolve_all_trusted_jfx_keys()
     }
   };
+  if trusted_keys.is_empty() {
+    return None;
+  }
 
   let pkg_bytes = serde_json::to_vec_pretty(&loaded.raw).ok()?;
   if pkg_bytes.len() as u64 > MAX_SIGNED_PACKAGE_BYTES {
@@ -385,7 +541,7 @@ fn prepare_verified_delegation_payload(loaded: &LoadedPackage) -> Option<(Vec<u8
     );
     return None;
   }
-  if justfixit_jfx::load_verified(&pkg_bytes, &trusted_key).is_err() {
+  if crate::cache::load_verified_with_trusted_keys(&pkg_bytes, &trusted_keys).is_err() {
     return None;
   }
   let expected_hash = justfixit_jfx::recompute_content_hash(&loaded.raw).ok()?;
@@ -404,6 +560,7 @@ async fn delegate_via_one_shot_child(
   pkg_bytes: &[u8],
   expected_hash: String,
   step_indices: Option<&[usize]>,
+  backup_scope: crate::agent::snapshot::BackupScope,
 ) -> Option<Result<ExecutionOutcome, ExecutorError>> {
   let staging = match create_private_staging_dir() {
     Ok(s) => s,
@@ -440,6 +597,8 @@ async fn delegate_via_one_shot_child(
     args.push("--steps".to_string());
     args.push(csv);
   }
+  args.push("--backup-scope".to_string());
+  args.push(backup_scope.as_str().to_string());
 
   match PrivilegeEscalation::execute_self_elevated(
     &args,
@@ -488,6 +647,7 @@ async fn delegate_via_one_shot_child(
 pub async fn try_delegate_elevated_execution(
   loaded: &LoadedPackage,
   plan: &JfxExecutionPlan,
+  backup_scope: crate::agent::snapshot::BackupScope,
 ) -> Option<Result<ExecutionOutcome, ExecutorError>> {
   if PrivilegeEscalation::is_process_elevated() {
     return None;
@@ -509,27 +669,37 @@ pub async fn try_delegate_elevated_execution(
   let (pkg_bytes, expected_hash) = prepare_verified_delegation_payload(loaded)?;
 
   // 1. Phase 1B: Try the installed Privileged Helper first (0 UAC / 0 macOS prompts).
+  //    Never delegate non-FullMachine scopes to a pre-FEAT-011 helper that
+  //    would silently drop `backup_scope` and create a full-volume snapshot.
   if let Some(helper) = crate::agent::helper_ipc::HelperClient::system()
-    && helper.is_available().await
+    && let Some(supports_scope) = helper.probe_backup_scope_support().await
   {
-    let pkg_json = String::from_utf8(pkg_bytes).ok()?;
-    info!(
+    if backup_scope == crate::agent::snapshot::BackupScope::FullMachine || supports_scope {
+      let pkg_json = String::from_utf8(pkg_bytes).ok()?;
+      info!(
+        package_id = %loaded.package_id,
+        admin_steps = profile.admin_steps,
+        backup_scope = %backup_scope,
+        "delegating pure-system signed JFX package to installed privileged helper (0 prompts)"
+      );
+      return Some(
+        helper
+          .execute_signed_package_with_scope(pkg_json, expected_hash, None, backup_scope)
+          .await
+          .map_err(|message| ExecutorError::StepFailed { step: 0, message }),
+      );
+    }
+    warn!(
       package_id = %loaded.package_id,
-      admin_steps = profile.admin_steps,
-      "delegating pure-system signed JFX package to installed privileged helper (0 prompts)"
-    );
-    return Some(
-      helper
-        .execute_signed_package(pkg_json, expected_hash, None)
-        .await
-        .map_err(|message| ExecutorError::StepFailed { step: 0, message }),
+      backup_scope = %backup_scope,
+      "installed privileged helper predates backup_scope support; bypassing helper to prevent silent full-machine snapshot"
     );
   }
 
   // 2. Phase 1A fallback: one-shot elevated child (Windows / macOS only).
   #[cfg(not(any(windows, target_os = "macos")))]
   {
-    let _ = (pkg_bytes, expected_hash);
+    let _ = (pkg_bytes, expected_hash, backup_scope);
     None
   }
   #[cfg(any(windows, target_os = "macos"))]
@@ -548,9 +718,17 @@ pub async fn try_delegate_elevated_execution(
     info!(
       package_id = %loaded.package_id,
       admin_steps = profile.admin_steps,
+      backup_scope = %backup_scope,
       "delegating pure-system signed JFX package to single elevated child process"
     );
-    delegate_via_one_shot_child(&loaded.package_id, &pkg_bytes, expected_hash, None).await
+    delegate_via_one_shot_child(
+      &loaded.package_id,
+      &pkg_bytes,
+      expected_hash,
+      None,
+      backup_scope,
+    )
+    .await
   }
 }
 
@@ -653,7 +831,21 @@ pub async fn try_execute_split_transactions(
 
   let helper = crate::agent::helper_ipc::HelperClient::system();
   let helper_ready = match &helper {
-    Some(h) => h.is_available().await,
+    Some(h) => match h.probe_backup_scope_support().await {
+      Some(true) => true,
+      Some(false) if gates.backup_scope() == crate::agent::snapshot::BackupScope::FullMachine => {
+        true
+      }
+      Some(false) => {
+        warn!(
+          package_id = %loaded.package_id,
+          backup_scope = %gates.backup_scope(),
+          "installed privileged helper predates backup_scope support; skipping helper for split transaction"
+        );
+        false
+      }
+      None => false,
+    },
     None => false,
   };
 
@@ -711,9 +903,14 @@ pub async fn try_execute_split_transactions(
               message: "signed package payload is not valid UTF-8".into(),
             }));
           };
-          h.execute_signed_package(pkg_json, expected_hash.clone(), Some(indices))
-            .await
-            .map_err(|message| ExecutorError::StepFailed { step: 0, message })
+          h.execute_signed_package_with_scope(
+            pkg_json,
+            expected_hash.clone(),
+            Some(indices),
+            gates.backup_scope(),
+          )
+          .await
+          .map_err(|message| ExecutorError::StepFailed { step: 0, message })
         } else {
           #[cfg(any(windows, target_os = "macos"))]
           {
@@ -722,6 +919,7 @@ pub async fn try_execute_split_transactions(
               &pkg_bytes,
               expected_hash.clone(),
               Some(&indices),
+              gates.backup_scope(),
             )
             .await
             {
@@ -754,12 +952,20 @@ pub async fn try_execute_split_transactions(
         steps_completed = steps_completed.saturating_add(out.steps_completed);
         all_changed_paths.append(&mut out.changed_paths);
         if out.status != crate::ExecutionStatus::Success {
-          let prior_rb_ok = rollback_completed_segments(
-            &completed_undo_handles,
-            helper_ready.then_some(helper.as_ref()).flatten(),
-          )
-          .await;
-          let full_rolled_back = out.rolled_back && prior_rb_ok;
+          let full_rolled_back =
+            if gates.backup_scope() == crate::agent::snapshot::BackupScope::SkipMalwareSafe {
+              // Malware-safe mode intentionally skips backups and rollback so
+              // partially removed threats are never restored, and never falsely
+              // reports `ExecutionStatus::RolledBack`.
+              false
+            } else {
+              let prior_rb_ok = rollback_completed_segments(
+                &completed_undo_handles,
+                helper_ready.then_some(helper.as_ref()).flatten(),
+              )
+              .await;
+              out.rolled_back && prior_rb_ok
+            };
           let final_status = if full_rolled_back {
             crate::ExecutionStatus::RolledBack
           } else if steps_completed > 0 {
@@ -787,31 +993,39 @@ pub async fn try_execute_split_transactions(
         }
       }
       Err(err) => {
-        let _ = rollback_completed_segments(
-          &completed_undo_handles,
-          helper_ready.then_some(helper.as_ref()).flatten(),
-        )
-        .await;
+        if gates.backup_scope() != crate::agent::snapshot::BackupScope::SkipMalwareSafe {
+          let _ = rollback_completed_segments(
+            &completed_undo_handles,
+            helper_ready.then_some(helper.as_ref()).flatten(),
+          )
+          .await;
+        }
         return Some(Err(err));
       }
     }
   }
 
   // Evaluate the full package's `verify_criteria` after all segments finish;
-  // roll back all completed segments if post-fix verification fails.
+  // roll back all completed segments if post-fix verification fails (unless
+  // malware-safe mode intentionally skipped backups).
   if !plan.verify_criteria.is_empty()
     && let Err(verify_err) = jfx_runner::evaluate_plan_verify_criteria(&plan.verify_criteria).await
   {
     warn!(
       package_id = %loaded.package_id,
       error = %verify_err,
-      "split-transaction post-fix verification failed; rolling back completed segments"
+      backup_scope = %gates.backup_scope(),
+      "split-transaction post-fix verification failed"
     );
-    let rb_ok = rollback_completed_segments(
-      &completed_undo_handles,
-      helper_ready.then_some(helper.as_ref()).flatten(),
-    )
-    .await;
+    let rb_ok = if gates.backup_scope() == crate::agent::snapshot::BackupScope::SkipMalwareSafe {
+      false
+    } else {
+      rollback_completed_segments(
+        &completed_undo_handles,
+        helper_ready.then_some(helper.as_ref()).flatten(),
+      )
+      .await
+    };
     let health_before = first_health_before.unwrap_or_default();
     let health_after = last_health_after.unwrap_or(health_before);
     return Some(Ok(ExecutionOutcome {

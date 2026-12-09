@@ -30,10 +30,19 @@
     }
     emailError = "";
     kidmode.setParentEmail(parentEmail);
+    kidmode.activateKidMode();
+    kidmode.scheduleDataCleanup();
     emailSent = true;
   }
 
   function handleParentSkip() {
+    kidmode.activateKidMode();
+    kidmode.scheduleDataCleanup();
+    onComplete();
+  }
+
+  function handleParentContinue() {
+    kidmode.activateKidMode();
     onComplete();
   }
 </script>
@@ -78,7 +87,7 @@
         <p class="ag-desc">
           In the meantime, you can still use the Minecraft Helper!
         </p>
-        <button data-testid="age-gate-continue" onclick={onComplete} class="ag-btn ag-btn-primary">
+        <button data-testid="age-gate-continue" onclick={handleParentContinue} class="ag-btn ag-btn-primary">
           Continue
         </button>
       </div>

@@ -789,14 +789,35 @@ pub async fn execute_approved_fix_with_options(
   base_dir: Option<&std::path::Path>,
   dry_run: bool,
 ) -> Result<FixOutcome, AiFixError> {
+  execute_approved_fix_with_scope(
+    proposed,
+    consent_token,
+    base_dir,
+    dry_run,
+    crate::agent::snapshot::BackupScope::FullMachine,
+  )
+  .await
+}
+
+/// Execute an approved AI fix with explicit `base_dir`, `dry_run`, and
+/// [`crate::agent::snapshot::BackupScope`] (`FEAT-011`).
+pub async fn execute_approved_fix_with_scope(
+  proposed: &ProposedFix,
+  consent_token: &str,
+  base_dir: Option<&std::path::Path>,
+  dry_run: bool,
+  backup_scope: crate::agent::snapshot::BackupScope,
+) -> Result<FixOutcome, AiFixError> {
   if consent_token.is_empty() {
     return Err(AiFixError::InvalidConsent);
   }
 
-  let kill_switch = base_dir
+  let ks_base_dir = base_dir
     .map(std::path::Path::to_path_buf)
-    .or_else(|| dirs::home_dir().map(|home| home.join(".justfixit")))
-    .map(|dir| crate::safety::kill_switch::KillSwitch::new(&dir));
+    .or_else(|| dirs::home_dir().map(|home| home.join(".justfixit")));
+  let kill_switch = ks_base_dir
+    .as_deref()
+    .map(crate::safety::kill_switch::KillSwitch::new);
 
   // Dispatch strictly on the internal `execute_as_wire_jfx` flag (set only by
   // `proposal_from_candidate_wire_jfx`), never on untrusted `package_id` prefixes.
@@ -806,6 +827,11 @@ pub async fn execute_approved_fix_with_options(
         "AI Wire JFX proposal missing candidate package payload".into(),
       ));
     };
+    let Some(ks_dir) = ks_base_dir else {
+      return Err(AiFixError::SafetyBlocked(
+        "cannot resolve kill-switch base directory; refusing Wire JFX execution".into(),
+      ));
+    };
     let validated = validate_candidate_wire_jfx(&loaded.raw)?;
     let gates = crate::agent::executor::ExecutionGates::new(
       kill_switch,
@@ -813,7 +839,9 @@ pub async fn execute_approved_fix_with_options(
         consent_token.to_string(),
         consent_token.to_string(),
       ),
-    );
+    )
+    .with_backup_scope(backup_scope)
+    .with_catalog_revocation_check(ks_dir);
     let outcome = crate::agent::jfx_runner::execute_wire_package_gated(&validated, &gates, dry_run)
       .await
       .map_err(|e| match e {
@@ -943,7 +971,8 @@ pub async fn execute_approved_fix_with_options(
   let gates = crate::agent::executor::ExecutionGates::new(
     kill_switch,
     crate::agent::executor::ConsentGate::NotRequired,
-  );
+  )
+  .with_backup_scope(backup_scope);
   let outcome = crate::agent::executor::execute_steps_gated(
     &fix_steps,
     &crate::FailurePolicy::Rollback,
@@ -1174,13 +1203,32 @@ pub fn proposal_from_package(
   let steps: Vec<ProposedStep> = package
     .steps
     .iter()
-    .map(|s| ProposedStep {
-      description: s.description.clone(),
-      command_preview: Some(action_preview(&s.action)),
-      requires_admin: false,
-      delete_paths: vec![],
+    .map(|s| {
+      let preview = action_preview(&s.action);
+      let requires_admin = match &s.action {
+        crate::StepAction::RestartService { .. } => true,
+        crate::StepAction::RegistrySet { key, .. } => {
+          crate::platform::windows_registry_key_requires_admin(key)
+        }
+        crate::StepAction::Command { cmd, args } => {
+          let probe = if args.is_empty() {
+            cmd.clone()
+          } else {
+            format!("{cmd} {}", args.join(" "))
+          };
+          crate::fix::privilege::PrivilegeEscalation::requires_admin(&probe)
+        }
+        _ => crate::fix::privilege::PrivilegeEscalation::requires_admin(&preview),
+      };
+      ProposedStep {
+        description: s.description.clone(),
+        command_preview: Some(preview),
+        requires_admin,
+        delete_paths: vec![],
+      }
     })
     .collect();
+  let requires_admin = steps.iter().any(|s| s.requires_admin);
   let risk_level = match package.tier {
     crate::FixTier::Safe => RiskLevel::Low,
     crate::FixTier::Community => RiskLevel::Medium,
@@ -1196,7 +1244,7 @@ pub fn proposal_from_package(
     },
     steps,
     risk_level,
-    requires_admin: false,
+    requires_admin,
     diagnosis: format!("Certified fix package {fix_package_id} ({})", package.name),
     confidence: 1.0,
     source: "jfx_package".to_string(),
@@ -1302,12 +1350,11 @@ fn browser_cache_steps() -> Vec<ProposedStep> {
 /// accept (SEC-CRIT-2) — split into two independently-safe `Command` steps.
 fn dns_flush_steps(description: &str) -> Vec<ProposedStep> {
   if cfg!(target_os = "windows") {
-    // `ipconfig` is on the Windows allowlist; `/flushdns` is an ordinary argv
-    // token, no shell involved.
+    // `ipconfig /flushdns` runs unprivileged on Windows 10/11 (no UAC needed).
     return vec![ProposedStep {
       description: description.to_string(),
       command_preview: Some("ipconfig /flushdns".to_string()),
-      requires_admin: true,
+      requires_admin: false,
       delete_paths: vec![],
     }];
   }
@@ -1325,13 +1372,13 @@ fn dns_flush_steps(description: &str) -> Vec<ProposedStep> {
     ProposedStep {
       description: description.to_string(),
       command_preview: Some("dscacheutil -flushcache".to_string()),
-      requires_admin: false,
+      requires_admin: true,
       delete_paths: vec![],
     },
     ProposedStep {
       description: format!("{description} (restart mDNSResponder)"),
       command_preview: Some("killall -HUP mDNSResponder".to_string()),
-      requires_admin: false,
+      requires_admin: true,
       delete_paths: vec![],
     },
   ]
@@ -1373,7 +1420,7 @@ fn wifi_reset_steps(description: &str) -> Vec<ProposedStep> {
     ProposedStep {
       description: description.to_string(),
       command_preview: Some("networksetup -setairportpower en0 off".to_string()),
-      requires_admin: false,
+      requires_admin: true,
       delete_paths: vec![],
     },
     ProposedStep {
@@ -1385,7 +1432,7 @@ fn wifi_reset_steps(description: &str) -> Vec<ProposedStep> {
     ProposedStep {
       description: format!("{description} (power back on)"),
       command_preview: Some("networksetup -setairportpower en0 on".to_string()),
-      requires_admin: false,
+      requires_admin: true,
       delete_paths: vec![],
     },
   ]
@@ -2781,5 +2828,54 @@ mod tests {
       !blocked,
       "clearing a user-level app cache should not be blocked"
     );
+  }
+
+  #[test]
+  fn bug027_proposal_from_package_marks_machine_registry_hives_requires_admin() {
+    let make_pkg = |key: &str| crate::JfxPackage {
+      id: uuid::Uuid::new_v4(),
+      name: "reg-test".into(),
+      version: "1.0.0".into(),
+      description: "Registry test".into(),
+      author: "test".into(),
+      tier: crate::FixTier::Safe,
+      signature: String::new(),
+      prerequisites: vec![],
+      steps: vec![crate::FixStep {
+        order: 1,
+        description: "Set registry value".into(),
+        action: crate::StepAction::RegistrySet {
+          key: key.to_string(),
+          value_name: "Enabled".into(),
+          value: "1".into(),
+        },
+        timeout_seconds: 10,
+        on_fail: crate::FailurePolicy::Rollback,
+      }],
+      on_fail: crate::FailurePolicy::Rollback,
+      sha256: String::new(),
+    };
+
+    for admin_hive in [
+      r"HKLM\SOFTWARE\Example",
+      r"HKEY_LOCAL_MACHINE\SOFTWARE\Example",
+      r"HKCR\.txt",
+      r"HKEY_CLASSES_ROOT\.txt",
+      r"HKU\.DEFAULT\Software\Example",
+      r"HKEY_USERS\.DEFAULT\Software\Example",
+      r"HKCC\System\Example",
+      r"HKEY_CURRENT_CONFIG\System\Example",
+    ] {
+      let proposal = proposal_from_package("iss-1", "pkg.reg", &make_pkg(admin_hive));
+      assert!(
+        proposal.requires_admin,
+        "expected requires_admin=true for {admin_hive}"
+      );
+      assert!(proposal.steps[0].requires_admin);
+    }
+
+    let hkcu = proposal_from_package("iss-2", "pkg.reg", &make_pkg(r"HKCU\Software\Example"));
+    assert!(!hkcu.requires_admin);
+    assert!(!hkcu.steps[0].requires_admin);
   }
 }

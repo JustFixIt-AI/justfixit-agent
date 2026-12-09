@@ -12,6 +12,11 @@ chrono = { workspace = true }
 uuid = { workspace = true }
 thiserror = { workspace = true }
 indexmap = { workspace = true }
+ts-rs = { version = "10", optional = true, features = ["serde-compat", "no-serde-warnings", "chrono-impl", "uuid-impl", "indexmap-impl"] }
+
+[features]
+default = []
+ts-export = ["dep:ts-rs"]
 
 [lints]
 workspace = true

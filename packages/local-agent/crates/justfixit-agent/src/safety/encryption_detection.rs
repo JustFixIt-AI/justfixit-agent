@@ -259,15 +259,158 @@ fn extract_bde_field(output: &str, label: &str) -> Option<String> {
   None
 }
 
-/// Detect LUKS encryption on Linux (stub — real implementation checks `/etc/crypttab` + `lsblk`).
+/// Detect LUKS encryption on Linux via `/etc/crypttab` and `lsblk -no FSTYPE,MOUNTPOINT,TYPE`.
 #[cfg(target_os = "linux")]
 pub fn detect_luks() -> Result<EncryptionStatus, EncryptionDetectionError> {
-  // TODO: implement via /etc/crypttab + lsblk -f when Linux agent is active
-  info!("LUKS detection: stub implementation");
-  Ok(EncryptionStatus {
-    details: "LUKS detection not yet implemented".into(),
-    ..Default::default()
-  })
+  info!("LUKS detection: inspecting /etc/crypttab and lsblk");
+
+  let crypttab_entries = std::fs::read_to_string("/etc/crypttab")
+    .map(|raw| parse_crypttab_output(&raw))
+    .unwrap_or_default();
+
+  let lsblk_status = std::process::Command::new("lsblk")
+    .args(["-no", "FSTYPE,MOUNTPOINT,TYPE"])
+    .output()
+    .ok()
+    .filter(|o| o.status.success())
+    .map(|o| parse_lsblk_luks_output(&String::from_utf8_lossy(&o.stdout)));
+
+  Ok(merge_luks_signals(&crypttab_entries, lsblk_status))
+}
+
+/// Parse non-comment target names from Linux `/etc/crypttab`.
+pub fn parse_crypttab_output(content: &str) -> Vec<String> {
+  content
+    .lines()
+    .map(str::trim)
+    .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    .filter_map(|line| line.split_whitespace().next().map(ToString::to_string))
+    .collect()
+}
+
+/// Parse `lsblk -no FSTYPE,MOUNTPOINT,TYPE` (or `-no NAME,PKNAME,FSTYPE,MOUNTPOINT,TYPE`)
+/// output for LUKS / dm-crypt volumes, including LVM-on-LUKS layouts where `/`
+/// sits on a `TYPE=lvm` volume inside a `crypto_LUKS` / `LVM2_member crypt` container.
+pub fn parse_lsblk_luks_output(output: &str) -> EncryptionStatus {
+  let mut has_luks = false;
+  let mut has_lvm_on_crypt = false;
+  let mut has_root_on_lvm = false;
+  let mut boot_encrypted = false;
+  let mut crypt_mounts: Vec<String> = Vec::new();
+
+  for line in output.lines() {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+      continue;
+    }
+    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    let lower_line = trimmed.to_ascii_lowercase();
+    let is_luks_fs = parts
+      .iter()
+      .any(|tok| tok.eq_ignore_ascii_case("crypto_luks"));
+    let is_crypt_type = parts
+      .last()
+      .is_some_and(|t| t.eq_ignore_ascii_case("crypt"));
+    let is_lvm_type = parts.last().is_some_and(|t| t.eq_ignore_ascii_case("lvm"));
+
+    if is_luks_fs || is_crypt_type || lower_line.contains("crypto_luks") {
+      has_luks = true;
+      if is_crypt_type && lower_line.contains("lvm2_member") {
+        has_lvm_on_crypt = true;
+      }
+      for token in &parts {
+        if *token == "/" || *token == "/boot" {
+          boot_encrypted = true;
+        }
+        if token.starts_with('/') {
+          crypt_mounts.push((*token).to_string());
+        }
+      }
+    } else if is_lvm_type && parts.iter().any(|tok| *tok == "/" || *tok == "/boot") {
+      has_root_on_lvm = true;
+      for token in &parts {
+        if *token == "/" || *token == "/boot" {
+          crypt_mounts.push((*token).to_string());
+        }
+      }
+    }
+  }
+
+  // Standard Ubuntu/Debian/Fedora/RHEL FDE places an LVM volume group inside
+  // the unlocked LUKS container (`LVM2_member crypt` -> `ext4 / lvm`).
+  if has_luks && has_lvm_on_crypt && has_root_on_lvm {
+    boot_encrypted = true;
+  }
+
+  if !has_luks {
+    return EncryptionStatus {
+      is_encrypted: false,
+      encryption_type: None,
+      boot_volume_encrypted: false,
+      details: "No LUKS encrypted volumes detected".into(),
+    };
+  }
+
+  let details = if crypt_mounts.is_empty() {
+    "LUKS/dm-crypt encrypted volume detected".to_string()
+  } else {
+    format!(
+      "LUKS/dm-crypt encrypted volume(s) detected ({})",
+      crypt_mounts.join(", ")
+    )
+  };
+
+  EncryptionStatus {
+    is_encrypted: true,
+    encryption_type: Some("LUKS".into()),
+    boot_volume_encrypted: boot_encrypted,
+    details,
+  }
+}
+
+/// Merge `/etc/crypttab` target names with `lsblk` output into a final status.
+pub fn merge_luks_signals(
+  crypttab_entries: &[String],
+  lsblk: Option<EncryptionStatus>,
+) -> EncryptionStatus {
+  let crypttab_mentions_root = crypttab_entries.iter().any(|e| {
+    let lower = e.to_ascii_lowercase();
+    lower.contains("root") || lower.contains("crypt")
+  });
+
+  if let Some(mut status) = lsblk
+    && status.is_encrypted
+  {
+    if !status.boot_volume_encrypted && crypttab_mentions_root {
+      status.boot_volume_encrypted = true;
+    }
+    if !crypttab_entries.is_empty() {
+      status.details.push_str(&format!(
+        "; crypttab entries: {}",
+        crypttab_entries.join(", ")
+      ));
+    }
+    return status;
+  }
+
+  if !crypttab_entries.is_empty() {
+    return EncryptionStatus {
+      is_encrypted: true,
+      encryption_type: Some("LUKS".into()),
+      boot_volume_encrypted: crypttab_mentions_root,
+      details: format!(
+        "LUKS configured in /etc/crypttab ({})",
+        crypttab_entries.join(", ")
+      ),
+    };
+  }
+
+  EncryptionStatus {
+    is_encrypted: false,
+    encryption_type: None,
+    boot_volume_encrypted: false,
+    details: "No LUKS encrypted volumes detected".into(),
+  }
 }
 
 /// Parse the output of `fdesetup status` into an `EncryptionStatus`.
@@ -547,5 +690,53 @@ Volume C: [Windows]
       Some("Unlocked".into())
     );
     assert_eq!(extract_bde_field(output, "Missing Field:"), None);
+  }
+
+  #[test]
+  fn parse_lsblk_and_crypttab_detects_luks_root() {
+    let lsblk = "\
+ext4 /boot part
+crypto_LUKS part
+ext4 / crypt
+swap [SWAP] crypt
+";
+    let status = parse_lsblk_luks_output(lsblk);
+    assert!(status.is_encrypted);
+    assert!(status.boot_volume_encrypted);
+    assert_eq!(status.encryption_type.as_deref(), Some("LUKS"));
+
+    let crypttab = "# comment\nvda3_crypt UUID=abc-123 none luks,discard\n";
+    let entries = parse_crypttab_output(crypttab);
+    assert_eq!(entries, vec!["vda3_crypt"]);
+
+    let merged = merge_luks_signals(&entries, Some(status));
+    assert!(merged.is_encrypted);
+    assert!(merged.details.contains("vda3_crypt"));
+  }
+
+  #[test]
+  fn parse_lsblk_detects_lvm_on_luks_boot_volume() {
+    let lsblk = "\
+ext4 /boot part
+crypto_LUKS part
+LVM2_member crypt
+ext4 / lvm
+swap [SWAP] lvm
+";
+    let status = parse_lsblk_luks_output(lsblk);
+    assert!(status.is_encrypted);
+    assert!(
+      status.boot_volume_encrypted,
+      "LVM-on-LUKS root volume MUST set boot_volume_encrypted=true"
+    );
+    assert_eq!(status.encryption_type.as_deref(), Some("LUKS"));
+  }
+
+  #[test]
+  fn parse_lsblk_unencrypted_returns_false() {
+    let status = parse_lsblk_luks_output("ext4 / part\nvfat /boot/efi part\n");
+    assert!(!status.is_encrypted);
+    assert!(!status.boot_volume_encrypted);
+    assert!(status.encryption_type.is_none());
   }
 }

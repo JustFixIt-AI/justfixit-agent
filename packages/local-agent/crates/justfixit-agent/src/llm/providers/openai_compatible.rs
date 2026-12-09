@@ -151,7 +151,8 @@ impl OpenAiCompatibleProvider {
       .filter(|k| !k.is_empty())
       .map(SecretString::from);
 
-    let client = reqwest::Client::builder()
+    let client = crate::security::tls::hardened_http_client_builder()
+      .expect("hardened TLS config should not fail")
       .timeout(Duration::from_secs(config.timeout_secs))
       .build()
       .expect("HTTP client build should not fail");
@@ -180,7 +181,8 @@ impl OpenAiCompatibleProvider {
   pub fn new_with_key(config: CloudProviderConfig, key: Option<String>) -> Self {
     let api_key = key.filter(|k| !k.is_empty()).map(SecretString::from);
 
-    let client = reqwest::Client::builder()
+    let client = crate::security::tls::hardened_http_client_builder()
+      .expect("hardened TLS config should not fail")
       .timeout(Duration::from_secs(config.timeout_secs))
       .build()
       .expect("HTTP client build should not fail");

@@ -1,0 +1,119 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.browser.edge-policies.unhijack",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Remove Rogue Microsoft Edge Homepage & Search Hijack Policies",
+    "description": "Removes unauthorized user-level Microsoft Edge homepage, startup, and search hijack policies injected by adware or potentially unwanted programs (PUPs), and clears Edge cache artifacts cleanly.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "security",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "edge",
+      "hijack",
+      "adware",
+      "pup",
+      "homepage",
+      "security",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_REGISTRY exists 'HKCU\\Software\\Policies\\Microsoft\\Edge\\HomepageLocation' == true",
+      "CHECK_REGISTRY exists 'HKCU\\Software\\Policies\\Microsoft\\Edge\\RestoreOnStartup' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Removing rogue user-level Microsoft Edge hijack policies'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "KILL_PROCESS 'msedge.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "DELETE_REGISTRY 'HKCU\\Software\\Policies\\Microsoft\\Edge\\HomepageLocation'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 5,
+        "op": "DELETE_REGISTRY 'HKCU\\Software\\Policies\\Microsoft\\Edge\\RestoreOnStartup'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 6,
+        "op": "DELETE_REGISTRY 'HKCU\\Software\\Policies\\Microsoft\\Edge\\DefaultSearchProviderSearchURL'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 7,
+        "op": "CLEAR_BROWSER_CACHE 'edge'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Cleared rogue Edge hijack policies and browser cache.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Removed rogue HKCU Edge hijack policies. Corporate policies reapply automatically on managed devices.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_REGISTRY exists 'HKCU\\Software\\Policies\\Microsoft\\Edge\\HomepageLocation' == false"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "17d285f7d3795fe74bc60020e3b48f3df23c638680adf4d4692ccb7cec7dfc5538c92beda90a22116638bfcd653f4778e75e726fba25b4b21284efaf2ea3820b",
+      "certificate": "production-ed25519-vendor-com-justfixit-browser-edge-policies-unhijack"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "17d285f7d3795fe74bc60020e3b48f3df23c638680adf4d4692ccb7cec7dfc5538c92beda90a22116638bfcd653f4778e75e726fba25b4b21284efaf2ea3820b",
+      "certificate": "production-ed25519-platform-com-justfixit-browser-edge-policies-unhijack"
+    },
+    "content_hash": "sha256:6d0f1005bd3d6702042370de471a3a4f3c846c029c4fed9f565f39e9da61a4ae"
+  }
+}

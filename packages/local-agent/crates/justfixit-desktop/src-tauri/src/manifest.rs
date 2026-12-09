@@ -248,6 +248,10 @@ pub struct Manifest {
   pub api: ApiConfig,
   pub features: Features,
   pub messages: Messages,
+  /// Optional additive hybrid v2 (`ML-DSA-87 + ECDSA P-384 / SHA-384`) signature
+  /// envelope over canonical manifest content (`ADR-019` Phase 2).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub sig_v2: Option<justfixit_jfx::SignatureEnvelopeV2>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -268,6 +272,8 @@ pub struct ComponentDownload {
   pub url: String,
   pub sha256: String,
   pub ed25519_sig: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub sig_v2: Option<justfixit_jfx::SignatureEnvelopeV2>,
   pub size_bytes: u64,
 }
 
@@ -277,6 +283,8 @@ pub struct ModelComponent {
   pub url: String,
   pub sha256: String,
   pub ed25519_sig: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub sig_v2: Option<justfixit_jfx::SignatureEnvelopeV2>,
   pub size_bytes: u64,
 }
 
@@ -286,6 +294,8 @@ pub struct CatalogComponent {
   pub url: String,
   pub sha256: String,
   pub ed25519_sig: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub sig_v2: Option<justfixit_jfx::SignatureEnvelopeV2>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -342,9 +352,82 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), ManifestError> {
   Ok(())
 }
 
-/// Build a hardened HTTPS-only reqwest client with timeouts and bounded redirects (#189).
+/// Verify an optional detached hybrid v2 (`ML-DSA-87 + ECDSA P-384 / SHA-384`)
+/// signature envelope over `justfixit-manifest-v2\n || raw_bytes` (`ADR-019` Phase 2).
+///
+/// Fail-closed policy:
+/// - If `sig_v2` is `Some(envelope)`, verification MUST succeed against `trusted_v2_keys`
+///   even when `require_hybrid_v2` is `false`.
+/// - If `sig_v2` is `None`: returns `Err` when `require_hybrid_v2` is `true`, or `Ok(None)`
+///   during transition when `require_hybrid_v2` is `false`.
+pub fn verify_manifest_signature_v2(
+  raw_bytes: &[u8],
+  sig_v2: Option<&justfixit_jfx::SignatureEnvelopeV2>,
+  trusted_v2_keys: &[justfixit_jfx::HybridPublicKeyV2],
+  require_hybrid_v2: bool,
+) -> Result<Option<String>, ManifestError> {
+  match sig_v2 {
+    Some(env) => {
+      let key_id = justfixit_jfx::verify_hybrid_v2(
+        justfixit_jfx::HybridDomain::Manifest,
+        raw_bytes,
+        env,
+        trusted_v2_keys,
+      )
+      .map_err(|e| {
+        ManifestError::Validation(format!("manifest hybrid v2 signature invalid: {e}"))
+      })?;
+      Ok(Some(key_id))
+    }
+    None => {
+      if require_hybrid_v2 {
+        return Err(ManifestError::Validation(
+          "missing required manifest hybrid v2 signature".into(),
+        ));
+      }
+      Ok(None)
+    }
+  }
+}
+
+/// Parse, URL-validate, and verify a manifest JSON payload carrying an optional
+/// embedded `sig_v2` (`ADR-019` Phase 2).
+///
+/// When `sig_v2` is present inside the manifest JSON object, strips `sig_v2`
+/// and verifies `justfixit-manifest-v2\n || canonical_json_bytes` using
+/// RFC 8785 (JCS) canonicalization via `justfixit-jfx`. Fails closed whenever
+/// `sig_v2` is present & invalid or when `require_hybrid_v2` is `true` and
+/// `sig_v2` is absent.
+pub fn verify_embedded_manifest_v2(
+  raw_manifest_bytes: &[u8],
+  trusted_v2_keys: &[justfixit_jfx::HybridPublicKeyV2],
+  require_hybrid_v2: bool,
+) -> Result<Manifest, ManifestError> {
+  let manifest: Manifest = serde_json::from_slice(raw_manifest_bytes)?;
+  validate_manifest(&manifest)?;
+  if let Some(ref env) = manifest.sig_v2 {
+    let mut val: serde_json::Value = serde_json::from_slice(raw_manifest_bytes)?;
+    if let Some(map) = val.as_object_mut() {
+      map.remove("sig_v2");
+    }
+    let canonical = justfixit_jfx::canonical_package_bytes(&val).map_err(|e| {
+      ManifestError::Validation(format!("manifest JCS canonicalization failed: {e}"))
+    })?;
+    verify_manifest_signature_v2(&canonical, Some(env), trusted_v2_keys, true)?;
+  } else if require_hybrid_v2 {
+    return Err(ManifestError::Validation(
+      "missing required manifest.sig_v2 hybrid signature".into(),
+    ));
+  }
+  Ok(manifest)
+}
+
+/// Build a hardened HTTPS-only reqwest client with hardened rustls TLS (`ADR-019`),
+/// timeouts, and bounded redirects (#189).
 pub fn build_hardened_client(timeout_secs: u64) -> Result<reqwest::Client, reqwest::Error> {
-  reqwest::Client::builder()
+  let builder = crate::tls::hardened_http_client_builder()
+    .expect("static hardened rustls TLS config must be valid");
+  builder
     .https_only(true)
     .connect_timeout(std::time::Duration::from_secs(10))
     .timeout(std::time::Duration::from_secs(timeout_secs))
@@ -360,7 +443,8 @@ pub fn build_hardened_client(timeout_secs: u64) -> Result<reqwest::Client, reqwe
     .build()
 }
 
-/// Build a hardened HTTPS-only reqwest client for signed binary/model artifacts (ADR-017).
+/// Build a hardened HTTPS-only reqwest client with hardened rustls TLS (`ADR-019`)
+/// for signed binary/model artifacts (ADR-017).
 ///
 /// Follows at most 5 redirects and permits redirects only to `*.justfixit.ai`, scoped
 /// `github.com/JustFixIt-AI/.../releases/download/...`, or GitHub's official release-asset
@@ -369,7 +453,9 @@ pub fn build_hardened_client(timeout_secs: u64) -> Result<reqwest::Client, reqwe
 pub fn build_hardened_artifact_client(
   timeout_secs: u64,
 ) -> Result<reqwest::Client, reqwest::Error> {
-  reqwest::Client::builder()
+  let builder = crate::tls::hardened_http_client_builder()
+    .expect("static hardened rustls TLS config must be valid");
+  builder
     .https_only(true)
     .connect_timeout(std::time::Duration::from_secs(10))
     .timeout(std::time::Duration::from_secs(timeout_secs))
@@ -771,5 +857,84 @@ mod tests {
       .unwrap()
       .url = "https://github.com/evil-org/justfixit-agent/releases/download/v0.2.0/agent".into();
     assert!(validate_manifest(&bad_agent).is_err());
+  }
+
+  #[test]
+  fn adr019_manifest_hybrid_v2_golden_vector_and_embedded_sig_v2() {
+    use base64::engine::general_purpose::STANDARD as BASE64_STD;
+    use base64::Engine;
+
+    const GOLDEN_JSON: &str =
+      include_str!("../../../../../../fixtures/crypto/hybrid-v2-golden-vectors.json");
+    let root: serde_json::Value = serde_json::from_str(GOLDEN_JSON).unwrap();
+    let v2_pub: justfixit_jfx::HybridPublicKeyV2 =
+      serde_json::from_value(root["public_key"].clone()).unwrap();
+    let man_vec = &root["vectors"]["manifest"];
+    let raw_manifest = BASE64_STD
+      .decode(man_vec["payload_b64"].as_str().unwrap())
+      .unwrap();
+    let env: justfixit_jfx::SignatureEnvelopeV2 =
+      serde_json::from_value(man_vec["envelope"].clone()).unwrap();
+
+    // 1. Detached TS golden manifest vector verifies
+    let matched = verify_manifest_signature_v2(
+      &raw_manifest,
+      Some(&env),
+      std::slice::from_ref(&v2_pub),
+      true,
+    )
+    .expect("golden manifest v2 signature must verify");
+    assert_eq!(matched.as_deref(), Some(v2_pub.key_id.as_str()));
+
+    // 2. Absent sig_v2 falls back cleanly when require_hybrid_v2 = false, fails closed when true
+    assert_eq!(
+      verify_manifest_signature_v2(&raw_manifest, None, std::slice::from_ref(&v2_pub), false)
+        .unwrap(),
+      None
+    );
+    assert!(
+      verify_manifest_signature_v2(&raw_manifest, None, std::slice::from_ref(&v2_pub), true)
+        .is_err()
+    );
+
+    // 3. Present-but-corrupt sig_v2 fails closed even when require_hybrid_v2 = false
+    let mut bad_env = env;
+    let mut p384_raw = BASE64_STD.decode(&bad_env.p384_sig).unwrap();
+    p384_raw[2] ^= 0xff;
+    bad_env.p384_sig = BASE64_STD.encode(p384_raw);
+    assert!(verify_manifest_signature_v2(
+      &raw_manifest,
+      Some(&bad_env),
+      std::slice::from_ref(&v2_pub),
+      false,
+    )
+    .is_err());
+
+    // 4. Embedded manifest.sig_v2 roundtrip + tamper rejection
+    let kp = justfixit_jfx::HybridKeyPairV2::generate("manifest-v2-test").unwrap();
+    let mut manifest_val: serde_json::Value = serde_json::from_str(sample_manifest_json()).unwrap();
+    let canonical = justfixit_jfx::canonical_package_bytes(&manifest_val).unwrap();
+    let embedded_env =
+      justfixit_jfx::sign_hybrid_v2(justfixit_jfx::HybridDomain::Manifest, &canonical, &kp)
+        .unwrap();
+    manifest_val.as_object_mut().unwrap().insert(
+      "sig_v2".into(),
+      serde_json::to_value(&embedded_env).unwrap(),
+    );
+    let signed_bytes = serde_json::to_vec(&manifest_val).unwrap();
+    let verified =
+      verify_embedded_manifest_v2(&signed_bytes, std::slice::from_ref(kp.public_key()), true)
+        .expect("embedded sig_v2 manifest must verify");
+    assert!(verified.sig_v2.is_some());
+
+    // Tampering manifest version breaks embedded sig_v2 even when require_hybrid_v2 = false
+    manifest_val["version"] = serde_json::json!("9.9.9");
+    let tampered_bytes = serde_json::to_vec(&manifest_val).unwrap();
+    assert!(verify_embedded_manifest_v2(
+      &tampered_bytes,
+      std::slice::from_ref(kp.public_key()),
+      false,
+    )
+    .is_err());
   }
 }

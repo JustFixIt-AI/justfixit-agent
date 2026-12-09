@@ -18,6 +18,8 @@ tracing = { workspace = true }
 dirs = { workspace = true }
 zip = { workspace = true }
 reqwest = { workspace = true }
+rustls = { workspace = true }
+webpki-roots = { workspace = true }
 tokio = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
@@ -28,6 +30,9 @@ chrono = { workspace = true }
 # Crypto for JFX package signature verification (RC audit P0-2):
 # Ed25519 verification was extracted from justfixit-minecraft binary.
 ed25519-dalek = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [lints]
 workspace = true

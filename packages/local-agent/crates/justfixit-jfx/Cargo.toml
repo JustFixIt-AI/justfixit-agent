@@ -5,6 +5,10 @@ edition = "2024"
 description = "JFX language library — parse, validate, translate, and execute JFX fix packages"
 license = "Apache-2.0"
 
+[[bin]]
+name = "jfx-validate"
+path = "src/bin/jfx-validate.rs"
+
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -15,9 +19,16 @@ toml = { workspace = true }
 globset = { workspace = true }
 indexmap = { workspace = true }
 ed25519-dalek = { workspace = true }
+fips204 = { workspace = true }
+ring = { workspace = true }
+base64 = { workspace = true }
+zeroize = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 serde_jcs = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [lints]
 workspace = true

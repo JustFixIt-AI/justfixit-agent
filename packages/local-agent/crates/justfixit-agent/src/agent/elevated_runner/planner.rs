@@ -30,18 +30,51 @@ impl ElevationProfile {
   }
 }
 
+/// World- or per-user-writable POSIX temporary roots that must NEVER trigger
+/// pure-system root elevation (BUG-027).
+const WORLD_OR_USER_WRITABLE_POSIX_TMP_PREFIXES: &[&str] = &[
+  "/var/tmp",
+  "/private/var/tmp",
+  "/var/folders",
+  "/private/var/folders",
+  "/tmp",
+  "/private/tmp",
+];
+
+/// Returns `true` when `token` (case-insensitive) equals or lies beneath a
+/// world- or per-user-writable POSIX temp root (`/tmp`, `/var/tmp`,
+/// `/var/folders`, and their macOS `/private/...` aliases).
+fn is_world_or_user_writable_posix_tmp(token: &str) -> bool {
+  let lower = token.trim().to_ascii_lowercase();
+  WORLD_OR_USER_WRITABLE_POSIX_TMP_PREFIXES.iter().any(|dir| {
+    lower == *dir
+      || lower
+        .strip_prefix(dir)
+        .is_some_and(|rest| rest.starts_with('/'))
+  })
+}
+
 /// Inspect a raw path, registry key, or multi-token argument string for
 /// per-user profile markers (env vars, `HKCU`/`HKCR`, `/Users/`, `/home/`,
-/// tilde paths, or runtime `$var` interpolation).
+/// world/user-writable POSIX temp roots, tilde paths, or runtime `$var`
+/// interpolation).
 fn references_user_profile(raw: &str) -> bool {
   let trimmed = raw.trim();
   if trimmed.is_empty() {
     return false;
   }
 
-  // Token-aware checks for leading `~` (e.g. `~/Desktop`, `folder=~/foo`, `'~/bar'`).
+  // Token-aware checks for leading `~` (e.g. `~/Desktop`, `folder=~/foo`, `'~/bar'`)
+  // and world/user-writable POSIX temp roots (`/tmp`, `/var/tmp`, `/var/folders`, `/private/...`).
+  if is_world_or_user_writable_posix_tmp(trimmed) {
+    return true;
+  }
   for token in trimmed.split(|c: char| c.is_whitespace() || matches!(c, '=' | '\'' | '"')) {
-    if token == "~" || token.starts_with("~/") || token.starts_with("~\\") {
+    if token == "~"
+      || token.starts_with("~/")
+      || token.starts_with("~\\")
+      || is_world_or_user_writable_posix_tmp(token)
+    {
       return true;
     }
   }
@@ -79,6 +112,53 @@ fn contains_runtime_variable(raw: &str) -> bool {
   raw.contains('$')
 }
 
+/// True when `path` targets a system-owned location outside the user's home
+/// directory that requires administrator / root privileges to mutate.
+///
+/// Explicitly excludes world- or user-writable POSIX temp roots (`/var/tmp`,
+/// `/private/var/tmp`, `/var/folders`, `/private/var/folders`, `/tmp`,
+/// `/private/tmp`) so they never trigger root elevation.
+fn references_system_path(path: &str) -> bool {
+  let trimmed = path.trim();
+  if trimmed.is_empty()
+    || references_user_profile(trimmed)
+    || contains_runtime_variable(trimmed)
+    || is_world_or_user_writable_posix_tmp(trimmed)
+  {
+    return false;
+  }
+  let lower = trimmed.to_ascii_lowercase();
+  lower.starts_with("/library/")
+    || lower == "/library"
+    || lower.starts_with("/system/")
+    || lower == "/system"
+    || lower.starts_with("/applications/")
+    || lower == "/applications"
+    || lower.starts_with("/etc/")
+    || lower == "/etc"
+    || lower.starts_with("/private/etc/")
+    || lower == "/private/etc"
+    || lower.starts_with("/var/")
+    || lower == "/var"
+    || lower.starts_with("/private/var/")
+    || lower == "/private/var"
+    || lower.starts_with("/usr/")
+    || lower == "/usr"
+    || lower.starts_with("/opt/")
+    || lower == "/opt"
+    || lower.starts_with("c:\\windows\\")
+    || lower.starts_with("c:/windows/")
+    || lower.starts_with("c:\\programdata\\")
+    || lower.starts_with("c:/programdata/")
+    || lower.starts_with("c:\\program files")
+    || lower.starts_with("c:/program files")
+    || lower.starts_with("%systemroot%")
+    || lower.starts_with("%windir%")
+    || lower.starts_with("%programdata%")
+    || lower.starts_with("%programfiles%")
+    || lower.starts_with("%programfiles(x86)%")
+}
+
 /// Classify a single JFX operation expression, updating `profile` fail-closed.
 fn classify_operation_expr(raw_expr: &str, profile: &mut ElevationProfile) {
   let trimmed = raw_expr.trim();
@@ -102,9 +182,10 @@ fn classify_operation_expr(raw_expr: &str, profile: &mut ElevationProfile) {
     return;
   }
 
-  // Strip trailing `-> $var` capture syntax before parsing the operation.
+  // Strip trailing `-> $var` / `→ $var` capture syntax before parsing the operation.
   let core_expr = trimmed
     .rsplit_once("->")
+    .or_else(|| trimmed.rsplit_once('→'))
     .map(|(left, _)| left.trim())
     .unwrap_or(trimmed);
 
@@ -187,10 +268,12 @@ fn classify_operation_expr(raw_expr: &str, profile: &mut ElevationProfile) {
       }
     }
 
-    // Permission mutations: inspect for user profile; on Windows `icacls.exe` elevates.
+    // Permission mutations: inspect for user profile vs system path.
     JfxOperation::SetPermission { path, .. } | JfxOperation::SetPermissions { path, .. } => {
       if references_user_profile(path) || contains_runtime_variable(path) {
         profile.has_user_profile_paths = true;
+      } else if references_system_path(path) {
+        profile.admin_steps += 1;
       } else {
         #[cfg(windows)]
         {
@@ -199,12 +282,14 @@ fn classify_operation_expr(raw_expr: &str, profile: &mut ElevationProfile) {
       }
     }
 
-    // File/config mutations: inspect target paths fail-closed.
+    // File/config mutations: inspect target paths fail-closed (user profile vs system).
     JfxOperation::DeleteFile { path }
     | JfxOperation::CreateDirectory { path }
     | JfxOperation::ModifyConfig { path, .. } => {
       if references_user_profile(path) || contains_runtime_variable(path) {
         profile.has_user_profile_paths = true;
+      } else if references_system_path(path) {
+        profile.admin_steps += 1;
       }
     }
     JfxOperation::CopyFile { source, dest } | JfxOperation::MoveFile { source, dest } => {
@@ -214,6 +299,8 @@ fn classify_operation_expr(raw_expr: &str, profile: &mut ElevationProfile) {
         || contains_runtime_variable(dest)
       {
         profile.has_user_profile_paths = true;
+      } else if references_system_path(source) || references_system_path(dest) {
+        profile.admin_steps += 1;
       }
     }
     JfxOperation::BackupFile { path, dest } | JfxOperation::RestoreFile { path, dest } => {
@@ -224,6 +311,9 @@ fn classify_operation_expr(raw_expr: &str, profile: &mut ElevationProfile) {
           .is_some_and(|d| references_user_profile(d) || contains_runtime_variable(d))
       {
         profile.has_user_profile_paths = true;
+      } else if references_system_path(path) || dest.as_deref().is_some_and(references_system_path)
+      {
+        profile.admin_steps += 1;
       }
     }
 
@@ -303,6 +393,7 @@ fn is_system_filesystem_mutation(raw_expr: &str) -> bool {
   let trimmed = raw_expr.trim();
   let core_expr = trimmed
     .rsplit_once("->")
+    .or_else(|| trimmed.rsplit_once('→'))
     .map(|(left, _)| left.trim())
     .unwrap_or(trimmed);
   let Ok(parsed) = parse_operation(core_expr) else {
@@ -454,7 +545,7 @@ pub fn plan_split_transactions(plan: &JfxExecutionPlan) -> Option<Vec<Transactio
   if plan
     .steps
     .iter()
-    .any(|s| contains_runtime_variable(&s.op) || s.op.contains("->"))
+    .any(|s| contains_runtime_variable(&s.op) || s.op.contains("->") || s.op.contains('→'))
   {
     return None;
   }

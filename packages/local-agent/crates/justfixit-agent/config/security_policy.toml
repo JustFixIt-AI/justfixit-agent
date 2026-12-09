@@ -130,4 +130,5 @@ allowed = [
   "apt", "apt-get", "dnf", "yum", "ip", "ping", "dig", "cat",
   "uname", "lsb_release", "sleep", "echo", "test", "df",
   "shutdown", "reboot", "pgrep", "dpkg",
+  "systemd-resolve", "resolvectl", "lsblk", "ss",
 ]

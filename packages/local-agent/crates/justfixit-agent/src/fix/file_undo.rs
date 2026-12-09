@@ -199,6 +199,41 @@ pub fn backup_fix_targets(
   targets: &[String],
   max_bytes: u64,
 ) -> Result<FileBackup, String> {
+  // Reject a symlinked/reparse home directory or pre-planted symlinked
+  // `<home>/.justfixit-backups` root BEFORE creating any backup directory
+  // (`BUG-037`).
+  let home_meta = std::fs::symlink_metadata(home)
+    .map_err(|e| format!("could not inspect user folder {}: {e}", home.display()))?;
+  if is_symlink_or_reparse(&home_meta) || !home_meta.file_type().is_dir() {
+    return Err(format!(
+      "refusing to back up under symlinked or non-directory user folder: {}",
+      home.display()
+    ));
+  }
+  let backups_root = home.join(FileBackup::BACKUP_DIR_NAME);
+  match std::fs::symlink_metadata(&backups_root) {
+    Ok(m) if is_symlink_or_reparse(&m) => {
+      return Err(format!(
+        "refusing to back up into symlinked backup root: {}",
+        backups_root.display()
+      ));
+    }
+    Ok(m) if !m.file_type().is_dir() => {
+      return Err(format!(
+        "backup root exists and is not a directory: {}",
+        backups_root.display()
+      ));
+    }
+    Ok(_) => {}
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+    Err(e) => {
+      return Err(format!(
+        "could not inspect backup root {}: {e}",
+        backups_root.display()
+      ));
+    }
+  }
+
   let fs = NativeFileSystem;
   let root = home.to_string_lossy().into_owned();
   let case_insensitive = cfg!(windows);
@@ -221,27 +256,51 @@ pub fn backup_fix_targets(
   // sessions were named by the second and this waited for the next second.)
   let mut backup = FileBackup::new(&root, &fs)?;
 
-  for p in &resolved {
-    match std::fs::symlink_metadata(p) {
-      Ok(m) if is_symlink_or_reparse(&m) => {
-        return Err(format!("refusing to back up symlink target: {p}"));
+  // Enforce ONE cumulative byte budget across ALL `backup_file` and
+  // `backup_tree` targets so `N` targets can never copy `N * max_bytes`
+  // (`BUG-037`). On any error, clean up the newly created partial session dir.
+  let mut remaining_bytes: u64 = max_bytes;
+  let backup_res: Result<(), String> = (|| {
+    for p in &resolved {
+      match std::fs::symlink_metadata(p) {
+        Ok(m) if is_symlink_or_reparse(&m) => {
+          return Err(format!("refusing to back up symlink target: {p}"));
+        }
+        Ok(m) if m.file_type().is_dir() => {
+          let (_, copied) = backup.backup_tree_tracked(p, &fs, remaining_bytes)?;
+          remaining_bytes = remaining_bytes.saturating_sub(copied);
+        }
+        Ok(m) if m.file_type().is_file() => {
+          if m.len() > remaining_bytes {
+            return Err(format!(
+              "backup target {p} ({} bytes) exceeds remaining {remaining_bytes}-byte backup limit (total cap {max_bytes} bytes)",
+              m.len()
+            ));
+          }
+          let (_, copied) = backup.backup_file_bounded(p, &fs, Some(remaining_bytes))?;
+          remaining_bytes = remaining_bytes.saturating_sub(copied);
+        }
+        Ok(_) => {
+          return Err(format!("refusing to back up non-regular target: {p}"));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => backup.record_absent(p)?,
+        Err(e) => return Err(format!("could not read {p} to back it up: {e}")),
       }
-      Ok(m) if m.file_type().is_dir() => {
-        backup.backup_tree(p, &fs, max_bytes)?;
-      }
-      Ok(m) if m.file_type().is_file() => {
-        backup.backup_file(p, &fs)?;
-      }
-      Ok(_) => {
-        return Err(format!("refusing to back up non-regular target: {p}"));
-      }
-      Err(e) if e.kind() == std::io::ErrorKind::NotFound => backup.record_absent(p)?,
-      Err(e) => return Err(format!("could not read {p} to back it up: {e}")),
     }
+    Ok(())
+  })();
+
+  if let Err(err) = backup_res {
+    // Best-effort cleanup of the newly created partial session directory so
+    // aborted/oversized backups do not leave half-copied blobs on disk.
+    let _ = std::fs::remove_dir_all(backup.backup_dir());
+    return Err(err);
   }
+
   info!(
     targets = resolved.len(),
     files = backup.backed_up_files().len(),
+    bytes_used = max_bytes.saturating_sub(remaining_bytes),
     session = %backup.backup_dir(),
     "file backup taken for a fix (no system snapshot)"
   );
@@ -1651,5 +1710,176 @@ mod tests {
       lookup(base.path(), &composite).is_none(),
       "update_composite_children(empty) must delete composite undo record"
     );
+  }
+
+  // ── BUG-037: Backup permissions, symlinked root, and cumulative DoS cap ──
+
+  #[cfg(unix)]
+  #[test]
+  fn bug037_backup_fix_targets_rejects_symlinked_backups_root() {
+    use std::os::unix::fs::symlink;
+    let home = tempfile::TempDir::new().unwrap();
+    let outside = tempfile::TempDir::new().unwrap();
+    let target = home.path().join("cfg.txt");
+    std::fs::write(&target, b"hello").unwrap();
+
+    symlink(
+      outside.path(),
+      home.path().join(FileBackup::BACKUP_DIR_NAME),
+    )
+    .unwrap();
+
+    let err =
+      backup_fix_targets(home.path(), &[target.display().to_string()], 1024 * 1024).unwrap_err();
+    assert!(
+      err.contains("symlinked backup root"),
+      "expected symlinked backup root rejection, got: {err}"
+    );
+    assert!(
+      std::fs::read_dir(outside.path()).unwrap().next().is_none(),
+      "symlinked backup root target must remain untouched"
+    );
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn bug037_backup_enforces_0700_0600_and_preserves_original_permissions_on_restore() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::TempDir::new().unwrap();
+    let secret = home.path().join("private.key");
+    let script = home.path().join("helper.sh");
+    std::fs::write(&secret, b"super-secret-key").unwrap();
+    std::fs::write(&script, b"#!/bin/sh\necho hi\n").unwrap();
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let backup = backup_fix_targets(
+      home.path(),
+      &[secret.display().to_string(), script.display().to_string()],
+      1024 * 1024,
+    )
+    .unwrap();
+
+    // Backup root and session dir must be strictly 0o700.
+    let backups_root = home.path().join(FileBackup::BACKUP_DIR_NAME);
+    assert_eq!(
+      std::fs::metadata(&backups_root)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777,
+      0o700
+    );
+    assert_eq!(
+      std::fs::metadata(backup.backup_dir())
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777,
+      0o700
+    );
+
+    // Every staged backup blob must be strictly 0o600 (never world-readable 0o644/0o755).
+    for f in backup.backed_up_files() {
+      let blob_mode = std::fs::metadata(&f.backup).unwrap().permissions().mode() & 0o777;
+      assert_eq!(
+        blob_mode, 0o600,
+        "backup blob {} must be 0o600, got {:o}",
+        f.backup, blob_mode
+      );
+    }
+
+    // Persist + reload session to prove `unix_mode` round-trips through `.session.json`.
+    let fs = NativeFileSystem;
+    let session_path = backup.save_session(&fs).unwrap();
+    assert_eq!(
+      std::fs::metadata(&session_path)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777,
+      0o600,
+      "session descriptor must be 0o600"
+    );
+    let reloaded = FileBackup::load_session(&session_path, &fs).unwrap();
+
+    // Mutate both files AND alter their permissions before restoring.
+    std::fs::write(&secret, b"corrupted").unwrap();
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::write(&script, b"corrupted").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let report = restore_and_clean(&reloaded).unwrap();
+    assert_eq!(report.files_restored, 2);
+
+    // Both content AND original Unix permissions must be restored faithfully.
+    assert_eq!(std::fs::read(&secret).unwrap(), b"super-secret-key");
+    assert_eq!(
+      std::fs::metadata(&secret).unwrap().permissions().mode() & 0o777,
+      0o600,
+      "restoring a 0o600 file must never widen permissions to 0o644"
+    );
+    assert_eq!(std::fs::read(&script).unwrap(), b"#!/bin/sh\necho hi\n");
+    assert_eq!(
+      std::fs::metadata(&script).unwrap().permissions().mode() & 0o777,
+      0o755,
+      "restoring a 0o755 file must preserve execute bits"
+    );
+  }
+
+  #[test]
+  fn bug037_backup_fix_targets_enforces_single_cumulative_cap_across_dirs_and_files() {
+    let home = tempfile::TempDir::new().unwrap();
+    let dir_a = home.path().join("dir_a");
+    let dir_b = home.path().join("dir_b");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    std::fs::write(dir_a.join("a.bin"), vec![b'A'; 600]).unwrap();
+    std::fs::write(dir_b.join("b.bin"), vec![b'B'; 600]).unwrap();
+
+    let standalone_big = home.path().join("big.bin");
+    std::fs::write(&standalone_big, vec![b'C'; 700]).unwrap();
+    let standalone_small = home.path().join("small.bin");
+    std::fs::write(&standalone_small, vec![b'D'; 300]).unwrap();
+
+    // 1. Two directories totaling 1200 bytes exceed 1000-byte cumulative cap
+    //    even though each directory individually is 600 <= 1000.
+    let err = backup_fix_targets(
+      home.path(),
+      &[dir_a.display().to_string(), dir_b.display().to_string()],
+      1000,
+    )
+    .unwrap_err();
+    assert!(err.contains("backup limit"), "got: {err}");
+
+    // 2. Single oversized file target is rejected by `max_bytes`.
+    let err =
+      backup_fix_targets(home.path(), &[standalone_big.display().to_string()], 500).unwrap_err();
+    assert!(err.contains("backup limit"), "got: {err}");
+
+    // 3. Directory (600) + standalone file (700) = 1300 > 1000 cumulative cap -> rejected.
+    let err = backup_fix_targets(
+      home.path(),
+      &[
+        dir_a.display().to_string(),
+        standalone_big.display().to_string(),
+      ],
+      1000,
+    )
+    .unwrap_err();
+    assert!(err.contains("backup limit"), "got: {err}");
+
+    // 4. Directory (600) + standalone file (300) = 900 <= 1000 -> succeeds!
+    let ok = backup_fix_targets(
+      home.path(),
+      &[
+        dir_a.display().to_string(),
+        standalone_small.display().to_string(),
+      ],
+      1000,
+    )
+    .expect("targets within cumulative cap must succeed");
+    assert_eq!(ok.backed_up_files().len(), 2);
   }
 }

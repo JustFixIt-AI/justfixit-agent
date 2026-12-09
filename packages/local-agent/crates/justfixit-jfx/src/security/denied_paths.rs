@@ -93,7 +93,7 @@ impl Default for DeniedPathsConfig {
 impl DeniedPathsConfig {
   /// Load config from a TOML file, falling back to defaults for missing sections.
   pub fn from_toml(content: &str) -> Result<Self, toml::de::Error> {
-    let raw: toml::Value = content.parse()?;
+    let raw: toml::Table = toml::from_str(content)?;
     let mut config = Self::default();
 
     if let Some(dp) = raw.get("denied_paths").and_then(|v| v.get("paths")) {

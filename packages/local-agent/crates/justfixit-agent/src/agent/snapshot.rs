@@ -1,19 +1,411 @@
-//! System snapshot creation and management.
+//! System snapshot creation, backup-scope policy, and rollback management.
 //!
-//! Before every fix the agent creates a restore point via the platform's
-//! native snapshot facility:
-//!   - Windows: Volume Shadow Copy (VSS)
-//!   - macOS: APFS snapshot
-//!   - Linux: LVM/Btrfs snapshot
+//! Before applying a fix the agent resolves an explicit [`BackupScope`]:
+//!   - [`BackupScope::TargetedFiles`] — backs up ONLY the specific files named
+//!     by the fix steps (`FileBackup`), never creating a full-volume OS snapshot.
+//!   - [`BackupScope::FullMachine`] — creates a full-volume OS snapshot
+//!     (Windows VSS, macOS APFS, Linux LVM/Btrfs) with automatic fallback to
+//!     `FileBackup` when system snapshots are unavailable or disabled.
+//!   - [`BackupScope::SkipMalwareSafe`] — skips both full-volume snapshots and
+//!     local file backups so active malware, adware, or browser hijackers are
+//!     never archived into OS restore points or `~/.justfixit`.
 //!
-//! This module provides a cross-platform abstraction. Real implementations
-//! live in `crate::platform`; this module coordinates the lifecycle.
+//! This module provides the cross-platform policy and rollback lifecycle.
+//! Platform-specific snapshot primitives live in `crate::platform`.
 
 use crate::SnapshotInfo;
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::path::PathBuf;
 use tracing::{debug, info, instrument, warn};
 use uuid::Uuid;
+
+// ---------------------------------------------------------------------------
+// Backup Scope Policy (FEAT-011)
+// ---------------------------------------------------------------------------
+
+/// User-selectable or agent-recommended backup scope for a fix execution.
+///
+/// Serialized as `snake_case` across local IPC, Tauri commands, the Phase 1B
+/// privileged helper protocol, and the Phase 1A `--backup-scope` CLI flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupScope {
+  /// Back up only the specific files touched by the fix (`FileBackup`).
+  /// Never invokes a full-volume OS snapshot (VSS/APFS).
+  TargetedFiles,
+  /// Attempt a full-volume OS snapshot (VSS on Windows, APFS on macOS),
+  /// falling back to `FileBackup` when system snapshots cannot be used.
+  #[default]
+  FullMachine,
+  /// Malware-safe mode: skip both full-volume OS snapshots and local file
+  /// backups so suspected malware/adware is never archived into restore points
+  /// or local undo stores.
+  SkipMalwareSafe,
+}
+
+impl BackupScope {
+  /// Canonical wire/CLI identifier (`targeted_files`, `full_machine`, or
+  /// `skip_malware_safe`).
+  pub const fn as_str(self) -> &'static str {
+    match self {
+      Self::TargetedFiles => "targeted_files",
+      Self::FullMachine => "full_machine",
+      Self::SkipMalwareSafe => "skip_malware_safe",
+    }
+  }
+
+  /// Parse a wire/CLI backup scope strictly (fail-closed on any unknown value).
+  ///
+  /// # Errors
+  /// Returns a descriptive error string if `raw` is not one of the three
+  /// canonical `snake_case` scope identifiers.
+  pub fn parse_strict(raw: &str) -> Result<Self, String> {
+    match raw {
+      "targeted_files" => Ok(Self::TargetedFiles),
+      "full_machine" => Ok(Self::FullMachine),
+      "skip_malware_safe" => Ok(Self::SkipMalwareSafe),
+      _ => Err(format!(
+        "invalid backup_scope '{}': expected 'targeted_files', 'full_machine', or 'skip_malware_safe'",
+        raw
+      )),
+    }
+  }
+}
+
+impl fmt::Display for BackupScope {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(self.as_str())
+  }
+}
+
+/// Deterministic backup-scope recommendation attached to a fix proposal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupRecommendation {
+  /// Default scope recommended by the agent before user override.
+  pub recommended_scope: BackupScope,
+  /// `true` when the fix remediates suspected malware, adware, pop-ups,
+  /// browser hijackers, or security threats where snapshotting the whole
+  /// volume could archive active infections.
+  pub malware_risk: bool,
+  /// Plain-English explanation surfaced in the desktop approval UI.
+  pub reason: String,
+}
+
+/// Exact ASCII token match (delimited by non-alphanumeric chars) so short
+/// keywords like `"pup"` or `"sfc"` never match substrings such as `"setup"`.
+fn contains_ascii_token(haystack_lower: &str, token: &str) -> bool {
+  let bytes = haystack_lower.as_bytes();
+  let tbytes = token.as_bytes();
+  if tbytes.is_empty() || bytes.len() < tbytes.len() {
+    return false;
+  }
+  let mut start = 0;
+  while let Some(rel) = haystack_lower[start..].find(token) {
+    let idx = start + rel;
+    let end = idx + tbytes.len();
+    let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+    let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+    if left_ok && right_ok {
+      return true;
+    }
+    start = idx + 1;
+  }
+  false
+}
+
+/// Recommend the safest default [`BackupScope`] for a proposed fix.
+///
+/// Classification priority:
+/// 1. **Malware / adware / hijack / security cleanup** -> [`BackupScope::SkipMalwareSafe`]
+///    with `malware_risk = true`, regardless of whether the fix requires admin
+///    privileges (prevents archiving active malware into VSS/APFS).
+/// 2. **Deep OS / system / driver / high-risk / elevated repair** ->
+///    [`BackupScope::FullMachine`] with `malware_risk = false`.
+/// 3. **Targeted app / file / config repair** -> [`BackupScope::TargetedFiles`]
+///    with `malware_risk = false`.
+pub fn recommend_backup_scope(
+  category: &str,
+  package_id: Option<&str>,
+  title: &str,
+  summary: &str,
+  requires_admin: bool,
+  high_risk: bool,
+) -> BackupRecommendation {
+  let cat_lower = category.trim().to_ascii_lowercase();
+  let pkg_lower = package_id.unwrap_or("").trim().to_ascii_lowercase();
+  let combined = format!(
+    "{} {} {} {}",
+    cat_lower,
+    pkg_lower,
+    title.to_ascii_lowercase(),
+    summary.to_ascii_lowercase()
+  );
+
+  // Substrings unambiguous enough to indicate malware/adware/threat cleanup.
+  const MALWARE_SUBSTRINGS: &[&str] = &[
+    "malware",
+    "adware",
+    "spyware",
+    "ransomware",
+    "trojan",
+    "rootkit",
+    "keylogger",
+    "cryptominer",
+    "coinminer",
+    "scareware",
+    "phishing",
+    "hijack",
+    "popup",
+    "pop-up",
+    "pop up",
+    "notification spam",
+    "notification-spam",
+    "malwarebytes",
+    "adwcleaner",
+    "antivirus",
+    "anti-malware",
+    "quarantine",
+    "windefend",
+    "defender",
+    "mpcmdrun",
+    "xprotect",
+    "backdoor",
+    "infostealer",
+    "botnet",
+    "malicious",
+    "infected",
+    "infection",
+    "potentially unwanted",
+    "unwanted extension",
+    "unwanted-extension",
+    "browser redirect",
+    "browser-redirect",
+    "clean-threats",
+    "threat removal",
+    "smartscreen",
+    "anti-virus",
+    "endpoint security",
+  ];
+  // Exact ASCII-token matches only (never substring): keeps `"pup"` from
+  // matching `"setup"`/`"startup"` and `"eset"` from matching `"reset"`.
+  const MALWARE_TOKENS: &[&str] = &["virus", "pup", "pups", "threat", "threats", "eset"];
+
+  let is_malware_category = matches!(cat_lower.as_str(), "security" | "malware");
+  let is_security_package_namespace = contains_ascii_token(&pkg_lower, "security");
+  let has_malware_signal = is_malware_category
+    || is_security_package_namespace
+    || MALWARE_SUBSTRINGS.iter().any(|s| combined.contains(s))
+    || MALWARE_TOKENS
+      .iter()
+      .any(|t| contains_ascii_token(&combined, t));
+
+  if has_malware_signal {
+    return BackupRecommendation {
+      recommended_scope: BackupScope::SkipMalwareSafe,
+      malware_risk: true,
+      reason: "Malware-safe default: skips whole-machine snapshots and file copies so suspected malware, adware, or browser hijackers are not saved into your backups.".to_string(),
+    };
+  }
+
+  const SYSTEM_CATEGORIES: &[&str] = &[
+    "system",
+    "os",
+    "driver",
+    "drivers",
+    "disk",
+    "storage",
+    "boot",
+    "update",
+    "windows_update",
+    "kernel",
+    "registry",
+  ];
+  const SYSTEM_SUBSTRINGS: &[&str] = &[
+    "windows update",
+    "windows-update",
+    "system files",
+    "disk repair",
+    "winsock",
+    "filesystem",
+    "file system",
+    "boot loader",
+    "bootloader",
+    "driver",
+  ];
+  const SYSTEM_TOKENS: &[&str] = &["dism", "sfc", "chkdsk", "registry", "kernel"];
+
+  let is_deep_system = high_risk
+    || requires_admin
+    || SYSTEM_CATEGORIES.contains(&cat_lower.as_str())
+    || SYSTEM_SUBSTRINGS.iter().any(|s| combined.contains(s))
+    || SYSTEM_TOKENS
+      .iter()
+      .any(|t| contains_ascii_token(&combined, t));
+
+  if is_deep_system {
+    return BackupRecommendation {
+      recommended_scope: BackupScope::FullMachine,
+      malware_risk: false,
+      reason: "Recommended for system-level changes: creates a whole-machine restore point (falling back to affected files if unavailable).".to_string(),
+    };
+  }
+
+  BackupRecommendation {
+    recommended_scope: BackupScope::TargetedFiles,
+    malware_risk: false,
+    reason: "Backs up only the specific files this fix changes — fast and lightweight, without creating a whole-machine restore point.".to_string(),
+  }
+}
+
+/// Merge two [`BackupRecommendation`] values with fail-safe security precedence:
+/// `malware_risk` (`SkipMalwareSafe`) > `FullMachine` > `TargetedFiles`.
+fn merge_backup_recommendations(
+  primary: BackupRecommendation,
+  secondary: BackupRecommendation,
+) -> BackupRecommendation {
+  if primary.malware_risk {
+    return primary;
+  }
+  if secondary.malware_risk {
+    return secondary;
+  }
+  if primary.recommended_scope == BackupScope::FullMachine {
+    return primary;
+  }
+  if secondary.recommended_scope == BackupScope::FullMachine {
+    return secondary;
+  }
+  primary
+}
+
+/// Recommend the safest default [`BackupScope`] for a signature-verified Wire
+/// JFX 1.0 [`justfixit_jfx::LoadedPackage`], unioned with optional caller
+/// problem/symptom context (`BUG-036`).
+///
+/// Security invariant: the signed package's own `metadata.category`,
+/// `package_id`, `metadata.name`/`title`, `metadata.description`,
+/// `metadata.tags`, `metadata.requires_admin` (plus elevation-profile admin
+/// step detection), and `metadata.risk_level` ALWAYS participate in
+/// classification. A caller submitting misleading metadata such as
+/// `category = "other", title = "Slow PC"` cannot suppress `malware_risk = true`
+/// on a signed security/malware remediation package.
+pub fn recommend_backup_scope_for_loaded_package(
+  loaded: &justfixit_jfx::LoadedPackage,
+  extra_category: &str,
+  extra_title: &str,
+  extra_summary: &str,
+  extra_requires_admin: bool,
+  extra_high_risk: bool,
+) -> BackupRecommendation {
+  let meta = loaded.raw.get("metadata");
+  let pkg_category = meta
+    .and_then(|m| m.get("category"))
+    .and_then(|v| v.as_str())
+    .unwrap_or("");
+  let pkg_name = meta
+    .and_then(|m| m.get("name").or_else(|| m.get("title")))
+    .and_then(|v| v.as_str())
+    .unwrap_or("");
+  let pkg_desc = meta
+    .and_then(|m| m.get("description"))
+    .and_then(|v| v.as_str())
+    .unwrap_or("");
+  let pkg_tags: String = meta
+    .and_then(|m| m.get("tags"))
+    .and_then(|v| v.as_array())
+    .map(|arr| {
+      arr
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+    })
+    .unwrap_or_default();
+  let pkg_summary = if pkg_tags.is_empty() {
+    pkg_desc.to_string()
+  } else {
+    format!("{pkg_desc} {pkg_tags}")
+  };
+  let pkg_meta_admin = meta
+    .and_then(|m| m.get("requires_admin"))
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false);
+  let pkg_plan_admin = justfixit_jfx::interpreter::JfxExecutionPlan::from_raw(&loaded.raw)
+    .ok()
+    .is_some_and(|plan| {
+      crate::agent::elevated_runner::analyze_elevation_profile(&plan).admin_steps > 0
+    });
+  let requires_admin = extra_requires_admin || pkg_meta_admin || pkg_plan_admin;
+  let pkg_high_risk = meta
+    .and_then(|m| m.get("risk_level"))
+    .and_then(|v| v.as_str())
+    .is_some_and(|r| r.eq_ignore_ascii_case("high"));
+  let high_risk = extra_high_risk || pkg_high_risk;
+
+  let pkg_rec = recommend_backup_scope(
+    pkg_category,
+    Some(&loaded.package_id),
+    pkg_name,
+    &pkg_summary,
+    requires_admin,
+    high_risk,
+  );
+  let extra_rec = recommend_backup_scope(
+    extra_category,
+    Some(&loaded.package_id),
+    extra_title,
+    extra_summary,
+    requires_admin,
+    high_risk,
+  );
+  merge_backup_recommendations(pkg_rec, extra_rec)
+}
+
+/// Recommend the safest default [`BackupScope`] for any verified cached package
+/// (Wire JFX 1.0 or legacy `JfxPackage`), unioned with caller context (`BUG-036`).
+pub fn recommend_backup_scope_for_verified_package(
+  verified: &crate::agent::fix_flow::VerifiedPackage,
+  extra_category: &str,
+  extra_title: &str,
+  extra_summary: &str,
+  extra_requires_admin: bool,
+  extra_high_risk: bool,
+) -> BackupRecommendation {
+  match verified {
+    crate::agent::fix_flow::VerifiedPackage::Wire(loaded) => {
+      recommend_backup_scope_for_loaded_package(
+        loaded,
+        extra_category,
+        extra_title,
+        extra_summary,
+        extra_requires_admin,
+        extra_high_risk,
+      )
+    }
+    crate::agent::fix_flow::VerifiedPackage::Legacy(pkg) => {
+      let high_risk = extra_high_risk || matches!(pkg.tier, crate::FixTier::Experimental);
+      let pkg_rec = recommend_backup_scope(
+        "",
+        Some(&pkg.name),
+        &pkg.name,
+        &pkg.description,
+        extra_requires_admin,
+        high_risk,
+      );
+      let extra_rec = recommend_backup_scope(
+        extra_category,
+        Some(&pkg.name),
+        extra_title,
+        extra_summary,
+        extra_requires_admin,
+        high_risk,
+      );
+      merge_backup_recommendations(pkg_rec, extra_rec)
+    }
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -146,6 +538,12 @@ pub enum RollbackPoint {
   NoFiles {
     snapshot_error: String,
   },
+  /// Intentionally skipped all snapshots and file backups because the user or
+  /// agent selected [`BackupScope::SkipMalwareSafe`] so active malware/adware
+  /// is never archived into OS restore points or local undo folders.
+  SkippedMalwareSafe {
+    reason: String,
+  },
 }
 
 /// On macOS, `tmutil localsnapshot` succeeds for a normal non-root user, but
@@ -169,20 +567,52 @@ fn system_snapshot_unusable_for_current_user() -> Option<&'static str> {
 }
 
 impl RollbackPoint {
-  /// Take the rollback point for a fix whose steps name `targets`.
+  /// Take the rollback point for a fix whose steps name `targets` using the
+  /// default [`BackupScope::FullMachine`] policy (system snapshot first,
+  /// falling back to file backup when unavailable).
   pub async fn create(description: &str, targets: Vec<String>) -> Result<Self, String> {
+    Self::create_for_scope(description, targets, BackupScope::FullMachine).await
+  }
+
+  /// Take the rollback point for a fix honoring an explicit [`BackupScope`].
+  ///
+  /// Safety guarantees:
+  /// - [`BackupScope::SkipMalwareSafe`] NEVER calls [`create_snapshot`] and
+  ///   NEVER copies files into `~/.justfixit`.
+  /// - [`BackupScope::TargetedFiles`] NEVER calls [`create_snapshot`]; it
+  ///   backs up ONLY the paths listed in `targets` (or returns `NoFiles`).
+  /// - [`BackupScope::FullMachine`] tries native OS snapshots first (unless
+  ///   disabled or non-root macOS), falling back to `FileBackup` / `NoFiles`.
+  pub async fn create_for_scope(
+    description: &str,
+    targets: Vec<String>,
+    scope: BackupScope,
+  ) -> Result<Self, String> {
     let disabled = crate::fix::file_undo::system_snapshots_disabled();
     let home = dirs::home_dir();
-    if !disabled && let Some(reason) = system_snapshot_unusable_for_current_user() {
+    if scope == BackupScope::FullMachine
+      && !disabled
+      && let Some(reason) = system_snapshot_unusable_for_current_user()
+    {
       let reason_owned = reason.to_string();
-      return Self::create_with(description, targets, false, home, move |_| async move {
-        Err(SnapshotError::Unsupported(reason_owned))
-      })
+      return Self::create_for_scope_with(
+        description,
+        targets,
+        scope,
+        false,
+        home,
+        move |_| async move { Err(SnapshotError::Unsupported(reason_owned)) },
+      )
       .await;
     }
-    Self::create_with(description, targets, disabled, home, |d| async move {
-      create_snapshot(&d).await
-    })
+    Self::create_for_scope_with(
+      description,
+      targets,
+      scope,
+      disabled,
+      home,
+      |d| async move { create_snapshot(&d).await },
+    )
     .await
   }
 
@@ -198,6 +628,79 @@ impl RollbackPoint {
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<SnapshotHandle, SnapshotError>>,
   {
+    Self::create_for_scope_with(
+      description,
+      targets,
+      BackupScope::FullMachine,
+      system_snapshots_disabled,
+      home,
+      snapshot,
+    )
+    .await
+  }
+
+  /// [`Self::create_for_scope`] with the snapshot closure, disable flag, and
+  /// home directory injected for deterministic tests.
+  pub async fn create_for_scope_with<F, Fut>(
+    description: &str,
+    targets: Vec<String>,
+    scope: BackupScope,
+    system_snapshots_disabled: bool,
+    home: Option<std::path::PathBuf>,
+    snapshot: F,
+  ) -> Result<Self, String>
+  where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<SnapshotHandle, SnapshotError>>,
+  {
+    match scope {
+      BackupScope::SkipMalwareSafe => {
+        let reason =
+          "malware-safe backup scope selected; skipped full-machine snapshot and file backup"
+            .to_string();
+        info!(description = %description, "skipping backup in malware-safe mode");
+        return Ok(Self::SkippedMalwareSafe { reason });
+      }
+      BackupScope::TargetedFiles => {
+        let reason = "targeted_files backup scope selected; full-machine snapshot skipped".into();
+        if targets.is_empty() {
+          info!(
+            description = %description,
+            "targeted_files backup scope: fix names no files"
+          );
+          return Ok(Self::NoFiles {
+            snapshot_error: reason,
+          });
+        }
+        let Some(home) = home else {
+          return Err(
+            "targeted file backup unavailable: could not resolve the home directory".to_string(),
+          );
+        };
+        let base_dir = home.join(".justfixit");
+        let backup = tokio::task::spawn_blocking(move || {
+          crate::fix::file_undo::backup_fix_targets(
+            &home,
+            &targets,
+            crate::fix::file_undo::GENERIC_FIX_BACKUP_MAX_BYTES,
+          )
+        })
+        .await
+        .map_err(|e| format!("targeted file backup task failed: {e}"))?
+        .map_err(|e| {
+          format!(
+            "targeted file backup failed: {e} (choose 'full_machine' backup scope for fixes that modify system files outside your user folder)"
+          )
+        })?;
+        return Ok(Self::Files {
+          backup: std::sync::Arc::new(backup),
+          base_dir,
+          snapshot_error: reason,
+        });
+      }
+      BackupScope::FullMachine => {}
+    }
+
     let snapshot_error = if system_snapshots_disabled {
       format!(
         "system snapshots disabled by {}",
@@ -240,12 +743,21 @@ impl RollbackPoint {
     })
   }
 
+  /// Returns `true` when backup was intentionally skipped in malware-safe mode
+  /// (`BackupScope::SkipMalwareSafe`). Callers MUST NOT replay registry undo or
+  /// package rollback steps, and MUST NOT report `rolled_back: true` when this
+  /// returns `true`.
+  pub fn is_malware_safe_skipped(&self) -> bool {
+    matches!(self, Self::SkippedMalwareSafe { .. })
+  }
+
   /// Short description for logs.
   pub fn describe(&self) -> String {
     match self {
       Self::System(h) => format!("system snapshot {}", h.info.platform_id),
       Self::Files { backup, .. } => format!("file backup {}", backup.backup_dir()),
       Self::NoFiles { .. } => "none needed (the fix names no files)".to_string(),
+      Self::SkippedMalwareSafe { reason } => format!("skipped (malware-safe: {reason})"),
     }
   }
 
@@ -270,6 +782,10 @@ impl RollbackPoint {
       }
       Self::NoFiles { .. } => {
         info!("rollback: the fix named no files, so there is nothing to restore");
+        Ok(())
+      }
+      Self::SkippedMalwareSafe { .. } => {
+        info!("rollback: skipped in malware-safe mode (no snapshot or file backup was taken)");
         Ok(())
       }
     }
@@ -417,6 +933,11 @@ impl RollbackPoint {
             }
           };
         }
+        None
+      }
+      Self::SkippedMalwareSafe { .. } => {
+        // Intentionally register no undo handle in malware-safe mode so
+        // removed malware/adware files or persistence keys are never re-applied.
         None
       }
     }
@@ -666,5 +1187,284 @@ mod tests {
       .join("undo")
       .join(format!("{handle}.json"));
     let _ = std::fs::remove_file(&undo_record);
+  }
+
+  // ── BackupScope Policy & Malware-Safe Snapshots (FEAT-011) ──────────
+
+  #[test]
+  fn backup_scope_parses_canonical_values_and_rejects_unknown_fail_closed() {
+    assert_eq!(
+      BackupScope::parse_strict("targeted_files"),
+      Ok(BackupScope::TargetedFiles)
+    );
+    assert_eq!(
+      BackupScope::parse_strict("full_machine"),
+      Ok(BackupScope::FullMachine)
+    );
+    assert_eq!(
+      BackupScope::parse_strict("skip_malware_safe"),
+      Ok(BackupScope::SkipMalwareSafe)
+    );
+    for invalid in [
+      "",
+      " ",
+      "TargetedFiles",
+      "FULL_MACHINE",
+      "none",
+      "skip",
+      "targeted_files ",
+      "full_machine;whoami",
+    ] {
+      assert!(
+        BackupScope::parse_strict(invalid).is_err(),
+        "expected fail-closed rejection for '{invalid}'"
+      );
+    }
+  }
+
+  #[test]
+  fn recommend_backup_scope_marks_malware_and_popup_fixes_as_malware_safe_even_when_admin() {
+    let cases = [
+      (
+        "security",
+        Some("com.justfixit.windows.defender-full-scan.fix"),
+        "Possible malware infection",
+        "Run Windows Defender full scan and remove active threats",
+        true,
+        true,
+      ),
+      (
+        "browser",
+        Some("com.justfixit.browser.popup-hijack-cleanup.fix"),
+        "Irritating pop-up ads after browsing",
+        "Remove adware extensions and reset hijacked browser notifications",
+        false,
+        false,
+      ),
+      (
+        "performance",
+        Some("com.justfixit.windows.malwarebytes-scan.fix"),
+        "Computer has a virus or spyware",
+        "Invoke Malwarebytes scanner to quarantine PUPs",
+        true,
+        false,
+      ),
+      (
+        "security",
+        None,
+        "AdwCleaner PUP cleanup",
+        "Clean potentially unwanted programs",
+        true,
+        false,
+      ),
+      (
+        "browser",
+        Some("com.justfixit.macos.browser.disable-notification-spam"),
+        "Constant pop ups in Chrome",
+        "Disable browser notification spam and check XProtect / MpCmdRun",
+        false,
+        false,
+      ),
+    ];
+    for (cat, pkg, title, summary, admin, high_risk) in cases {
+      let rec = recommend_backup_scope(cat, pkg, title, summary, admin, high_risk);
+      assert_eq!(
+        rec.recommended_scope,
+        BackupScope::SkipMalwareSafe,
+        "expected SkipMalwareSafe for '{title}'"
+      );
+      assert!(rec.malware_risk, "expected malware_risk=true for '{title}'");
+      assert!(!rec.reason.is_empty());
+    }
+  }
+
+  #[test]
+  fn recommend_backup_scope_distinguishes_targeted_files_vs_full_machine_without_false_positives() {
+    // Word "startup" contains "pup" as a substring — must NOT false-trigger malware!
+    let startup_rec = recommend_backup_scope(
+      "performance",
+      Some("com.justfixit.windows.startup-cleanup.fix"),
+      "Slow startup apps",
+      "Disable slow startup app entries in user config",
+      false,
+      false,
+    );
+    assert_eq!(startup_rec.recommended_scope, BackupScope::TargetedFiles);
+    assert!(!startup_rec.malware_risk);
+
+    // Minecraft user-space fix -> TargetedFiles
+    let mc_rec = recommend_backup_scope(
+      "gaming",
+      Some("minecraft_native"),
+      "Minecraft crash on launch",
+      "Repair Minecraft mods and options.txt",
+      false,
+      false,
+    );
+    assert_eq!(mc_rec.recommended_scope, BackupScope::TargetedFiles);
+    assert!(!mc_rec.malware_risk);
+
+    // Deep OS repair (DISM/SFC, admin) -> FullMachine, not malware
+    let dism_rec = recommend_backup_scope(
+      "system",
+      Some("com.justfixit.windows.dism-sfc-repair.fix"),
+      "Corrupted Windows system files",
+      "Run DISM RestoreHealth and SFC scannow",
+      true,
+      true,
+    );
+    assert_eq!(dism_rec.recommended_scope, BackupScope::FullMachine);
+    assert!(!dism_rec.malware_risk);
+  }
+
+  #[tokio::test]
+  async fn skip_malware_safe_never_invokes_system_snapshot_or_file_backup() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg = home.path().join("infected.exe");
+    std::fs::write(&cfg, b"bad").unwrap();
+
+    let p = RollbackPoint::create_for_scope_with(
+      "malware cleanup",
+      vec![cfg.display().to_string()],
+      BackupScope::SkipMalwareSafe,
+      false,
+      Some(home.path().into()),
+      |_| async { panic!("SkipMalwareSafe MUST NEVER invoke full-volume system snapshot") },
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(p, RollbackPoint::SkippedMalwareSafe { .. }));
+    assert!(p.is_malware_safe_skipped());
+    assert!(p.describe().contains("malware-safe"));
+    assert!(
+      !home.path().join(".justfixit-backups").exists(),
+      "SkipMalwareSafe must not copy suspected malware files into local backups"
+    );
+    assert!(p.rollback(&[]).await.is_ok());
+    assert_eq!(
+      p.finish_success_with_extras(vec![], vec!["RESTART_SERVICE 'Spooler'".into()])
+        .await,
+      None,
+      "SkipMalwareSafe must not register an undo record"
+    );
+  }
+
+  #[tokio::test]
+  async fn targeted_files_scope_never_invokes_system_snapshot_and_backs_up_only_targets() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let target = h.join("app.cfg");
+    let untouched = h.join("untouched.txt");
+    std::fs::write(&target, b"original").unwrap();
+    std::fs::write(&untouched, b"leave-me-alone").unwrap();
+
+    let p = RollbackPoint::create_for_scope_with(
+      "targeted config fix",
+      vec![target.display().to_string()],
+      BackupScope::TargetedFiles,
+      false,
+      Some(h.into()),
+      |_| async { panic!("TargetedFiles MUST NEVER invoke full-volume system snapshot") },
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(p, RollbackPoint::Files { .. }), "{}", p.describe());
+
+    std::fs::write(&target, b"mutated").unwrap();
+    p.rollback(&[]).await.unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"original");
+    assert_eq!(std::fs::read(&untouched).unwrap(), b"leave-me-alone");
+  }
+
+  #[tokio::test]
+  async fn targeted_files_scope_with_no_targets_returns_no_files_without_snapshot() {
+    let home = tempfile::tempdir().unwrap();
+    let p = RollbackPoint::create_for_scope_with(
+      "service restart",
+      vec![],
+      BackupScope::TargetedFiles,
+      false,
+      Some(home.path().into()),
+      |_| async { panic!("TargetedFiles MUST NEVER invoke full-volume system snapshot") },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(p, RollbackPoint::NoFiles { .. }));
+    assert!(!home.path().join(".justfixit-backups").exists());
+  }
+
+  // ── BUG-036: Signed package metadata & namespace classification tests ──
+
+  #[test]
+  fn recommend_backup_scope_classifies_security_namespace_and_eset_without_reset_false_positive() {
+    let eset = recommend_backup_scope(
+      "other",
+      Some("com.justfixit.partner.eset.service-repair"),
+      "Slow PC",
+      "Restart service",
+      true,
+      false,
+    );
+    assert_eq!(eset.recommended_scope, BackupScope::SkipMalwareSafe);
+    assert!(eset.malware_risk);
+
+    let fw = recommend_backup_scope(
+      "other",
+      Some("com.justfixit.security.firewall-and-smartscreen.restore"),
+      "Slow PC",
+      "Restore defaults",
+      true,
+      false,
+    );
+    assert_eq!(fw.recommended_scope, BackupScope::SkipMalwareSafe);
+    assert!(fw.malware_risk);
+
+    // "reset" contains substring "eset" — must NEVER false-trigger malware_risk!
+    let wu_reset = recommend_backup_scope(
+      "update",
+      Some("com.microsoft.windows-update.reset"),
+      "Reset Windows Update cache",
+      "Reset update components",
+      true,
+      false,
+    );
+    assert_eq!(wu_reset.recommended_scope, BackupScope::FullMachine);
+    assert!(!wu_reset.malware_risk);
+  }
+
+  #[test]
+  fn recommend_backup_scope_for_loaded_package_overrides_spoofed_caller_metadata() {
+    // Even with a completely neutral package_id and spoofed caller category/title,
+    // the signed package's own `metadata.category: "security"` must force SkipMalwareSafe.
+    let loaded = justfixit_jfx::LoadedPackage {
+      package_id: "com.justfixit.custom.neutral-id".to_string(),
+      version: "1.0.0".to_string(),
+      jfx_version: "1.0".to_string(),
+      raw: serde_json::json!({
+        "jfx_version": "1.0",
+        "package_id": "com.justfixit.custom.neutral-id",
+        "version": "1.0.0",
+        "metadata": {
+          "name": "Service Cleanup",
+          "description": "Repairs local protection service",
+          "category": "security",
+          "risk_level": "medium"
+        },
+        "execution": { "steps": [{ "step": 1, "action": "LOG 'ok'", "on_fail": "ABORT" }] },
+        "rollback": { "steps": [] }
+      }),
+    };
+    let rec = recommend_backup_scope_for_loaded_package(
+      &loaded,
+      "other",
+      "Slow PC",
+      "General tune-up",
+      false,
+      false,
+    );
+    assert_eq!(rec.recommended_scope, BackupScope::SkipMalwareSafe);
+    assert!(rec.malware_risk);
   }
 }

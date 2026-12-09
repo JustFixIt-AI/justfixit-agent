@@ -1,0 +1,108 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.diagnostics.windows-crash-triage.clean",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clear Stuck Windows Error Reporting & Run Read-Only Integrity Check",
+    "description": "Diagnoses mystery crashes and clears stuck Windows Error Reporting backlogs: restarts the Windows Diagnostic Policy (DPS) and Error Reporting (WerSvc) services, clears temporary crash bloat, and runs a safe read-only sfc /verifyonly integrity scan.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "software-repair",
+    "risk_level": "low",
+    "estimated_time_minutes": 6,
+    "requires_reboot": false,
+    "tags": [
+      "whats-wrong",
+      "crash",
+      "diagnostics",
+      "error-reporting",
+      "sfc",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_SERVICE 'DPS' == 'stopped'",
+      "CHECK_DISK free 'C:' 2 == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Refreshing Windows Diagnostic Policy and Error Reporting services'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RESTART_SERVICE 'DPS'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "RESTART_SERVICE 'WerSvc'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 5,
+        "op": "RUN_SYSTEM_TOOL 'sfc' '/verifyonly'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 300
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Windows diagnostic services refreshed and read-only integrity check completed.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'DPS'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Ensured Diagnostic Policy Service remains running.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE 'DPS' == 'running'"
+    ],
+    "timeout_minutes": 10
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "b08c19754f130360664028d214b2ac3eee3ace0ba75f0aa2b1efa831623246395131f849543b13647284bd44f01c5bfc2e6456c5373efe9810f02dcd0c193000",
+      "certificate": "production-ed25519-vendor-com-justfixit-diagnostics-windows-crash-triage-clean"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "b08c19754f130360664028d214b2ac3eee3ace0ba75f0aa2b1efa831623246395131f849543b13647284bd44f01c5bfc2e6456c5373efe9810f02dcd0c193000",
+      "certificate": "production-ed25519-platform-com-justfixit-diagnostics-windows-crash-triage-clean"
+    },
+    "content_hash": "sha256:daa275b152a4d43ebf6f0e392189215e040c56b8c633e54c50deed5d008c394d"
+  }
+}

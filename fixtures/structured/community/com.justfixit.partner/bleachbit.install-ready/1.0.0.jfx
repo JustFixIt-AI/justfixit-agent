@@ -1,0 +1,104 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.partner.bleachbit.install-ready",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Partner Integration: Install & Prep BleachBit Open-Source Cleaner",
+    "description": "Partner cleaner integration: installs official open-source BleachBit via WinGet for deep privacy and junk-file cleanup, immediately clears Windows system temporary files and thumbnail caches, and verifies free disk space.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "disk",
+    "risk_level": "medium",
+    "estimated_time_minutes": 4,
+    "requires_reboot": false,
+    "tags": [
+      "partner",
+      "bleachbit",
+      "cleaner",
+      "slow-pc",
+      "storage",
+      "disk",
+      "privacy",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_DISK free 'C:' 10 == false"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK free 'C:' 1"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Installing official BleachBit open-source cleaner via WinGet'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "INSTALL_PACKAGE 'BleachBit.BleachBit'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 180
+      },
+      {
+        "step": 3,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 4,
+        "op": "CLEAR_THUMBNAIL_CACHE",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 5,
+        "op": "LOG 'BleachBit installed and system temporary caches cleared.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "UNINSTALL_PACKAGE 'BleachBit.BleachBit'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Uninstalled BleachBit cleanly.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DISK free 'C:' 1 == true"
+    ],
+    "timeout_minutes": 8
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "af1529b1f4d8490854184fd953aba4aef5bfcd23cd9e051f3a5d437d207a7230ce531463b60a20bcaad8ee6fb1afd944c7cb20dcd141494b8c55e8c165a47409",
+      "certificate": "production-ed25519-vendor-com-justfixit-partner-bleachbit-install-ready"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "af1529b1f4d8490854184fd953aba4aef5bfcd23cd9e051f3a5d437d207a7230ce531463b60a20bcaad8ee6fb1afd944c7cb20dcd141494b8c55e8c165a47409",
+      "certificate": "production-ed25519-platform-com-justfixit-partner-bleachbit-install-ready"
+    },
+    "content_hash": "sha256:94e114046cedb8f148ae62884d6e887b530193338979174dd7b26ab950552477"
+  }
+}

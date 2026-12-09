@@ -12,7 +12,7 @@
 //! canonical JSON string, emitted as lowercase hex. See
 //! `docs/architecture/SIGNATURE_CONTRACT.md`.
 
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384};
 
 /// Errors from canonical content-hash recompute.
 #[derive(Debug, thiserror::Error)]
@@ -22,6 +22,18 @@ pub enum CanonicalError {
   Canonicalize(String),
 }
 
+/// Compute the RFC 8785 (JCS) canonical UTF-8 bytes of a package with the
+/// `signatures` block removed.
+pub fn canonical_package_bytes(raw: &serde_json::Value) -> Result<Vec<u8>, CanonicalError> {
+  let mut obj = raw.clone();
+  if let Some(map) = obj.as_object_mut() {
+    map.remove("signatures");
+  }
+  let canonical =
+    serde_jcs::to_string(&obj).map_err(|e| CanonicalError::Canonicalize(e.to_string()))?;
+  Ok(canonical.into_bytes())
+}
+
 /// Recompute the canonical content hash of a package.
 ///
 /// Per the JFX Signature Contract: sha256 of the RFC 8785 (JCS) canonical form
@@ -29,14 +41,17 @@ pub enum CanonicalError {
 /// byte-match the TS helper's `computeContentHash`. See
 /// docs/architecture/SIGNATURE_CONTRACT.md.
 pub fn recompute_content_hash(raw: &serde_json::Value) -> Result<String, CanonicalError> {
-  let mut obj = raw.clone();
-  if let Some(map) = obj.as_object_mut() {
-    map.remove("signatures");
-  }
-  let canonical =
-    serde_jcs::to_string(&obj).map_err(|e| CanonicalError::Canonicalize(e.to_string()))?;
-  let digest = Sha256::digest(canonical.as_bytes());
+  let canonical = canonical_package_bytes(raw)?;
+  let digest = Sha256::digest(&canonical);
   Ok(format!("sha256:{}", hex::encode(digest)))
+}
+
+/// Recompute the canonical SHA-384 content hash (`sha384:<96-hex>`) of a package
+/// (`ADR-019` Phase 2). MUST byte-match TypeScript `computeCanonicalContentHashSha384`.
+pub fn recompute_content_hash_sha384(raw: &serde_json::Value) -> Result<String, CanonicalError> {
+  let canonical = canonical_package_bytes(raw)?;
+  let digest = Sha384::digest(&canonical);
+  Ok(format!("sha384:{}", hex::encode(digest)))
 }
 
 #[cfg(test)]

@@ -129,6 +129,14 @@ authorization by the agent's configured platform trust root. Self-signing does
 not make an author's key trusted by deployed agents. The current single-key path
 does not provide per-vendor cryptographic trust tiers.
 
+### Hybrid post-quantum (v2) dual signing
+
+Alongside Ed25519 v1 compatibility, `@justfixit/signing`, `@justfixit/jfx-lang`,
+and `justfixit-jfx` support Hybrid PQC v2 envelopes (`ML-DSA-87 + ECDSA P-384`
+with `>= 384-bit` `SHA-384` digests in `signatures.content_hash_sha384` and
+`signatures.v2`). Both classical (`ECDSA P-384 / SHA-384`) and post-quantum
+(`ML-DSA-87`) halves must verify before a v2 envelope is accepted.
+
 ### Signed package structural validation
 
 Per the normative [signature contract](../architecture/SIGNATURE_CONTRACT.md) §1.7,
@@ -140,10 +148,8 @@ absent in its in-memory signed object and confirms both cryptographic verificati
 and structural validation pass.
 
 Passing this local walkthrough still does **not** certify a package or authorize
-execution on a deployed agent. Separate release gates remain open for legacy
-structured-fixture format classification (a known issue) and developer-vs-official
-trust-root separation. Do not put a made-up certificate into a package, disable
-validation, change an agent trust key, or remove signature checks.
+execution on a deployed agent. Do not put a made-up certificate into a package,
+disable validation, change an agent trust key, or remove signature checks.
 
 Do not use `sign:fixtures` or `scripts/gen-dev-keypair.mjs` for this walkthrough.
 Those maintainer workflows can rewrite shared fixtures or key files. Ordinary

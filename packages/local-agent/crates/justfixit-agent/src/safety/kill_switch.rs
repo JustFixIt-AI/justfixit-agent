@@ -23,6 +23,7 @@ pub enum KillSwitchError {
   Io(#[from] std::io::Error),
 }
 
+#[derive(Clone)]
 pub struct KillSwitch {
   kill_file: PathBuf,
   killed: Arc<AtomicBool>,

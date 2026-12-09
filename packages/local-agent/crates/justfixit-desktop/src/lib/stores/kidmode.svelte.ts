@@ -23,6 +23,9 @@ export class KidModeStore {
       if (email) this.parentEmail = email;
       const verified = localStorage.getItem("justfixit:parentVerified");
       if (verified === "true") this.parentVerified = true;
+      if (this.state === "kid" || localStorage.getItem("justfixit:kidLastCleanup") !== null) {
+        this.scheduleDataCleanup();
+      }
     } catch { /* localStorage unavailable */ }
     this.loading = false;
   }
@@ -68,16 +71,23 @@ export class KidModeStore {
       const lastCleanup = localStorage.getItem("justfixit:kidLastCleanup");
       const now = Date.now();
       if (!lastCleanup) {
-        localStorage.setItem("justfixit:kidLastCleanup", String(now));
-      } else if (now - Number(lastCleanup) > THIRTY_DAYS_MS) {
-        localStorage.removeItem("justfixit:kidDiagHistory");
-        localStorage.removeItem("justfixit:parentEmail");
-        localStorage.removeItem("justfixit:parentVerified");
-        localStorage.removeItem("justfixit:kidMode");
-        localStorage.removeItem("justfixit:kidLastCleanup");
-        this.state = "unknown";
-        this.parentEmail = "";
-        this.parentVerified = false;
+        if (this.state === "kid") {
+          localStorage.setItem("justfixit:kidLastCleanup", String(now));
+        }
+      } else {
+        const lastMs = Number(lastCleanup);
+        if (!Number.isFinite(lastMs) || now - lastMs > THIRTY_DAYS_MS) {
+          localStorage.removeItem("justfixit:kidDiagHistory");
+          localStorage.removeItem("justfixit:parentEmail");
+          localStorage.removeItem("justfixit:parentVerified");
+          localStorage.removeItem("justfixit:kidMode");
+          localStorage.removeItem("justfixit:kidLastCleanup");
+          if (this.state === "kid") {
+            this.state = "unknown";
+          }
+          this.parentEmail = "";
+          this.parentVerified = false;
+        }
       }
     } catch { /* silent */ }
   }

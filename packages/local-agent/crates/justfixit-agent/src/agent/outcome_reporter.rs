@@ -89,11 +89,8 @@ pub struct OutcomeReporter {
 }
 
 fn build_outcome_http_client() -> reqwest::Client {
-  let builder = reqwest::Client::builder()
-    .pool_max_idle_per_host(10)
-    .pool_idle_timeout(std::time::Duration::from_secs(90))
-    .connect_timeout(std::time::Duration::from_secs(10))
-    .timeout(std::time::Duration::from_secs(30))
+  let builder = crate::security::tls::hardened_http_client_builder()
+    .expect("hardened TLS config should initialize")
     .redirect(reqwest::redirect::Policy::none());
   #[cfg(not(any(debug_assertions, test)))]
   let builder = builder.https_only(true);

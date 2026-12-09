@@ -129,7 +129,7 @@
           {:else if bootstrap.retryable}
             <button data-testid="bootstrap-try-again" onclick={() => bootstrap.retry()} class="retry-btn">Try Again</button>
           {/if}
-          <a data-testid="bootstrap-get-help" href="https://justfixit.ai/support" target="_blank" class="support-link">Get Help</a>
+          <a data-testid="bootstrap-get-help" href="https://justfixit.ai/contact" target="_blank" rel="noopener noreferrer" class="support-link">Get Help</a>
         </div>
       </div>
 

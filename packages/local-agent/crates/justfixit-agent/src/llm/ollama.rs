@@ -103,7 +103,8 @@ impl OllamaProvider {
 
   /// Create a new OllamaProvider with explicit settings.
   pub fn new(base_url: &str, connect_timeout: Duration, request_timeout: Duration) -> Self {
-    let client = Client::builder()
+    let client = crate::security::tls::hardened_http_client_builder()
+      .expect("hardened TLS config should not fail")
       .connect_timeout(connect_timeout)
       .timeout(request_timeout)
       .pool_max_idle_per_host(10)

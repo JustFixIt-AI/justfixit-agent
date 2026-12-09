@@ -33,11 +33,17 @@ use std::sync::{Arc, Mutex};
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{EnvFilter, Registry, fmt};
 
+pub mod execution_chain;
 pub mod metrics;
 pub mod otel;
 mod redact;
 pub mod uploader;
 
+pub use execution_chain::{
+  ExecutionChainError, ExecutionHashChain, ExecutionLogEntry, ExecutionStepResult,
+  GENESIS_HASH_HEX_LEN, StateDeltaValue, canonical_entry_json, compute_entry_hash, genesis_hash,
+  scrub_execution_text,
+};
 pub use metrics::{AgentMetrics, init_agent_metrics, set_global_metrics};
 pub use otel::shutdown_otel;
 pub use redact::{RedactLayer, RedactingMakeWriter, redact_string};

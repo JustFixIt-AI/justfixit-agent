@@ -1,0 +1,125 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.browser.chrome-policies.unhijack",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Remove Rogue Chrome 'Managed by Your Organization' Hijack Policies",
+    "description": "Removes unauthorized user-level Chrome homepage and startup URL hijack policies commonly installed by browser hijackers and adware that display 'Managed by your organization' on personal Windows PCs, then clears Chrome cache.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "security",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "chrome",
+      "hijack",
+      "managed-by-organization",
+      "adware",
+      "homepage",
+      "security",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_REGISTRY exists 'HKCU\\Software\\Policies\\Google\\Chrome\\HomepageLocation' == true",
+      "CHECK_REGISTRY exists 'HKCU\\Software\\Policies\\Google\\Chrome\\RestoreOnStartup' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Removing rogue user-level Chrome homepage and startup hijack policies'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "KILL_PROCESS 'chrome.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "DELETE_REGISTRY 'HKCU\\Software\\Policies\\Google\\Chrome\\HomepageLocation'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 5,
+        "op": "DELETE_REGISTRY 'HKCU\\Software\\Policies\\Google\\Chrome\\HomepageIsNewTabPage'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 6,
+        "op": "DELETE_REGISTRY 'HKCU\\Software\\Policies\\Google\\Chrome\\RestoreOnStartup'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 7,
+        "op": "DELETE_REGISTRY 'HKCU\\Software\\Policies\\Google\\Chrome\\DefaultSearchProviderSearchURL'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 8,
+        "op": "CLEAR_BROWSER_CACHE 'chrome'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 9,
+        "op": "LOG 'Cleared rogue Chrome hijack policies. Reopen Chrome to verify clean homepage and search.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Removed rogue HKCU Chrome hijack policies. Enterprise-managed devices reapply valid IT policies automatically on next gpupdate.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_REGISTRY exists 'HKCU\\Software\\Policies\\Google\\Chrome\\HomepageLocation' == false"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "b27577407e976421d7d3d0142b247837a4221acec5d2731e1383b89bae913c2d6013695477ac48f714bc631c0cc9e2ebeffe328c7bc7f0efc3612e2bdd43280e",
+      "certificate": "production-ed25519-vendor-com-justfixit-browser-chrome-policies-unhijack"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "b27577407e976421d7d3d0142b247837a4221acec5d2731e1383b89bae913c2d6013695477ac48f714bc631c0cc9e2ebeffe328c7bc7f0efc3612e2bdd43280e",
+      "certificate": "production-ed25519-platform-com-justfixit-browser-chrome-policies-unhijack"
+    },
+    "content_hash": "sha256:ee619e7d7828d11cda495a4b3d79856b82b24ce54713f08e4d08e04647309f53"
+  }
+}

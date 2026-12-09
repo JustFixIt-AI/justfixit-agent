@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use tokio::sync::watch;
 
 use crate::manifest::{self, Manifest, ManifestError};
@@ -12,6 +13,70 @@ use crate::platform;
 /// Maximum downloaded size for the agent binary (256 MiB) and fix catalog (32 MiB) (#189).
 pub const MAX_AGENT_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_CATALOG_BYTES: u64 = 32 * 1024 * 1024;
+
+/// ADR-018 domain-separation prefix signed immediately ahead of raw `catalog.json`
+/// bytes so catalog signatures can never collide with agent binaries, remote config,
+/// or JFX packages under the shared Ed25519 root key (`BUG-040`, `BUG-043`).
+///
+/// Must stay byte-for-byte identical to `justfixit-agent/src/cache/catalog.rs::CATALOG_SIG_DOMAIN`
+/// and `scripts/build-catalog.mjs`.
+pub const CATALOG_SIG_DOMAIN: &[u8] = b"justfixit-catalog-v1\n";
+
+/// Domain-separation prefix signed immediately ahead of `<agent>.release.json`
+/// bytes (`BUG-018`). Prevents cross-protocol signature replay with raw binaries,
+/// catalogs, or remote config under the shared Ed25519 release root key.
+pub const AGENT_RELEASE_SIG_DOMAIN: &[u8] = b"justfixit-agent-release-v1\n";
+
+/// Maximum permitted size for `<agent>.release.json` (64 KiB, `BUG-018`).
+pub const MAX_AGENT_RELEASE_RECORD_BYTES: u64 = 64 * 1024;
+
+/// Maximum permitted size for `<agent>.release.json.sig` (512 bytes, `BUG-018`).
+pub const MAX_AGENT_RELEASE_SIG_BYTES: u64 = 512;
+
+/// Filename for the per-user monotonic verified-agent high-water-mark floor
+/// stored inside `~/.justfixit/bin/` (`BUG-018`).
+pub const HIGH_WATER_MARK_FILE: &str = ".verified-agent-floor.json";
+
+/// Maximum permitted size for `.verified-agent-floor.json` (4 KiB, `BUG-018`).
+pub const MAX_HIGH_WATER_MARK_BYTES: u64 = 4 * 1024;
+
+/// Signed release metadata binding an installed `justfixit-agent` binary's
+/// semantic version, target platform, and SHA-256 digest (`BUG-018`).
+///
+/// Stored beside the installed binary as `<agent>.release.json` with a detached
+/// 128-hex Ed25519 signature at `<agent>.release.json.sig` over
+/// `AGENT_RELEASE_SIG_DOMAIN || release_json_bytes`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct AgentReleaseRecord {
+  pub agent_version: String,
+  pub platform: String,
+  pub sha256: String,
+}
+
+/// Pair of an [`AgentReleaseRecord`] and its detached hex Ed25519 signature
+/// (`BUG-018`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct SignedAgentReleaseRecord {
+  pub record: AgentReleaseRecord,
+  pub ed25519_sig: String,
+}
+
+/// Per-user monotonic high-water-mark floor persisted at
+/// `~/.justfixit/bin/.verified-agent-floor.json` (`BUG-018`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct VerifiedAgentFloor {
+  pub highest_verified_version: String,
+  pub platform: String,
+  pub updated_at: String,
+}
+
+/// Launch-time downgrade policy for installed agent selection (`BUG-018`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AgentLaunchPolicy {
+  /// Explicit local UI rollback opt-in. MUST NEVER be enabled by remote
+  /// manifest or config input; defaults to `false`.
+  pub allow_local_rollback: bool,
+}
 
 // Trusted Ed25519 key for agent-binary distribution.
 //
@@ -279,6 +344,7 @@ impl BootstrapManager {
           &platform_download.sha256,
           &platform_download.ed25519_sig,
           MAX_AGENT_BYTES,
+          None,
           DownloadTrustPolicy::SignedArtifact,
           "downloading_agent",
           "Downloading engine...",
@@ -290,11 +356,18 @@ impl BootstrapManager {
       self.update_status("checking", 0.5, "Dev mode — skipping agent download");
     }
 
-    // BUG-018: record the manifest version of the verified agent so launch-time
-    // resolution can refuse to prefer an older installed agent over a newer
-    // bundled helper (version floor).
+    // BUG-018: keep diagnostic `.version` sidecar and fetch/verify the signed
+    // `<agent>.release.json` + `<agent>.release.json.sig` release record when
+    // served alongside the binary. Launch-time resolution strictly requires the
+    // signed release record and never trusts plain `.version` alone.
     if !is_dev_mode {
       write_sidecar_version(&agent_path, &agent.version)?;
+      if let Err(e) =
+        fetch_and_store_agent_release_record(&platform_download.url, &agent_path, &platform_key)
+          .await
+      {
+        log::warn!("[bootstrap] signed agent release record not updated: {e}");
+      }
     }
 
     // Model download is opt-in from the UI — just report availability
@@ -309,7 +382,7 @@ impl BootstrapManager {
     let catalog_needs_update = if catalog_is_dev {
       false
     } else if catalog_path.exists() {
-      read_verified_file_bytes(
+      read_verified_catalog_bytes(
         &catalog_path,
         &catalog.sha256,
         &catalog.ed25519_sig,
@@ -328,6 +401,7 @@ impl BootstrapManager {
           &catalog.sha256,
           &catalog.ed25519_sig,
           MAX_CATALOG_BYTES,
+          Some(CATALOG_SIG_DOMAIN),
           DownloadTrustPolicy::FirstPartyOnly,
           "downloading_catalog",
           "Updating fix catalog...",
@@ -363,6 +437,7 @@ impl BootstrapManager {
     expected_sha256: &str,
     expected_sig: &str,
     max_bytes: u64,
+    sig_domain: Option<&[u8]>,
     trust_policy: DownloadTrustPolicy,
     stage: &str,
     message: &str,
@@ -395,6 +470,7 @@ impl BootstrapManager {
           expected_sha256,
           expected_sig,
           max_bytes,
+          sig_domain,
           stage,
           message,
           progress_floor,
@@ -423,6 +499,7 @@ impl BootstrapManager {
     expected_sha256: &str,
     expected_sig: &str,
     max_bytes: u64,
+    sig_domain: Option<&[u8]>,
     stage: &str,
     message: &str,
     progress_floor: f64,
@@ -533,7 +610,12 @@ impl BootstrapManager {
         "downloaded file size changed during verification for {url}"
       )));
     }
-    if !verify_ed25519_any(&file_data, expected_sig.trim(), TRUSTED_SIGNING_KEYS) {
+    if !verify_ed25519_any_with_domain(
+      sig_domain,
+      &file_data,
+      expected_sig.trim(),
+      TRUSTED_SIGNING_KEYS,
+    ) {
       // Dev-mode bypass: only in debug builds, never in release.
       #[cfg(debug_assertions)]
       {
@@ -608,15 +690,44 @@ fn write_atomic_text(dir: &Path, dest: &Path, content: &str) -> std::io::Result<
   Ok(())
 }
 
+/// True when `meta` describes a symlink or Windows reparse point (junction/symlink).
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+  if meta.file_type().is_symlink() {
+    return true;
+  }
+  #[cfg(windows)]
+  {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+      return true;
+    }
+  }
+  false
+}
+
 /// Read a regular, non-symlink file up to `max_bytes`, failing closed on
-/// symlinks, special files (FIFOs/devices), or oversized files (#189).
+/// symlinks (via `symlink_metadata`, Unix `O_NOFOLLOW`, and post-open
+/// `file.metadata()`), Windows reparse points, special files (FIFOs/devices),
+/// or oversized files (#189, `BUG-018`).
 fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
   let meta = std::fs::symlink_metadata(path).ok()?;
-  if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > max_bytes {
+  if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() || meta.len() > max_bytes {
     return None;
   }
-  let file = std::fs::File::open(path).ok()?;
-  let mut buf = Vec::with_capacity(meta.len().min(max_bytes) as usize);
+  let mut opts = std::fs::OpenOptions::new();
+  opts.read(true);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    opts.custom_flags(libc::O_NOFOLLOW);
+  }
+  let file = opts.open(path).ok()?;
+  let fd_meta = file.metadata().ok()?;
+  if !fd_meta.file_type().is_file() || fd_meta.len() > max_bytes {
+    return None;
+  }
+  let mut buf = Vec::with_capacity(fd_meta.len().min(max_bytes) as usize);
   file
     .take(max_bytes.saturating_add(1))
     .read_to_end(&mut buf)
@@ -671,19 +782,471 @@ pub fn agent_signature_path(binary_path: &Path) -> PathBuf {
 }
 
 /// Sidecar version path for a verified on-disk agent binary (`<binary>.version`).
+///
+/// Retained strictly as non-authoritative diagnostic metadata; launch-time
+/// version floor and downgrade checks require a cryptographically signed
+/// [`agent_release_record_path`] + [`agent_release_sig_path`] pair (`BUG-018`).
 pub fn agent_version_path(binary_path: &Path) -> PathBuf {
   let mut os = binary_path.as_os_str().to_os_string();
   os.push(".version");
   PathBuf::from(os)
 }
 
-/// Atomically persist the manifest version alongside a verified agent binary.
+/// Sidecar signed release metadata path for an on-disk agent binary
+/// (`<binary>.release.json`, `BUG-018`).
+pub fn agent_release_record_path(binary_path: &Path) -> PathBuf {
+  let mut os = binary_path.as_os_str().to_os_string();
+  os.push(".release.json");
+  PathBuf::from(os)
+}
+
+/// Sidecar detached Ed25519 signature path for `<binary>.release.json`
+/// (`<binary>.release.json.sig`, `BUG-018`).
+pub fn agent_release_sig_path(binary_path: &Path) -> PathBuf {
+  let mut os = binary_path.as_os_str().to_os_string();
+  os.push(".release.json.sig");
+  PathBuf::from(os)
+}
+
+/// Path to the per-user monotonic verified-agent floor file inside `bin_dir`
+/// (`<bin_dir>/.verified-agent-floor.json`, `BUG-018`).
+pub fn high_water_mark_path(bin_dir: &Path) -> PathBuf {
+  bin_dir.join(HIGH_WATER_MARK_FILE)
+}
+
+/// Atomically persist the diagnostic manifest version alongside a verified agent binary.
 fn write_sidecar_version(artifact_path: &Path, version: &str) -> std::io::Result<()> {
   let version_path = agent_version_path(artifact_path);
   let parent = version_path
     .parent()
     .ok_or_else(|| std::io::Error::other("invalid sidecar version path"))?;
   write_atomic_text(parent, &version_path, version.trim())
+}
+
+/// Atomically persist a verified `<binary>.release.json` and
+/// `<binary>.release.json.sig` pair alongside `artifact_path` (`BUG-018`).
+pub fn write_signed_agent_release_record(
+  artifact_path: &Path,
+  record_json_bytes: &[u8],
+  sig_hex: &str,
+) -> std::io::Result<()> {
+  let record_path = agent_release_record_path(artifact_path);
+  let sig_path = agent_release_sig_path(artifact_path);
+  let parent = record_path
+    .parent()
+    .ok_or_else(|| std::io::Error::other("invalid sidecar release record path"))?;
+  let record_text = std::str::from_utf8(record_json_bytes)
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+  write_atomic_text(parent, &record_path, record_text)?;
+  write_atomic_text(parent, &sig_path, sig_hex.trim())
+}
+
+/// Stream an HTTP response body into memory with a strict hard byte ceiling
+/// (`max_bytes`) so a malicious or misconfigured server omitting or spoofing
+/// `Content-Length` cannot cause unbounded allocation (`BUG-018`).
+async fn read_bounded_response_bytes(
+  resp: reqwest::Response,
+  max_bytes: u64,
+  label: &str,
+) -> Result<Vec<u8>, String> {
+  use futures_util::StreamExt;
+
+  if resp.content_length().is_some_and(|len| len > max_bytes) {
+    return Err(format!("{label} exceeds {max_bytes} bytes"));
+  }
+  let cap = resp.content_length().unwrap_or(0).min(max_bytes) as usize;
+  let mut out = Vec::with_capacity(cap);
+  let mut stream = resp.bytes_stream();
+  while let Some(chunk) = stream.next().await {
+    let chunk = chunk.map_err(|e| format!("failed streaming {label}: {e}"))?;
+    if (out.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
+      return Err(format!("{label} exceeded {max_bytes} bytes during stream"));
+    }
+    out.extend_from_slice(&chunk);
+  }
+  Ok(out)
+}
+
+/// Fetch `<artifact_url>.release.json` and `<artifact_url>.release.json.sig`,
+/// verify the domain-separated Ed25519 signature + platform + binary SHA-256
+/// before writing anything to disk, and persist them atomically alongside
+/// `agent_path` (`BUG-018`).
+async fn fetch_and_store_agent_release_record(
+  artifact_url: &str,
+  agent_path: &Path,
+  expected_platform: &str,
+) -> Result<(), String> {
+  let record_url = format!("{artifact_url}.release.json");
+  let sig_url = format!("{artifact_url}.release.json.sig");
+  manifest::validate_trusted_artifact_download_url(&record_url)?;
+  manifest::validate_trusted_artifact_download_url(&sig_url)?;
+  let client = manifest::build_hardened_artifact_client(30).map_err(|e| e.to_string())?;
+
+  let record_resp = client
+    .get(&record_url)
+    .send()
+    .await
+    .map_err(|e| format!("failed to fetch {record_url}: {e}"))?
+    .error_for_status()
+    .map_err(|e| format!("HTTP error fetching {record_url}: {e}"))?;
+  let record_bytes = read_bounded_response_bytes(
+    record_resp,
+    MAX_AGENT_RELEASE_RECORD_BYTES,
+    "release record",
+  )
+  .await?;
+
+  let sig_resp = client
+    .get(&sig_url)
+    .send()
+    .await
+    .map_err(|e| format!("failed to fetch {sig_url}: {e}"))?
+    .error_for_status()
+    .map_err(|e| format!("HTTP error fetching {sig_url}: {e}"))?;
+  let sig_bytes =
+    read_bounded_response_bytes(sig_resp, MAX_AGENT_RELEASE_SIG_BYTES, "release signature").await?;
+  let sig_hex = std::str::from_utf8(&sig_bytes)
+    .map_err(|e| format!("non-UTF-8 release signature: {e}"))?
+    .trim();
+
+  let binary_bytes = read_regular_file_bounded(agent_path, MAX_AGENT_BYTES).ok_or_else(|| {
+    format!(
+      "cannot read non-symlink agent binary {} for SHA-256 binding check",
+      agent_path.display()
+    )
+  })?;
+  verify_signed_agent_release_record_bytes(
+    &binary_bytes,
+    agent_path,
+    &record_bytes,
+    sig_hex,
+    TRUSTED_SIGNING_KEYS,
+    expected_platform,
+  )?;
+
+  write_signed_agent_release_record(agent_path, &record_bytes, sig_hex)
+    .map_err(|e| format!("failed persisting signed release record: {e}"))
+}
+
+/// Strictly validate SemVer 2.0.0 syntax (`MAJOR.MINOR.PATCH[-prerelease][+build]`),
+/// including §9 (numeric prerelease identifiers must not include leading zeroes).
+///
+/// Unlike [`parse_version`] (which tolerates legacy partial version strings for
+/// minimum-shell checks), signed agent release records and high-water-mark floors
+/// reject malformed versions fail-closed (`BUG-018`).
+pub fn is_valid_semver(version: &str) -> bool {
+  if version.is_empty() || version.len() > 128 || version.trim() != version {
+    return false;
+  }
+  let (without_build, build) = match version.split_once('+') {
+    Some((head, b)) => (head, Some(b)),
+    None => (version, None),
+  };
+  if let Some(b) = build {
+    if b.is_empty()
+      || !b.split('.').all(|id| {
+        !id.is_empty()
+          && id
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-')
+      })
+    {
+      return false;
+    }
+  }
+  let (core, pre) = match without_build.split_once('-') {
+    Some((c, p)) => (c, Some(p)),
+    None => (without_build, None),
+  };
+  if let Some(p) = pre {
+    if p.is_empty()
+      || !p.split('.').all(|id| {
+        if id.is_empty()
+          || !id
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-')
+        {
+          return false;
+        }
+        // SemVer 2.0.0 §9: numeric prerelease identifiers MUST NOT include leading zeroes.
+        let is_numeric = id.bytes().all(|ch| ch.is_ascii_digit());
+        !is_numeric || id.len() == 1 || !id.starts_with('0')
+      })
+    {
+      return false;
+    }
+  }
+  let mut parts = core.split('.');
+  let (Some(major), Some(minor), Some(patch), None) =
+    (parts.next(), parts.next(), parts.next(), parts.next())
+  else {
+    return false;
+  };
+  [major, minor, patch].iter().all(|seg| {
+    !seg.is_empty()
+      && seg.bytes().all(|b| b.is_ascii_digit())
+      && (seg.len() == 1 || !seg.starts_with('0'))
+      && seg.parse::<u32>().is_ok()
+  })
+}
+
+/// Decode an exact 64-hex-character SHA-256 string into 32 raw bytes.
+fn decode_sha256_hex(hex_str: &str) -> Option<[u8; 32]> {
+  let trimmed = hex_str.trim();
+  if trimmed.len() != 64 {
+    return None;
+  }
+  let decoded = hex::decode(trimmed).ok()?;
+  decoded.try_into().ok()
+}
+
+/// Verify raw `<agent>.release.json` bytes + detached signature against
+/// `trusted_keys`, `expected_platform`, and an already-loaded `binary_bytes`
+/// buffer (single-read verification eliminates dual-read TOCTOU).
+fn verify_signed_agent_release_record_bytes(
+  binary_bytes: &[u8],
+  binary_path: &Path,
+  record_bytes: &[u8],
+  sig_hex: &str,
+  trusted_keys: &[[u8; 32]],
+  expected_platform: &str,
+) -> Result<AgentReleaseRecord, String> {
+  if trusted_keys.is_empty() {
+    return Err("no trusted signing keys configured".into());
+  }
+  if expected_platform.trim().is_empty() {
+    return Err("expected platform must not be empty".into());
+  }
+  if record_bytes.len() as u64 > MAX_AGENT_RELEASE_RECORD_BYTES {
+    return Err(format!(
+      "agent release record exceeds maximum size ({MAX_AGENT_RELEASE_RECORD_BYTES} bytes)"
+    ));
+  }
+  let sig_hex = sig_hex.trim();
+  if sig_hex.len() != 128 {
+    return Err("agent release signature must be 128 hex characters (64-byte Ed25519)".into());
+  }
+  if !verify_ed25519_any_with_domain(
+    Some(AGENT_RELEASE_SIG_DOMAIN),
+    record_bytes,
+    sig_hex,
+    trusted_keys,
+  ) {
+    return Err(
+      "agent release record failed domain-separated Ed25519 signature verification".into(),
+    );
+  }
+
+  let record: AgentReleaseRecord = serde_json::from_slice(record_bytes)
+    .map_err(|e| format!("invalid agent release record JSON: {e}"))?;
+
+  if record.platform != expected_platform {
+    return Err(format!(
+      "agent release record platform mismatch: record='{}', expected='{expected_platform}'",
+      record.platform
+    ));
+  }
+  if !is_valid_semver(&record.agent_version) {
+    return Err(format!(
+      "agent release record contains invalid SemVer version '{}'",
+      record.agent_version
+    ));
+  }
+
+  let expected_digest = decode_sha256_hex(&record.sha256)
+    .ok_or_else(|| "agent release record sha256 must be 64 hex characters".to_string())?;
+
+  let actual_digest: [u8; 32] = Sha256::digest(binary_bytes).into();
+  if !bool::from(actual_digest.ct_eq(&expected_digest)) {
+    return Err(format!(
+      "agent binary {} SHA-256 does not match signed release record",
+      binary_path.display()
+    ));
+  }
+
+  Ok(record)
+}
+
+/// Read `<agent>.release.json` + `<agent>.release.json.sig` beside `binary_path`
+/// and verify them against an already-loaded `binary_bytes` buffer.
+fn verify_signed_agent_release_record_for_bytes(
+  binary_bytes: &[u8],
+  binary_path: &Path,
+  trusted_keys: &[[u8; 32]],
+  expected_platform: &str,
+) -> Result<AgentReleaseRecord, String> {
+  let record_path = agent_release_record_path(binary_path);
+  let sig_path = agent_release_sig_path(binary_path);
+
+  let record_bytes = read_regular_file_bounded(&record_path, MAX_AGENT_RELEASE_RECORD_BYTES)
+    .ok_or_else(|| {
+      format!(
+        "missing, symlinked, or oversized agent release record {}",
+        record_path.display()
+      )
+    })?;
+  let sig_bytes =
+    read_regular_file_bounded(&sig_path, MAX_AGENT_RELEASE_SIG_BYTES).ok_or_else(|| {
+      format!(
+        "missing, symlinked, or oversized agent release signature {}",
+        sig_path.display()
+      )
+    })?;
+  let sig_hex = String::from_utf8(sig_bytes).map_err(|e| {
+    format!(
+      "non-UTF-8 agent release signature {}: {e}",
+      sig_path.display()
+    )
+  })?;
+
+  verify_signed_agent_release_record_bytes(
+    binary_bytes,
+    binary_path,
+    &record_bytes,
+    sig_hex.trim(),
+    trusted_keys,
+    expected_platform,
+  )
+}
+
+/// Verify `<agent>.release.json` + `<agent>.release.json.sig` beside
+/// `binary_path` against `trusted_keys` and `expected_platform` (`BUG-018`).
+///
+/// Enforces fail-closed:
+/// - Rejects symlinks (with Unix `O_NOFOLLOW`), Windows reparse points, and
+///   non-regular files on `<agent>.release.json`, `<agent>.release.json.sig`,
+///   and `binary_path`.
+/// - Caps `<agent>.release.json` at 64 KiB and `<agent>.release.json.sig` at
+///   512 bytes (exact 128-hex Ed25519 signature).
+/// - Verifies Ed25519 signature over `AGENT_RELEASE_SIG_DOMAIN || bytes`
+///   (rejecting raw/cross-domain signatures).
+/// - Verifies `record.platform == expected_platform` and strict SemVer syntax.
+/// - Recomputes SHA-256 of `binary_path` and checks constant-time equality
+///   against `record.sha256`.
+pub fn verify_signed_agent_release_record(
+  binary_path: &Path,
+  trusted_keys: &[[u8; 32]],
+  expected_platform: &str,
+) -> Result<AgentReleaseRecord, String> {
+  let binary_bytes = read_regular_file_bounded(binary_path, MAX_AGENT_BYTES).ok_or_else(|| {
+    format!(
+      "cannot read non-symlink agent binary {} for SHA-256 binding check",
+      binary_path.display()
+    )
+  })?;
+  verify_signed_agent_release_record_for_bytes(
+    &binary_bytes,
+    binary_path,
+    trusted_keys,
+    expected_platform,
+  )
+}
+
+/// Read the persisted per-user verified-agent high-water-mark version from
+/// `<bin_dir>/.verified-agent-floor.json` (`BUG-018`).
+///
+/// Returns `Ok(None)` only when the floor file does not exist yet. Rejects
+/// symlinks, Windows reparse points, oversized files, corrupt JSON, and invalid
+/// SemVer strings fail-closed (`Err`).
+pub fn read_high_water_mark(bin_dir: &Path) -> Result<Option<String>, String> {
+  let floor_path = high_water_mark_path(bin_dir);
+  match std::fs::symlink_metadata(&floor_path) {
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    Err(e) => {
+      return Err(format!(
+        "cannot stat high-water-mark floor {}: {e}",
+        floor_path.display()
+      ));
+    }
+    Ok(meta) => {
+      if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
+        return Err(format!(
+          "refusing symlink or non-regular high-water-mark floor {}",
+          floor_path.display()
+        ));
+      }
+      if meta.len() > MAX_HIGH_WATER_MARK_BYTES {
+        return Err(format!(
+          "high-water-mark floor {} exceeds {MAX_HIGH_WATER_MARK_BYTES} bytes",
+          floor_path.display()
+        ));
+      }
+    }
+  }
+
+  let bytes =
+    read_regular_file_bounded(&floor_path, MAX_HIGH_WATER_MARK_BYTES).ok_or_else(|| {
+      format!(
+        "failed bounded read of high-water-mark floor {}",
+        floor_path.display()
+      )
+    })?;
+  let floor: VerifiedAgentFloor = serde_json::from_slice(&bytes)
+    .map_err(|e| format!("invalid high-water-mark floor JSON: {e}"))?;
+  if !is_valid_semver(&floor.highest_verified_version) {
+    return Err(format!(
+      "high-water-mark floor contains invalid SemVer version '{}'",
+      floor.highest_verified_version
+    ));
+  }
+  Ok(Some(floor.highest_verified_version))
+}
+
+/// Monotonically advance and atomically persist (`0o600`, rejecting symlinks)
+/// the per-user verified-agent high-water-mark floor in
+/// `<bin_dir>/.verified-agent-floor.json` (`BUG-018`).
+///
+/// If an existing floor is already `>= version`, the file is left untouched and
+/// the existing higher version is returned.
+pub fn record_high_water_mark(
+  bin_dir: &Path,
+  version: &str,
+  platform_key: &str,
+) -> Result<String, String> {
+  if !is_valid_semver(version) {
+    return Err(format!(
+      "cannot record invalid SemVer high-water-mark '{version}'"
+    ));
+  }
+  if platform_key.trim().is_empty() {
+    return Err("platform must not be empty when recording high-water-mark".into());
+  }
+  if let Ok(dir_meta) = std::fs::symlink_metadata(bin_dir) {
+    if is_symlink_or_reparse(&dir_meta) || !dir_meta.file_type().is_dir() {
+      return Err(format!(
+        "refusing to write high-water-mark into symlink or non-directory {}",
+        bin_dir.display()
+      ));
+    }
+  }
+
+  if let Some(existing) = read_high_water_mark(bin_dir)? {
+    if version_satisfies(&existing, version) {
+      return Ok(existing);
+    }
+  }
+
+  let floor_path = high_water_mark_path(bin_dir);
+  if let Ok(meta) = std::fs::symlink_metadata(&floor_path) {
+    if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
+      return Err(format!(
+        "refusing to overwrite symlink or non-regular floor file {}",
+        floor_path.display()
+      ));
+    }
+  }
+
+  let floor = VerifiedAgentFloor {
+    highest_verified_version: version.to_string(),
+    platform: platform_key.to_string(),
+    updated_at: chrono::Utc::now().to_rfc3339(),
+  };
+  let payload = serde_json::to_vec_pretty(&floor)
+    .map_err(|e| format!("failed serializing high-water-mark floor: {e}"))?;
+  crate::logging::write_private_atomic(&floor_path, &payload)
+    .map_err(|e| format!("failed writing high-water-mark floor: {e}"))?;
+
+  Ok(version.to_string())
 }
 
 /// Version of the agent helper bundled inside the desktop app. The helper is
@@ -693,17 +1256,121 @@ pub fn bundled_agent_version() -> &'static str {
   env!("CARGO_PKG_VERSION")
 }
 
-/// Version floor (BUG-018): true only when the bootstrap-installed agent at
-/// `binary_path` has a recorded `<binary>.version` that is >= `floor`. A missing,
-/// unreadable or empty version counts as unknown and fails the floor, so an
-/// older (still validly signed) agent in `~/.justfixit/bin` never shadows a
-/// newer bundled helper.
+/// Verify that an installed agent binary in `~/.justfixit/bin` is eligible to
+/// launch ahead of the bundled helper (`BUG-018`).
+///
+/// Enforces all four anti-downgrade and integrity gates fail-closed:
+/// 1. Binary signature (`<agent>.sig`) verifies against `trusted_keys`.
+/// 2. Signed release record (`<agent>.release.json` + `.sig`) verifies over
+///    `AGENT_RELEASE_SIG_DOMAIN || bytes`, matches `expected_platform`, carries
+///    valid SemVer, and binds the binary's exact SHA-256 digest. A plain-text
+///    `.version` sidecar without a valid signed release record fails closed.
+/// 3. `record.agent_version >= bundled_floor` AND (unless
+///    `policy.allow_local_rollback` is set by an explicit local UI action)
+///    `record.agent_version >= high_water_mark`.
+/// 4. Advances the monotonic high-water-mark floor when
+///    `record.agent_version > current_hwm`.
+pub fn verify_installed_agent_for_launch_with_keys(
+  binary_path: &Path,
+  bundled_floor: &str,
+  expected_platform: &str,
+  trusted_keys: &[[u8; 32]],
+  policy: AgentLaunchPolicy,
+) -> Result<AgentReleaseRecord, String> {
+  if trusted_keys.is_empty() {
+    return Err("no trusted signing keys configured".into());
+  }
+
+  // Single-read via `O_NOFOLLOW`: verify BOTH `<agent>.sig` AND
+  // `<agent>.release.json` SHA-256 over the exact same byte buffer so a
+  // concurrent local swap cannot split the two checks (`P1-4`).
+  let binary_bytes = read_regular_file_bounded(binary_path, MAX_AGENT_BYTES).ok_or_else(|| {
+    format!(
+      "missing, symlinked, or oversized agent binary {}",
+      binary_path.display()
+    )
+  })?;
+
+  let sig_path = agent_signature_path(binary_path);
+  let sig_bytes = read_regular_file_bounded(&sig_path, 512).ok_or_else(|| {
+    format!(
+      "missing or invalid agent signature file {}",
+      sig_path.display()
+    )
+  })?;
+  let sig_hex = String::from_utf8(sig_bytes)
+    .map_err(|e| format!("non-UTF-8 agent signature {}: {e}", sig_path.display()))?;
+  if !verify_ed25519_any(&binary_bytes, sig_hex.trim(), trusted_keys) {
+    return Err(format!(
+      "agent binary {} failed Ed25519 signature verification against trusted signing keys",
+      binary_path.display()
+    ));
+  }
+
+  let record = verify_signed_agent_release_record_for_bytes(
+    &binary_bytes,
+    binary_path,
+    trusted_keys,
+    expected_platform,
+  )?;
+
+  if !version_satisfies(&record.agent_version, bundled_floor) {
+    return Err(format!(
+      "installed agent version {} is below bundled floor {bundled_floor}",
+      record.agent_version
+    ));
+  }
+
+  let bin_dir = binary_path.parent().ok_or_else(|| {
+    format!(
+      "agent binary {} has no parent directory",
+      binary_path.display()
+    )
+  })?;
+
+  let current_hwm = read_high_water_mark(bin_dir)?;
+  if let Some(ref hwm) = current_hwm {
+    if !policy.allow_local_rollback && !version_satisfies(&record.agent_version, hwm) {
+      return Err(format!(
+        "installed agent version {} is below persisted high-water-mark {hwm} (rollback not enabled)",
+        record.agent_version
+      ));
+    }
+  }
+
+  let should_advance = match current_hwm.as_deref() {
+    None => true,
+    Some(hwm) => version_strictly_greater(&record.agent_version, hwm),
+  };
+  if should_advance {
+    record_high_water_mark(bin_dir, &record.agent_version, expected_platform)?;
+  }
+
+  Ok(record)
+}
+
+/// Launch-time eligibility check using the compiled-in [`TRUSTED_SIGNING_KEYS`]
+/// and current runtime platform (`BUG-018`).
+pub fn verify_installed_agent_for_launch(
+  binary_path: &Path,
+  bundled_floor: &str,
+  policy: AgentLaunchPolicy,
+) -> Result<AgentReleaseRecord, String> {
+  verify_installed_agent_for_launch_with_keys(
+    binary_path,
+    bundled_floor,
+    &platform::detect_platform(),
+    TRUSTED_SIGNING_KEYS,
+    policy,
+  )
+}
+
+/// Version floor (`BUG-018`): true only when the bootstrap-installed agent at
+/// `binary_path` passes binary signature verification, domain-separated signed
+/// release-record verification (SHA-256 + platform binding), bundled version
+/// floor `>= floor`, and the persisted per-user high-water-mark floor.
 pub fn installed_agent_meets_version_floor(binary_path: &Path, floor: &str) -> bool {
-  read_regular_file_bounded(&agent_version_path(binary_path), 64)
-    .and_then(|bytes| String::from_utf8(bytes).ok())
-    .map(|v| v.trim().to_string())
-    .filter(|v| !v.is_empty())
-    .is_some_and(|v| version_satisfies(&v, floor))
+  verify_installed_agent_for_launch(binary_path, floor, AgentLaunchPolicy::default()).is_ok()
 }
 
 /// Atomically persist the hex Ed25519 signature alongside a verified artifact.
@@ -719,20 +1386,60 @@ fn write_sidecar_sig(artifact_path: &Path, sig_hex: &str) -> std::io::Result<()>
 /// SHA-256 and [`TRUSTED_SIGNING_KEYS`] Ed25519 signature (#189).
 ///
 /// Rejects symlinks, special files (FIFOs), and files exceeding `max_bytes`.
-/// Returns the verified bytes so callers (e.g. `catalog::refresh`) do not need
-/// to re-read from disk.
+/// For raw-signed artifacts such as agent binaries; use
+/// [`read_verified_catalog_bytes`] for ADR-018 domain-separated catalogs.
 pub fn read_verified_file_bytes(
   path: &Path,
   expected_sha256: &str,
   expected_sig: &str,
   max_bytes: u64,
 ) -> Option<Vec<u8>> {
+  read_verified_file_bytes_with_keys(
+    path,
+    expected_sha256,
+    expected_sig,
+    max_bytes,
+    None,
+    TRUSTED_SIGNING_KEYS,
+  )
+}
+
+/// Single-read bounded verification of an on-disk `catalog.json` against BOTH
+/// raw-byte SHA-256 and ADR-018 domain-separated Ed25519 signature
+/// (`CATALOG_SIG_DOMAIN || bytes`) under [`TRUSTED_SIGNING_KEYS`] (`BUG-043`).
+///
+/// Rejects symlinks, special files (FIFOs), oversized files, and raw
+/// un-prefixed signatures fail-closed.
+pub fn read_verified_catalog_bytes(
+  path: &Path,
+  expected_sha256: &str,
+  expected_sig: &str,
+  max_bytes: u64,
+) -> Option<Vec<u8>> {
+  read_verified_file_bytes_with_keys(
+    path,
+    expected_sha256,
+    expected_sig,
+    max_bytes,
+    Some(CATALOG_SIG_DOMAIN),
+    TRUSTED_SIGNING_KEYS,
+  )
+}
+
+fn read_verified_file_bytes_with_keys(
+  path: &Path,
+  expected_sha256: &str,
+  expected_sig: &str,
+  max_bytes: u64,
+  sig_domain: Option<&[u8]>,
+  keys: &[[u8; 32]],
+) -> Option<Vec<u8>> {
   let bytes = read_regular_file_bounded(path, max_bytes)?;
   let actual_sha256 = format!("{:x}", Sha256::digest(&bytes));
   if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
     return None;
   }
-  if !verify_ed25519_any(&bytes, expected_sig.trim(), TRUSTED_SIGNING_KEYS) {
+  if !verify_ed25519_any_with_domain(sig_domain, &bytes, expected_sig.trim(), keys) {
     return None;
   }
   Some(bytes)
@@ -748,8 +1455,14 @@ pub fn verify_file_ed25519(path: &Path, expected_sig: &str, max_bytes: u64) -> b
 }
 
 /// Verify an installed `justfixit-agent` binary on disk using its `<binary>.sig`
-/// sidecar against the compiled-in [`TRUSTED_SIGNING_KEYS`] before spawning it (#189).
-pub fn verify_installed_agent_binary(binary_path: &Path) -> Result<(), String> {
+/// sidecar against explicit `trusted_keys` before spawning it (#189, `BUG-018`).
+pub fn verify_installed_agent_binary_with_keys(
+  binary_path: &Path,
+  trusted_keys: &[[u8; 32]],
+) -> Result<(), String> {
+  if trusted_keys.is_empty() {
+    return Err("no trusted signing keys configured".into());
+  }
   let sig_path = agent_signature_path(binary_path);
   let sig_bytes = read_regular_file_bounded(&sig_path, 512).ok_or_else(|| {
     format!(
@@ -759,13 +1472,25 @@ pub fn verify_installed_agent_binary(binary_path: &Path) -> Result<(), String> {
   })?;
   let sig_hex = String::from_utf8(sig_bytes)
     .map_err(|e| format!("non-UTF-8 agent signature {}: {e}", sig_path.display()))?;
-  if !verify_file_ed25519(binary_path, sig_hex.trim(), MAX_AGENT_BYTES) {
+  let Some(binary_bytes) = read_regular_file_bounded(binary_path, MAX_AGENT_BYTES) else {
+    return Err(format!(
+      "missing, symlinked, or oversized agent binary {}",
+      binary_path.display()
+    ));
+  };
+  if !verify_ed25519_any(&binary_bytes, sig_hex.trim(), trusted_keys) {
     return Err(format!(
       "agent binary {} failed Ed25519 signature verification against trusted signing keys",
       binary_path.display()
     ));
   }
   Ok(())
+}
+
+/// Verify an installed `justfixit-agent` binary on disk using its `<binary>.sig`
+/// sidecar against the compiled-in [`TRUSTED_SIGNING_KEYS`] before spawning it (#189).
+pub fn verify_installed_agent_binary(binary_path: &Path) -> Result<(), String> {
+  verify_installed_agent_binary_with_keys(binary_path, TRUSTED_SIGNING_KEYS)
 }
 
 /// The keys a downloaded artifact must be signed by. Exposed so the catalog
@@ -799,6 +1524,36 @@ pub fn agent_file_name() -> &'static str {
 /// in the field, so a shell must accept either.
 pub fn verify_ed25519_any(data: &[u8], sig_hex: &str, keys: &[[u8; 32]]) -> bool {
   keys.iter().any(|k| verify_ed25519(data, sig_hex, k))
+}
+
+/// Verify a detached Ed25519 signature over `domain || data` (when `domain` is
+/// `Some`) or raw `data` (when `domain` is `None`) against ANY key in `keys`.
+///
+/// Fails closed: when `domain` is `Some(_)`, a signature over raw `data`
+/// without the prefix is rejected.
+pub fn verify_ed25519_any_with_domain(
+  domain: Option<&[u8]>,
+  data: &[u8],
+  sig_hex: &str,
+  keys: &[[u8; 32]],
+) -> bool {
+  match domain {
+    Some(prefix) => {
+      let mut msg = Vec::with_capacity(prefix.len().saturating_add(data.len()));
+      msg.extend_from_slice(prefix);
+      msg.extend_from_slice(data);
+      verify_ed25519_any(&msg, sig_hex, keys)
+    }
+    None => verify_ed25519_any(data, sig_hex, keys),
+  }
+}
+
+/// Verify an ADR-018 detached Ed25519 catalog signature over
+/// `CATALOG_SIG_DOMAIN || data` against ANY key in `keys` (`BUG-043`).
+///
+/// Rejects raw un-prefixed signatures fail-closed.
+pub fn verify_catalog_ed25519_any(data: &[u8], sig_hex: &str, keys: &[[u8; 32]]) -> bool {
+  verify_ed25519_any_with_domain(Some(CATALOG_SIG_DOMAIN), data, sig_hex, keys)
 }
 
 pub fn verify_ed25519(data: &[u8], sig_hex: &str, pubkey_bytes: &[u8]) -> bool {
@@ -905,6 +1660,11 @@ fn version_satisfies(current: &str, minimum: &str) -> bool {
     (Some(_), None) => false,
     (Some(c), Some(m)) => compare_prerelease(&c, &m) != Ordering::Less,
   }
+}
+
+/// True iff SemVer `candidate` is strictly newer than `baseline`.
+fn version_strictly_greater(candidate: &str, baseline: &str) -> bool {
+  version_satisfies(candidate, baseline) && !version_satisfies(baseline, candidate)
 }
 
 /// SemVer prerelease precedence.
@@ -1213,5 +1973,343 @@ mod tests {
     // Oversized file must fail closed without reading past max_bytes
     assert!(read_regular_file_bounded(&bin, 4).is_none());
     assert!(read_regular_file_bounded(&bin, 1024).is_some());
+  }
+
+  #[test]
+  fn bug043_catalog_signature_requires_adr018_domain_prefix() {
+    use ed25519_dalek::{Signer, SigningKey};
+
+    let signing_key = SigningKey::from_bytes(&[0x42u8; 32]);
+    let trusted = [signing_key.verifying_key().to_bytes()];
+    let catalog_bytes = br#"{"version":1,"sequence":7,"packages":{"demo":{}}}"#;
+    let catalog_sha256 = format!("{:x}", Sha256::digest(catalog_bytes));
+
+    let mut prefixed_payload = Vec::with_capacity(CATALOG_SIG_DOMAIN.len() + catalog_bytes.len());
+    prefixed_payload.extend_from_slice(CATALOG_SIG_DOMAIN);
+    prefixed_payload.extend_from_slice(catalog_bytes);
+    let domain_sig_hex = hex::encode(signing_key.sign(&prefixed_payload).to_bytes());
+    let raw_sig_hex = hex::encode(signing_key.sign(catalog_bytes).to_bytes());
+
+    let mut wrong_domain_payload = Vec::new();
+    wrong_domain_payload.extend_from_slice(b"justfixit-catalog-v2\n");
+    wrong_domain_payload.extend_from_slice(catalog_bytes);
+    let wrong_domain_sig_hex = hex::encode(signing_key.sign(&wrong_domain_payload).to_bytes());
+
+    // ADR-018 domain-prefixed signature verifies.
+    assert!(verify_catalog_ed25519_any(
+      catalog_bytes,
+      &domain_sig_hex,
+      &trusted
+    ));
+    // Raw un-prefixed signature MUST fail closed.
+    assert!(!verify_catalog_ed25519_any(
+      catalog_bytes,
+      &raw_sig_hex,
+      &trusted
+    ));
+    // Wrong domain prefix MUST fail closed.
+    assert!(!verify_catalog_ed25519_any(
+      catalog_bytes,
+      &wrong_domain_sig_hex,
+      &trusted
+    ));
+    // Cross-protocol separation: domain-prefixed catalog signature MUST NOT verify as a raw artifact.
+    assert!(!verify_ed25519_any_with_domain(
+      None,
+      catalog_bytes,
+      &domain_sig_hex,
+      &trusted
+    ));
+
+    // On-disk cached catalog verification enforces the same domain prefix + raw SHA-256.
+    let dir = tempfile::tempdir().unwrap();
+    let catalog_path = dir.path().join("catalog.json");
+    std::fs::write(&catalog_path, catalog_bytes).unwrap();
+
+    let verified = read_verified_file_bytes_with_keys(
+      &catalog_path,
+      &catalog_sha256,
+      &format!("{domain_sig_hex}\n"),
+      MAX_CATALOG_BYTES,
+      Some(CATALOG_SIG_DOMAIN),
+      &trusted,
+    );
+    assert_eq!(verified.as_deref(), Some(catalog_bytes.as_slice()));
+
+    // Raw un-prefixed signature against on-disk catalog MUST fail closed.
+    assert!(read_verified_file_bytes_with_keys(
+      &catalog_path,
+      &catalog_sha256,
+      &raw_sig_hex,
+      MAX_CATALOG_BYTES,
+      Some(CATALOG_SIG_DOMAIN),
+      &trusted,
+    )
+    .is_none());
+
+    // Tampered file bytes MUST fail closed even if SHA-256 matches the tampered file.
+    let tampered = br#"{"version":1,"sequence":8,"packages":{"demo":{}}}"#;
+    let tampered_sha256 = format!("{:x}", Sha256::digest(tampered));
+    std::fs::write(&catalog_path, tampered).unwrap();
+    assert!(read_verified_file_bytes_with_keys(
+      &catalog_path,
+      &tampered_sha256,
+      &domain_sig_hex,
+      MAX_CATALOG_BYTES,
+      Some(CATALOG_SIG_DOMAIN),
+      &trusted,
+    )
+    .is_none());
+  }
+
+  fn sign_test_agent_bundle(
+    binary_path: &Path,
+    binary_bytes: &[u8],
+    version: &str,
+    platform: &str,
+    signing_key: &ed25519_dalek::SigningKey,
+  ) -> (String, Vec<u8>, String) {
+    use ed25519_dalek::Signer;
+
+    std::fs::create_dir_all(binary_path.parent().unwrap()).unwrap();
+    std::fs::write(binary_path, binary_bytes).unwrap();
+
+    let bin_sig_hex = hex::encode(signing_key.sign(binary_bytes).to_bytes());
+    std::fs::write(agent_signature_path(binary_path), &bin_sig_hex).unwrap();
+
+    let sha256 = format!("{:x}", Sha256::digest(binary_bytes));
+    let record = AgentReleaseRecord {
+      agent_version: version.to_string(),
+      platform: platform.to_string(),
+      sha256,
+    };
+    let record_bytes = serde_json::to_vec(&record).unwrap();
+    let mut domain_payload =
+      Vec::with_capacity(AGENT_RELEASE_SIG_DOMAIN.len() + record_bytes.len());
+    domain_payload.extend_from_slice(AGENT_RELEASE_SIG_DOMAIN);
+    domain_payload.extend_from_slice(&record_bytes);
+    let record_sig_hex = hex::encode(signing_key.sign(&domain_payload).to_bytes());
+
+    std::fs::write(agent_release_record_path(binary_path), &record_bytes).unwrap();
+    std::fs::write(agent_release_sig_path(binary_path), &record_sig_hex).unwrap();
+    (bin_sig_hex, record_bytes, record_sig_hex)
+  }
+
+  #[test]
+  fn bug018_forged_plain_version_without_signed_release_record_fails_closed() {
+    use ed25519_dalek::{Signer, SigningKey};
+
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin").join(agent_file_name());
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    let binary_bytes = b"validly-signed-old-agent-binary";
+    std::fs::write(&bin, binary_bytes).unwrap();
+
+    let key = SigningKey::from_bytes(&[0x11u8; 32]);
+    let trusted = [key.verifying_key().to_bytes()];
+    // Binary itself has a valid Ed25519 `.sig`, and attacker forged `.version` to 9.9.9.
+    let bin_sig = hex::encode(key.sign(binary_bytes).to_bytes());
+    std::fs::write(agent_signature_path(&bin), bin_sig).unwrap();
+    std::fs::write(agent_version_path(&bin), b"9.9.9").unwrap();
+
+    // Without a signed `.release.json` + `.release.json.sig`, launch check MUST fail closed.
+    let err = verify_installed_agent_for_launch_with_keys(
+      &bin,
+      "0.1.5",
+      "macos-arm64",
+      &trusted,
+      AgentLaunchPolicy::default(),
+    )
+    .unwrap_err();
+    assert!(
+      err.contains("release record"),
+      "expected missing release record error, got: {err}"
+    );
+  }
+
+  #[test]
+  fn bug018_tampered_binary_sha256_mismatch_fails_closed() {
+    use ed25519_dalek::{Signer, SigningKey};
+
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin").join(agent_file_name());
+    let key = SigningKey::from_bytes(&[0x22u8; 32]);
+    let trusted = [key.verifying_key().to_bytes()];
+
+    sign_test_agent_bundle(&bin, b"agent-v0.2.0", "0.2.0", "macos-arm64", &key);
+
+    // Replace binary with an older validly signed binary + its `.sig` (rollback swap).
+    let older_bytes = b"agent-v0.1.0-vulnerable";
+    std::fs::write(&bin, older_bytes).unwrap();
+    let older_sig = hex::encode(key.sign(older_bytes).to_bytes());
+    std::fs::write(agent_signature_path(&bin), older_sig).unwrap();
+
+    let err = verify_signed_agent_release_record(&bin, &trusted, "macos-arm64").unwrap_err();
+    assert!(
+      err.contains("SHA-256"),
+      "expected SHA-256 mismatch error, got: {err}"
+    );
+  }
+
+  #[test]
+  fn bug018_wrong_platform_in_signed_record_fails_closed() {
+    use ed25519_dalek::SigningKey;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin").join(agent_file_name());
+    let key = SigningKey::from_bytes(&[0x33u8; 32]);
+    let trusted = [key.verifying_key().to_bytes()];
+
+    sign_test_agent_bundle(&bin, b"linux-agent-bytes", "0.2.0", "linux-x64", &key);
+
+    let err = verify_signed_agent_release_record(&bin, &trusted, "macos-arm64").unwrap_err();
+    assert!(
+      err.contains("platform mismatch"),
+      "expected platform mismatch error, got: {err}"
+    );
+  }
+
+  #[test]
+  fn bug018_cross_domain_raw_signature_replay_fails_closed() {
+    use ed25519_dalek::{Signer, SigningKey};
+
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin").join(agent_file_name());
+    let key = SigningKey::from_bytes(&[0x44u8; 32]);
+    let trusted = [key.verifying_key().to_bytes()];
+
+    let (_, record_bytes, _) =
+      sign_test_agent_bundle(&bin, b"agent-v0.2.0", "0.2.0", "windows-x64", &key);
+
+    // Overwrite `.release.json.sig` with a raw signature (missing AGENT_RELEASE_SIG_DOMAIN).
+    let raw_sig = hex::encode(key.sign(&record_bytes).to_bytes());
+    std::fs::write(agent_release_sig_path(&bin), raw_sig).unwrap();
+
+    let err = verify_signed_agent_release_record(&bin, &trusted, "windows-x64").unwrap_err();
+    assert!(
+      err.contains("domain-separated"),
+      "expected domain-separation verification error, got: {err}"
+    );
+  }
+
+  #[test]
+  fn bug018_high_water_mark_blocks_downgrade_unless_explicit_local_rollback_opt_in() {
+    use ed25519_dalek::SigningKey;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bin_dir = dir.path().join("bin");
+    let bin = bin_dir.join(agent_file_name());
+    let key = SigningKey::from_bytes(&[0x55u8; 32]);
+    let trusted = [key.verifying_key().to_bytes()];
+
+    // Launch 0.3.0 first -> succeeds and records HWM = 0.3.0.
+    sign_test_agent_bundle(&bin, b"agent-v0.3.0", "0.3.0", "macos-arm64", &key);
+    let rec = verify_installed_agent_for_launch_with_keys(
+      &bin,
+      "0.1.5",
+      "macos-arm64",
+      &trusted,
+      AgentLaunchPolicy::default(),
+    )
+    .expect("0.3.0 should pass and advance HWM");
+    assert_eq!(rec.agent_version, "0.3.0");
+    assert_eq!(
+      read_high_water_mark(&bin_dir).unwrap().as_deref(),
+      Some("0.3.0")
+    );
+
+    // Attempt downgrade to validly signed 0.2.0 (which is STILL >= bundled 0.1.5!).
+    sign_test_agent_bundle(&bin, b"agent-v0.2.0", "0.2.0", "macos-arm64", &key);
+    let err = verify_installed_agent_for_launch_with_keys(
+      &bin,
+      "0.1.5",
+      "macos-arm64",
+      &trusted,
+      AgentLaunchPolicy::default(),
+    )
+    .unwrap_err();
+    assert!(
+      err.contains("high-water-mark"),
+      "expected high-water-mark downgrade error, got: {err}"
+    );
+
+    // Explicit local UI rollback opt-in permits 0.2.0 (>= bundled 0.1.5)
+    // WITHOUT lowering the persisted high-water-mark floor (stays 0.3.0).
+    let rollback_rec = verify_installed_agent_for_launch_with_keys(
+      &bin,
+      "0.1.5",
+      "macos-arm64",
+      &trusted,
+      AgentLaunchPolicy {
+        allow_local_rollback: true,
+      },
+    )
+    .expect("explicit local rollback should permit 0.2.0 >= bundled 0.1.5");
+    assert_eq!(rollback_rec.agent_version, "0.2.0");
+    assert_eq!(
+      read_high_water_mark(&bin_dir).unwrap().as_deref(),
+      Some("0.3.0"),
+      "high-water-mark must remain monotonic"
+    );
+  }
+
+  #[test]
+  fn bug018_symlink_and_oversized_release_record_and_floor_fail_closed() {
+    use ed25519_dalek::SigningKey;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bin_dir = dir.path().join("bin");
+    let bin = bin_dir.join(agent_file_name());
+    let key = SigningKey::from_bytes(&[0x66u8; 32]);
+    let trusted = [key.verifying_key().to_bytes()];
+
+    sign_test_agent_bundle(&bin, b"agent-v0.2.0", "0.2.0", "linux-x64", &key);
+
+    // Oversized release record (> 64 KiB) fails closed.
+    let huge = vec![b' '; (MAX_AGENT_RELEASE_RECORD_BYTES + 16) as usize];
+    std::fs::write(agent_release_record_path(&bin), huge).unwrap();
+    assert!(verify_signed_agent_release_record(&bin, &trusted, "linux-x64").is_err());
+
+    // Restore valid bundle, then test Unix symlinks on `.release.json`, `.release.json.sig`, and HWM floor.
+    #[cfg(unix)]
+    {
+      sign_test_agent_bundle(&bin, b"agent-v0.2.0", "0.2.0", "linux-x64", &key);
+      let real_rec = dir.path().join("outside-release.json");
+      std::fs::copy(agent_release_record_path(&bin), &real_rec).unwrap();
+      std::fs::remove_file(agent_release_record_path(&bin)).unwrap();
+      std::os::unix::fs::symlink(&real_rec, agent_release_record_path(&bin)).unwrap();
+      assert!(verify_signed_agent_release_record(&bin, &trusted, "linux-x64").is_err());
+
+      sign_test_agent_bundle(&bin, b"agent-v0.2.0", "0.2.0", "linux-x64", &key);
+      let real_sig = dir.path().join("outside-release.sig");
+      std::fs::copy(agent_release_sig_path(&bin), &real_sig).unwrap();
+      std::fs::remove_file(agent_release_sig_path(&bin)).unwrap();
+      std::os::unix::fs::symlink(&real_sig, agent_release_sig_path(&bin)).unwrap();
+      assert!(verify_signed_agent_release_record(&bin, &trusted, "linux-x64").is_err());
+
+      sign_test_agent_bundle(&bin, b"agent-v0.2.0", "0.2.0", "linux-x64", &key);
+      let outside_floor = dir.path().join("outside-floor.json");
+      std::fs::write(&outside_floor, br#"{"highest_verified_version":"0.1.0","platform":"linux-x64","updated_at":"2026-12-06T00:00:00Z"}"#).unwrap();
+      std::os::unix::fs::symlink(&outside_floor, high_water_mark_path(&bin_dir)).unwrap();
+      assert!(read_high_water_mark(&bin_dir).is_err());
+      assert!(record_high_water_mark(&bin_dir, "0.2.0", "linux-x64").is_err());
+    }
+  }
+
+  #[test]
+  fn bug018_semver_validation_rejects_malformed_versions() {
+    assert!(is_valid_semver("0.1.5"));
+    assert!(is_valid_semver("1.2.3-rc.1+build.42"));
+    assert!(is_valid_semver("1.2.3-0"));
+    assert!(is_valid_semver("1.2.3-01a"));
+    assert!(!is_valid_semver(""));
+    assert!(!is_valid_semver("0.1"));
+    assert!(!is_valid_semver("0.1.x"));
+    assert!(!is_valid_semver("01.2.3"));
+    assert!(!is_valid_semver("1.2.3-01"));
+    assert!(!is_valid_semver("1.2.3-rc.01"));
+    assert!(!is_valid_semver("1.2.3-"));
+    assert!(!is_valid_semver("1.2.3+"));
+    assert!(!is_valid_semver(" 1.2.3 "));
   }
 }

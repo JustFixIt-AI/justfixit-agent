@@ -153,6 +153,15 @@ export function humanizeFixError(error: unknown): string | null {
   if (/snapshot|vssadmin|tmutil|time machine|safety backup/i.test(message)) {
     return humanizeSnapshotError(message);
   }
+  if (/user.?cancel|user.?dismiss|\(-128\)|elevation cancelled/i.test(message)) {
+    return "You cancelled the administrator permission prompt. Nothing was changed.";
+  }
+  if (/unsupported.?platform|pkexec|polkit/i.test(message)) {
+    return "Administrator elevation isn't available on this system yet (install PolicyKit/pkexec or the JustFixIt helper service). Nothing was changed.";
+  }
+  if (/requires administrator privileges|requires elevated|permission.?denied|EACCES|ERROR_ACCESS_DENIED|access is denied/i.test(message)) {
+    return "JustFixIt needs administrator permission (or Full Disk Access on macOS) to complete this repair. Open Settings → Permissions, grant access, and try again.";
+  }
   // Surface a short form of the real error rather than a blank generic line.
   const cleaned = message.replace(/^RPC error -?\d+:\s*/i, "").replace(/\s+/g, " ").trim();
   if (cleaned.length > 0 && cleaned.length <= 220) {

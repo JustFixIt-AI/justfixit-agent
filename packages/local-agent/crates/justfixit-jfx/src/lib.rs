@@ -14,6 +14,7 @@
 
 pub mod canonical;
 pub mod dry_run;
+pub mod hybrid_v2;
 pub mod interpreter;
 pub mod loader;
 pub mod operations;
@@ -25,9 +26,21 @@ pub mod security;
 pub mod trust;
 pub mod validator;
 
-pub use canonical::{CanonicalError, recompute_content_hash};
+pub use canonical::{
+  CanonicalError, canonical_package_bytes, recompute_content_hash, recompute_content_hash_sha384,
+};
+pub use hybrid_v2::{
+  HYBRID_V2_ALG, HYBRID_V2_DIGEST_ALG, HYBRID_V2_SIG_VERSION, HybridDomain, HybridKeyPairV2,
+  HybridPublicKeyV2, HybridV2Error, MAX_ENVELOPE_V2_HEADER_BYTES, MAX_SECURITY_POLICY_BYTES,
+  ML_DSA_87_PUBLIC_KEY_BYTES, ML_DSA_87_SIGNATURE_BYTES, P384_RAW_POINT_BYTES, P384_SPKI_DER_BYTES,
+  P384_SPKI_PREFIX, SECURITY_POLICY_SIG_DOMAIN_V1, SignatureEnvelopeV2, Signatures,
+  build_security_policy_signed_payload, build_security_policy_v1_signing_input,
+  decode_envelope_v2_header, encode_envelope_v2_header, parse_envelope_v2_json, sign_hybrid_v2,
+  verify_hybrid_v2, verify_package_hybrid_v2,
+};
 pub use loader::{
   LoaderError, load_from_bytes, load_from_path, load_verified, load_verified_from_path,
+  load_verified_hybrid_v2,
 };
 pub use operations::{
   ALL_OPERATION_NAMES, JfxOperation, WHITELISTED_SYSTEM_TOOLS, is_destructive, is_known_operation,
@@ -40,7 +53,10 @@ pub use platform::{
 pub use preflight::{ErrorSeverity, PreflightError, PreflightReport, PreflightWarning, preflight};
 pub use security::DeniedPathsConfig;
 pub use trust::{
-  TRUSTED_KEY_ENV_VAR, default_trusted_key_hex, is_demo_or_placeholder_key, resolve_trusted_key,
+  KEY_ROTATION_SCHEMA_VERSION, KeyRotationError, SignedKeyRotation, TRUSTED_KEY_ENV_VAR,
+  clear_rotated_key, default_trusted_key_hex, install_signed_key_rotation,
+  is_demo_or_placeholder_key, load_and_install_rotation_file, resolve_trusted_key,
+  verify_key_rotation_with_anchor, verify_signed_key_rotation,
 };
 pub use validator::{
   MAX_OPERATION_LENGTH, MAX_STEPS, ValidationError, ValidationResult, ValidatorError,

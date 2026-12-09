@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { classifyRefreshError } from "$lib/auth-refresh";
 import { account } from "./account.svelte";
+import { billing } from "./billing.svelte";
 
 const TRANSIENT_REFRESH_RETRY_MS = 5 * 60 * 1000;
 
@@ -76,6 +77,7 @@ class AuthStore {
     this.user = null;
     this.skipped = false;
     account.clear();
+    billing.clear();
     if (this.refreshTimer) {
       clearTimeout(this.refreshTimer);
       this.refreshTimer = null;
@@ -112,6 +114,7 @@ class AuthStore {
       if (classifyRefreshError(e) === "permanent") {
         this.user = null;
         account.clear();
+        billing.clear();
         if (this.refreshTimer) {
           clearTimeout(this.refreshTimer);
           this.refreshTimer = null;

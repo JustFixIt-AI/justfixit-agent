@@ -1,0 +1,125 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.performance.windows-visual-responsiveness",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Speed Up Sluggish Windows UI & Background App Bloat",
+    "description": "Makes older or sluggish Windows 10/11 computers feel snappier by disabling GPU-heavy window transparency effects and stopping idle UWP background apps from draining CPU and RAM, plus clearing temp and thumbnail caches.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "slow-pc",
+      "performance",
+      "speedup",
+      "ram",
+      "cpu",
+      "background-apps",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\\EnableTransparency' == '1'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Optimizing Windows UI transparency and idle background app settings'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\\EnableTransparency' 'REG_DWORD' '0'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications\\GlobalUserDisabled' 'REG_DWORD' '1'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 4,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\\EnableTransparency' == '0' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications\\GlobalUserDisabled' == '1' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 6,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 7,
+        "op": "CLEAR_THUMBNAIL_CACHE",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Windows UI responsiveness optimizations applied.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\\EnableTransparency' 'REG_DWORD' '1'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 2,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications\\GlobalUserDisabled' 'REG_DWORD' '0'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Restored default Windows transparency and background app settings.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\\EnableTransparency' == '0'",
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications\\GlobalUserDisabled' == '1'"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "8af8e415989e91aa8ad97f1d3910dec657427f1f89aaa7bafb6661cecc342c7d094ddb33d1b63f99a52366ace2b6e2dc2786d98918cfe40a99ecb599e46b2706",
+      "certificate": "production-ed25519-vendor-com-justfixit-performance-windows-visual-responsiveness"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "8af8e415989e91aa8ad97f1d3910dec657427f1f89aaa7bafb6661cecc342c7d094ddb33d1b63f99a52366ace2b6e2dc2786d98918cfe40a99ecb599e46b2706",
+      "certificate": "production-ed25519-platform-com-justfixit-performance-windows-visual-responsiveness"
+    },
+    "content_hash": "sha256:edf4cbfaf0eacf9a19be649826b05f42e3980f15ae6674501ff7ec00c613856c"
+  }
+}

@@ -1,0 +1,109 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.partner.eset.service-repair",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Partner Integration: Repair ESET Security Service & Web-Shield Network",
+    "description": "Repairs ESET Security when its core ekrn service hangs or web-filtering stalls HTTPS pages: restarts ekrn safely, verifies Windows Security Center (wscsvc), flushes DNS, and checks outbound internet reachability.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "security",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "partner",
+      "eset",
+      "antivirus",
+      "web-shield",
+      "malware",
+      "security",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_SERVICE 'ekrn' == 'stopped'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Restarting ESET core service (ekrn) and verifying web-shield connectivity'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RESTART_SERVICE 'ekrn'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 3,
+        "op": "START_SERVICE 'wscsvc'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "RUN_SYSTEM_TOOL 'ipconfig' '/registerdns'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "op": "LOG 'ESET security service and DNS registration refreshed.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'ekrn'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Ensured ESET ekrn service remains running.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE 'wscsvc' == 'running'",
+      "CHECK_NETWORK connectivity '1.1.1.1' == true"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "a58222a59deb99690c114380de4a2000da4f211f7851ebc7176a99996cff05f1bc800013667895c3e1ab84465a8d23645364df656fdcfa478428f2c1a9f80b06",
+      "certificate": "production-ed25519-vendor-com-justfixit-partner-eset-service-repair"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "a58222a59deb99690c114380de4a2000da4f211f7851ebc7176a99996cff05f1bc800013667895c3e1ab84465a8d23645364df656fdcfa478428f2c1a9f80b06",
+      "certificate": "production-ed25519-platform-com-justfixit-partner-eset-service-repair"
+    },
+    "content_hash": "sha256:c4f18d3f140de71dfd924ba7b6d95ff46a594425370fd2a92f4649d0d72cd31a"
+  }
+}

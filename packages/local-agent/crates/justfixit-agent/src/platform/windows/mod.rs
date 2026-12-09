@@ -260,9 +260,50 @@ pub async fn delete_snapshot(platform_id: &str) -> Result<(), PlatformError> {
 // ---------------------------------------------------------------------------
 
 /// Set a registry value via `%SystemRoot%\System32\reg.exe add`.
-pub fn set_registry_value(key: &str, value_name: &str, value: &str) -> Result<(), PlatformError> {
+///
+/// Validates `key` and `value_name` fail-closed via
+/// [`super::validate_registry_key_and_value`] and automatically routes
+/// machine-wide hive writes (`HKLM`, `HKCR`, `HKU`, `HKCC` and long forms)
+/// through Windows UAC elevation when the current process is not already elevated.
+pub async fn set_registry_value(
+  key: &str,
+  value_name: &str,
+  value: &str,
+) -> Result<(), PlatformError> {
   use std::os::windows::process::CommandExt as _;
+  super::validate_registry_key_and_value(key, value_name)?;
+  if value
+    .chars()
+    .any(|c| matches!(c, '\0' | '\r' | '\n') || c.is_control())
+  {
+    return Err(PlatformError::CommandFailed(
+      "registry value contains forbidden control character".into(),
+    ));
+  }
   info!(key = %key, value_name = %value_name, "setting registry value");
+
+  let needs_admin = super::windows_registry_key_requires_admin(key);
+
+  if needs_admin && !crate::fix::privilege::PrivilegeEscalation::is_process_elevated() {
+    let args = vec![
+      "add".to_string(),
+      key.to_string(),
+      "/v".to_string(),
+      value_name.to_string(),
+      "/d".to_string(),
+      value.to_string(),
+      "/f".to_string(),
+    ];
+    crate::fix::privilege::PrivilegeEscalation::execute_argv_with_admin(
+      "reg.exe",
+      &args,
+      &format!("Update Windows registry setting {value_name}"),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| PlatformError::CommandFailed(format!("elevated reg add failed: {e}")))?;
+    return Ok(());
+  }
 
   let output = std::process::Command::new(system32_tool("reg.exe"))
     .args(["add", key, "/v", value_name, "/d", value, "/f"])

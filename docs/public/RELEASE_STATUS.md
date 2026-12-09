@@ -1,59 +1,77 @@
 # Release status (public summary)
 
-This is the public summary of the open-source release status. The maintainers'
-detailed publication plan is internal.
+This is the public summary of the JustFixIt.AI open-source release status.
+Public Terms of Service, Privacy Policy, and Legal FAQ are published at
+[legal.justfixit.ai](https://legal.justfixit.ai).
 
-## Not released yet
+## Wave 1 Public Preview (live) & Wave 2 GA roadmap
 
-There is no public installer yet. Before the first public release:
+**Wave 1 Public Preview is live** on [github.com/JustFixIt-AI](https://github.com/JustFixIt-AI):
 
-- Source is published as a curated snapshot. Repository history is not published.
-- The license and contribution terms must be consistent across every published component.
-- Signed public installers and full destructive OS break-and-fix evidence need release sign-off on each OS.
-- Community inference and egress policy must be completed.
+- **Public repositories live:** `justfixit-agent`, `justfixit-jfx`,
+  `justfixit-mcp`, `justfixit-cloud-ce`, and organization `.github` templates.
+- **Public preview releases published:** `v0.1.0` Public Preview releases are
+  published on `justfixit-jfx`, `justfixit-mcp`, and `justfixit-cloud-ce`.
+- **Source publication model:** public repositories are published as curated
+  Apache-2.0 snapshots with automated secret scanning, private-reference checks,
+  and CycloneDX SBOM / third-party notice generation.
+- **Safety defaults active:** background auto-fix defaults to **OFF**
+  everywhere, proposed fixes are strictly separated from execution, and local
+  user consent is required before any mutating repair runs.
+
+**Wave 2 General Availability gates (pending before end-user installer launch):**
+
+- **Signed & notarized desktop installers:** macOS `.dmg`/`.pkg` (Apple
+  Developer ID + notarization) and Windows `.msi`/`.exe` (Authenticode) for
+  `justfixit-agent`.
+- **Hosted local GGUF model artifacts:** downloadable verified `Phi-4` /
+  `Phi-4-mini` GGUF weights for on-device triage.
+- **Live destructive OS QA:** full Windows 11 Chaos VM and live Apply + Undo
+  evidence across everyday repair packages on real hardware.
 
 ## How changes are checked
 
-- **Catalog integrity gates (active):** all non-Minecraft catalog fixtures are validated on every PR in CI against canonical zero-shell JFX 1.0 schemas, Ed25519 signatures, and cross-OS preflight/translation gates; unmigratable legacy macOS shell fixtures are quarantined outside the catalog.
+- **Public CI (active):** fork-safe GitHub Actions workflows run on pull
+  requests with zero secrets across GitHub-hosted Linux, macOS, and Windows
+  runners, covering TypeScript builds/tests, the JFX validator, MCP tests, Rust
+  `justfixit-jfx` / `justfixit-agent` tests, and unsigned desktop build checks.
+- **Catalog & cryptographic integrity gates (active):** all non-Minecraft
+  catalog fixtures are validated on every PR in CI against canonical zero-shell
+  JFX 1.0 schemas, Ed25519 v1 and Hybrid PQC v2 (`ML-DSA-87 + ECDSA P-384` /
+  `SHA-384`) signature contracts, and cross-OS preflight/translation gates;
+  unmigratable legacy macOS shell fixtures are quarantined outside the catalog.
+- **Official signed releases (Wave 2, pending):** maintainer-pushed version tags
+  run in protected environments using maintainer-controlled Apple Developer ID
+  and notarization credentials, Windows code-signing keys, and Tauri updater
+  signing keys. Pull-request CI never has access to release secrets. Forks build
+  unsigned, or sign with their own keys, and must not reuse the official signing
+  identity or update feed.
+- **Not in public CI:** real destructive repair-effect and game-server tests
+  require real machines and remain private maintainer pre-release checks.
+- The maintainers' worker farm and hardware labs are not part of the open-source
+  release. See the
+  [guide hub](README.md#worker-farm-and-labs-are-not-part-of-the-open-source-release).
 
-- **Public CI (planned):** each pull request is built and unit-tested on
-  GitHub-hosted Linux, macOS and Windows runners with no secrets. That covers the
-  TypeScript packages, the JFX validator, the MCP tests, the Rust tests and an
-  unsigned desktop build.
-- **Official releases (planned):** a maintainer-pushed version tag runs a release
-  job in a protected environment. It builds the installers on all three OSes and
-  signs them with GitHub encrypted secrets that only maintainers control: the Apple
-  Developer ID and notarization credentials, Windows code signing and the Tauri
-  updater private key. It publishes the installers, updater manifest and SHA-256
-  checksums to a GitHub Release, and publishes the npm packages with provenance.
-  Pull-request CI never has access to these secrets. Forks build unsigned, or sign
-  with their own keys, and must not reuse the official signing identity or update
-  feed.
-- **Not in CI:** real repair-effect and game-server tests need real machines. Full
-  hardware and game-server tests are run privately by the maintainers before
-  release.
-- Public CI and local tests cover contributors; the maintainers' farm/lab QA gates remain private pre-release checks.
-- The maintainers' worker farm and labs are not part of the open-source release.
-  See the [guide hub](README.md#worker-farm-and-labs-are-not-part-of-the-open-source-release).
+## Verification matrix (2026-12-09)
 
-## What the build guide was verified on
+Current verified component test coverage and build status across macOS arm64,
+Debian Linux x86_64, and Windows 11 x64 CI (run with no cloud secrets):
 
-Commands from [SETUP.md](SETUP.md), run in fresh temporary directories with no
-secrets or keys:
+| Component / Check | Verified Count & Scope | Platforms Verified |
+| --- | --- | --- |
+| `justfixit-jfx` (Rust) | `cargo test -p justfixit-jfx --locked` (`683+` tests, 100% cross-OS catalog gate + RFC 8785 JCS parity, Hybrid PQC v2 + Ed25519 v1) | macOS arm64, Debian 13 x86_64, Windows 11 x64 CI |
+| `justfixit-agent` (Rust) | `1,750` unit & integration tests (incl. `.jfxsig.gz` live scanners, Linux LVM/Btrfs snapshots, signed remote `security_policy.toml` monotonic safety floor, on-device `Phi-4` / `Phi-4-mini` triage router, dry-run consent separation) | macOS arm64 (`OPENSSL_ROOT_DIR` pinned to `openssl@3`), Windows 11 x64 CI (`--no-default-features` + Clippy `-D warnings` clean); Linux agent native deps documented |
+| `@justfixit/jfx-lang` | `316` tests (schema, parser, validator, translators, dry-run, Ed25519 v1 + Hybrid PQC v2) | macOS arm64, Linux x86_64 |
+| `@justfixit/mcp-server` | `316` tests (stdio/HTTP transport, SSRF URL allowlist, bounded sessions, retry policy) | macOS arm64, Linux x86_64 |
+| `@justfixit/ai-providers` | `190` tests (incl. `OssFallbackRouter` JFX-only output guard, SSRF protection, circuit breakers, ZDR/local-only fail-closed checks) | macOS arm64, Linux x86_64 |
+| `@justfixit/signing` | Ed25519 v1 + Hybrid PQC v2 (`ML-DSA-87 + ECDSA P-384` / `SHA-384`) dual-signature verification & key-rotation tests | macOS arm64, Linux x86_64 |
+| `@justfixit/sdk` | `29` tests (client API + 4 reference IoT `ExecutionAgent` plugins: `NetworkSshSnmpAgent`, `PrinterIppMdnsAgent`, `SmartHomePairingAgent`, `MobileCompanionAgent`) | macOS arm64, Linux x86_64 |
+| `@justfixit/cloud-ce` | `6` tests (Bearer auth, single-use confirmation tokens, signed static catalog, Ollama SSRF guard) | macOS arm64, Linux x86_64 |
+| Desktop UI harness (`justfixit-desktop`) | `30 + 22` tests (component interaction harness + frontend library suites; unsigned `tauri build --debug --no-bundle`) | macOS arm64 |
+| JFX example checker & CLI `--dry-run` | `check-jfx-example.mjs --dry-run` (`PASS`) & `cli --dry-run` (1-step read-only preview) | macOS arm64, Debian 13 x86_64 |
+| Public legal portal (`legal.justfixit.ai`) | Live static portal (`Terms`, `Privacy`, `Legal FAQ`, `versions.json`) | Cloudflare Pages (public) |
 
-| Command (SETUP.md step) | macOS 27.2 arm64 (Apple silicon, Xcode CLT 27.2, Rust 1.98.1) | Debian 13 x86_64 (8 vCPU, 15 GB, Rust 1.99.1) | Windows |
-| --- | --- | --- | --- |
-| 3: filtered `pnpm install --frozen-lockfile` (jfx-lang, mcp-server, signing), lifecycle scripts on | **Ran, pass** | **Ran, pass** (better-sqlite3 built) | Unverified |
-| 3: builds of shared-types, ai-providers, jfx-lang, signing, mcp-server | **Ran, pass** | **Ran, pass** | Unverified |
-| 3: vitest jfx-lang / mcp-server / signing | **Ran, pass** | **Ran, pass**: 246 / 271 / 49 tests | Unverified |
-| 3: checker `--dry-run` | **Ran, pass** (exit 0, `PASS`, 2026-11-27; prior Nov 18 run was `PARTIAL` before the optional-certificate fix) | **Ran**: exit 0, `PARTIAL` (historical, prior to the optional-certificate fix) | Unverified |
-| 3: CLI `--dry-run` preview | **Ran, pass**: DRY RUN, 1 step | **Ran, pass**: DRY RUN, 1 step | Unverified |
-| 4: `cargo test -p justfixit-jfx --locked` | **Ran, pass** | **Ran, pass**: 683 tests, 0 failed | **Ran, pass** (Windows 11 x64 CI, 100% cross-OS catalog gate + JCS agreement) |
-| 5: `cargo build -p justfixit-agent --locked` | **Ran, pass** with `OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"` (OpenSSL 3.6.4) (first runs without protoc, then with OpenSSL 4 headers, failed as described below) | **Not verified**: needs `pkg-config`/`libssl-dev`, and the verification box's package mirror was unavailable (`openssl-sys` stopped as documented) | **Ran, pass** (`--no-default-features` + Clippy `-D warnings` clean on Windows 11 x64) |
-| 5: `cargo test -p justfixit-agent --locked --lib` | **Ran, pass**: 1577 passed, 0 failed, 3 ignored | Not verified (same reason) | **Ran, pass** (`--no-default-features`, `--lib` + `wire_jfx_runner` + `routing_golden_suite` + Tier 2 `live_os_native_ops` on Windows 11 x64) |
-| 5: desktop `pnpm install --frozen-lockfile`, `pnpm build`, `pnpm test` | **Ran, pass** | Not run | Unverified |
-| 5: `pnpm tauri build --debug --no-bundle` (unsigned) | **Ran, pass**: unsigned debug app built | Not verified (needs the WebKitGTK packages; same mirror outage) | Unverified |
-| 5: `cargo build -p justfixit-jfx --release --locked`, with no key set and with `JUSTFIXIT_BUILD_TRUSTED_KEY_FILE` (key made with the documented openssl commands) | **Ran, pass** both ways (the default uses the committed official public key) | Not run | Unverified |
-
-"Unverified" rows come from the lockfile and Tauri's platform requirements.
-Please report results from other machines.
+Signed/notarized end-user installers (`.dmg`/`.pkg`/`.msi`/`.exe`), hosted local
+GGUF model weights, and live Windows 11 Chaos/Apply-Undo hardware runs remain
+Wave 2 items pending GA sign-off. Please report build results from additional
+platforms in the public issue trackers.

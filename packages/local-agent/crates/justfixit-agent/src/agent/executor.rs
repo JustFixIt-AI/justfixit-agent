@@ -109,13 +109,28 @@ impl ConsentGate {
 /// Safety gates evaluated at the top of `execute_package_gated`, before
 /// signature verification or any side effect.
 ///
-/// Both gates were previously DEAD on every execution path (W1
-/// `05-local-agent-runtime-safety.md`): `KillSwitch` was never checked before
-/// exec, and consent was a presence-only null-check. This struct threads them
-/// into the one canonical path so ALL execution is gated.
+/// Enforces:
+/// 1. Local on-disk emergency `KILL_SWITCH` file (`crate::safety::kill_switch::KillSwitch`)
+/// 2. Remote signed catalog kill switch (`<base_dir>/cache/kill_switch.json`, ADR-018):
+///    - When `enforce_auto_fix_halt` is `true` (autonomous/background execution),
+///      refuses execution if `halt_all_auto_fixes == true` OR if `kill_switch.json`
+///      is corrupt/symlinked/unreadable (fail-closed).
+///    - On package execution (`check_package`), refuses any package/version listed
+///      in `revoked_packages` OR if `kill_switch.json` is unreadable (fail-closed).
+/// 3. Constant-time consent token verification (`ConsentGate`).
+/// 4. Optional explicit [`snapshot::BackupScope`] policy (`FEAT-011`, `BUG-036`).
+#[derive(Clone)]
 pub struct ExecutionGates {
   kill_switch: Option<crate::safety::kill_switch::KillSwitch>,
+  /// One or more `<base_dir>/cache` directories whose `kill_switch.json` must
+  /// be checked fail-closed (supports multi-profile checks in privileged helpers).
+  catalog_kill_switch_dirs: Vec<std::path::PathBuf>,
+  enforce_auto_fix_halt: bool,
   consent: ConsentGate,
+  /// Explicit caller-requested backup scope (`None` means unset so package-aware
+  /// callers such as `fix_flow` can derive the safest scope after routing and
+  /// Ed25519 verification; direct low-level callers fall back to `FullMachine`).
+  backup_scope: Option<snapshot::BackupScope>,
 }
 
 impl ExecutionGates {
@@ -125,7 +140,10 @@ impl ExecutionGates {
   ) -> Self {
     Self {
       kill_switch,
+      catalog_kill_switch_dirs: Vec::new(),
+      enforce_auto_fix_halt: false,
       consent,
+      backup_scope: None,
     }
   }
 
@@ -135,7 +153,10 @@ impl ExecutionGates {
   pub fn none() -> Self {
     Self {
       kill_switch: None,
+      catalog_kill_switch_dirs: Vec::new(),
+      enforce_auto_fix_halt: false,
       consent: ConsentGate::NotRequired,
+      backup_scope: None,
     }
   }
 
@@ -145,21 +166,120 @@ impl ExecutionGates {
     self
   }
 
-  /// Check all gates.  Returns `Err` if the kill switch is engaged or the
-  /// consent token does not pass.  Called by `execute_package_gated` and
-  /// directly by handlers that need to enforce the gates before long-running
-  /// work (e.g. `handle_minecraft_apply_fix`).
-  pub fn check(&self) -> Result<(), ExecutorError> {
-    // 1. Kill switch — emergency halt takes precedence over everything.
+  /// Configure an explicit [`snapshot::BackupScope`] enforced when creating the
+  /// pre-fix rollback point (and forwarded across privilege boundaries).
+  pub fn with_backup_scope(mut self, scope: snapshot::BackupScope) -> Self {
+    self.backup_scope = Some(scope);
+    self
+  }
+
+  /// Configure an optional explicit [`snapshot::BackupScope`]. Passing `None`
+  /// leaves the scope unresolved so package-aware flows (`fix_flow`) compute
+  /// [`snapshot::recommend_backup_scope_for_verified_package`] after routing.
+  pub fn with_optional_backup_scope(mut self, scope: Option<snapshot::BackupScope>) -> Self {
+    self.backup_scope = scope;
+    self
+  }
+
+  /// Return the explicit [`snapshot::BackupScope`] if the caller set one, or
+  /// `None` if backup scope resolution was deferred to post-routing package
+  /// classification.
+  pub fn explicit_backup_scope(&self) -> Option<snapshot::BackupScope> {
+    self.backup_scope
+  }
+
+  /// Return the active [`snapshot::BackupScope`] for this execution, defaulting
+  /// to [`snapshot::BackupScope::FullMachine`] for direct low-level callers.
+  pub fn backup_scope(&self) -> snapshot::BackupScope {
+    self
+      .backup_scope
+      .unwrap_or(snapshot::BackupScope::FullMachine)
+  }
+
+  fn push_catalog_kill_switch_dir(&mut self, cache_dir: std::path::PathBuf) {
+    if !self.catalog_kill_switch_dirs.contains(&cache_dir) {
+      self.catalog_kill_switch_dirs.push(cache_dir);
+    }
+  }
+
+  /// Enforce the signed remote catalog kill switch (`<base_dir>/cache/kill_switch.json`)
+  /// for autonomous/background auto-fixes: fails closed when `halt_all_auto_fixes == true`,
+  /// when the target package is revoked, or when `kill_switch.json` is corrupt/unreadable.
+  pub fn with_catalog_auto_fix_halt(mut self, base_dir: std::path::PathBuf) -> Self {
+    self.push_catalog_kill_switch_dir(base_dir.join("cache"));
+    self.enforce_auto_fix_halt = true;
+    self
+  }
+
+  /// Enforce remote catalog package revocation checks (`<base_dir>/cache/kill_switch.json`)
+  /// for user-consented interactive or privileged package executions (fails closed if
+  /// revoked or if `kill_switch.json` is corrupt/unreadable). May be called multiple
+  /// times (e.g. caller profile + process home in privileged helpers).
+  pub fn with_catalog_revocation_check(mut self, base_dir: std::path::PathBuf) -> Self {
+    self.push_catalog_kill_switch_dir(base_dir.join("cache"));
+    self
+  }
+
+  /// Enforce remote catalog package revocation checks directly against an
+  /// explicit `cache_dir` containing `kill_switch.json` (e.g. `PackageCache::kill_switch_dir()`).
+  pub fn with_catalog_kill_switch_dir(mut self, cache_dir: std::path::PathBuf) -> Self {
+    self.push_catalog_kill_switch_dir(cache_dir);
+    self
+  }
+
+  fn check_internal(&self, package: Option<(&str, &str)>) -> Result<(), ExecutorError> {
+    // 1. Local on-disk kill switch — emergency halt takes precedence over everything.
     if let Some(ks) = &self.kill_switch {
       if ks.is_active() {
         let reason = ks.reason().unwrap_or_else(|| "engaged".to_string());
         return Err(ExecutorError::KillSwitchEngaged(reason));
       }
     }
-    // 2. Consent (constant-time).
+    // 2. Remote signed catalog kill switch (ADR-018 Phase 2, fail-closed, single read per dir).
+    if self.enforce_auto_fix_halt || package.is_some() {
+      for cache_dir in &self.catalog_kill_switch_dirs {
+        match crate::cache::load_kill_switch(cache_dir) {
+          Ok(remote_ks) => {
+            if self.enforce_auto_fix_halt && remote_ks.halt_all_auto_fixes {
+              return Err(ExecutorError::KillSwitchEngaged(
+                "remote catalog kill switch halted all automatic fixes".to_string(),
+              ));
+            }
+            if let Some((package_id, version)) = package
+              && let Some(reason) = remote_ks.revocation_reason(package_id, version)
+            {
+              return Err(ExecutorError::KillSwitchEngaged(format!(
+                "package {package_id}@{version} revoked by remote kill switch: {reason}"
+              )));
+            }
+          }
+          Err(e) => {
+            return Err(ExecutorError::KillSwitchEngaged(format!(
+              "remote catalog kill switch unreadable (failing closed): {e}"
+            )));
+          }
+        }
+      }
+    }
+    // 3. Consent (constant-time).
     self.consent.verify()?;
     Ok(())
+  }
+
+  /// Check all non-package-specific gates. Returns `Err` if the local kill switch
+  /// is engaged, the remote catalog `halt_all_auto_fixes` kill switch is active
+  /// (or unreadable) on an auto-fix gate, or the consent token does not pass.
+  pub fn check(&self) -> Result<(), ExecutorError> {
+    self.check_internal(None)
+  }
+
+  /// Check all gates PLUS remote catalog package revocation for `(package_id, version)`
+  /// in a single pass per `kill_switch.json`.
+  ///
+  /// Fails closed if `kill_switch.json` is corrupt, symlinked, or unreadable, or
+  /// if the package/version matches a signed revocation entry.
+  pub fn check_package(&self, package_id: &str, version: &str) -> Result<(), ExecutorError> {
+    self.check_internal(Some((package_id, version)))
   }
 }
 
@@ -294,9 +414,9 @@ pub async fn execute_package_gated(
       "package details"
   );
 
-  // 0. Safety gates — kill switch + consent, BEFORE anything else.
-  gates.check()?;
-  debug!("safety gates passed (kill switch + consent)");
+  // 0. Safety gates — local + remote catalog kill switch + consent, BEFORE anything else.
+  gates.check_package(&package.name, &package.version)?;
+  debug!("safety gates passed (kill switch + remote revocation + consent)");
 
   // 1. Verify signature
   verify_package(package, public_key_bytes)?;
@@ -368,21 +488,23 @@ pub async fn execute_package_gated(
   // Execute-only (D-01): this must run strictly after the dry_run
   // early-return above, never before it — it shells out to `tmutil`, which
   // is TCC-gated on macOS and must not surface a permission prompt for a
-  // call that only wanted a recommendation.
-  let backup_status = detect_backup_status_safe();
-  info!(
-    has_backup = backup_status.has_any_backup,
-    "backup detection complete"
-  );
+  // call that only wanted a recommendation. Also skipped in malware-safe mode.
+  if gates.backup_scope() != snapshot::BackupScope::SkipMalwareSafe {
+    let backup_status = detect_backup_status_safe();
+    info!(
+      has_backup = backup_status.has_any_backup,
+      "backup detection complete"
+    );
+  }
 
   // 3. Collect pre-execution health score
   let health_before = collect_current_health().await;
 
-  // 4. Rollback point: a system snapshot, or (when none can be taken, e.g.
-  // non-admin Windows) a file backup of the paths the steps name.
-  let snapshot_handle = snapshot::RollbackPoint::create(
+  // 4. Rollback point honoring the caller/policy BackupScope.
+  let snapshot_handle = snapshot::RollbackPoint::create_for_scope(
     &format!("pre-fix-{}-{}", package.name, package.version),
     backup_targets(&package.steps),
+    gates.backup_scope(),
   )
   .await
   .map_err(ExecutorError::SnapshotFailed)?;
@@ -411,11 +533,15 @@ pub async fn execute_package_gated(
             current = current_health.value(),
             "health degraded during execution"
           );
-          // Trigger rollback
-          if let Err(e) = snapshot_handle.rollback(&changed_paths).await {
-            error!(error = %e, "rollback failed");
+          // Trigger rollback (skipped in malware-safe mode to avoid re-introducing threats).
+          if snapshot_handle.is_malware_safe_skipped() {
+            info!("health degraded during malware-safe fix; skipping rollback intentionally");
+          } else {
+            if let Err(e) = snapshot_handle.rollback(&changed_paths).await {
+              error!(error = %e, "rollback failed");
+            }
+            rolled_back = true;
           }
-          rolled_back = true;
           last_error = Some(format!(
             "Health degraded from {} to {}",
             health_before.value(),
@@ -430,11 +556,15 @@ pub async fn execute_package_gated(
 
         match &step.on_fail {
           FailurePolicy::Rollback => {
-            info!("step failure policy: rollback");
-            if let Err(re) = snapshot_handle.rollback(&changed_paths).await {
-              error!(error = %re, "rollback failed");
+            if snapshot_handle.is_malware_safe_skipped() {
+              info!("step failure policy: rollback skipped in malware-safe mode");
+            } else {
+              info!("step failure policy: rollback");
+              if let Err(re) = snapshot_handle.rollback(&changed_paths).await {
+                error!(error = %re, "rollback failed");
+              }
+              rolled_back = true;
             }
-            rolled_back = true;
             break;
           }
           FailurePolicy::Skip => {
@@ -459,10 +589,14 @@ pub async fn execute_package_gated(
             if !succeeded {
               // Exhausted retries, fall back to package-level policy
               if let FailurePolicy::Rollback = &package.on_fail {
-                if let Err(re) = snapshot_handle.rollback(&changed_paths).await {
-                  error!(error = %re, "rollback failed");
+                if snapshot_handle.is_malware_safe_skipped() {
+                  info!("retries exhausted: rollback skipped in malware-safe mode");
+                } else {
+                  if let Err(re) = snapshot_handle.rollback(&changed_paths).await {
+                    error!(error = %re, "rollback failed");
+                  }
+                  rolled_back = true;
                 }
-                rolled_back = true;
               }
               break;
             }
@@ -472,8 +606,8 @@ pub async fn execute_package_gated(
     }
   }
 
-  // 6. Post-execution verification (only when all steps completed successfully)
-  let health_after = if steps_completed == steps_total && !rolled_back {
+  // 6. Post-execution verification (only when all steps completed cleanly without error)
+  let health_after = if steps_completed == steps_total && !rolled_back && last_error.is_none() {
     match post_execution_verify(
       &health_before,
       &snapshot_handle,
@@ -506,7 +640,7 @@ pub async fn execute_package_gated(
   // 7. Determine final status
   let status = if rolled_back {
     ExecutionStatus::RolledBack
-  } else if steps_completed == steps_total {
+  } else if steps_completed == steps_total && last_error.is_none() {
     ExecutionStatus::Success
   } else if steps_completed > 0 {
     ExecutionStatus::PartialSuccess
@@ -593,10 +727,14 @@ pub async fn execute_steps_gated(
 
   let health_before = collect_current_health().await;
 
-  // Rollback point: system snapshot, or the file-backup fallback.
-  let snapshot_handle = snapshot::RollbackPoint::create("pre-fix-ai", backup_targets(steps))
-    .await
-    .map_err(ExecutorError::SnapshotFailed)?;
+  // Rollback point honoring the caller/policy BackupScope.
+  let snapshot_handle = snapshot::RollbackPoint::create_for_scope(
+    "pre-fix-ai",
+    backup_targets(steps),
+    gates.backup_scope(),
+  )
+  .await
+  .map_err(ExecutorError::SnapshotFailed)?;
   info!(rollback_point = %snapshot_handle.describe(), "rollback point created (AI path)");
 
   let mut steps_completed: u32 = 0;
@@ -616,11 +754,16 @@ pub async fn execute_steps_gated(
         warn!(step = step.order, error = %e, "AI step failed");
         last_error = Some(e.to_string());
         // AI path is conservative: any failure rolls back (the proposal is a
-        // best-effort generated fix; a partial application is worse than none).
-        if let Err(re) = snapshot_handle.rollback(&changed_paths).await {
-          error!(error = %re, "rollback failed");
+        // best-effort generated fix; a partial application is worse than none),
+        // unless malware-safe mode intentionally skipped backups.
+        if snapshot_handle.is_malware_safe_skipped() {
+          info!("AI step failed in malware-safe mode; skipping rollback intentionally");
+        } else {
+          if let Err(re) = snapshot_handle.rollback(&changed_paths).await {
+            error!(error = %re, "rollback failed");
+          }
+          rolled_back = true;
         }
-        rolled_back = true;
         break;
       }
     }
@@ -630,7 +773,7 @@ pub async fn execute_steps_gated(
 
   // Everything succeeded: drop the system snapshot, or keep the file backup
   // and register it for manual Undo.
-  let undo_handle = if !rolled_back && steps_completed == steps_total {
+  let undo_handle = if !rolled_back && steps_completed == steps_total && last_error.is_none() {
     snapshot_handle.finish_success().await
   } else {
     None
@@ -640,7 +783,7 @@ pub async fn execute_steps_gated(
 
   let status = if rolled_back {
     ExecutionStatus::RolledBack
-  } else if steps_completed == steps_total {
+  } else if steps_completed == steps_total && last_error.is_none() {
     ExecutionStatus::Success
   } else if steps_completed > 0 {
     ExecutionStatus::PartialSuccess
@@ -716,14 +859,19 @@ async fn post_execution_verify(
       "health degraded beyond threshold — triggering rollback"
     );
 
-    let rolled_back = match snapshot_handle.rollback(changed_paths).await {
-      Ok(()) => {
-        info!("post-verify rollback completed successfully");
-        true
-      }
-      Err(e) => {
-        error!(error = %e, "post-verify rollback failed");
-        false
+    let rolled_back = if snapshot_handle.is_malware_safe_skipped() {
+      info!("post-verify degraded in malware-safe mode; skipping rollback intentionally");
+      false
+    } else {
+      match snapshot_handle.rollback(changed_paths).await {
+        Ok(()) => {
+          info!("post-verify rollback completed successfully");
+          true
+        }
+        Err(e) => {
+          error!(error = %e, "post-verify rollback failed");
+          false
+        }
       }
     };
 
@@ -1135,18 +1283,24 @@ async fn execute_action(action: &StepAction) -> Result<(), ExecutorError> {
       value_name,
       value,
     } => {
+      crate::platform::validate_registry_key_and_value(key, value_name).map_err(|e| {
+        ExecutorError::StepFailed {
+          step: 0,
+          message: format!("registry validation failed: {e}"),
+        }
+      })?;
       #[cfg(target_os = "windows")]
       {
-        crate::platform::windows::set_registry_value(key, value_name, value).map_err(|e| {
-          ExecutorError::StepFailed {
+        crate::platform::windows::set_registry_value(key, value_name, value)
+          .await
+          .map_err(|e| ExecutorError::StepFailed {
             step: 0,
             message: format!("registry set failed: {}", e),
-          }
-        })
+          })
       }
       #[cfg(not(target_os = "windows"))]
       {
-        let _ = (key, value_name, value);
+        let _ = value;
         Err(ExecutorError::StepFailed {
           step: 0,
           message: "registry operations are only supported on Windows".into(),
@@ -1596,6 +1750,47 @@ mod tests {
       POST_VERIFY_SETTLE_SECS >= 1 && POST_VERIFY_SETTLE_SECS <= 60,
       "POST_VERIFY_SETTLE_SECS = {} is outside reasonable range [1, 60]",
       POST_VERIFY_SETTLE_SECS
+    );
+  }
+
+  #[tokio::test]
+  async fn bug027_registry_set_validates_key_and_value_before_platform_dispatch() {
+    let err = execute_action(&StepAction::RegistrySet {
+      key: r"HKLM\SAM\Domains\Account".into(),
+      value_name: "Evil".into(),
+      value: "1".into(),
+    })
+    .await
+    .expect_err("sensitive HKLM\\SAM key must fail validation");
+    assert!(
+      err.to_string().contains("registry validation failed"),
+      "unexpected error: {err}"
+    );
+
+    let err_remote = execute_action(&StepAction::RegistrySet {
+      key: r"\\remote\HKLM\Software\App".into(),
+      value_name: "Val".into(),
+      value: "1".into(),
+    })
+    .await
+    .expect_err("remote registry key must fail validation");
+    assert!(
+      err_remote
+        .to_string()
+        .contains("registry validation failed"),
+      "unexpected error: {err_remote}"
+    );
+
+    let err_flag = execute_action(&StepAction::RegistrySet {
+      key: r"HKCU\Software\App".into(),
+      value_name: "/f".into(),
+      value: "1".into(),
+    })
+    .await
+    .expect_err("flag-like value_name must fail validation");
+    assert!(
+      err_flag.to_string().contains("registry validation failed"),
+      "unexpected error: {err_flag}"
     );
   }
 

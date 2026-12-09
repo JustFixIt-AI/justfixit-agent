@@ -37,30 +37,11 @@ fn resolve_sentry_dsn() -> Option<String> {
     .filter(|dsn| !dsn.is_empty())
 }
 
-/// Crash/error reporting opt-out. Same rules as the desktop shell's
-/// `telemetry.rs`, so one switch covers both processes:
-/// `JUSTFIXIT_TELEMETRY=0|off|false|no`, `DO_NOT_TRACK=<non-zero>`, or
-/// `"telemetry": false` in `~/.justfixit/settings.json`.
+/// Crash/error reporting opt-in check. Delegates to the single shared policy in
+/// `justfixit_agent::logging::otel::is_telemetry_enabled` (matching desktop
+/// `telemetry.rs`, `BUG-046`: fail-closed OFF unless explicitly opted in).
 fn telemetry_enabled() -> bool {
-  let off = |v: String| {
-    matches!(
-      v.trim().to_ascii_lowercase().as_str(),
-      "0" | "off" | "false" | "no"
-    )
-  };
-  if std::env::var("JUSTFIXIT_TELEMETRY").is_ok_and(off) {
-    return false;
-  }
-  if std::env::var("DO_NOT_TRACK").is_ok_and(|v| !v.trim().is_empty() && v.trim() != "0") {
-    return false;
-  }
-  let settings = dirs::home_dir().map(|h| h.join(".justfixit").join("settings.json"));
-  let disabled_in_settings = settings
-    .and_then(|p| std::fs::read_to_string(p).ok())
-    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-    .and_then(|v| v.get("telemetry").and_then(serde_json::Value::as_bool))
-    == Some(false);
-  !disabled_in_settings
+  logging::otel::is_telemetry_enabled()
 }
 
 fn init_sentry() -> Option<sentry::ClientInitGuard> {
@@ -119,6 +100,9 @@ enum CliMode {
     expected_content_hash: String,
     result_out: PathBuf,
     steps: Option<Vec<usize>>,
+    /// Explicit `--backup-scope` override; `None` defers to the verified signed
+    /// package's own `recommend_backup_scope` classification (`BUG-036`).
+    backup_scope: Option<agent::snapshot::BackupScope>,
   },
 }
 
@@ -132,6 +116,7 @@ fn parse_args_from(args: &[String]) -> Result<CliArgs, String> {
   let mut expected_content_hash: Option<String> = None;
   let mut result_out: Option<PathBuf> = None;
   let mut steps_csv: Option<String> = None;
+  let mut backup_scope_raw: Option<String> = None;
   let mut dry_run = false;
   let mut debug = false;
   let mut ipc: Option<PathBuf> = None;
@@ -199,6 +184,19 @@ fn parse_args_from(args: &[String]) -> Result<CliArgs, String> {
         }
         steps_csv = Some(args[i].clone());
       }
+      "--backup-scope" => {
+        if backup_scope_raw.is_some() {
+          return Err("--backup-scope may only be specified once".into());
+        }
+        i += 1;
+        if i >= args.len() {
+          return Err(
+            "--backup-scope requires 'targeted_files', 'full_machine', or 'skip_malware_safe'"
+              .into(),
+          );
+        }
+        backup_scope_raw = Some(args[i].clone());
+      }
       "--dry-run" => {
         dry_run = true;
       }
@@ -237,16 +235,24 @@ fn parse_args_from(args: &[String]) -> Result<CliArgs, String> {
         }
         None => None,
       };
+      let backup_scope = match backup_scope_raw {
+        Some(ref raw) => Some(agent::snapshot::BackupScope::parse_strict(raw)?),
+        None => None,
+      };
       CliMode::ExecuteSignedPackage {
         pkg_path,
         expected_content_hash: expected_hash,
         result_out: out_path,
         steps,
+        backup_scope,
       }
     }
     (None, None, None) => {
       if steps_csv.is_some() {
         return Err("--steps requires --execute-signed-package".into());
+      }
+      if backup_scope_raw.is_some() {
+        return Err("--backup-scope requires --execute-signed-package".into());
       }
       match fix_file {
         Some(path) => CliMode::FixFile { path, dry_run },
@@ -281,7 +287,7 @@ async fn main() -> ExitCode {
     Err(e) => {
       eprintln!("error: {}", e);
       eprintln!(
-        "usage: justfixit-agent [--daemon] [--service] [--helper-service] [--install-service] [--uninstall-service] [--debug] [--ipc [socket_path]] [--fix-file <path> [--dry-run]] [--execute-signed-package <path> --expected-content-hash <sha256:hex> --result-out <path> [--steps <csv>]]"
+        "usage: justfixit-agent [--daemon] [--service] [--helper-service] [--install-service] [--uninstall-service] [--debug] [--ipc [socket_path]] [--fix-file <path> [--dry-run]] [--execute-signed-package <path> --expected-content-hash <sha256:hex> --result-out <path> [--steps <csv>] [--backup-scope <scope>]]"
       );
       return ExitCode::from(2);
     }
@@ -289,13 +295,16 @@ async fn main() -> ExitCode {
 
   // Phase 1A/1B privileged modes: bypass user-home file logging so elevated
   // root/admin processes never create root-owned `~/.justfixit/logs` inside a
-  // standard user's home directory. Log to stderr only.
+  // standard user's home directory, and intentionally stay pinned to the
+  // compiled-in JFX trust anchor rather than reading unprivileged
+  // `~/.justfixit/trust-key-rotation.json`. Log to stderr only.
   match cli.mode {
     CliMode::ExecuteSignedPackage {
       ref pkg_path,
       ref expected_content_hash,
       ref result_out,
       ref steps,
+      backup_scope,
     } => {
       let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -306,6 +315,7 @@ async fn main() -> ExitCode {
         expected_content_hash,
         result_out,
         steps.as_deref(),
+        backup_scope,
       )
       .await;
     }
@@ -364,6 +374,19 @@ async fn main() -> ExitCode {
     info!("debug logging enabled (verbose mode)");
   }
 
+  // Load any verified Phase 3 rotated JFX trust anchor written by the desktop
+  // shell before starting IPC handlers or daemon loops (BUG-031).
+  if let Some(home) = dirs::home_dir() {
+    agent::init_trust_key_rotation(&home.join(".justfixit"));
+  }
+
+  // ADR-018 Phase 2 (`P1-7`): run the startup A/B crash-loop watchdog
+  // synchronously BEFORE binding the IPC server so no early IPC call can read
+  // or cache a crash-looping poison generation prior to LKG rollback.
+  if matches!(cli.mode, CliMode::Daemon | CliMode::Service) {
+    let _ = agent::initialize_startup_watchdog();
+  }
+
   // Start IPC server if requested.
   // In Windows SCM `--service` mode, `platform::windows::service::run_service`
   // owns its own Tokio runtime and IPC server lifecycle so we do not double-bind
@@ -402,12 +425,14 @@ async fn main() -> ExitCode {
       expected_content_hash,
       result_out,
       steps,
+      backup_scope,
     } => {
       run_execute_signed_package(
         &pkg_path,
         &expected_content_hash,
         &result_out,
         steps.as_deref(),
+        backup_scope,
       )
       .await
     }
@@ -614,12 +639,14 @@ async fn run_execute_signed_package(
   expected_content_hash: &str,
   result_out: &std::path::Path,
   steps: Option<&[usize]>,
+  backup_scope: Option<agent::snapshot::BackupScope>,
 ) -> ExitCode {
-  match agent::elevated_runner::execute_signed_package_file_with_steps(
+  match agent::elevated_runner::execute_signed_package_file_with_steps_and_scope(
     pkg_path,
     expected_content_hash,
     result_out,
     steps,
+    backup_scope,
   )
   .await
   {
@@ -707,6 +734,7 @@ mod tests {
         expected_content_hash: valid_hash.clone(),
         result_out: PathBuf::from("/tmp/run/result.json"),
         steps: None,
+        backup_scope: None,
       }
     );
 
@@ -728,7 +756,60 @@ mod tests {
         expected_content_hash: valid_hash.clone(),
         result_out: PathBuf::from("/tmp/run/result.json"),
         steps: Some(vec![2, 3, 5]),
+        backup_scope: None,
       }
+    );
+
+    let ok_scope = parse_args_from(&[
+      sv("--execute-signed-package"),
+      sv("/tmp/run/package.jfx"),
+      sv("--expected-content-hash"),
+      valid_hash.clone(),
+      sv("--result-out"),
+      sv("/tmp/run/result.json"),
+      sv("--backup-scope"),
+      sv("skip_malware_safe"),
+    ])
+    .expect("valid signed-package with --backup-scope");
+    assert_eq!(
+      ok_scope.mode,
+      CliMode::ExecuteSignedPackage {
+        pkg_path: PathBuf::from("/tmp/run/package.jfx"),
+        expected_content_hash: valid_hash.clone(),
+        result_out: PathBuf::from("/tmp/run/result.json"),
+        steps: None,
+        backup_scope: Some(agent::snapshot::BackupScope::SkipMalwareSafe),
+      }
+    );
+
+    assert!(
+      parse_args_from(&[
+        sv("--execute-signed-package"),
+        sv("/tmp/run/package.jfx"),
+        sv("--expected-content-hash"),
+        valid_hash.clone(),
+        sv("--result-out"),
+        sv("/tmp/run/result.json"),
+        sv("--backup-scope"),
+        sv("bogus_scope"),
+      ])
+      .is_err()
+    );
+    assert!(parse_args_from(&[sv("--backup-scope"), sv("targeted_files")]).is_err());
+    assert!(
+      parse_args_from(&[
+        sv("--execute-signed-package"),
+        sv("/tmp/run/package.jfx"),
+        sv("--expected-content-hash"),
+        valid_hash.clone(),
+        sv("--result-out"),
+        sv("/tmp/run/result.json"),
+        sv("--backup-scope"),
+        sv("bogus"),
+        sv("--backup-scope"),
+        sv("full_machine"),
+      ])
+      .is_err()
     );
 
     assert_eq!(

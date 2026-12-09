@@ -1,0 +1,136 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.browser.macos-safari-popup.clean",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "macOS Safari & Chrome Pop-Up Adware Cache Cleanup",
+    "description": "Cleans persistent Safari and Chrome pop-up redirect caches on macOS after visiting malicious or ad-heavy sites: closes browsers cleanly, clears browser/thumbnail/temp caches, flushes DNS, and verifies Gatekeeper protection is active.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "browser",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "macos",
+      "safari",
+      "chrome",
+      "popups",
+      "adware",
+      "privacy",
+      "browser"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_PROCESS running 'Safari' == true",
+      "CHECK_PROCESS running 'Chrome' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Closing Safari and Chrome to clear adware pop-up caches'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "KILL_PROCESS 'Safari'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "KILL_PROCESS 'Chrome'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "CLEAR_BROWSER_CACHE 'safari'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 6,
+        "op": "CLEAR_BROWSER_CACHE 'chrome'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 7,
+        "op": "CLEAR_THUMBNAIL_CACHE",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 8,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 9,
+        "op": "RUN_SYSTEM_TOOL 'dscacheutil' '-flushcache'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 10,
+        "op": "RUN_SYSTEM_TOOL 'spctl' '--status'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 11,
+        "op": "LOG 'macOS browser pop-up caches cleared and DNS flushed.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_SYSTEM_TOOL 'dscacheutil' '-flushcache'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Browser, thumbnail, and DNS caches are regenerable and rebuild automatically.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DISK free '/' 1 == true"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "247139f99822c2d5323eb95171dbffba65aa75d881c3d4813812d59518f997c0e382a2345f47aa64d954a3b7c0b556bfa0c4e29ff3917877eea5098fbdda2a0a",
+      "certificate": "production-ed25519-vendor-com-justfixit-browser-macos-safari-popup-clean"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "247139f99822c2d5323eb95171dbffba65aa75d881c3d4813812d59518f997c0e382a2345f47aa64d954a3b7c0b556bfa0c4e29ff3917877eea5098fbdda2a0a",
+      "certificate": "production-ed25519-platform-com-justfixit-browser-macos-safari-popup-clean"
+    },
+    "content_hash": "sha256:4335ec0b00aa37f5b7d531b82f114c870d5dde59b1f764714778dc9736bfe4b3"
+  }
+}

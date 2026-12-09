@@ -36,6 +36,16 @@ pub enum CacheError {
 
   #[error("invalid tier: {0}")]
   InvalidTier(u8),
+
+  #[error("package {package_id}@{version} is revoked by kill switch: {reason}")]
+  PackageRevoked {
+    package_id: String,
+    version: String,
+    reason: String,
+  },
+
+  #[error("kill switch state unreadable or tampered (failing closed): {0}")]
+  KillSwitchUnavailable(String),
 }
 
 // ---------------------------------------------------------------------------
@@ -44,6 +54,10 @@ pub enum CacheError {
 
 pub struct PackageCache {
   cache_dir: PathBuf,
+  /// Global kill-switch directory (`<base_dir>/cache`). Kept separate from
+  /// `cache_dir` so revocations in `<base_dir>/cache/kill_switch.json` remain
+  /// enforced across A/B generation slot promotions and LKG rollbacks.
+  kill_switch_dir: PathBuf,
   catalog: Catalog,
 }
 
@@ -194,21 +208,64 @@ impl PackageCache {
   /// catalog from `base_dir/cache/catalog.json`.
   pub fn new(base_dir: &Path) -> Result<Self, CacheError> {
     let cache_dir = base_dir.join("cache");
+    Self::new_in_dir(&cache_dir, &cache_dir)
+  }
 
-    // Create tier directories
+  /// Open the active generation's package cache for `base_dir` (ADR-018 Phase 2):
+  /// - When a signed A/B generation has been promoted (`active_sequence > 0`),
+  ///   reads packages and `catalog.json` from `<base_dir>/generations/<active_slot>/cache/`.
+  /// - Before the first promoted generation, falls back to `<base_dir>/cache/`.
+  /// - Always evaluates kill-switch revocations against `<base_dir>/cache/kill_switch.json`
+  ///   so emergency revocations survive LKG rollbacks.
+  /// - Fails closed if `generations/state.json` is corrupt or symlinked.
+  pub fn open_active(base_dir: &Path) -> Result<Self, CacheError> {
+    let active_cache_dir = super::resilience::resolve_active_cache_dir(base_dir)
+      .map_err(|e| CacheError::KillSwitchUnavailable(format!("generation store error: {e}")))?;
+    let global_kill_switch_dir = base_dir.join("cache");
+    Self::new_in_dir(&active_cache_dir, &global_kill_switch_dir)
+  }
+
+  /// Open or create a package cache rooted at an explicit `cache_dir` (such as
+  /// an A/B staging or active slot's `cache/` directory) while reading
+  /// `kill_switch.json` from `kill_switch_dir`.
+  ///
+  /// Refuses symlinks on `cache_dir`, tier directories, and `catalog.json`.
+  pub fn new_in_dir(cache_dir: &Path, kill_switch_dir: &Path) -> Result<Self, CacheError> {
+    super::resilience::ensure_safe_dir(cache_dir).map_err(|e| {
+      CacheError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        format!("unsafe cache directory: {e}"),
+      ))
+    })?;
+    // Create tier directories safely without traversing symlinks
     for tier_name in &["vendor", "community", "experimental"] {
-      std::fs::create_dir_all(cache_dir.join(tier_name))?;
+      let tier_dir = cache_dir.join(tier_name);
+      super::resilience::ensure_safe_dir_under(cache_dir, &tier_dir).map_err(|e| {
+        CacheError::Io(std::io::Error::new(
+          std::io::ErrorKind::InvalidInput,
+          format!("unsafe cache tier directory: {e}"),
+        ))
+      })?;
     }
 
     let catalog_path = cache_dir.join("catalog.json");
     let catalog = Catalog::load(&catalog_path)?;
 
-    Ok(Self { cache_dir, catalog })
+    Ok(Self {
+      cache_dir: cache_dir.to_path_buf(),
+      kill_switch_dir: kill_switch_dir.to_path_buf(),
+      catalog,
+    })
   }
 
   /// Returns the root cache directory path.
   pub fn cache_dir(&self) -> &Path {
     &self.cache_dir
+  }
+
+  /// Returns the directory where `kill_switch.json` is enforced.
+  pub fn kill_switch_dir(&self) -> &Path {
+    &self.kill_switch_dir
   }
 
   /// Returns a reference to the loaded catalog.
@@ -267,9 +324,168 @@ impl PackageCache {
     // SRCH-04: resolve to the version targeting THIS agent's OS + arch.
     let resolved =
       resolve_version_for_platform(entry, version, current_platform(), current_arch())?;
+
+    // ADR-018: fail-closed runtime revocation check against the persisted
+    // signed kill switch before returning cached bytes. Any unreadable,
+    // corrupt, or symlinked kill_switch.json MUST block execution (P0-3).
+    match super::resilience::load_kill_switch(&self.kill_switch_dir) {
+      Ok(ks) => {
+        if let Some(reason) = ks.revocation_reason(id, &resolved) {
+          return Err(CacheError::PackageRevoked {
+            package_id: id.to_string(),
+            version: resolved,
+            reason: reason.to_string(),
+          });
+        }
+      }
+      Err(e) => {
+        return Err(CacheError::KillSwitchUnavailable(e.to_string()));
+      }
+    }
+
     let path = self.package_path(id, &resolved, entry.tier)?;
 
     read_regular_file_bounded(&self.cache_dir, &path)
+  }
+
+  /// Remove one or all cached versions of a package (e.g. when revoked by the
+  /// signed remote kill switch — ADR-018). Validates every ancestor directory
+  /// against symlinks, propagates deletion errors, and persists the updated
+  /// `catalog.json` whenever either catalog metadata or on-disk files change.
+  pub fn remove_package(&mut self, id: &str, version: Option<&str>) -> Result<usize, CacheError> {
+    let mut removed = 0usize;
+    let mut catalog_changed = false;
+
+    if let Some(entry) = self.catalog.packages.get_mut(id) {
+      let tier = entry.tier;
+      let target_versions: Vec<String> = match version {
+        Some(v) => entry
+          .versions
+          .keys()
+          .filter(|k| k.as_str() == v)
+          .cloned()
+          .collect(),
+        None => entry.versions.keys().cloned().collect(),
+      };
+
+      for ver in &target_versions {
+        let path = Self::package_path_in(&self.cache_dir, id, ver, tier)?;
+        match verify_no_symlink_ancestors(&self.cache_dir, &path) {
+          Ok(()) => {
+            std::fs::remove_file(&path)?;
+            removed += 1;
+          }
+          Err(CacheError::FileNotCached(_)) => {}
+          Err(e) => return Err(e),
+        }
+        if entry.versions.remove(ver).is_some() {
+          catalog_changed = true;
+        }
+      }
+
+      if entry.versions.is_empty() {
+        self.catalog.packages.remove(id);
+        catalog_changed = true;
+      } else if !entry.versions.contains_key(&entry.latest) {
+        if let Some(best) = entry
+          .versions
+          .keys()
+          .max_by(|a, b| {
+            if is_newer(a, b) {
+              std::cmp::Ordering::Greater
+            } else if is_newer(b, a) {
+              std::cmp::Ordering::Less
+            } else {
+              std::cmp::Ordering::Equal
+            }
+          })
+          .cloned()
+        {
+          entry.latest = best;
+          catalog_changed = true;
+        }
+      }
+    }
+
+    // Also scan all tier dirs on disk in case a revoked file existed on disk
+    // without a matching catalog.json entry (with strict symlink ancestor checks).
+    if let Ok((domain_prefix, package_name)) = split_package_id(id) {
+      for tier in [1u8, 2u8, 3u8] {
+        let tier_name = Self::tier_dir(tier)?;
+        let pkg_dir = self
+          .cache_dir
+          .join(tier_name)
+          .join(&domain_prefix)
+          .join(&package_name);
+        match verify_no_symlink_ancestors(&self.cache_dir, &pkg_dir) {
+          Ok(()) => {}
+          Err(CacheError::FileNotCached(_)) => continue,
+          Err(e) => return Err(e),
+        }
+        match version {
+          Some(v) => {
+            validate_package_version(v)?;
+            let path = pkg_dir.join(format!("{v}.jfx"));
+            match verify_no_symlink_ancestors(&self.cache_dir, &path) {
+              Ok(()) => {
+                let meta = std::fs::symlink_metadata(&path)?;
+                if !meta.file_type().is_file() {
+                  return Err(CacheError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "refusing to remove non-regular file in package cache",
+                  )));
+                }
+                std::fs::remove_file(&path)?;
+                removed += 1;
+              }
+              Err(CacheError::FileNotCached(_)) => {}
+              Err(e) => return Err(e),
+            }
+          }
+          None => {
+            for item in std::fs::read_dir(&pkg_dir)? {
+              let item = item?;
+              let p = item.path();
+              if p.extension().and_then(|e| e.to_str()) == Some("jfx") {
+                let meta = std::fs::symlink_metadata(&p)?;
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                  return Err(CacheError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "refusing to remove symlink or non-regular file in package cache",
+                  )));
+                }
+                std::fs::remove_file(&p)?;
+                removed += 1;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if catalog_changed || removed > 0 {
+      let catalog_path = self.cache_dir.join("catalog.json");
+      self.catalog.save(&catalog_path)?;
+    }
+    Ok(removed)
+  }
+
+  fn package_path_in(
+    cache_dir: &Path,
+    id: &str,
+    version: &str,
+    tier: u8,
+  ) -> Result<PathBuf, CacheError> {
+    let tier_name = Self::tier_dir(tier)?;
+    let (domain_prefix, package_name) = split_package_id(id)?;
+    validate_package_version(version)?;
+    Ok(
+      cache_dir
+        .join(tier_name)
+        .join(domain_prefix)
+        .join(package_name)
+        .join(format!("{version}.jfx")),
+    )
   }
 
   /// Safely read a cached package file at `path` under `self.cache_dir`
@@ -757,5 +973,102 @@ mod tests {
         .is_err()
     );
     assert!(cache.package_path("com.test.foo", "..", 1).is_err());
+  }
+
+  #[test]
+  fn load_by_id_fails_closed_on_revoked_and_corrupt_kill_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cache = PackageCache::new(dir.path()).unwrap();
+    cache
+      .save_package("com.test.fix.revoke", "1.0.0", 1, &[], &[], b"payload")
+      .unwrap();
+
+    // Active kill switch revoking 1.0.0 blocks load_by_id
+    let ks = crate::cache::KillSwitch {
+      halt_all_auto_fixes: false,
+      halt_catalog_sync: false,
+      revoked_packages: vec![crate::cache::RevokedPackage {
+        package_id: "com.test.fix.revoke".into(),
+        versions: vec!["1.0.0".into()],
+        reason: "regression".into(),
+      }],
+      revoked_signature_packs: vec![],
+    };
+    crate::cache::save_kill_switch(cache.cache_dir(), &ks).unwrap();
+    assert!(matches!(
+      cache.load_by_id("com.test.fix.revoke", Some("1.0.0")),
+      Err(CacheError::PackageRevoked { .. })
+    ));
+
+    // Corrupt kill_switch.json MUST fail closed (never silently load package)
+    std::fs::write(cache.cache_dir().join("kill_switch.json"), b"{bad json").unwrap();
+    assert!(matches!(
+      cache.load_by_id("com.test.fix.revoke", Some("1.0.0")),
+      Err(CacheError::KillSwitchUnavailable(_))
+    ));
+  }
+
+  #[test]
+  fn remove_package_prunes_versions_recomputes_latest_and_rejects_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cache = PackageCache::new(dir.path()).unwrap();
+    cache
+      .save_package("com.test.fix.multi", "1.0.0", 1, &[], &[], b"v1")
+      .unwrap();
+    cache
+      .save_package("com.test.fix.multi", "2.0.0", 1, &[], &[], b"v2")
+      .unwrap();
+    assert_eq!(
+      cache
+        .catalog()
+        .get_package("com.test.fix.multi")
+        .unwrap()
+        .latest,
+      "2.0.0"
+    );
+
+    // Removing 2.0.0 recomputes latest to 1.0.0
+    assert_eq!(
+      cache
+        .remove_package("com.test.fix.multi", Some("2.0.0"))
+        .unwrap(),
+      1
+    );
+    let reopened = PackageCache::new(dir.path()).unwrap();
+    assert_eq!(
+      reopened
+        .catalog()
+        .get_package("com.test.fix.multi")
+        .unwrap()
+        .latest,
+      "1.0.0"
+    );
+
+    // Removing all versions purges catalog entry completely
+    assert_eq!(cache.remove_package("com.test.fix.multi", None).unwrap(), 1);
+    let reopened2 = PackageCache::new(dir.path()).unwrap();
+    assert!(
+      reopened2
+        .catalog()
+        .get_package("com.test.fix.multi")
+        .is_none()
+    );
+
+    // Symlinked ancestor directory under cache/vendor must be rejected
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::symlink;
+      let outside = tempfile::tempdir().unwrap();
+      let victim = outside.path().join("1.0.0.jfx");
+      std::fs::write(&victim, b"do not delete").unwrap();
+      let link_dir = cache.cache_dir().join("vendor").join("com.evil");
+      std::fs::create_dir_all(&link_dir).unwrap();
+      symlink(outside.path(), link_dir.join("escape")).unwrap();
+      assert!(cache.remove_package("com.evil.escape", None).is_err());
+      assert!(
+        victim.exists(),
+        "symlink target outside cache must not be deleted"
+      );
+    }
   }
 }

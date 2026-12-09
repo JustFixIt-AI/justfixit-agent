@@ -1,12 +1,13 @@
 # JustFixIt community guide hub
 
-Status: pre-release guides for the community source/export being prepared.
-There is no validated public GitHub installer linked by this guide set yet.
-Source builds were checked on macOS arm64 (all components) and on Debian Linux
-x86_64 (TypeScript packages and JFX only; the Linux agent/desktop build is
-unverified). Windows and native installers still need release evidence. See
-[Source setup](SETUP.md#supported-build-machines) and
-[what was verified](RELEASE_STATUS.md#what-the-build-guide-was-verified-on).
+Status: **Wave 1 Public Preview is live** on [github.com/JustFixIt-AI](https://github.com/JustFixIt-AI)
+(`justfixit-agent`, `justfixit-jfx`, `justfixit-mcp`, `justfixit-cloud-ce`, and `.github`),
+with `v0.1.0` Public Preview releases published on `justfixit-jfx`, `justfixit-mcp`,
+and `justfixit-cloud-ce`, plus fork-safe public CI active.
+Wave 2 signed/notarized desktop installers (`justfixit-agent` `.dmg`/`.pkg`/`.msi`/`.exe`),
+hosted local GGUF weights, and live Windows Chaos/Apply-Undo hardware QA remain pending
+before General Availability. See [Source setup](SETUP.md#supported-build-machines) and
+[Release status](RELEASE_STATUS.md#verification-matrix-2026-12-09).
 
 | I want to… | Start here |
 | --- | --- |
@@ -19,24 +20,49 @@ unverified). Windows and native installers still need release evidence. See
 | See which keys I might need (none to build) | [Keys and credentials](#keys-and-credentials-you-may-need-to-create) |
 | Report a bug or contribute code/docs/fixes | [Contributing](CONTRIBUTING.md) |
 | See release status, CI and what's verified | [Release status](RELEASE_STATUS.md) |
+| Read Terms of Service, Privacy Policy & Legal FAQ | [legal.justfixit.ai](https://legal.justfixit.ai) |
 
 ## Release status
 
-The current supported walkthrough is an unsigned, read-only JFX preview. It
-validates and translates a plan without executing native operations. Validation,
-local signatures and preview output are not certification or permission to repair.
+Wave 1 Public Preview repositories are live under `github.com/JustFixIt-AI` with
+source builds, unit/integration tests, and read-only JFX `--dry-run` previews.
+Validation, local signatures, and preview output are not certification or
+permission to repair.
 
-Remaining release gates include complete community profile/egress policy,
-independent auth/storage/lab setup, company gateway support, developer-vs-official
-trust, legacy fixture-schema reconciliation (remaining scope on a known issue), native install/backup/restore
-proof, source/history clearance and consistent license/public contribution terms.
-The publication plan requires public issue mappings before GitHub launch; the
-current issue numbers refer to the preparation tracker.
+Remaining Wave 2 General Availability gates are signed/notarized desktop
+installers (`.dmg`/`.pkg` and Windows `.msi`/`.exe`), hosted verified local GGUF
+model artifacts, and live Windows 11 Chaos VM / Apply-Undo hardware QA.
 
-Inference is optional in the intended community release. Existing application
-entry points have not all been migrated to that policy. Do not interpret cloning
-the source, `mode=local`, or a zero-dollar legacy budget as a paid-call kill switch.
-Use the [non-AI source-preview setup](SETUP.md) while the full runtime is being completed.
+## Open-source capabilities
+
+Current curated snapshots ship these Apache-2.0 capabilities across the four
+public repositories:
+
+- **Hybrid Post-Quantum & Ed25519 Verification:** Hybrid v2 (`ML-DSA-87 + ECDSA P-384`)
+  signatures and `>= 384-bit` (`SHA-384`) integrity verification alongside
+  Ed25519 v1 compatibility (`@justfixit/signing`, `@justfixit/jfx-lang`,
+  `justfixit-jfx`, `justfixit-agent`).
+- **Live `.jfxsig.gz` Signature Packs & Linux Snapshots:** Active `.jfxsig.gz`
+  annoyware/PUP signature packs wired into live agent scanners with atomic A/B
+  slot fallback, plus Linux LVM/Btrfs pre-fix system snapshots.
+- **Signed Remote Security Policy (`security_policy.toml`):** Cryptographically
+  verified remote policy loading with a monotonic safety floor that updates can
+  tighten but never weaken.
+- **Open-Source & On-Device AI Routing:** `OssFallbackRouter` in
+  `@justfixit/ai-providers` (strict JFX-only output guard, SSRF validation,
+  circuit breakers, zero cloud egress in `local_only` mode) and the Rust
+  on-device `Phi-4` / `Phi-4-mini` triage router in `justfixit-agent`.
+- **Pluggable IoT `ExecutionAgent` Plugins (`@justfixit/sdk`):** Four reference
+  plugins (`NetworkSshSnmpAgent`, `PrinterIppMdnsAgent`, `SmartHomePairingAgent`,
+  `MobileCompanionAgent`) enforcing mandatory local consent, pre-execution
+  snapshots, and constrained JFX operations.
+- **Fail-Closed Consent & Dry-Run Separation:** Background auto-fix defaults to
+  **OFF** everywhere; proposed fixes are separated from execution and require
+  explicit local user consent.
+
+Inference is optional in community deployments. Do not treat cloning the source
+or a zero-dollar legacy budget as a paid-call kill switch; use explicit
+`local_only` egress configuration or the [non-AI source-preview setup](SETUP.md).
 
 ## Keys and credentials you may need to create
 
@@ -52,7 +78,7 @@ Never commit values, and never paste them into issues or logs.
 | `JUSTFIXIT_API_URL` (env) | mcp-server, agent | Which JustFixIt API to call | Your self-hosted API URL, or the official API when it's offered | Optional | Defaults to the official hosted API URL. That API is **not available to community users** until it is publicly released (no public key issuance), so set this to your own API or leave remote tools unused. Nothing is called until you use a remote tool. Without an issued key those calls return an auth error, and local build and `--dry-run` preview never contact it. An explicit **invalid** value makes mcp-server **fail at startup** (no silent fallback) |
 | `JUSTFIXIT_API_KEY` (env; agent also accepts `REPAIR_API_KEY`) | mcp-server, agent | Authenticates calls to that JustFixIt API (`jfx_…` format) | Issued by the API instance you point at. Public issuance for the official API is not available yet (release gate) | Optional | Remote tools (search, health, report-outcome) **return an auth error**. Scan reporting stays off. Local preview is unaffected |
 | `JUSTFIXIT_TLS_CERT`, `JUSTFIXIT_TLS_KEY` (env, PEM paths) | mcp-server (HTTP) | TLS when `JUSTFIXIT_HOST` is not loopback | Your own certificate (e.g. your CA or ACME) | Required only for non-loopback HTTP | Server **refuses to start** on a network interface over plain HTTP. Loopback works without TLS |
-| `JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX` (env) | jfx-lang CLI | Ed25519 public key that signed JFX packages must verify against | Your own key pair (`@justfixit/signing`), or the official public key when published | Optional | Falls back to the repo's **development fixture key**, which is test-only: a package that validates against it is *not* trusted or official. Set your own key for any real use. With no key found, signature checks **fail closed**. Separating development and official trust roots is tracked by the maintainers |
+| `JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX` (env) | jfx-lang CLI | Ed25519 public key that signed JFX packages must verify against | Your own key pair (`@justfixit/signing`), or the official public key when published | Optional | Falls back to the repo's **development fixture key**, which is test-only: a package that validates against it is *not* trusted or official. Set your own key for any real use. With no key found, signature checks **fail closed** |
 | `JUSTFIXIT_BUILD_TRUSTED_KEY` / `JUSTFIXIT_BUILD_TRUSTED_KEY_FILE` (build env) | agent (`justfixit-jfx` build) | Picks which Ed25519 public key (64 hex) the agent trusts for signed JFX packages | Your own key pair; see the [optional local-signing example](SETUP.md#5-agent-rust-and-unsigned-desktop-app) for a protected directory outside the checkout. Keep the private key private and out of the repo | Optional; set it only to trust packages **you** sign | Every build (debug and release) trusts the committed official public key `config/trust/jfx-production-public-key.hex`. If that file is absent and no key is set, a release build **refuses to compile** with the demo anchor unless `JUSTFIXIT_ALLOW_DEMO_TRUST_ANCHOR=1` (local QA only; never distribute) |
 | `JUSTFIXIT_FIREBASE_API_KEY` (or `VITE_FIREBASE_API_KEY`), `JUSTFIXIT_GOOGLE_CLIENT_ID`, `JUSTFIXIT_GOOGLE_CLIENT_SECRET`, `JUSTFIXIT_APPLE_CLIENT_ID` (env, or `~/.justfixit/auth_config.json`) | desktop app | Optional account sign-in (Firebase Auth with Google/Apple) | Your own Firebase project and a Google OAuth client of type **Desktop app** | Optional | Sign-in **returns "not configured"**. The app runs signed-out. Note: a desktop app can't keep a secret. Google treats a Desktop-app client secret as non-confidential, so only use that client type here, and never put a web/server client secret, service-account key or any other confidential secret in env or `auth_config.json` |
 | `SENTRY_DSN` / build-time `JUSTFIXIT_SENTRY_DSN` (env) | agent, desktop, mcp-server | Crash/error reporting to **your** Sentry project | Your own Sentry project | Optional | No crash reporting. Community builds don't embed the official DSN. `DO_NOT_TRACK` / `JUSTFIXIT_TELEMETRY` opt out |

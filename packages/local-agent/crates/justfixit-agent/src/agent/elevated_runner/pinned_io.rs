@@ -545,9 +545,118 @@ pub(super) mod windows_pinned {
       .map_err(|e| format!("failed writing {label} '{}': {e}", path.display()))
   }
 
+  /// Read the OS-authoritative owner SID string of an already-opened Windows
+  /// directory/file handle via `GetSecurityInfo` + `ConvertSidToStringSidW`
+  /// (`BUG-041`), mirroring Unix `staging_owner_uid` derivation.
+  #[allow(unsafe_code)]
+  fn read_handle_owner_sid(handle: windows::Win32::Foundation::HANDLE) -> Result<String, String> {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{ERROR_SUCCESS, HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::{
+      ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT,
+    };
+    use windows::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
+    use windows::core::PWSTR;
+
+    struct LocalFreeGuard(*mut c_void);
+    impl Drop for LocalFreeGuard {
+      fn drop(&mut self) {
+        if !self.0.is_null() {
+          // SAFETY: pointer was allocated by `GetSecurityInfo` or `ConvertSidToStringSidW`.
+          let _ = unsafe { LocalFree(HLOCAL(self.0)) };
+        }
+      }
+    }
+
+    let mut owner_sid = PSID::default();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `handle` is an open Win32 directory handle with `READ_CONTROL` access.
+    let err = unsafe {
+      GetSecurityInfo(
+        handle,
+        SE_FILE_OBJECT,
+        OWNER_SECURITY_INFORMATION,
+        Some(&mut owner_sid),
+        None,
+        None,
+        None,
+        Some(&mut sd),
+      )
+    };
+    let _sd_guard = LocalFreeGuard(sd.0);
+    if err != ERROR_SUCCESS {
+      return Err(format!(
+        "GetSecurityInfo failed on result output parent directory (error {})",
+        err.0
+      ));
+    }
+
+    let mut sid_wstr = PWSTR::null();
+    // SAFETY: `owner_sid` points inside `sd`, kept alive by `_sd_guard`.
+    unsafe { ConvertSidToStringSidW(owner_sid, &mut sid_wstr) }.map_err(|e| {
+      format!("ConvertSidToStringSidW failed on result output parent directory: {e}")
+    })?;
+    let _sid_guard = LocalFreeGuard(sid_wstr.0.cast::<c_void>());
+    // SAFETY: `sid_wstr` is a NUL-terminated UTF-16 string allocated by `ConvertSidToStringSidW`.
+    unsafe { sid_wstr.to_string() }
+      .map_err(|e| format!("invalid UTF-16 owner SID on result output parent directory: {e}"))
+  }
+
+  /// Verify that an already-opened directory handle is a non-reparse directory
+  /// whose kernel-resolved final path matches `expected_dir`.
+  #[allow(unsafe_code)]
+  fn verify_dir_handle_final_path(
+    dir_handle: &std::fs::File,
+    expected_dir: &Path,
+    label: &str,
+  ) -> Result<(), String> {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW};
+
+    let meta = dir_handle.metadata().map_err(|e| {
+      format!(
+        "cannot stat {label} parent '{}': {e}",
+        expected_dir.display()
+      )
+    })?;
+    if !meta.file_type().is_dir() || is_symlink_or_reparse(&meta) {
+      return Err(format!(
+        "{label} parent '{}' is a reparse point or non-directory",
+        expected_dir.display()
+      ));
+    }
+
+    let handle = HANDLE(dir_handle.as_raw_handle());
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: `handle` is borrowed from live `dir_handle`; `buf` has valid writable length.
+    let len = unsafe { GetFinalPathNameByHandleW(handle, &mut buf, FILE_NAME_NORMALIZED) };
+    if len == 0 || (len as usize) >= buf.len() {
+      return Err(format!(
+        "GetFinalPathNameByHandleW failed for {label} parent '{}'",
+        expected_dir.display()
+      ));
+    }
+    let final_path = String::from_utf16_lossy(&buf[..len as usize]);
+    let expected_norm = normalize_win_path(&expand_windows_long_path(expected_dir))
+      .trim_end_matches('\\')
+      .to_string();
+    let final_norm = normalize_win_path(&final_path)
+      .trim_end_matches('\\')
+      .to_string();
+    if final_norm != expected_norm {
+      return Err(format!(
+        "{label} parent path redirection detected (expected '{expected_norm}', kernel resolved '{final_norm}')"
+      ));
+    }
+    Ok(())
+  }
+
+  /// Pre-validate `result_out` BEFORE executing a package on Windows and return
+  /// the OS-authoritative owner SID string of the validated non-reparse staging
+  /// parent directory handle (`BUG-041`).
   pub(in crate::agent::elevated_runner) fn prevalidate_result_out(
     path: &Path,
-  ) -> Result<(), String> {
+  ) -> Result<String, String> {
     validate_absolute_path_syntax(path, "result output")?;
     if !path
       .to_string_lossy()
@@ -568,13 +677,32 @@ pub(super) mod windows_pinned {
         path.display()
       ));
     }
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    // FILE_READ_ATTRIBUTES (0x0080) | READ_CONTROL (0x20000)
+    const READ_ATTRS_AND_CONTROL: u32 = 0x0002_0080;
+    let parent_dir = OpenOptions::new()
+      .access_mode(READ_ATTRS_AND_CONTROL)
+      .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+      .open(parent)
+      .map_err(|e| {
+        format!(
+          "cannot open result output parent '{}': {e}",
+          parent.display()
+        )
+      })?;
+    verify_dir_handle_final_path(&parent_dir, parent, "result output")?;
+    let owner_sid = read_handle_owner_sid(windows::Win32::Foundation::HANDLE(
+      parent_dir.as_raw_handle(),
+    ))?;
+
     if std::fs::symlink_metadata(path).is_ok() {
       return Err(format!(
         "refusing pre-existing result output path '{}'",
         path.display()
       ));
     }
-    Ok(())
+    Ok(owner_sid)
   }
 }
 

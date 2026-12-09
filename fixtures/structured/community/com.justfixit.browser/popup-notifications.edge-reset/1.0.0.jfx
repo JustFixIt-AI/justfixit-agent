@@ -1,0 +1,118 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.browser.popup-notifications.edge-reset",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Stop Microsoft Edge Pop-Up Spam & Fake Security Alerts",
+    "description": "Stops annoying Microsoft Edge desktop pop-ups and fake antivirus alert banners caused by malicious website notification permissions. Blocks unsolicited Edge push notifications via user policy (note: Edge displays 'Managed by your organization' and blocks all site notifications until rolled back), clears Edge cache artifacts, and leaves saved bookmarks and logins untouched.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "browser",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "popups",
+      "notifications",
+      "fake-virus",
+      "edge",
+      "adware",
+      "browser",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_PROCESS running 'msedge.exe' == true",
+      "CHECK_REGISTRY exists 'HKCU\\Software\\Microsoft\\Edge' == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Stopping Microsoft Edge to block pop-up notification spam'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "KILL_PROCESS 'msedge.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Policies\\Microsoft\\Edge\\DefaultNotificationsSetting' 'REG_DWORD' '2'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 5,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Policies\\Microsoft\\Edge\\DefaultNotificationsSetting' == '2' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 6,
+        "op": "CLEAR_BROWSER_CACHE 'edge'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 7,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Edge push notification spam blocked and browser cache cleared.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "DELETE_REGISTRY 'HKCU\\Software\\Policies\\Microsoft\\Edge\\DefaultNotificationsSetting'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Restored default Microsoft Edge notification prompt policy.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "READ_REGISTRY 'HKCU\\Software\\Policies\\Microsoft\\Edge\\DefaultNotificationsSetting' == '2'"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "25abc18011756f3c8fc1bb06a1cc4a2cd21843254901dffd0af7b7b9a337b7eedfb9f5e5ad8c6303004bcd752a429e18c63dddb6d96d61049a34a9ec75dbc40a",
+      "certificate": "production-ed25519-vendor-com-justfixit-browser-popup-notifications-edge-reset"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "25abc18011756f3c8fc1bb06a1cc4a2cd21843254901dffd0af7b7b9a337b7eedfb9f5e5ad8c6303004bcd752a429e18c63dddb6d96d61049a34a9ec75dbc40a",
+      "certificate": "production-ed25519-platform-com-justfixit-browser-popup-notifications-edge-reset"
+    },
+    "content_hash": "sha256:67de1a2a6f3aae55b529294bfb4072723fa420d0d0ec9c95b4802582a7d3fc8b"
+  }
+}

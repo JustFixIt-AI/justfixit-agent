@@ -38,6 +38,13 @@ pub struct PreflightReport {
   pub warnings: Vec<PreflightWarning>,
   pub errors: Vec<PreflightError>,
   pub steps_validated: usize,
+  /// Whether any translated execution step requires administrator / root privileges,
+  /// computed directly from operations rather than trusting package metadata alone.
+  #[serde(default)]
+  pub requires_admin: bool,
+  /// Number of execution steps that require administrator / root privileges.
+  #[serde(default)]
+  pub admin_step_count: usize,
   pub duration_ms: u64,
 }
 
@@ -64,6 +71,64 @@ pub fn preflight(package: &LoadedPackage, translator: &dyn PlatformTranslator) -
   check_platform_commands(package, &steps, &mut errors);
   check_rollback_coverage(package, &steps, &mut warnings);
 
+  // Derive privilege requirements directly from translated operations across
+  // `execution.{pre_flight,steps,post_flight}` and `rollback.steps` (handling
+  // both raw string ops and `{ op | action }` objects, stripping trailing
+  // `-> $var` / `→ $var` captures, checking system-owned file paths, and
+  // failing closed on unparseable steps) so a package cannot hide admin
+  // requirements by omitting metadata flags (BUG-019 / BUG-027).
+  let mut admin_step_count = 0usize;
+  let mut inspect_steps: Vec<&serde_json::Value> = ["pre_flight", "steps", "post_flight"]
+    .iter()
+    .flat_map(|key| {
+      package
+        .raw
+        .get("execution")
+        .and_then(|e| e.get(*key))
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+    })
+    .collect();
+  if inspect_steps.is_empty() {
+    inspect_steps.extend(steps.iter());
+  }
+  if let Some(rb_steps) = package
+    .raw
+    .pointer("/rollback/steps")
+    .or_else(|| package.raw.get("rollback_steps"))
+    .and_then(|v| v.as_array())
+  {
+    inspect_steps.extend(rb_steps.iter());
+  }
+
+  for step in inspect_steps {
+    let raw_op = step.as_str().or_else(|| {
+      step
+        .get("op")
+        .or_else(|| step.get("action"))
+        .and_then(|v| v.as_str())
+    });
+    if let Some(op_str) = raw_op {
+      let cleaned = strip_capture_suffix(op_str);
+      if cleaned.is_empty() {
+        continue;
+      }
+      if step_op_requires_admin(cleaned, translator) {
+        admin_step_count += 1;
+      }
+    } else if step.get("action").is_some_and(serde_json::Value::is_object) {
+      // Legacy typed `StepAction` JSON object (e.g., RestartService, RegistrySet, Command)
+      // — extract its canonical action string and classify fail-closed.
+      let action_str = step_action_string(step);
+      let cleaned = strip_capture_suffix(&action_str);
+      if !cleaned.is_empty() && step_op_requires_admin(cleaned, translator) {
+        admin_step_count += 1;
+      }
+    }
+  }
+  let requires_admin = admin_step_count > 0;
+
   let passed = errors.is_empty();
   #[allow(clippy::cast_possible_truncation)]
   let duration_ms = start.elapsed().as_millis() as u64;
@@ -73,6 +138,8 @@ pub fn preflight(package: &LoadedPackage, translator: &dyn PlatformTranslator) -
     warnings,
     errors,
     steps_validated,
+    requires_admin,
+    admin_step_count,
     duration_ms,
   }
 }
@@ -89,6 +156,126 @@ const DESTRUCTIVE_OPS: &[&str] = &[
   "KILL_PROCESS",
   "REBOOT",
 ];
+
+/// Strip a trailing variable-capture suffix (`-> $var` or Unicode `→ $var`)
+/// from a JFX operation string.
+fn strip_capture_suffix(op_str: &str) -> &str {
+  let trimmed = op_str.trim();
+  trimmed
+    .rsplit_once("->")
+    .or_else(|| trimmed.rsplit_once('→'))
+    .map_or(trimmed, |(lhs, _)| lhs.trim())
+}
+
+/// Evaluate whether a single JFX operation expression requires administrator
+/// privileges, failing closed (`true`) when the operation cannot be parsed.
+fn step_op_requires_admin(cleaned_op: &str, translator: &dyn PlatformTranslator) -> bool {
+  let Ok(parsed) = crate::parser::parse_operation(cleaned_op) else {
+    // Fail closed: an unparseable step cannot be proven unprivileged.
+    return true;
+  };
+  if let crate::JfxOperation::If { condition } = &parsed.operation {
+    // Inspect any inline `IF <cond> THEN <action>` branch recursively.
+    let upper = condition.to_ascii_uppercase();
+    if let Some(pos) = upper.find(" THEN ") {
+      let then_branch = condition[pos + " THEN ".len()..].trim();
+      if !then_branch.is_empty()
+        && step_op_requires_admin(strip_capture_suffix(then_branch), translator)
+      {
+        return true;
+      }
+    }
+  }
+  let translated_admin = translator
+    .translate(&parsed.operation)
+    .is_ok_and(|cmd| cmd.requires_admin);
+  let path_admin = operation_mutates_system_path(&parsed.operation);
+  translated_admin || path_admin
+}
+
+/// Returns true when a file-mutating JFX operation targets a system-owned path
+/// outside the user's home directory (matching `elevated_runner::planner`).
+fn operation_mutates_system_path(op: &crate::JfxOperation) -> bool {
+  match op {
+    crate::JfxOperation::DeleteFile { path }
+    | crate::JfxOperation::CreateDirectory { path }
+    | crate::JfxOperation::ModifyConfig { path, .. }
+    | crate::JfxOperation::SetPermission { path, .. }
+    | crate::JfxOperation::SetPermissions { path, .. } => is_system_owned_path(path),
+    crate::JfxOperation::CopyFile { source, dest }
+    | crate::JfxOperation::MoveFile { source, dest } => {
+      is_system_owned_path(source) || is_system_owned_path(dest)
+    }
+    crate::JfxOperation::BackupFile { path, dest }
+    | crate::JfxOperation::RestoreFile { path, dest } => {
+      is_system_owned_path(path) || dest.as_deref().is_some_and(is_system_owned_path)
+    }
+    _ => false,
+  }
+}
+
+fn is_world_or_user_writable_posix_tmp(lower: &str) -> bool {
+  const TMP_ROOTS: &[&str] = &[
+    "/var/tmp",
+    "/private/var/tmp",
+    "/var/folders",
+    "/private/var/folders",
+    "/tmp",
+    "/private/tmp",
+  ];
+  TMP_ROOTS.iter().any(|dir| {
+    lower == *dir
+      || lower
+        .strip_prefix(dir)
+        .is_some_and(|rest| rest.starts_with('/'))
+  })
+}
+
+fn is_system_owned_path(path: &str) -> bool {
+  let trimmed = path.trim();
+  if trimmed.is_empty()
+    || trimmed.starts_with("~/")
+    || trimmed.contains("$HOME")
+    || trimmed.to_ascii_lowercase().contains("%userprofile%")
+    || trimmed.to_ascii_lowercase().contains("%localappdata%")
+    || trimmed.to_ascii_lowercase().contains("%appdata%")
+  {
+    return false;
+  }
+  let lower = trimmed.to_ascii_lowercase();
+  if is_world_or_user_writable_posix_tmp(&lower) {
+    return false;
+  }
+  lower.starts_with("/library/")
+    || lower == "/library"
+    || lower.starts_with("/system/")
+    || lower == "/system"
+    || lower.starts_with("/applications/")
+    || lower == "/applications"
+    || lower.starts_with("/etc/")
+    || lower == "/etc"
+    || lower.starts_with("/private/etc/")
+    || lower == "/private/etc"
+    || lower.starts_with("/var/")
+    || lower == "/var"
+    || lower.starts_with("/private/var/")
+    || lower == "/private/var"
+    || lower.starts_with("/usr/")
+    || lower == "/usr"
+    || lower.starts_with("/opt/")
+    || lower == "/opt"
+    || lower.starts_with("c:\\windows\\")
+    || lower.starts_with("c:/windows/")
+    || lower.starts_with("c:\\programdata\\")
+    || lower.starts_with("c:/programdata/")
+    || lower.starts_with("c:\\program files")
+    || lower.starts_with("c:/program files")
+    || lower.starts_with("%systemroot%")
+    || lower.starts_with("%windir%")
+    || lower.starts_with("%programdata%")
+    || lower.starts_with("%programfiles%")
+    || lower.starts_with("%programfiles(x86)%")
+}
 
 /// Extract the action string from a step.
 ///

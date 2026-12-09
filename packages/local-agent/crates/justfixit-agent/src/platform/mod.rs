@@ -21,7 +21,10 @@ pub mod vss_rollback;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
-#[cfg(target_os = "linux")]
+// Compiled on all platforms so pure Linux mount/snapshot/systemctl parsers,
+// validation rules, and command argv builders are unit-tested on macOS and
+// Windows; live Linux runtime execution inside `linux` is gated on
+// `#[cfg(target_os = "linux")]`.
 pub mod linux;
 
 use crate::ServiceInfo;
@@ -74,6 +77,135 @@ pub fn command_failure_detail(exit_code: Option<i32>, stdout: &[u8], stderr: &[u
     text = text.chars().take(500).collect::<String>() + "…";
   }
   format!("{text} ({code})")
+}
+
+// ---------------------------------------------------------------------------
+// Windows registry validation — platform-neutral for cross-platform tests
+// ---------------------------------------------------------------------------
+
+/// Recognized local Windows registry hive prefixes.
+const ALLOWED_WINDOWS_REGISTRY_HIVES: &[&str] = &[
+  "HKCU\\",
+  "HKLM\\",
+  "HKCR\\",
+  "HKU\\",
+  "HKCC\\",
+  "HKEY_CURRENT_USER\\",
+  "HKEY_LOCAL_MACHINE\\",
+  "HKEY_CLASSES_ROOT\\",
+  "HKEY_USERS\\",
+  "HKEY_CURRENT_CONFIG\\",
+];
+
+/// Machine-wide Windows registry hives that require administrator elevation.
+const ADMIN_WINDOWS_REGISTRY_HIVES: &[&str] = &[
+  "HKLM\\",
+  "HKEY_LOCAL_MACHINE\\",
+  "HKCR\\",
+  "HKEY_CLASSES_ROOT\\",
+  "HKU\\",
+  "HKEY_USERS\\",
+  "HKCC\\",
+  "HKEY_CURRENT_CONFIG\\",
+];
+
+/// Sensitive Windows security registry subtrees forbidden for mutation.
+const DENIED_WINDOWS_REGISTRY_PREFIXES: &[&str] = &[
+  "HKLM\\SAM",
+  "HKLM\\SECURITY",
+  "HKEY_LOCAL_MACHINE\\SAM",
+  "HKEY_LOCAL_MACHINE\\SECURITY",
+];
+
+/// Maximum permitted Windows registry key path length.
+const MAX_REGISTRY_KEY_LEN: usize = 512;
+
+/// Maximum permitted Windows registry value name length.
+const MAX_REGISTRY_VALUE_NAME_LEN: usize = 256;
+
+/// Strictly validate a local Windows registry key path and value name before
+/// passing them to `reg.exe` (BUG-027).
+///
+/// Enforces:
+/// - Local hive allowlist (`HKCU\`, `HKLM\`, `HKCR\`, `HKU\`, `HKCC\` and long forms)
+///   with a non-empty subkey.
+/// - Denylist blocking `HKLM\SAM`, `HKLM\SECURITY`, `HKEY_LOCAL_MACHINE\SAM`,
+///   and `HKEY_LOCAL_MACHINE\SECURITY` (exact match or any descendant subkey).
+/// - Rejects remote paths (`\\`), path traversal (`..`), ASCII/Unicode control
+///   characters (`< 0x20` / `\0` / `0x7f`), leading/trailing whitespace, and
+///   leading `/` or `-` option flags on both `key` and `value_name`.
+pub fn validate_registry_key_and_value(key: &str, value_name: &str) -> Result<(), PlatformError> {
+  if key.is_empty()
+    || key.trim() != key
+    || key.len() > MAX_REGISTRY_KEY_LEN
+    || key.starts_with('/')
+    || key.starts_with('-')
+    || key.contains("\\\\")
+    || key.contains("..")
+    || key
+      .chars()
+      .any(|c| c < '\x20' || c == '\x7f' || c.is_control())
+  {
+    return Err(PlatformError::CommandFailed(format!(
+      "invalid Windows registry key: '{key}'"
+    )));
+  }
+
+  let upper = key.to_ascii_uppercase();
+  let Some(hive) = ALLOWED_WINDOWS_REGISTRY_HIVES
+    .iter()
+    .find(|h| upper.starts_with(*h))
+  else {
+    return Err(PlatformError::CommandFailed(format!(
+      "unsupported or non-local Windows registry hive: '{key}'"
+    )));
+  };
+
+  let subkey = key[hive.len()..].trim().trim_matches('\\');
+  if subkey.is_empty() {
+    return Err(PlatformError::CommandFailed(format!(
+      "Windows registry key must include a non-empty subkey: '{key}'"
+    )));
+  }
+
+  if DENIED_WINDOWS_REGISTRY_PREFIXES.iter().any(|denied| {
+    upper == *denied
+      || upper
+        .strip_prefix(denied)
+        .is_some_and(|rest| rest.starts_with('\\'))
+  }) {
+    return Err(PlatformError::CommandFailed(format!(
+      "denied sensitive Windows registry subtree: '{key}'"
+    )));
+  }
+
+  if value_name.is_empty()
+    || value_name.trim() != value_name
+    || value_name.len() > MAX_REGISTRY_VALUE_NAME_LEN
+    || value_name.starts_with('/')
+    || value_name.starts_with('-')
+    || value_name.contains("\\\\")
+    || value_name.contains("..")
+    || value_name
+      .chars()
+      .any(|c| c < '\x20' || c == '\x7f' || c.is_control())
+  {
+    return Err(PlatformError::CommandFailed(format!(
+      "invalid Windows registry value name: '{value_name}'"
+    )));
+  }
+
+  Ok(())
+}
+
+/// Returns `true` when a Windows registry key path targets a machine-wide hive
+/// (`HKLM`, `HKCR`, `HKU`, `HKCC`, or their long forms) requiring administrator
+/// elevation. Only `HKCU` / `HKEY_CURRENT_USER` runs unelevated.
+pub fn windows_registry_key_requires_admin(key: &str) -> bool {
+  let upper = key.trim().to_ascii_uppercase();
+  ADMIN_WINDOWS_REGISTRY_HIVES
+    .iter()
+    .any(|h| upper.starts_with(*h))
 }
 
 // ---------------------------------------------------------------------------
@@ -190,8 +322,7 @@ pub async fn rollback_snapshot(
   }
   #[cfg(target_os = "linux")]
   {
-    let _ = changed_paths; // LVM does full-volume rollback
-    linux::rollback_snapshot(platform_id).await
+    linux::rollback_snapshot_paths(platform_id, changed_paths).await
   }
   #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
   {
@@ -254,5 +385,82 @@ mod tests {
     );
     let long = vec![b'x'; 900];
     assert!(command_failure_detail(Some(1), &long, b"").chars().count() < 520);
+  }
+
+  #[test]
+  fn bug027_validate_registry_key_and_value_enforces_local_hives_and_denylist() {
+    use super::{validate_registry_key_and_value, windows_registry_key_requires_admin};
+
+    // Valid local hives pass
+    for key in [
+      r"HKCU\Software\Example\Settings",
+      r"HKEY_CURRENT_USER\Software\Example",
+      r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+      r"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\FileSystem",
+      r"HKCR\.txt",
+      r"HKEY_CLASSES_ROOT\txtfile\shell",
+      r"HKU\.DEFAULT\Software\Example",
+      r"HKEY_USERS\.DEFAULT\Software\Example",
+      r"HKCC\System\CurrentControlSet\Control",
+      r"HKEY_CURRENT_CONFIG\Software\Fonts",
+      r"HKLM\SAMPLE\SafeKey",
+    ] {
+      assert!(
+        validate_registry_key_and_value(key, "Enabled").is_ok(),
+        "expected valid registry key {key}"
+      );
+    }
+
+    // Machine-wide hives (including HKCR/HKU/HKCC and long forms) require admin; HKCU does not
+    assert!(!windows_registry_key_requires_admin(
+      r"HKCU\Software\Example"
+    ));
+    assert!(!windows_registry_key_requires_admin(
+      r"HKEY_CURRENT_USER\Software\Example"
+    ));
+    for admin_key in [
+      r"HKLM\SOFTWARE\Example",
+      r"HKEY_LOCAL_MACHINE\SOFTWARE\Example",
+      r"HKCR\.txt",
+      r"HKEY_CLASSES_ROOT\.txt",
+      r"HKU\.DEFAULT\Software\Example",
+      r"HKEY_USERS\.DEFAULT\Software\Example",
+      r"HKCC\System\Example",
+      r"HKEY_CURRENT_CONFIG\System\Example",
+    ] {
+      assert!(
+        windows_registry_key_requires_admin(admin_key),
+        "expected admin required for {admin_key}"
+      );
+    }
+
+    // Blocked keys: sensitive hives, remote UNC paths, traversal, flags, control chars, bare hives
+    for (bad_key, bad_val) in [
+      (r"HKLM\SAM", "v"),
+      (r"HKLM\SAM\Domains\Account", "v"),
+      (r"HKLM\SECURITY", "v"),
+      (r"HKLM\SECURITY\Policy\Secrets", "v"),
+      (r"HKEY_LOCAL_MACHINE\SAM\Domains", "v"),
+      (r"HKEY_LOCAL_MACHINE\SECURITY\Policy", "v"),
+      (r"\\remote-host\HKLM\Software\App", "v"),
+      (r"HKLM\\SOFTWARE\App", "v"),
+      (r"HKCU\Software\..\SAM", "v"),
+      (r"/f", "v"),
+      (r"-flag", "v"),
+      ("HKCU\\Software\\App\0evil", "v"),
+      ("HKCU\\Software\\App\nLine2", "v"),
+      (r"HKLM\", "v"),
+      (r"Software\NoHive", "v"),
+      (r"HKCU\Software\App", ""),
+      (r"HKCU\Software\App", "/f"),
+      (r"HKCU\Software\App", "-v"),
+      (r"HKCU\Software\App", "bad..name"),
+      (r"HKCU\Software\App", "bad\0name"),
+    ] {
+      assert!(
+        validate_registry_key_and_value(bad_key, bad_val).is_err(),
+        "expected rejection for key={bad_key:?} value_name={bad_val:?}"
+      );
+    }
   }
 }

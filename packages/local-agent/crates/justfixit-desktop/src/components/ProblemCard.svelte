@@ -1,7 +1,19 @@
 <script lang="ts">
   import { diagnosis } from "$lib/stores/diagnosis.svelte";
+  import { permissions } from "$lib/stores/permissions.svelte";
   import { humanizeEvidence, humanizeSnapshotError, humanizeFixError } from "$lib/humanize";
-  import { MAX_EVIDENCE, PENDING_FALLBACK, fixSourceLabel, isActionable, noFixReason, type Problem } from "$lib/fixflow";
+  import {
+    BACKUP_SCOPE_OPTIONS,
+    MAX_EVIDENCE,
+    PENDING_FALLBACK,
+    backupRollbackExplanation,
+    defaultBackupScope,
+    fixSourceLabel,
+    isActionable,
+    noFixReason,
+    type BackupScope,
+    type Problem,
+  } from "$lib/fixflow";
 
   let { problem }: { problem: Problem } = $props();
 
@@ -35,12 +47,23 @@
     diagnosis.proposalLoading && diagnosis.currentFixId === problem.id
   );
 
+  let selectedBackupScope = $state<BackupScope>("targeted_files");
+
+  $effect(() => {
+    if (hasProposal && diagnosis.proposal) {
+      selectedBackupScope = defaultBackupScope(diagnosis.proposal);
+    }
+  });
+
+  const backupRecommendation = $derived(diagnosis.proposal?.backup_recommendation ?? null);
+  const malwareRisk = $derived(backupRecommendation?.malware_risk === true);
+
   function handleAnalyze() {
     diagnosis.proposeFix(problem.id);
   }
 
   function handleApprove() {
-    diagnosis.approveAndExecute(problem.id);
+    diagnosis.approveAndExecute(problem.id, selectedBackupScope);
   }
 
   function handleDismiss() {
@@ -152,9 +175,28 @@
       <div class="proposal-confidence">
         Confidence: {Math.round(diagnosis.proposal.confidence * 100)}%
         {#if diagnosis.proposal.requires_admin}
-          &middot; Admin password required
+          &middot; {permissions.helperInstalled || permissions.isElevated
+            ? "Runs via elevated helper"
+            : permissions.platform === "windows"
+              ? "Windows UAC approval required"
+              : "Admin password required"}
         {/if}
       </div>
+
+      {#if !permissions.loading && diagnosis.proposal.requires_admin && !permissions.canElevate}
+        <div class="priv-warning" data-testid="problem-card-priv-warning">
+          {#if permissions.platform === "linux"}
+            <strong>Missing administrator elevation:</strong> Install PolicyKit (<code>pkexec</code>) or the JustFixIt helper service so this repair can apply system changes.
+          {:else}
+            <strong>Administrator elevation unavailable:</strong> Re-run as an administrator or install the JustFixIt helper service so this repair can apply system changes.
+          {/if}
+        </div>
+      {:else if !permissions.loading && permissions.platform === "macos" && !permissions.fullDiskAccess}
+        <div class="priv-notice" data-testid="problem-card-fda-notice">
+          <span>Full Disk Access isn't granted yet — recommended so macOS backups and repairs don't hit permission errors.</span>
+          <button type="button" class="priv-link-btn" onclick={() => permissions.openPane("full_disk_access")}>Open Settings</button>
+        </div>
+      {/if}
 
       <button data-testid="problem-card-show-explanation" class="explain-toggle" onclick={() => showExplanation = !showExplanation}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -185,7 +227,7 @@
           <div class="explain-section">
             <span class="explain-heading">If something goes wrong</span>
             <p class="explain-text">
-              A safety backup is created before anything changes. If the fix fails or causes problems, everything is automatically rolled back to exactly how it was before.
+              {backupRollbackExplanation(selectedBackupScope)}
             </p>
           </div>
           <div class="explain-section">
@@ -197,6 +239,48 @@
           </div>
         </div>
       {/if}
+
+      <fieldset class="backup-scope-box" data-testid="problem-card-backup-scope">
+        <legend class="backup-scope-legend">Backup option before fixing</legend>
+        {#if malwareRisk}
+          <div class="backup-malware-notice" data-testid="problem-card-malware-backup-notice">
+            <strong>Malware-safe default:</strong>
+            {backupRecommendation?.reason ?? "We recommend skipping a whole-machine backup so suspected malware or adware is not saved into your restore points."}
+          </div>
+        {/if}
+        <div class="backup-options">
+          {#each BACKUP_SCOPE_OPTIONS as option (option.value)}
+            <label class="backup-option" class:selected={selectedBackupScope === option.value}>
+              <input
+                type="radio"
+                name={`backup-scope-${problem.id}`}
+                data-testid={`problem-card-backup-scope-${option.value}`}
+                value={option.value}
+                checked={selectedBackupScope === option.value}
+                onchange={() => (selectedBackupScope = option.value)}
+              />
+              <span class="backup-option-body">
+                <span class="backup-option-title">
+                  {option.label}
+                  {#if backupRecommendation?.recommended_scope === option.value}
+                    <span class="backup-rec-pill">Recommended</span>
+                  {/if}
+                </span>
+                <span class="backup-option-desc">{option.description}</span>
+              </span>
+            </label>
+          {/each}
+        </div>
+        {#if malwareRisk && selectedBackupScope !== "skip_malware_safe"}
+          <p class="backup-override-warning" data-testid="problem-card-malware-override-warning">
+            {#if selectedBackupScope === "full_machine"}
+              Warning: creating a whole-machine restore point while malware or adware is present may preserve the infection inside your system backups.
+            {:else}
+              Warning: backing up affected files during a malware or adware cleanup may copy suspected threats into your local undo folder on disk.
+            {/if}
+          </p>
+        {/if}
+      </fieldset>
 
       <div class="proposal-actions">
         <button data-testid="problem-card-cancel" onclick={handleDismiss} class="dismiss-btn">Cancel</button>
@@ -777,5 +861,136 @@
     font-family: monospace;
     font-size: 11px;
     color: rgba(255,255,255,0.35);
+  }
+
+  .priv-warning {
+    margin: 8px 0;
+    padding: 8px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    line-height: 1.4;
+    background: rgba(229, 62, 62, 0.14);
+    border: 1px solid rgba(229, 62, 62, 0.35);
+    color: #FEB2B2;
+  }
+
+  .priv-notice {
+    margin: 8px 0;
+    padding: 8px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    line-height: 1.4;
+    background: rgba(236, 201, 75, 0.12);
+    border: 1px solid rgba(236, 201, 75, 0.3);
+    color: #FAF089;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .priv-link-btn {
+    flex-shrink: 0;
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    color: #FFFFFF;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  /* Backup scope selector (FEAT-011) */
+  .backup-scope-box {
+    margin: 0 0 12px 0;
+    padding: 10px 12px;
+    border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 8px;
+    background: rgba(255,255,255,0.03);
+  }
+  .backup-scope-legend {
+    font-size: 11px;
+    font-weight: 700;
+    color: rgba(255,255,255,0.6);
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    padding: 0 4px;
+  }
+  .backup-malware-notice {
+    font-size: 12px;
+    line-height: 1.45;
+    color: #FBD38D;
+    background: rgba(236, 201, 75, 0.12);
+    border: 1px solid rgba(236, 201, 75, 0.3);
+    border-radius: 6px;
+    padding: 8px 10px;
+    margin-bottom: 8px;
+  }
+  .backup-options {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .backup-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 7px 9px;
+    border-radius: 6px;
+    border: 1px solid rgba(255,255,255,0.08);
+    background: rgba(0,0,0,0.16);
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .backup-option:hover {
+    border-color: rgba(255,255,255,0.2);
+  }
+  .backup-option.selected {
+    border-color: rgba(0, 198, 255, 0.5);
+    background: rgba(0, 198, 255, 0.08);
+  }
+  .backup-option input[type="radio"] {
+    margin-top: 2px;
+    accent-color: #00C6FF;
+    flex-shrink: 0;
+  }
+  .backup-option-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .backup-option-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: rgba(255,255,255,0.88);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .backup-rec-pill {
+    font-size: 10px;
+    font-weight: 600;
+    color: #90CDF4;
+    background: rgba(66, 153, 225, 0.2);
+    border: 1px solid rgba(66, 153, 225, 0.35);
+    padding: 1px 6px;
+    border-radius: 999px;
+  }
+  .backup-option-desc {
+    font-size: 11px;
+    line-height: 1.4;
+    color: rgba(255,255,255,0.5);
+  }
+  .backup-override-warning {
+    margin: 8px 0 0 0;
+    font-size: 11px;
+    line-height: 1.45;
+    color: #FEB2B2;
+    background: rgba(229, 62, 62, 0.14);
+    border: 1px solid rgba(229, 62, 62, 0.35);
+    border-radius: 6px;
+    padding: 7px 9px;
   }
 </style>

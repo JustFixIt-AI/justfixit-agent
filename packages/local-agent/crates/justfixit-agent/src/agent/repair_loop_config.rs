@@ -39,6 +39,22 @@ pub struct RepairLoopConfig {
   /// The autonomous daemon sets this to `SafetyTier::Auto` so that only
   /// Tier-1 fixes execute silently in the background.
   pub auto_exec_max_tier: SafetyTier,
+  /// Agent base directory (e.g. `~/.justfixit`) used to evaluate BOTH the local
+  /// `KILL_SWITCH` file and the remote signed catalog kill switch
+  /// (`<base_dir>/cache/kill_switch.json`, ADR-018 Phase 2), as well as active
+  /// verified `.jfxsig.gz` signature packs (`ADR-018 Phase 4` / `FEAT-015`).
+  ///
+  /// When `None`, defaults to `dirs::home_dir().map(|h| h.join(".justfixit"))`
+  /// for kill-switch execution gates and disables automatic signature-pack
+  /// loading in unit tests that do not supply a base directory.
+  pub kill_switch_base_dir: Option<std::path::PathBuf>,
+  /// Rollout ring used when loading active `.jfxsig.gz` signature packs under
+  /// `kill_switch_base_dir` (`FEAT-015`). Defaults to [`crate::cache::RolloutRing::Production`].
+  pub signature_pack_ring: crate::cache::RolloutRing,
+  /// Optional explicit trusted Ed25519 public keys (64-char hex) for verifying
+  /// active `.jfxsig.gz` signature packs (`FEAT-015`). When `None`, resolves
+  /// keys from [`crate::cache::resolve_all_trusted_jfx_keys`].
+  pub signature_pack_trusted_keys: Option<Vec<String>>,
 }
 
 impl Default for RepairLoopConfig {
@@ -52,6 +68,9 @@ impl Default for RepairLoopConfig {
       max_recovery_attempts: 3,
       max_fix_candidates: 5,
       auto_exec_max_tier: SafetyTier::Notify,
+      kill_switch_base_dir: None,
+      signature_pack_ring: crate::cache::RolloutRing::Production,
+      signature_pack_trusted_keys: None,
     }
   }
 }
@@ -126,6 +145,15 @@ pub enum RepairAction {
   NoFixAvailable { diagnosis: String },
   /// Circuit breaker is open — too many consecutive failures.
   CircuitBreakerOpen,
+  /// Dry-run proposal: fix passed verification and safety gates, but no
+  /// snapshot or system modification occurred (`ISSUE-006`).
+  ///
+  /// Distinct from [`RepairAction::FixApplied`] so neither the UI, durable
+  /// state store, nor RAG/telemetry pipelines mistake a dry-run for a real fix.
+  Proposed {
+    outcome: ExecutionOutcome,
+    decision: RouteDecision,
+  },
   /// Fix was applied and verified.
   FixApplied {
     outcome: ExecutionOutcome,

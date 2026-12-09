@@ -1,14 +1,22 @@
 use serde::Serialize;
 
-/// Live macOS TCC grant status for the two permissions the agent needs
-/// (D-03): Full Disk Access (safety backups + scanning protected paths) and
-/// Automation/Accessibility (applying fixes to other apps/settings via
-/// AppleEvents/Accessibility APIs). Both fields fail closed — see
-/// `get_permission_status` — never assume granted on an inconclusive probe.
-#[derive(Debug, Serialize, Clone, Copy)]
+/// Live cross-platform OS permission and privilege readiness status.
+///
+/// Reports macOS TCC grants (`full_disk_access`, `automation`/`accessibility`)
+/// alongside cross-platform elevation readiness (`helper_installed`,
+/// `is_elevated`, `can_elevate`, `missing_privileges`) so the desktop client
+/// can inform users and request every needed privilege before running fixes.
+/// All probes fail closed — never assume granted on an inconclusive probe.
+#[derive(Debug, Serialize, Clone)]
 pub struct PermissionStatus {
+  pub platform: String,
   pub full_disk_access: bool,
   pub automation: bool,
+  pub accessibility: bool,
+  pub helper_installed: bool,
+  pub is_elevated: bool,
+  pub can_elevate: bool,
+  pub missing_privileges: Vec<String>,
 }
 
 /// Checks Full Disk Access by attempting a non-prompting read of a
@@ -72,16 +80,180 @@ fn check_automation() -> bool {
   true
 }
 
-/// Live, fail-closed permission status for onboarding's permission step and
-/// the Settings reminder banner/account badge (D-03/D-04/D-08). Any probe
-/// uncertainty resolves to `false` ("Not granted") — this command is never
-/// allowed to report a permission as granted unless the probe positively
-/// confirmed it.
+fn host_platform() -> &'static str {
+  if cfg!(target_os = "macos") {
+    "macos"
+  } else if cfg!(target_os = "windows") {
+    "windows"
+  } else {
+    "linux"
+  }
+}
+
+/// Fail-closed probe for whether the privileged helper daemon/service socket or
+/// named pipe is currently present and listening.
+fn check_helper_installed() -> bool {
+  #[cfg(target_os = "macos")]
+  {
+    unix_helper_socket_listening(std::path::Path::new("/var/run/justfixit/helper.sock"))
+  }
+  #[cfg(target_os = "windows")]
+  {
+    use windows::core::w;
+    use windows::Win32::System::Pipes::WaitNamedPipeW;
+    // WaitNamedPipeW with 1ms timeout returns true iff an active server instance
+    // is listening on the pipe without opening/disrupting a client session.
+    #[allow(unsafe_code)]
+    // SAFETY: static null-terminated UTF-16 pipe name literal.
+    unsafe {
+      WaitNamedPipeW(w!(r"\\.\pipe\justfixit-helper-system"), 1).as_bool()
+    }
+  }
+  #[cfg(target_os = "linux")]
+  {
+    unix_helper_socket_listening(std::path::Path::new("/run/justfixit/helper.sock"))
+  }
+  #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+  {
+    false
+  }
+}
+
+#[cfg(unix)]
+fn unix_helper_socket_listening(path: &std::path::Path) -> bool {
+  let Ok(meta) = std::fs::symlink_metadata(path) else {
+    return false;
+  };
+  if meta.file_type().is_symlink() {
+    return false;
+  }
+  std::os::unix::net::UnixStream::connect(path).is_ok()
+}
+
+/// Fail-closed check for whether the desktop process already runs elevated.
+fn check_is_elevated() -> bool {
+  #[cfg(unix)]
+  {
+    #[allow(unsafe_code)]
+    // SAFETY: `geteuid` is a thread-safe POSIX syscall with no preconditions.
+    unsafe {
+      libc::geteuid() == 0
+    }
+  }
+  #[cfg(windows)]
+  {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+      GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard {
+      fn drop(&mut self) {
+        if !self.0.is_invalid() {
+          #[allow(unsafe_code)]
+          // SAFETY: owned token handle from `OpenProcessToken`.
+          let _ = unsafe { CloseHandle(self.0) };
+        }
+      }
+    }
+
+    let mut token = HANDLE::default();
+    #[allow(unsafe_code)]
+    // SAFETY: `GetCurrentProcess()` returns a valid pseudo-handle.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
+      return false;
+    }
+    let _guard = HandleGuard(token);
+
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut returned_len: u32 = 0;
+    #[allow(unsafe_code)]
+    // SAFETY: `elevation` is properly aligned and sized for `TOKEN_ELEVATION`.
+    let ok = unsafe {
+      GetTokenInformation(
+        token,
+        TokenElevation,
+        Some((&mut elevation as *mut TOKEN_ELEVATION).cast::<c_void>()),
+        std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+        &mut returned_len,
+      )
+    };
+    ok.is_ok() && elevation.TokenIsElevated != 0
+  }
+  #[cfg(not(any(unix, windows)))]
+  {
+    false
+  }
+}
+
+/// Fail-closed check for whether on-demand OS administrator elevation is available
+/// on this machine when the background helper daemon is not installed.
+fn check_can_elevate(is_elevated: bool, helper_installed: bool) -> bool {
+  if is_elevated || helper_installed {
+    return true;
+  }
+  #[cfg(target_os = "macos")]
+  {
+    std::path::Path::new("/usr/bin/osascript").is_file()
+  }
+  #[cfg(target_os = "windows")]
+  {
+    true
+  }
+  #[cfg(target_os = "linux")]
+  {
+    std::path::Path::new("/usr/bin/pkexec").is_file()
+      || std::path::Path::new("/bin/pkexec").is_file()
+  }
+  #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+  {
+    false
+  }
+}
+
+/// Live, fail-closed permission and privilege status for onboarding's permission
+/// step, Settings, and pre-fix readiness banners (D-03/D-04/D-08, BUG-019). Any
+/// probe uncertainty resolves to `false` ("Not granted") — this command is never
+/// allowed to report a permission as granted unless the probe positively confirmed it.
 #[tauri::command]
 pub async fn get_permission_status() -> Result<PermissionStatus, String> {
+  let platform = host_platform().to_string();
+  let full_disk_access = check_full_disk_access();
+  let accessibility = check_automation();
+  let helper_installed = check_helper_installed();
+  let is_elevated = check_is_elevated();
+  let can_elevate = check_can_elevate(is_elevated, helper_installed);
+
+  let mut missing_privileges = Vec::new();
+  if platform == "macos" {
+    if !full_disk_access {
+      missing_privileges.push("Full Disk Access".to_string());
+    }
+    if !accessibility {
+      missing_privileges.push("Accessibility".to_string());
+    }
+  }
+  if !can_elevate {
+    let label = if platform == "linux" {
+      "Administrator Elevation (PolicyKit/pkexec)"
+    } else {
+      "Administrator Elevation"
+    };
+    missing_privileges.push(label.to_string());
+  }
+
   Ok(PermissionStatus {
-    full_disk_access: check_full_disk_access(),
-    automation: check_automation(),
+    platform,
+    full_disk_access,
+    automation: accessibility,
+    accessibility,
+    helper_installed,
+    is_elevated,
+    can_elevate,
+    missing_privileges,
   })
 }
 
@@ -136,12 +308,22 @@ mod tests {
   }
 
   #[test]
-  fn permission_status_serializes_both_fields() {
+  fn permission_status_serializes_all_cross_platform_fields() {
     let status = PermissionStatus {
+      platform: "macos".to_string(),
       full_disk_access: false,
       automation: false,
+      accessibility: false,
+      helper_installed: false,
+      is_elevated: false,
+      can_elevate: true,
+      missing_privileges: vec!["Full Disk Access".to_string()],
     };
     let value = serde_json::to_value(status).expect("serialize PermissionStatus");
+    assert_eq!(
+      value.get("platform").and_then(serde_json::Value::as_str),
+      Some("macos")
+    );
     assert_eq!(
       value
         .get("full_disk_access")
@@ -151,6 +333,31 @@ mod tests {
     assert_eq!(
       value.get("automation").and_then(serde_json::Value::as_bool),
       Some(false)
+    );
+    assert_eq!(
+      value
+        .get("accessibility")
+        .and_then(serde_json::Value::as_bool),
+      Some(false)
+    );
+    assert_eq!(
+      value
+        .get("helper_installed")
+        .and_then(serde_json::Value::as_bool),
+      Some(false)
+    );
+    assert_eq!(
+      value
+        .get("can_elevate")
+        .and_then(serde_json::Value::as_bool),
+      Some(true)
+    );
+    assert_eq!(
+      value
+        .get("missing_privileges")
+        .and_then(serde_json::Value::as_array)
+        .map(Vec::len),
+      Some(1)
     );
   }
 }

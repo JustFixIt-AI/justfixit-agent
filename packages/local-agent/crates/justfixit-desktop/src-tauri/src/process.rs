@@ -38,9 +38,10 @@ impl AgentProcess {
   /// In release builds (or when `self.binary_path` does not exist yet in debug
   /// builds), prefers a bootstrap-installed regular, non-symlink/non-reparse
   /// binary under `<base>/bin/<agent_file>` (verifying `<base>/bin` is also not
-  /// a symlink/reparse point). In debug builds where `self.binary_path` already
-  /// exists (e.g. `target/debug/justfixit-agent`), keeps the local dev binary.
-  pub(crate) fn resolve_launch_binary(&self) -> PathBuf {
+  /// a symlink/reparse point) ONLY when it passes full `BUG-018` signed release
+  /// record + HWM verification. Fails closed (`Err`) if an installed binary
+  /// fails verification and no distinct bundled fallback exists (`P1-4`).
+  pub(crate) fn resolve_launch_binary(&self) -> Result<PathBuf, String> {
     Self::resolve_launch_binary_for(
       self.socket_path.parent(),
       &self.binary_path,
@@ -52,9 +53,27 @@ impl AgentProcess {
     base_dir: Option<&Path>,
     fallback: &Path,
     prefer_installed: bool,
-  ) -> PathBuf {
+  ) -> Result<PathBuf, String> {
+    Self::resolve_launch_binary_for_with_keys(
+      base_dir,
+      fallback,
+      prefer_installed,
+      crate::bootstrap::trusted_signing_keys(),
+      &crate::platform::detect_platform(),
+      crate::bootstrap::AgentLaunchPolicy::default(),
+    )
+  }
+
+  pub(crate) fn resolve_launch_binary_for_with_keys(
+    base_dir: Option<&Path>,
+    fallback: &Path,
+    prefer_installed: bool,
+    trusted_keys: &[[u8; 32]],
+    expected_platform: &str,
+    policy: crate::bootstrap::AgentLaunchPolicy,
+  ) -> Result<PathBuf, String> {
     if !prefer_installed && fallback.is_file() {
-      return fallback.to_path_buf();
+      return Ok(fallback.to_path_buf());
     }
     if let Some(base_dir) = base_dir {
       let bin_dir = base_dir.join("bin");
@@ -63,27 +82,40 @@ impl AgentProcess {
           let installed = bin_dir.join(crate::bootstrap::agent_file_name());
           if let Ok(meta) = std::fs::symlink_metadata(&installed) {
             if meta.file_type().is_file() && !Self::is_symlink_or_reparse(&meta) {
-              // BUG-018 version floor: never let an older (or unknown-version)
-              // installed agent replace a different, existing bundled binary.
-              if installed != fallback
-                && fallback.is_file()
-                && !crate::bootstrap::installed_agent_meets_version_floor(
-                  &installed,
-                  crate::bootstrap::bundled_agent_version(),
-                )
-              {
-                log::warn!(
-                  "installed agent is older than the bundled agent (or its version is unknown); launching bundled agent"
-                );
-                return fallback.to_path_buf();
+              // BUG-018 / P1-4: ALWAYS enforce binary signature + signed release
+              // record (SHA-256 + platform binding) + bundled floor + monotonic
+              // high-water-mark, even on restarts where `installed == fallback`
+              // or when no bundled fallback exists!
+              match crate::bootstrap::verify_installed_agent_for_launch_with_keys(
+                &installed,
+                crate::bootstrap::bundled_agent_version(),
+                expected_platform,
+                trusted_keys,
+                policy,
+              ) {
+                Ok(_) => return Ok(installed),
+                Err(reason) => {
+                  if installed != fallback && fallback.is_file() {
+                    log::warn!(
+                      "installed agent failed signed version/downgrade check ({reason}); launching bundled agent"
+                    );
+                    return Ok(fallback.to_path_buf());
+                  }
+                  return Err(format!(
+                    "installed agent {} failed signed version/downgrade check ({reason}) and no bundled fallback is available",
+                    installed.display()
+                  ));
+                }
               }
-              return installed;
             }
           }
         }
       }
     }
-    fallback.to_path_buf()
+    if fallback.as_os_str().is_empty() {
+      return Err("no verified agent binary available to launch".into());
+    }
+    Ok(fallback.to_path_buf())
   }
 
   /// Whether *something* is alive and actually accepting connections on
@@ -252,8 +284,9 @@ impl AgentProcess {
     let (stdout, stderr) = crate::logging::agent_output_stdio(&crate::logging::log_dir());
     // Re-resolve ~/.justfixit/bin/<agent> dynamically at launch time so a binary
     // downloaded during bootstrap on first run is never shadowed by an older
-    // bundled helper resolved before bootstrap ran.
-    let launch_binary = self.resolve_launch_binary();
+    // bundled helper resolved before bootstrap ran, and a downgraded/unverified
+    // installed binary fails closed (`BUG-018`, `P1-4`).
+    let launch_binary = self.resolve_launch_binary()?;
     let mut cmd = Command::new(&launch_binary);
     cmd
       .arg("--ipc")
@@ -285,12 +318,27 @@ impl AgentProcess {
       crate::bootstrap::catalog_base_url(),
     );
 
-    // In release builds (#189), refuse to spawn an on-disk agent binary unless
-    // its Ed25519 signature verifies against compiled-in TRUSTED_SIGNING_KEYS.
-    // Checked immediately before `spawn()` to minimize TOCTOU window.
+    // In release builds (#189, BUG-018, P1-4), enforce cryptographic
+    // verification immediately before `spawn()` to minimize TOCTOU:
+    // - Installed `~/.justfixit/bin/<agent>` undergoes full single-read
+    //   `verify_installed_agent_for_launch` (binary `.sig` + `.release.json`
+    //   SHA-256/platform + bundled floor + monotonic HWM).
+    // - Bundled helper undergoes `verify_installed_agent_binary`.
     #[cfg(not(debug_assertions))]
     {
-      crate::bootstrap::verify_installed_agent_binary(&launch_binary)?;
+      let installed_path = self
+        .socket_path
+        .parent()
+        .map(|p| p.join("bin").join(crate::bootstrap::agent_file_name()));
+      if installed_path.as_deref() == Some(launch_binary.as_path()) {
+        crate::bootstrap::verify_installed_agent_for_launch(
+          &launch_binary,
+          crate::bootstrap::bundled_agent_version(),
+          crate::bootstrap::AgentLaunchPolicy::default(),
+        )?;
+      } else {
+        crate::bootstrap::verify_installed_agent_binary(&launch_binary)?;
+      }
     }
 
     let child = cmd
@@ -541,47 +589,165 @@ mod tests {
 
   #[test]
   fn resolve_launch_binary_prefers_installed_bin_over_fallback() {
+    use ed25519_dalek::{Signer, SigningKey};
+    use sha2::{Digest, Sha256};
+
     let dir = tempfile::tempdir().unwrap();
     let socket_path = dir.path().join("agent.sock");
     let fallback = dir.path().join("bundled-fallback-agent");
     std::fs::write(&fallback, b"#!/bin/sh\n").unwrap();
     let proc = AgentProcess::new(fallback.clone(), socket_path);
 
+    let key = SigningKey::from_bytes(&[0x88u8; 32]);
+    let trusted = [key.verifying_key().to_bytes()];
+    let platform_key = crate::platform::detect_platform();
+
+    let sign_installed = |path: &Path, bytes: &[u8], version: &str| {
+      std::fs::write(path, bytes).unwrap();
+      let bin_sig = hex::encode(key.sign(bytes).to_bytes());
+      std::fs::write(crate::bootstrap::agent_signature_path(path), bin_sig).unwrap();
+      let record = crate::bootstrap::AgentReleaseRecord {
+        agent_version: version.to_string(),
+        platform: platform_key.clone(),
+        sha256: format!("{:x}", Sha256::digest(bytes)),
+      };
+      let rec_bytes = serde_json::to_vec(&record).unwrap();
+      let mut payload =
+        Vec::with_capacity(crate::bootstrap::AGENT_RELEASE_SIG_DOMAIN.len() + rec_bytes.len());
+      payload.extend_from_slice(crate::bootstrap::AGENT_RELEASE_SIG_DOMAIN);
+      payload.extend_from_slice(&rec_bytes);
+      let rec_sig = hex::encode(key.sign(&payload).to_bytes());
+      std::fs::write(crate::bootstrap::agent_release_record_path(path), rec_bytes).unwrap();
+      std::fs::write(crate::bootstrap::agent_release_sig_path(path), rec_sig).unwrap();
+    };
+
     // Before bootstrap installs bin/<agent>, falls back to constructor path.
     assert_eq!(
-      AgentProcess::resolve_launch_binary_for(Some(dir.path()), &fallback, true),
+      AgentProcess::resolve_launch_binary_for_with_keys(
+        Some(dir.path()),
+        &fallback,
+        true,
+        &trusted,
+        &platform_key,
+        crate::bootstrap::AgentLaunchPolicy::default(),
+      )
+      .unwrap(),
       fallback
     );
 
-    // Once bootstrap writes <base>/bin/<agent>, release resolution switches to it.
+    // Once bootstrap writes <base>/bin/<agent>, an unsigned/forged `.version`
+    // MUST fail closed and keep the bundled fallback (BUG-018).
     let bin_dir = dir.path().join("bin");
     std::fs::create_dir_all(&bin_dir).unwrap();
     let installed = bin_dir.join(crate::bootstrap::agent_file_name());
     std::fs::write(&installed, b"#!/bin/sh\n").unwrap();
-    // BUG-018: without a recorded version the installed agent does not meet the
-    // floor, so the existing bundled fallback is kept.
-    assert_eq!(
-      AgentProcess::resolve_launch_binary_for(Some(dir.path()), &fallback, true),
-      fallback
-    );
     let version_path = crate::bootstrap::agent_version_path(&installed);
-    std::fs::write(&version_path, b"0.0.1").unwrap();
+    std::fs::write(&version_path, b"9.9.9").unwrap();
     assert_eq!(
-      AgentProcess::resolve_launch_binary_for(Some(dir.path()), &fallback, true),
+      AgentProcess::resolve_launch_binary_for_with_keys(
+        Some(dir.path()),
+        &fallback,
+        true,
+        &trusted,
+        &platform_key,
+        crate::bootstrap::AgentLaunchPolicy::default(),
+      )
+      .unwrap(),
       fallback
     );
-    std::fs::write(
-      &version_path,
-      crate::bootstrap::bundled_agent_version().as_bytes(),
-    )
-    .unwrap();
+
+    // Signed older version < bundled floor: fallback wins.
+    sign_installed(&installed, b"#!/bin/sh\n# old\n", "0.0.1");
     assert_eq!(
-      AgentProcess::resolve_launch_binary_for(Some(dir.path()), &fallback, true),
+      AgentProcess::resolve_launch_binary_for_with_keys(
+        Some(dir.path()),
+        &fallback,
+        true,
+        &trusted,
+        &platform_key,
+        crate::bootstrap::AgentLaunchPolicy::default(),
+      )
+      .unwrap(),
+      fallback
+    );
+
+    // Signed version >= bundled floor: installed wins and advances HWM.
+    sign_installed(&installed, b"#!/bin/sh\n# 0.8.0\n", "0.8.0");
+    assert_eq!(
+      AgentProcess::resolve_launch_binary_for_with_keys(
+        Some(dir.path()),
+        &fallback,
+        true,
+        &trusted,
+        &platform_key,
+        crate::bootstrap::AgentLaunchPolicy::default(),
+      )
+      .unwrap(),
+      installed
+    );
+
+    // Downgrade below persisted HWM (0.5.0 < 0.8.0, even though >= bundled 0.1.5) fails closed.
+    sign_installed(&installed, b"#!/bin/sh\n# 0.5.0\n", "0.5.0");
+    assert_eq!(
+      AgentProcess::resolve_launch_binary_for_with_keys(
+        Some(dir.path()),
+        &fallback,
+        true,
+        &trusted,
+        &platform_key,
+        crate::bootstrap::AgentLaunchPolicy::default(),
+      )
+      .unwrap(),
+      fallback
+    );
+
+    // P1-4 restart/no-bundle regression: when `fallback == installed` OR when
+    // no bundled fallback file exists, a downgraded installed binary MUST return
+    // `Err(...)` instead of bypassing HWM verification!
+    assert!(
+      AgentProcess::resolve_launch_binary_for_with_keys(
+        Some(dir.path()),
+        &installed,
+        true,
+        &trusted,
+        &platform_key,
+        crate::bootstrap::AgentLaunchPolicy::default(),
+      )
+      .is_err(),
+      "restart with downgraded installed binary (fallback == installed) must fail closed"
+    );
+    let missing_fallback = dir.path().join("no-such-bundled-helper");
+    assert!(
+      AgentProcess::resolve_launch_binary_for_with_keys(
+        Some(dir.path()),
+        &missing_fallback,
+        true,
+        &trusted,
+        &platform_key,
+        crate::bootstrap::AgentLaunchPolicy::default(),
+      )
+      .is_err(),
+      "downgraded installed binary with missing bundled fallback must fail closed"
+    );
+
+    // Explicit local rollback opt-in allows 0.5.0 (>= bundled floor).
+    assert_eq!(
+      AgentProcess::resolve_launch_binary_for_with_keys(
+        Some(dir.path()),
+        &fallback,
+        true,
+        &trusted,
+        &platform_key,
+        crate::bootstrap::AgentLaunchPolicy {
+          allow_local_rollback: true,
+        },
+      )
+      .unwrap(),
       installed
     );
 
     // In debug builds (`prefer_installed = false`), an existing dev binary is preserved.
-    assert_eq!(proc.resolve_launch_binary(), fallback);
+    assert_eq!(proc.resolve_launch_binary().unwrap(), fallback);
   }
 }
 

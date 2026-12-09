@@ -205,6 +205,8 @@ main() {
   local bin_src=""
   if [[ -n "$ROOT_PREFIX" && -n "${JFX_HELPER_BIN_SRC:-}" ]]; then
     bin_src="$JFX_HELPER_BIN_SRC"
+  elif [[ -f "${DST_LOCATION}/Contents/Helpers/justfixit-agent" ]]; then
+    bin_src="${DST_LOCATION}/Contents/Helpers/justfixit-agent"
   elif [[ -f "${DST_LOCATION}/Contents/MacOS/justfixit-agent" ]]; then
     bin_src="${DST_LOCATION}/Contents/MacOS/justfixit-agent"
   else

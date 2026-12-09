@@ -1,5 +1,62 @@
 export type Verification = "passed" | "failed" | "pending";
 
+/** User-selectable or agent-recommended backup scope for fix execution (`FEAT-011`). */
+export type BackupScope = "targeted_files" | "full_machine" | "skip_malware_safe";
+
+export interface BackupRecommendation {
+  recommended_scope: BackupScope;
+  malware_risk: boolean;
+  reason: string;
+}
+
+export interface BackupScopeOption {
+  value: BackupScope;
+  label: string;
+  description: string;
+}
+
+export const BACKUP_SCOPE_OPTIONS: readonly BackupScopeOption[] = [
+  {
+    value: "targeted_files",
+    label: "Just back up affected files",
+    description: "Fast and lightweight — backs up only the specific files this fix changes.",
+  },
+  {
+    value: "full_machine",
+    label: "Back up my whole machine",
+    description: "Creates a system restore point before changing anything (falls back to affected files if unavailable).",
+  },
+  {
+    value: "skip_malware_safe",
+    label: "Don't back up (malware-safe)",
+    description: "Skips whole-machine snapshots and file backups so malware or adware isn't saved into restore points.",
+  },
+];
+
+export function isBackupScope(value: unknown): value is BackupScope {
+  return value === "targeted_files" || value === "full_machine" || value === "skip_malware_safe";
+}
+
+/** Resolve the initial backup scope for a proposal, defaulting safely to `targeted_files`. */
+export function defaultBackupScope(
+  proposal?: { backup_recommendation?: { recommended_scope?: unknown } | null } | null,
+): BackupScope {
+  const recommended = proposal?.backup_recommendation?.recommended_scope;
+  return isBackupScope(recommended) ? recommended : "targeted_files";
+}
+
+/** Plain-English rollback guarantee matching the chosen backup scope. */
+export function backupRollbackExplanation(scope: BackupScope): string {
+  switch (scope) {
+    case "skip_malware_safe":
+      return "Malware-safe mode skips creating a backup so suspected malware, adware, or hijackers are not saved into your restore points. This fix cannot be undone afterward.";
+    case "targeted_files":
+      return "Only the specific files this fix changes are backed up first. If the fix fails or causes problems, those files are automatically restored without touching the rest of your machine.";
+    case "full_machine":
+      return "A whole-machine restore point is created before anything changes (falling back to affected files if system snapshots aren't available). If something goes wrong, changes can be rolled back.";
+  }
+}
+
 export interface Problem {
   id: string;
   title: string;
@@ -15,6 +72,7 @@ export interface Problem {
   verification?: Verification | null;
   verification_note?: string;
   snapshot_name?: string;
+  backup_scope?: BackupScope;
   changed_paths?: string[];
   rolled_back?: boolean;
 }
@@ -49,8 +107,9 @@ export function proposeArgs(problem: Problem) {
   };
 }
 
-export function approveArgs(problem: Problem, consentToken: string) {
-  return { ...proposeArgs(problem), consentToken };
+export function approveArgs(problem: Problem, consentToken: string, backupScope?: BackupScope) {
+  const base = { ...proposeArgs(problem), consentToken };
+  return backupScope ? { ...base, backupScope } : base;
 }
 
 // An agent older than 0.1.5 never sends `actionable`; its proposals are all actionable.
@@ -85,6 +144,7 @@ export function withExecutionResult(problem: Problem, result: Fields): Problem {
     verification,
     verification_note,
     snapshot_name: text(result.snapshot_name),
+    backup_scope: isBackupScope(result.backup_scope) ? result.backup_scope : undefined,
     changed_paths: Array.isArray(result.changed_paths) ? (result.changed_paths as string[]) : undefined,
   };
 }

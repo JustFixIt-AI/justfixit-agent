@@ -20,6 +20,11 @@ use uuid::Uuid;
 
 /// Overall system state snapshot returned by diagnostics collection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct SystemState {
   pub id: Uuid,
   pub collected_at: DateTime<Utc>,
@@ -33,6 +38,11 @@ pub struct SystemState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct OsInfo {
   pub name: String,
   pub version: String,
@@ -41,31 +51,57 @@ pub struct OsInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct CpuMetrics {
   pub usage_percent: f32,
   pub core_count: usize,
+  #[cfg_attr(feature = "ts-export", ts(type = "number"))]
   pub frequency_mhz: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct MemoryMetrics {
+  #[cfg_attr(feature = "ts-export", ts(type = "number"))]
   pub total_bytes: u64,
+  #[cfg_attr(feature = "ts-export", ts(type = "number"))]
   pub used_bytes: u64,
+  #[cfg_attr(feature = "ts-export", ts(type = "number"))]
   pub available_bytes: u64,
   pub usage_percent: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct DiskMetrics {
   pub name: String,
   pub mount_point: String,
+  #[cfg_attr(feature = "ts-export", ts(type = "number"))]
   pub total_bytes: u64,
+  #[cfg_attr(feature = "ts-export", ts(type = "number"))]
   pub available_bytes: u64,
   pub usage_percent: f32,
   pub fs_type: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct NetworkInterface {
   pub name: String,
   pub ip_addresses: Vec<String>,
@@ -74,20 +110,36 @@ pub struct NetworkInterface {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct ProcessInfo {
   pub pid: u32,
   pub name: String,
   pub cpu_usage: f32,
+  #[cfg_attr(feature = "ts-export", ts(type = "number"))]
   pub memory_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct ServiceInfo {
   pub name: String,
   pub status: ServiceStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub enum ServiceStatus {
   Running,
   Stopped,
@@ -100,6 +152,11 @@ pub enum ServiceStatus {
 
 /// A health score in the range 0..=100 where 100 is perfectly healthy.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct HealthScore(u8);
 
 impl HealthScore {
@@ -129,6 +186,11 @@ impl Default for HealthScore {
 
 /// A JFX (justfixit eXecutable) package — the domain-specific fix container.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct JfxPackage {
   pub id: Uuid,
   pub name: String,
@@ -144,39 +206,68 @@ pub struct JfxPackage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub enum FixTier {
   /// Vendor-certified, cryptographically signed
+  #[serde(alias = "vendor", alias = "Vendor", alias = "safe")]
   Safe,
   /// Community-validated with minimum trust score
+  #[serde(alias = "community")]
   Community,
   /// Experimental / AI-generated, requires explicit opt-in
+  #[serde(alias = "experimental")]
   Experimental,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct Prerequisite {
   pub check: PrerequisiteCheck,
   pub description: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub enum PrerequisiteCheck {
   OsType(String),
-  MinDiskSpaceMb(u64),
+  MinDiskSpaceMb(#[cfg_attr(feature = "ts-export", ts(type = "number"))] u64),
   ServiceRunning(String),
   FileExists(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct FixStep {
   pub order: u32,
   pub description: String,
   pub action: StepAction,
+  #[cfg_attr(feature = "ts-export", ts(type = "number"))]
   pub timeout_seconds: u64,
   pub on_fail: FailurePolicy,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub enum StepAction {
   /// Run a shell command
   Command { cmd: String, args: Vec<String> },
@@ -195,6 +286,11 @@ pub enum StepAction {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub enum FailurePolicy {
   Rollback,
   Skip,
@@ -204,6 +300,11 @@ pub enum FailurePolicy {
 
 /// Outcome of a single fix execution.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct ExecutionOutcome {
   pub package_id: Uuid,
   pub started_at: DateTime<Utc>,
@@ -222,10 +323,16 @@ pub struct ExecutionOutcome {
   /// Handle for manual Undo (`rollback_fix`) when the fix ran on a file
   /// backup because no system snapshot could be taken (non-admin Windows).
   #[serde(default, skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(feature = "ts-export", ts(optional))]
   pub undo_handle: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub enum ExecutionStatus {
   Success,
   PartialSuccess,
@@ -239,6 +346,11 @@ pub enum ExecutionStatus {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct SnapshotInfo {
   pub id: Uuid,
   pub created_at: DateTime<Utc>,
@@ -253,6 +365,11 @@ pub struct SnapshotInfo {
 /// Wire-format JFX package matching the canonical JSON Schema.
 /// Use `From` conversions to translate between this and the domain `JfxPackage`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct WireJfxPackage {
   pub jfx_version: String,
   pub package_id: String,
@@ -267,6 +384,11 @@ pub struct WireJfxPackage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct WireJfxMetadata {
   pub name: String,
   pub description: String,
@@ -278,21 +400,35 @@ pub struct WireJfxMetadata {
   pub requires_reboot: bool,
   pub tags: Vec<String>,
   #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(feature = "ts-export", ts(optional))]
   pub tier: Option<WirePackageTier>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct WireJfxSignatures {
   #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(feature = "ts-export", ts(optional))]
   pub vendor: Option<WireJfxSignature>,
   #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(feature = "ts-export", ts(optional))]
   pub platform: Option<WireJfxSignature>,
   pub content_hash: String,
   #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(feature = "ts-export", ts(optional))]
   pub signature_format: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct WireJfxSignature {
   pub signer: String,
   pub signature: String,
@@ -300,44 +436,76 @@ pub struct WireJfxSignature {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct WireJfxDiagnostics {
   pub detection_rules: Vec<String>,
   pub applies_when: WireAppliesWhen,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct WireJfxExecution {
   #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(feature = "ts-export", ts(optional))]
   pub pre_flight: Option<Vec<WireJfxStep>>,
   pub steps: Vec<WireJfxStep>,
   #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(feature = "ts-export", ts(optional))]
   pub post_flight: Option<Vec<WireJfxStep>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct WireJfxStep {
   pub step: u32,
   pub op: String,
   #[serde(default, skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(feature = "ts-export", ts(optional))]
   pub args: Option<IndexMap<String, String>>,
   #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(feature = "ts-export", ts(optional))]
   pub capture: Option<String>,
   #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(feature = "ts-export", ts(optional, type = "number | null"))]
   pub timeout_seconds: Option<u64>,
   pub on_fail: WireOnFail,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct WireJfxRollback {
   pub steps: Vec<WireJfxStep>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub struct WireJfxVerification {
   pub success_criteria: Vec<String>,
   #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(feature = "ts-export", ts(optional))]
   pub verification_steps: Option<Vec<WireJfxStep>>,
   #[serde(skip_serializing_if = "Option::is_none")]
+  #[cfg_attr(feature = "ts-export", ts(optional))]
   pub timeout_minutes: Option<f64>,
 }
 
@@ -347,6 +515,11 @@ pub struct WireJfxVerification {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub enum WireOnFail {
   Rollback,
   Continue,
@@ -357,6 +530,11 @@ pub enum WireOnFail {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub enum WireProblemCategory {
   Printer,
   Network,
@@ -374,6 +552,11 @@ pub enum WireProblemCategory {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub enum WirePackageTier {
   Vendor,
   Community,
@@ -382,6 +565,11 @@ pub enum WirePackageTier {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub enum WireRiskLevel {
   Low,
   Medium,
@@ -390,6 +578,11 @@ pub enum WireRiskLevel {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
+#[cfg_attr(
+  feature = "ts-export",
+  ts(export, export_to = "../../../../shared-types/src/generated/")
+)]
 pub enum WireAppliesWhen {
   ALL,
   ANY,
@@ -819,5 +1012,84 @@ mod wire_tests {
       WirePackageTier::from(FixTier::Experimental),
       WirePackageTier::Experimental
     );
+  }
+
+  #[test]
+  fn fix_tier_accepts_wire_aliases() {
+    assert_eq!(
+      serde_json::from_str::<FixTier>("\"vendor\"").unwrap(),
+      FixTier::Safe
+    );
+    assert_eq!(
+      serde_json::from_str::<FixTier>("\"Vendor\"").unwrap(),
+      FixTier::Safe
+    );
+    assert_eq!(
+      serde_json::from_str::<FixTier>("\"Safe\"").unwrap(),
+      FixTier::Safe
+    );
+    assert_eq!(
+      serde_json::from_str::<FixTier>("\"community\"").unwrap(),
+      FixTier::Community
+    );
+    assert_eq!(
+      serde_json::from_str::<FixTier>("\"experimental\"").unwrap(),
+      FixTier::Experimental
+    );
+  }
+
+  #[cfg(feature = "ts-export")]
+  #[test]
+  fn export_bindings_index() {
+    use std::fmt::Write as _;
+
+    let out_dir =
+      std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../shared-types/src/generated");
+    std::fs::create_dir_all(&out_dir).expect("create generated dir");
+
+    let type_names = [
+      "CpuMetrics",
+      "DiskMetrics",
+      "ExecutionOutcome",
+      "ExecutionStatus",
+      "FailurePolicy",
+      "FixStep",
+      "FixTier",
+      "HealthScore",
+      "JfxPackage",
+      "MemoryMetrics",
+      "NetworkInterface",
+      "OsInfo",
+      "Prerequisite",
+      "PrerequisiteCheck",
+      "ProcessInfo",
+      "ServiceInfo",
+      "ServiceStatus",
+      "SnapshotInfo",
+      "StepAction",
+      "SystemState",
+      "WireAppliesWhen",
+      "WireJfxDiagnostics",
+      "WireJfxExecution",
+      "WireJfxMetadata",
+      "WireJfxPackage",
+      "WireJfxRollback",
+      "WireJfxSignature",
+      "WireJfxSignatures",
+      "WireJfxStep",
+      "WireJfxVerification",
+      "WireOnFail",
+      "WirePackageTier",
+      "WireProblemCategory",
+      "WireRiskLevel",
+    ];
+
+    let mut content = String::from(
+      "// Auto-generated by `cargo test -p justfixit-types --features ts-export`. Do not edit manually.\n",
+    );
+    for name in type_names {
+      let _ = writeln!(content, "export type {{ {name} }} from \"./{name}\";");
+    }
+    std::fs::write(out_dir.join("index.ts"), content).expect("write generated index.ts");
   }
 }

@@ -99,6 +99,21 @@ pub trait FileSystem {
   fn is_symlink(&self, _path: &str) -> bool {
     false
   }
+  /// Ensure `path` exists as a real (non-symlink) directory with owner-only
+  /// permissions (`0o700` on Unix) so backup stores never expose user files to
+  /// other local accounts (`BUG-037`).
+  fn ensure_private_dir(&self, path: &str) -> Result<(), String> {
+    if self.is_symlink(path) {
+      return Err(format!("refusing symlinked directory: {path}"));
+    }
+    self.create_dir_all(path)
+  }
+  /// Return the Unix permission bits (`mode & 0o777`) of a regular non-symlink
+  /// file so restores preserve original permissions without widening `0o600`
+  /// files (`BUG-037`). Returns `None` on non-Unix or virtual/WASM filesystems.
+  fn file_mode(&self, _path: &str) -> Option<u32> {
+    None
+  }
   /// Compute the lowercase hex SHA-256 digest of a regular file.
   fn sha256_file(&self, path: &str) -> Result<String, String> {
     use sha2::{Digest, Sha256};
@@ -125,6 +140,41 @@ pub trait FileSystem {
       }
     }
     self.copy_file(from, to)
+  }
+  /// Copy `from` to `to` while enforcing optional SHA-256 verification, a hard
+  /// streaming `max_bytes` cap (`Some(limit)` rejects any file whose streamed
+  /// size exceeds `limit`), and optional Unix destination permissions
+  /// (`unix_mode`, masked to `0o777`; native Unix defaults to `0o600` when
+  /// `None`) (`BUG-037`). Returns the exact number of bytes copied.
+  fn copy_file_verified_bounded(
+    &self,
+    from: &str,
+    to: &str,
+    expected_sha256: Option<&str>,
+    max_bytes: Option<u64>,
+    _unix_mode: Option<u32>,
+  ) -> Result<u64, String> {
+    if let Some(limit) = max_bytes
+      && let Some(sz) = self.file_size(from)
+      && sz > limit
+    {
+      return Err(format!(
+        "file {from} ({sz} bytes) exceeds backup size limit ({limit} bytes)"
+      ));
+    }
+    self.copy_file_verified(from, to, expected_sha256)?;
+    let copied = self
+      .file_size(to)
+      .or_else(|| self.file_size(from))
+      .unwrap_or(0);
+    if let Some(limit) = max_bytes
+      && copied > limit
+    {
+      return Err(format!(
+        "file {from} ({copied} bytes) exceeded backup size limit ({limit} bytes)"
+      ));
+    }
+    Ok(copied)
   }
 }
 

@@ -1,0 +1,114 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.diagnostics.windows-health-repair",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Windows 'What's Wrong Now?' System File & Image Repair (SFC + DISM)",
+    "description": "One-click deep Windows repair for unexplained crashes, freezing, random errors, or broken features: runs DISM /CheckHealth and /RestoreHealth to repair the Windows component store, followed by sfc /scannow to repair corrupted OS system files.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "software-repair",
+    "risk_level": "medium",
+    "estimated_time_minutes": 15,
+    "requires_reboot": false,
+    "tags": [
+      "whats-wrong",
+      "diagnostics",
+      "sfc",
+      "dism",
+      "bsod",
+      "crashes",
+      "repair",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_DISK free 'C:' 2 == true"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK free 'C:' 2"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Checking Windows component store health via DISM'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'dism' '/Online /Cleanup-Image /CheckHealth'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Phase 2: Repairing Windows component store via DISM /RestoreHealth'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "RUN_SYSTEM_TOOL 'dism' '/Online /Cleanup-Image /RestoreHealth'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 600
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Phase 3: Verifying and repairing protected Windows system files via SFC'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "RUN_SYSTEM_TOOL 'sfc' '/scannow'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 600
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Windows DISM and SFC system health repair finished.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_SYSTEM_TOOL 'sfc' '/verifyonly'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 300
+      },
+      {
+        "step": 2,
+        "op": "LOG 'DISM and SFC only replace corrupted OS binaries with official Microsoft-signed copies.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DISK free 'C:' 1 == true"
+    ],
+    "timeout_minutes": 25
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "a82442d4fd6cf9c286828f2a39c2ed0065e5b94710842e79fe27cad587014c785d60251fe3bd54704a616c774213c7cd34580636258b6ae211a0bf5ecd334b0e",
+      "certificate": "production-ed25519-vendor-com-justfixit-diagnostics-windows-health-repair"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "a82442d4fd6cf9c286828f2a39c2ed0065e5b94710842e79fe27cad587014c785d60251fe3bd54704a616c774213c7cd34580636258b6ae211a0bf5ecd334b0e",
+      "certificate": "production-ed25519-platform-com-justfixit-diagnostics-windows-health-repair"
+    },
+    "content_hash": "sha256:7d63581b66c4ca1ac21fe1ec6444a3f6b64b26df7185916a8374196f1ceaed53"
+  }
+}

@@ -5,13 +5,14 @@
   import StatusBar from "../components/StatusBar.svelte";
   import mascotImg from "../assets/mascot.png";
 
-  let { onDiagnose, onCategoryPicker, onSettings, onSignIn, onMinecraft, onDiscoverFix }: {
+  let { onDiagnose, onCategoryPicker, onSettings, onSignIn, onMinecraft, onDiscoverFix, onPrivacyCleaner }: {
     onDiagnose: () => void;
     onCategoryPicker?: () => void;
     onSettings: () => void;
     onSignIn: () => void;
     onMinecraft?: () => void;
     onDiscoverFix?: () => void;
+    onPrivacyCleaner?: () => void;
   } = $props();
 
   let avatarFailed = $state(false);
@@ -132,6 +133,15 @@
           <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
         </svg>
         Find a Certified Fix
+      </button>
+    {/if}
+
+    {#if onPrivacyCleaner}
+      <button data-testid="dashboard-privacy-cleaner" onclick={onPrivacyCleaner} class="discover-btn">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+        </svg>
+        Privacy Cleanup
       </button>
     {/if}
 

@@ -18,10 +18,23 @@ pub struct Settings {
   pub model_id: String,
   #[serde(default)]
   pub model_size: String,
-  /// Crash/error reports to Sentry (see telemetry.rs). Kept in the struct so
-  /// a hand-set `"telemetry": false` survives the next settings save.
+  /// Crash/error reports to Sentry (see telemetry.rs). Opt-in only (`false` by
+  /// default) to match Onboarding and About copy; toggled via Settings.
   #[serde(default = "default_telemetry")]
   pub telemetry: bool,
+  /// Explicit per-user local opt-in for silent Tier-1 background auto-fix
+  /// (`ISSUE-006`). Defaults to `false` everywhere and can NEVER be flipped to
+  /// `true` by remote config or release manifests; remote inputs may only
+  /// disable it via kill switch.
+  #[serde(default = "default_background_auto_fix_enabled")]
+  pub background_auto_fix_enabled: bool,
+  /// Local RFC-3339 timestamp recorded when the user explicitly confirmed the
+  /// background auto-fix consent dialog in Settings (`ISSUE-006`).
+  #[serde(default)]
+  pub background_auto_fix_consent_at: Option<String>,
+  /// Tier-1 background auto-fix policy version accepted by the user (`ISSUE-006`).
+  #[serde(default)]
+  pub background_auto_fix_policy_version: Option<String>,
 }
 
 fn default_auto_start() -> bool {
@@ -29,7 +42,11 @@ fn default_auto_start() -> bool {
 }
 
 fn default_telemetry() -> bool {
-  true
+  false
+}
+
+fn default_background_auto_fix_enabled() -> bool {
+  false
 }
 
 fn default_notifications() -> bool {
@@ -47,15 +64,19 @@ impl Default for Settings {
       notifications: true,
       model_id: "none".to_string(),
       model_size: String::new(),
-      telemetry: true,
+      telemetry: false,
+      background_auto_fix_enabled: false,
+      background_auto_fix_consent_at: None,
+      background_auto_fix_policy_version: None,
     }
   }
 }
 
 /// Partial update from the frontend. Only the fields present are applied; the
 /// rest are preserved from the currently-persisted settings. The Settings page
-/// only edits `auto_start`/`notifications`, while `model_id`/`model_size` are
-/// managed by the model download flow — merging avoids clobbering them.
+/// edits `auto_start`, `notifications`, `telemetry`, and the local opt-in
+/// `background_auto_fix_*` fields, while `model_id`/`model_size` are managed
+/// by the model download flow — merging avoids clobbering them.
 #[derive(Debug, Default, Deserialize)]
 pub struct SettingsPatch {
   pub auto_start: Option<bool>,
@@ -63,10 +84,64 @@ pub struct SettingsPatch {
   pub model_id: Option<String>,
   pub model_size: Option<String>,
   pub telemetry: Option<bool>,
+  pub background_auto_fix_enabled: Option<bool>,
+  pub background_auto_fix_consent_at: Option<String>,
+  pub background_auto_fix_policy_version: Option<String>,
 }
 
 impl Settings {
-  fn apply(&mut self, patch: SettingsPatch) {
+  /// Evaluate effective background Tier-1 auto-fix status combining local
+  /// persisted opt-in with optional remote kill-switch inputs (`ISSUE-006`).
+  ///
+  /// Invariant (`never_remote_enabled`):
+  /// - Remote config (`feature_flags["auto_fix_enabled"] = true`) and manifest
+  ///   (`Features { auto_fix_enabled: true }`) can NEVER enable local
+  ///   `background_auto_fix_enabled`.
+  /// - Remote inputs may ONLY turn auto-fix OFF via kill switch
+  ///   (`kill_switch: true`, `halt_all_auto_fixes: true`, or explicit
+  ///   `auto_fix_enabled: false`).
+  #[allow(dead_code)] // Consumed by tests and future agent-sync callers.
+  pub fn effective_background_auto_fix(
+    &self,
+    remote_config: Option<&crate::remote_config::RemoteConfig>,
+    manifest_features: Option<&crate::manifest::Features>,
+  ) -> bool {
+    let has_consent_ts = self
+      .background_auto_fix_consent_at
+      .as_deref()
+      .is_some_and(|s| !s.trim().is_empty());
+    let has_policy_ver = self
+      .background_auto_fix_policy_version
+      .as_deref()
+      .is_some_and(|s| !s.trim().is_empty());
+
+    // Local opt-in with explicit consent metadata is strictly required.
+    if !self.background_auto_fix_enabled || !has_consent_ts || !has_policy_ver {
+      return false;
+    }
+
+    // Remote manifest kill switch or explicit remote disable overrides local opt-in to OFF.
+    if let Some(features) = manifest_features {
+      if features.kill_switch || !features.auto_fix_enabled {
+        return false;
+      }
+    }
+
+    // Remote config kill switches override local opt-in to OFF.
+    if let Some(cfg) = remote_config {
+      let remote_killed = cfg.feature_flags.get("kill_switch") == Some(&true)
+        || cfg.feature_flags.get("halt_all_auto_fixes") == Some(&true)
+        || cfg.feature_flags.get("auto_fix_enabled") == Some(&false)
+        || cfg.feature_flags.get("background_auto_fix_enabled") == Some(&false);
+      if remote_killed {
+        return false;
+      }
+    }
+
+    true
+  }
+
+  fn apply(&mut self, patch: SettingsPatch) -> Result<(), String> {
     if let Some(v) = patch.auto_start {
       self.auto_start = v;
     }
@@ -82,6 +157,48 @@ impl Settings {
     if let Some(v) = patch.telemetry {
       self.telemetry = v;
     }
+    if let Some(enabled) = patch.background_auto_fix_enabled {
+      if enabled {
+        // Only reuse existing consent metadata when background auto-fix is
+        // already enabled; every `false -> true` transition MUST supply fresh
+        // consent metadata in the incoming patch (`ISSUE-006`).
+        let consent_at = patch
+          .background_auto_fix_consent_at
+          .or_else(|| {
+            self
+              .background_auto_fix_enabled
+              .then(|| self.background_auto_fix_consent_at.clone())
+              .flatten()
+          })
+          .map(|s| s.trim().to_string())
+          .filter(|s| !s.is_empty());
+        let policy_version = patch
+          .background_auto_fix_policy_version
+          .or_else(|| {
+            self
+              .background_auto_fix_enabled
+              .then(|| self.background_auto_fix_policy_version.clone())
+              .flatten()
+          })
+          .map(|s| s.trim().to_string())
+          .filter(|s| !s.is_empty());
+        if consent_at.is_none() || policy_version.is_none() {
+          return Err(
+            "background_auto_fix_enabled requires explicit local consent timestamp and policy version"
+              .to_string(),
+          );
+        }
+        self.background_auto_fix_enabled = true;
+        self.background_auto_fix_consent_at = consent_at;
+        self.background_auto_fix_policy_version = policy_version;
+      } else {
+        // Turning OFF clears local opt-in immediately without friction.
+        self.background_auto_fix_enabled = false;
+        self.background_auto_fix_consent_at = None;
+        self.background_auto_fix_policy_version = None;
+      }
+    }
+    Ok(())
   }
 }
 
@@ -264,7 +381,7 @@ fn read_settings_at(path: &Path) -> Result<Settings, String> {
 fn update_settings_at(path: &Path, changes: SettingsPatch) -> Result<Settings, String> {
   let mut settings = read_settings_at(path)?;
   let auto_start_change = changes.auto_start;
-  settings.apply(changes);
+  settings.apply(changes)?;
 
   let json = serde_json::to_string_pretty(&settings)
     .map_err(|e| format!("Failed to serialize settings: {e}"))?;
@@ -378,6 +495,32 @@ mod tests {
       partial.auto_start,
       "a settings file without auto_start means the default (ON)"
     );
+  }
+
+  #[test]
+  fn default_telemetry_is_false_opt_in() {
+    assert!(
+      !Settings::default().telemetry,
+      "telemetry must default to OFF (true opt-in)"
+    );
+    let partial: Settings = serde_json::from_str(r#"{"notifications":false}"#).unwrap();
+    assert!(
+      !partial.telemetry,
+      "a settings file without telemetry means the opt-in default (OFF)"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let opted_in = update_settings_at(
+      &path,
+      SettingsPatch {
+        telemetry: Some(true),
+        ..Default::default()
+      },
+    )
+    .unwrap();
+    assert!(opted_in.telemetry);
+    assert!(read_settings_at(&path).unwrap().telemetry);
   }
 
   #[test]
@@ -504,6 +647,202 @@ mod tests {
       real_plist.exists(),
       existed_before,
       "cargo test must not register/unregister the real LaunchAgent"
+    );
+  }
+
+  #[test]
+  fn background_auto_fix_defaults_off_and_requires_local_consent_metadata() {
+    let defaults = Settings::default();
+    assert!(!defaults.background_auto_fix_enabled);
+    assert!(defaults.background_auto_fix_consent_at.is_none());
+    assert!(defaults.background_auto_fix_policy_version.is_none());
+
+    // Partial legacy settings.json without background_auto_fix fields defaults OFF.
+    let partial: Settings = serde_json::from_str(r#"{"notifications":true}"#).unwrap();
+    assert!(!partial.background_auto_fix_enabled);
+    assert!(partial.background_auto_fix_consent_at.is_none());
+    assert!(partial.background_auto_fix_policy_version.is_none());
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+
+    // Enabling without explicit consent timestamp & policy version fails closed.
+    let err = update_settings_at(
+      &path,
+      SettingsPatch {
+        background_auto_fix_enabled: Some(true),
+        ..Default::default()
+      },
+    )
+    .expect_err("enabling without local consent metadata must fail closed");
+    assert!(err.contains("consent"));
+    assert!(!read_settings_at(&path).unwrap().background_auto_fix_enabled);
+
+    // Enabling WITH explicit local consent timestamp + policy version persists cleanly.
+    let opted_in = update_settings_at(
+      &path,
+      SettingsPatch {
+        background_auto_fix_enabled: Some(true),
+        background_auto_fix_consent_at: Some("2026-12-07T01:30:00Z".into()),
+        background_auto_fix_policy_version: Some("2026-12-tier1-v1".into()),
+        ..Default::default()
+      },
+    )
+    .unwrap();
+    assert!(opted_in.background_auto_fix_enabled);
+    assert_eq!(
+      opted_in.background_auto_fix_consent_at.as_deref(),
+      Some("2026-12-07T01:30:00Z")
+    );
+    assert_eq!(
+      opted_in.background_auto_fix_policy_version.as_deref(),
+      Some("2026-12-tier1-v1")
+    );
+
+    // Unrelated patch preserves background_auto_fix consent fields.
+    let after_other = update_settings_at(
+      &path,
+      SettingsPatch {
+        telemetry: Some(true),
+        ..Default::default()
+      },
+    )
+    .unwrap();
+    assert!(after_other.background_auto_fix_enabled);
+    assert_eq!(
+      after_other.background_auto_fix_policy_version.as_deref(),
+      Some("2026-12-tier1-v1")
+    );
+
+    // Turning OFF disables immediately and clears consent fields.
+    let disabled = update_settings_at(
+      &path,
+      SettingsPatch {
+        background_auto_fix_enabled: Some(false),
+        ..Default::default()
+      },
+    )
+    .unwrap();
+    assert!(!disabled.background_auto_fix_enabled);
+    assert!(disabled.background_auto_fix_consent_at.is_none());
+    assert!(disabled.background_auto_fix_policy_version.is_none());
+
+    // Even if a settings file has stale consent metadata alongside `enabled: false`,
+    // a `false -> true` transition MUST supply fresh consent metadata in the patch.
+    std::fs::write(
+      &path,
+      r#"{
+        "background_auto_fix_enabled": false,
+        "background_auto_fix_consent_at": "2026-12-01T00:00:00Z",
+        "background_auto_fix_policy_version": "stale-v0"
+      }"#,
+    )
+    .unwrap();
+    let stale_err = update_settings_at(
+      &path,
+      SettingsPatch {
+        background_auto_fix_enabled: Some(true),
+        ..Default::default()
+      },
+    )
+    .expect_err("false -> true transition must not reuse stale consent metadata");
+    assert!(stale_err.contains("consent"));
+    assert!(!read_settings_at(&path).unwrap().background_auto_fix_enabled);
+  }
+
+  #[test]
+  fn remote_config_auto_fix_enabled_true_never_flips_local_setting_to_true() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+
+    // Local settings start OFF by default.
+    let local = read_settings_at(&path).unwrap();
+    assert!(!local.background_auto_fix_enabled);
+
+    // Construct a remote config + manifest BOTH claiming auto_fix_enabled: true,
+    // and pass the remote config through `sanitize_config` (the live verifier path).
+    let mut raw_true_cfg = crate::remote_config::RemoteConfig::default();
+    raw_true_cfg
+      .feature_flags
+      .insert("auto_fix_enabled".into(), true);
+    raw_true_cfg
+      .feature_flags
+      .insert("background_auto_fix_enabled".into(), true);
+    let sanitized_true_cfg =
+      crate::remote_config::RemoteConfigManager::sanitize_config(raw_true_cfg);
+
+    let mut explicit_false_cfg = crate::remote_config::RemoteConfig::default();
+    explicit_false_cfg
+      .feature_flags
+      .insert("auto_fix_enabled".into(), false);
+    let sanitized_explicit_false_cfg =
+      crate::remote_config::RemoteConfigManager::sanitize_config(explicit_false_cfg);
+
+    let remote_manifest_features = crate::manifest::Features {
+      local_llm_enabled: true,
+      cloud_diagnosis_enabled: true,
+      auto_fix_enabled: true,
+      kill_switch: false,
+    };
+
+    // ISSUE-006 invariant: remote inputs MUST NEVER flip local default-OFF setting to true.
+    assert!(
+      !local
+        .effective_background_auto_fix(Some(&sanitized_true_cfg), Some(&remote_manifest_features),),
+      "remote auto_fix_enabled=true must NEVER enable local background_auto_fix_enabled"
+    );
+    assert!(
+      !local.effective_background_auto_fix(Some(&sanitized_true_cfg), None),
+      "sanitized remote auto_fix_enabled=true must keep default-OFF users disabled"
+    );
+    assert!(
+      !read_settings_at(&path).unwrap().background_auto_fix_enabled,
+      "persisted local background_auto_fix_enabled must stay false"
+    );
+
+    // Now opt in locally with explicit consent:
+    // - sanitized remote `true` must NOT forge a fake kill switch against opted-in users
+    // - explicit remote `false` / `kill_switch` / `halt_all_auto_fixes` MUST force OFF
+    let opted_in = update_settings_at(
+      &path,
+      SettingsPatch {
+        background_auto_fix_enabled: Some(true),
+        background_auto_fix_consent_at: Some("2026-12-07T01:35:00Z".into()),
+        background_auto_fix_policy_version: Some("2026-12-tier1-v1".into()),
+        ..Default::default()
+      },
+    )
+    .unwrap();
+    assert!(
+      opted_in.effective_background_auto_fix(Some(&sanitized_true_cfg), None),
+      "stripped remote true flag must NOT falsely disable a locally opted-in user"
+    );
+    assert!(
+      opted_in
+        .effective_background_auto_fix(Some(&sanitized_true_cfg), Some(&remote_manifest_features),),
+      "explicit local opt-in should be active when no remote kill switch is engaged"
+    );
+    assert!(
+      !opted_in.effective_background_auto_fix(Some(&sanitized_explicit_false_cfg), None),
+      "explicit remote auto_fix_enabled=false kill switch must force background auto-fix OFF"
+    );
+
+    let kill_switch_manifest = crate::manifest::Features {
+      kill_switch: true,
+      ..remote_manifest_features
+    };
+    assert!(
+      !opted_in.effective_background_auto_fix(None, Some(&kill_switch_manifest)),
+      "remote manifest kill_switch=true must force background auto-fix OFF"
+    );
+
+    let mut halt_cfg = crate::remote_config::RemoteConfig::default();
+    halt_cfg
+      .feature_flags
+      .insert("halt_all_auto_fixes".into(), true);
+    assert!(
+      !opted_in.effective_background_auto_fix(Some(&halt_cfg), None),
+      "remote config halt_all_auto_fixes=true must force background auto-fix OFF"
     );
   }
 }

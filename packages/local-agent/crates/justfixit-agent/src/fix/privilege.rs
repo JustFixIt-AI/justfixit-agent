@@ -10,7 +10,11 @@
 //!   are resolved under `%SystemRoot%\System32` to prevent PATH hijacking.
 //! - **macOS:** Uses `osascript` to show the native password dialog when a fix
 //!   step needs elevated privileges, quoting each argument token individually.
-//! - **Other platforms (Linux):** Returns [`PrivilegeError::UnsupportedPlatform`]
+//! - **Linux:** When already running as `root` (e.g. under the systemd
+//!   `justfixit-helper.service`), executes typed `(program, args)` directly.
+//!   Otherwise invokes PolicyKit (`/usr/bin/pkexec`) on a canonicalized
+//!   root-owned system binary with zero shell interpolation.
+//! - **Other platforms:** Returns [`PrivilegeError::UnsupportedPlatform`]
 //!   (fail closed).
 
 use serde::{Deserialize, Serialize};
@@ -43,6 +47,8 @@ const FORBIDDEN_ELEVATED_PROGRAMS: &[&str] = &[
   "lua",
   "sudo",
   "su",
+  "pkexec",
+  "doas",
   "env",
   "xargs",
   "nohup",
@@ -53,6 +59,7 @@ const FORBIDDEN_ELEVATED_PROGRAMS: &[&str] = &[
   "awk",
   "sed",
   "find",
+  "busybox",
 ];
 
 /// SIP-protected macOS system directories trusted for elevated binaries.
@@ -125,7 +132,6 @@ impl PrivilegeEscalation {
   pub fn requires_admin(command: &str) -> bool {
     let lower = command.to_ascii_lowercase();
     command.starts_with("sudo ")
-      || lower.contains("launchctl")
       || lower.contains("systemsetup")
       || command.contains("defaults write /Library")
       || command.contains("pkill -")
@@ -133,7 +139,78 @@ impl PrivilegeEscalation {
       || lower.contains("spctl")
       || lower.contains("csrutil")
       || Self::is_macos_admin_command(command)
+      || Self::is_linux_admin_command(command)
       || Self::is_windows_admin_command(command)
+  }
+
+  /// Linux system utilities that require root / polkit (`pkexec`) privileges
+  /// for mutating subcommands while keeping read-only inspections (`systemctl
+  /// status`/`is-active`/`is-enabled`/`--failed`, `ip addr`/`route`, `lsblk`,
+  /// `ss`) unelevated.
+  fn is_linux_admin_command(command: &str) -> bool {
+    let trimmed = command.trim_start();
+    let mut tokens = trimmed.split_whitespace();
+    let Some(first) = tokens.next() else {
+      return false;
+    };
+    let base = first
+      .rsplit('/')
+      .next()
+      .unwrap_or(first)
+      .to_ascii_lowercase();
+    let rest: Vec<&str> = tokens.collect();
+    match base.as_str() {
+      "shutdown" | "reboot" => true,
+      "systemctl" => rest.iter().any(|t| {
+        matches!(
+          t.to_ascii_lowercase().as_str(),
+          "start"
+            | "stop"
+            | "restart"
+            | "reload"
+            | "enable"
+            | "disable"
+            | "daemon-reload"
+            | "reset-failed"
+        )
+      }),
+      "apt" | "apt-get" | "dnf" | "yum" => rest.iter().any(|t| {
+        matches!(
+          t.to_ascii_lowercase().as_str(),
+          "install"
+            | "remove"
+            | "purge"
+            | "upgrade"
+            | "dist-upgrade"
+            | "autoremove"
+            | "update"
+            | "reinstall"
+            | "clean"
+        )
+      }),
+      "dpkg" => rest.iter().any(|t| {
+        matches!(
+          *t,
+          "--configure" | "-i" | "--install" | "-r" | "--remove" | "-P" | "--purge"
+        )
+      }),
+      "resolvectl" => rest.iter().any(|t| {
+        matches!(
+          t.to_ascii_lowercase().as_str(),
+          "flush-caches" | "dns" | "revert" | "domain"
+        )
+      }),
+      "systemd-resolve" => rest
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case("--flush-caches")),
+      "ip" => rest.iter().any(|t| {
+        matches!(
+          t.to_ascii_lowercase().as_str(),
+          "set" | "add" | "del" | "delete" | "flush" | "up" | "down"
+        )
+      }),
+      _ => false,
+    }
   }
 
   /// macOS system utilities that require administrator privileges for mutating
@@ -154,6 +231,21 @@ impl PrivilegeEscalation {
     let rest: Vec<&str> = tokens.collect();
     match base.as_str() {
       "shutdown" | "purge" | "lpadmin" => true,
+      "launchctl" => rest.first().is_some_and(|sub| {
+        matches!(
+          sub.to_ascii_lowercase().as_str(),
+          "kickstart"
+            | "bootstrap"
+            | "bootout"
+            | "enable"
+            | "disable"
+            | "load"
+            | "unload"
+            | "start"
+            | "stop"
+            | "kill"
+        )
+      }),
       "dscacheutil" => rest.contains(&"-flushcache"),
       "mdutil" => rest.iter().any(|t| {
         matches!(*t, "-E" | "-i" | "-X")
@@ -387,7 +479,7 @@ impl PrivilegeEscalation {
   pub async fn execute_argv_with_admin(
     program: &str,
     args: &[String],
-    _description: &str,
+    description: &str,
   ) -> Result<CommandOutput, PrivilegeError> {
     if args
       .iter()
@@ -427,7 +519,10 @@ impl PrivilegeEscalation {
     let shell_cmd = shlex::try_join(parts)
       .map_err(|e| PrivilegeError::ExecutionFailed(format!("shell quoting failed: {e}")))?;
     let applescript_safe = shell_cmd.replace('\\', "\\\\").replace('"', "\\\"");
-    let script = format!(r#"do shell script "{applescript_safe}" with administrator privileges"#);
+    let prompt_text = Self::build_macos_osascript_prompt(description);
+    let script = format!(
+      r#"do shell script "{applescript_safe}" with prompt "{prompt_text}" with administrator privileges"#
+    );
 
     let output = tokio::process::Command::new("/usr/bin/osascript")
       .arg("-e")
@@ -456,8 +551,10 @@ impl PrivilegeEscalation {
     })
   }
 
-  /// Returns `true` if `program` names a shell, script host, or Windows
-  /// shell-associated script extension that must never be elevated.
+  /// Returns `true` if `program` names a shell, script host, versioned
+  /// interpreter (e.g., `python3.12`, `perl5.38`, `ruby3.2`, `php8.3`,
+  /// `lua5.4`, `busybox`), or Windows shell-associated script extension that
+  /// must never be elevated.
   ///
   /// Strips trailing dots/spaces (which Win32 normalizes away) and splits on
   /// `\\`, `/`, and `:` (defeating drive-relative `C:cmd.exe` bypasses).
@@ -478,7 +575,22 @@ impl PrivilegeEscalation {
       return true;
     }
     let stem = base.strip_suffix(".exe").unwrap_or(&base);
-    FORBIDDEN_ELEVATED_PROGRAMS.contains(&stem)
+    if FORBIDDEN_ELEVATED_PROGRAMS.contains(&stem) {
+      return true;
+    }
+    // Strip trailing version suffixes (e.g., `python3.12` -> `python`, `bash5` -> `bash`)
+    // so canonicalizing `/usr/bin/python3` -> `/usr/bin/python3.12` cannot bypass the denylist.
+    let unversioned = stem.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if !unversioned.is_empty() && FORBIDDEN_ELEVATED_PROGRAMS.contains(&unversioned) {
+      return true;
+    }
+    const VERSIONED_INTERPRETER_PREFIXES: &[&str] =
+      &["python", "perl", "ruby", "php", "lua", "busybox"];
+    VERSIONED_INTERPRETER_PREFIXES.iter().any(|prefix| {
+      stem.strip_prefix(prefix).is_some_and(|rest| {
+        rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == '-')
+      })
+    })
   }
 
   /// Cross-platform syntax validation for a Windows elevated program target.
@@ -1254,8 +1366,253 @@ impl PrivilegeEscalation {
     .map_err(|e| PrivilegeError::ExecutionFailed(format!("elevation worker failed: {e}")))?
   }
 
+  /// Build a sanitized macOS `osascript` administrator prompt string without
+  /// control chars, quotes, backslashes, or Unicode line/paragraph separators,
+  /// avoiding duplicate `"JustFixIt:"` prefixes on empty descriptions.
+  pub(crate) fn build_macos_osascript_prompt(description: &str) -> String {
+    let cleaned: String = description
+      .chars()
+      .filter(|c| !c.is_control() && !matches!(*c, '"' | '\\' | '\u{2028}' | '\u{2029}'))
+      .take(140)
+      .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+      "JustFixIt needs administrator privileges to apply this repair.".to_string()
+    } else if trimmed.to_ascii_lowercase().starts_with("justfixit") {
+      trimmed.to_string()
+    } else {
+      format!("JustFixIt: {trimmed}")
+    }
+  }
+
+  /// Validate a Linux elevated program argument fail-closed before resolving it
+  /// on disk (cross-platform so unit tests run on macOS/Windows too).
+  ///
+  /// Rejects empty strings, whitespace, control characters, path traversal
+  /// (`..`), leading `-`, `=`, `/` inside relative names, and forbidden shells
+  /// or privilege wrappers (`FORBIDDEN_ELEVATED_PROGRAMS`).
+  pub(crate) fn validate_linux_elevated_program_syntax(
+    program: &str,
+  ) -> Result<(), PrivilegeError> {
+    if program.is_empty()
+      || program
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\0' | '\r' | '\n'))
+    {
+      return Err(PrivilegeError::ExecutionFailed(
+        "elevated program contains forbidden control character or whitespace".into(),
+      ));
+    }
+    if program.starts_with('-') || program.contains('=') || program.contains("..") {
+      return Err(PrivilegeError::ExecutionFailed(format!(
+        "refused unsafe elevated program syntax: {program}"
+      )));
+    }
+    if !program.starts_with('/') && (program.contains('/') || program.contains('\\')) {
+      return Err(PrivilegeError::ExecutionFailed(format!(
+        "refused relative path in elevated program: {program}"
+      )));
+    }
+    if Self::is_forbidden_elevated_program(program) {
+      return Err(PrivilegeError::ExecutionFailed(format!(
+        "refused to elevate forbidden shell or script host: {program}"
+      )));
+    }
+    Ok(())
+  }
+
+  /// Verify that a canonical Linux binary path sits directly inside a trusted
+  /// single-level system bin directory (`/usr/bin`, `/bin`, `/usr/sbin`,
+  /// `/sbin`) with no nested subdirectories (`!leaf.contains('/')`).
+  #[cfg(any(target_os = "linux", test))]
+  pub(crate) fn is_trusted_linux_single_level_system_path(canonical: &str) -> bool {
+    const LINUX_TRUSTED_BIN_DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+    LINUX_TRUSTED_BIN_DIRS.iter().any(|dir| {
+      canonical
+        .strip_prefix(dir)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|leaf| !leaf.is_empty() && !leaf.contains('/'))
+    })
+  }
+
+  /// Verify on Unix that `path` is a regular, non-symlink file owned by `root`
+  /// (`uid == 0`) with neither group nor world write bits (`(mode & 0o022) == 0`).
+  #[cfg(unix)]
+  pub(crate) fn verify_root_owned_non_writable_file(
+    path: &std::path::Path,
+  ) -> Result<(), PrivilegeError> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path).map_err(|e| {
+      PrivilegeError::ExecutionFailed(format!(
+        "failed to inspect elevated binary {}: {e}",
+        path.display()
+      ))
+    })?;
+    if meta.file_type().is_symlink() {
+      return Err(PrivilegeError::ExecutionFailed(format!(
+        "refusing symlinked elevated binary: {}",
+        path.display()
+      )));
+    }
+    if !meta.file_type().is_file() {
+      return Err(PrivilegeError::ExecutionFailed(format!(
+        "refusing non-regular elevated binary: {}",
+        path.display()
+      )));
+    }
+    if meta.uid() != 0 || (meta.mode() & 0o022) != 0 {
+      return Err(PrivilegeError::ExecutionFailed(format!(
+        "refusing elevated binary not owned by root or group/world-writable (uid={}, mode={:#o}): {}",
+        meta.uid(),
+        meta.mode() & 0o7777,
+        path.display()
+      )));
+    }
+    Ok(())
+  }
+
+  /// Resolve the first candidate `pkexec` binary path that is a non-symlink
+  /// regular file owned by `root` with `(mode & 0o022) == 0`.
+  #[cfg(unix)]
+  pub(crate) fn resolve_verified_pkexec_binary(candidates: &[&str]) -> Option<String> {
+    candidates.iter().find_map(|p| {
+      let path = std::path::Path::new(p);
+      Self::verify_root_owned_non_writable_file(path)
+        .ok()
+        .map(|()| (*p).to_string())
+    })
+  }
+
+  /// Execute a typed `(program, args)` command with admin privileges on Linux
+  /// via PolicyKit (`pkexec`) with zero shell interpolation.
+  #[cfg(target_os = "linux")]
+  pub async fn execute_argv_with_admin(
+    program: &str,
+    args: &[String],
+    _description: &str,
+  ) -> Result<CommandOutput, PrivilegeError> {
+    Self::validate_linux_elevated_program_syntax(program)?;
+    if args
+      .iter()
+      .any(|a| a.chars().any(|c| matches!(c, '\0' | '\r' | '\n')))
+    {
+      return Err(PrivilegeError::ExecutionFailed(
+        "elevated argument contains forbidden control character".into(),
+      ));
+    }
+
+    let resolved_program = Self::resolve_linux_system_program(program)?;
+
+    if Self::is_process_elevated() {
+      let output = tokio::process::Command::new(&resolved_program)
+        .args(args)
+        .kill_on_drop(true)
+        .output()
+        .await?;
+      let exit_code = output.status.code().unwrap_or(-1);
+      let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+      let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+      if !output.status.success() {
+        return Err(PrivilegeError::ExecutionFailed(format!(
+          "exit code {exit_code}: {stderr}"
+        )));
+      }
+      return Ok(CommandOutput {
+        stdout,
+        stderr,
+        exit_code,
+      });
+    }
+
+    let pkexec = Self::resolve_verified_pkexec_binary(&["/usr/bin/pkexec", "/bin/pkexec"])
+      .ok_or(PrivilegeError::UnsupportedPlatform)?;
+
+    // Note: PolicyKit's `pkexec` does NOT accept `--` as an option delimiter;
+    // `resolved_program` is guaranteed to be a canonical absolute path starting
+    // with `/`, so `pkexec` never parses it as a flag.
+    let output = tokio::process::Command::new(&pkexec)
+      .arg(&resolved_program)
+      .args(args)
+      .kill_on_drop(true)
+      .output()
+      .await?;
+
+    let exit_code = output.status.code().unwrap_or(-1);
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+
+    if !output.status.success() {
+      // pkexec returns 126 when the user dismisses the polkit auth dialog.
+      if exit_code == 126 || stderr.contains("dismissed") || stderr.contains("Request dismissed") {
+        return Err(PrivilegeError::UserCancelled);
+      }
+      return Err(PrivilegeError::ExecutionFailed(format!(
+        "exit code {exit_code}: {stderr}"
+      )));
+    }
+
+    Ok(CommandOutput {
+      stdout,
+      stderr,
+      exit_code,
+    })
+  }
+
+  /// Resolve a Linux system binary against standard root-owned system dirs.
+  ///
+  /// Canonicalizes on BOTH absolute and relative branches, enforces trusted
+  /// single-level system bin directories (`!leaf.contains('/')`), verifies
+  /// `uid == 0` and `(mode & 0o022) == 0`, and re-verifies
+  /// `!is_forbidden_elevated_program` on the canonical target to block
+  /// symlink-to-interpreter bypasses.
+  #[cfg(target_os = "linux")]
+  fn resolve_linux_system_program(program: &str) -> Result<String, PrivilegeError> {
+    Self::validate_linux_elevated_program_syntax(program)?;
+
+    let candidate_path = if program.starts_with('/') {
+      let path = std::path::PathBuf::from(program);
+      if !path.is_file() {
+        return Err(PrivilegeError::ExecutionFailed(format!(
+          "system binary not found: {program}"
+        )));
+      }
+      path
+    } else {
+      let mut found = None;
+      for dir in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+        let candidate = std::path::Path::new(dir).join(program);
+        if candidate.is_file() {
+          found = Some(candidate);
+          break;
+        }
+      }
+      found.ok_or_else(|| {
+        PrivilegeError::ExecutionFailed(format!(
+          "system binary not found in standard directories: {program}"
+        ))
+      })?
+    };
+
+    let canonical = candidate_path.canonicalize().map_err(|e| {
+      PrivilegeError::ExecutionFailed(format!("failed to resolve system binary {program}: {e}"))
+    })?;
+    let s = canonical.to_string_lossy().to_string();
+    if !Self::is_trusted_linux_single_level_system_path(&s) {
+      return Err(PrivilegeError::ExecutionFailed(format!(
+        "refused to elevate binary outside single-level system directories: {s}"
+      )));
+    }
+    Self::verify_root_owned_non_writable_file(&canonical)?;
+    if Self::is_forbidden_elevated_program(&s) {
+      return Err(PrivilegeError::ExecutionFailed(format!(
+        "refused to elevate symlink resolving to forbidden shell or interpreter: {s}"
+      )));
+    }
+    Ok(s)
+  }
+
   /// Execute a typed `(program, args)` command with admin privileges (unsupported OS stub).
-  #[cfg(not(any(target_os = "macos", windows)))]
+  #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
   #[allow(dead_code)]
   pub async fn execute_argv_with_admin(
     _program: &str,
@@ -1349,34 +1706,44 @@ impl PrivilegeEscalation {
   /// Validate arguments passed to [`Self::execute_self_elevated`].
   ///
   /// Permits ONLY the exact Phase 1A/1B signed-package CLI shape:
-  /// `--execute-signed-package <pkg> --expected-content-hash <sha256:hex> --result-out <out> [--steps <1,2,3>]`.
+  /// `--execute-signed-package <pkg> --expected-content-hash <sha256:hex> --result-out <out> [--steps <1,2,3>] [--backup-scope <scope>]`.
   ///
   /// Rejects arbitrary flags, control characters, relative/UNC/drive-relative
   /// paths, `..` traversal components, malformed content hashes, non-`.json`
-  /// result outputs, malformed `--steps` masks, and colliding input/output paths.
+  /// result outputs, malformed `--steps` masks, invalid `--backup-scope`
+  /// values, and colliding input/output paths.
   pub(crate) fn validate_self_elevated_args(args: &[String]) -> Result<(), PrivilegeError> {
-    let valid_shape = match args.len() {
-      6 => {
-        args[0] == "--execute-signed-package"
-          && args[2] == "--expected-content-hash"
-          && args[4] == "--result-out"
-      }
-      8 => {
-        args[0] == "--execute-signed-package"
-          && args[2] == "--expected-content-hash"
-          && args[4] == "--result-out"
-          && args[6] == "--steps"
-      }
-      _ => false,
-    };
-    if !valid_shape {
+    let base_ok = args.len() >= 6
+      && args[0] == "--execute-signed-package"
+      && args[2] == "--expected-content-hash"
+      && args[4] == "--result-out";
+    let (steps_arg, scope_arg) = if !base_ok {
       return Err(PrivilegeError::ExecutionFailed(
-        "self-elevation only permits --execute-signed-package <pkg> --expected-content-hash <sha256:hex> --result-out <out> [--steps <csv>]"
+        "self-elevation only permits --execute-signed-package <pkg> --expected-content-hash <sha256:hex> --result-out <out> [--steps <csv>] [--backup-scope <scope>]"
           .into(),
       ));
+    } else {
+      match args.len() {
+        6 => (None, None),
+        8 if args[6] == "--steps" => (Some(&args[7]), None),
+        8 if args[6] == "--backup-scope" => (None, Some(&args[7])),
+        10 if args[6] == "--steps" && args[8] == "--backup-scope" => {
+          (Some(&args[7]), Some(&args[9]))
+        }
+        _ => {
+          return Err(PrivilegeError::ExecutionFailed(
+            "self-elevation only permits --execute-signed-package <pkg> --expected-content-hash <sha256:hex> --result-out <out> [--steps <csv>] [--backup-scope <scope>]"
+              .into(),
+          ));
+        }
+      }
+    };
+    if let Some(raw_steps) = steps_arg {
+      Self::parse_steps_csv(raw_steps).map_err(PrivilegeError::ExecutionFailed)?;
     }
-    if args.len() == 8 {
-      Self::parse_steps_csv(&args[7]).map_err(PrivilegeError::ExecutionFailed)?;
+    if let Some(raw_scope) = scope_arg {
+      crate::agent::snapshot::BackupScope::parse_strict(raw_scope)
+        .map_err(PrivilegeError::ExecutionFailed)?;
     }
 
     if !Self::is_valid_sha256_content_hash(&args[3]) {
@@ -1706,7 +2073,7 @@ impl PrivilegeEscalation {
   #[cfg(target_os = "macos")]
   pub async fn execute_self_elevated(
     args: &[String],
-    _description: &str,
+    description: &str,
   ) -> Result<CommandOutput, PrivilegeError> {
     Self::validate_self_elevated_args(args)?;
 
@@ -1781,7 +2148,10 @@ impl PrivilegeEscalation {
     let shell_cmd = shlex::try_join(parts)
       .map_err(|e| PrivilegeError::ExecutionFailed(format!("shell quoting failed: {e}")))?;
     let applescript_safe = shell_cmd.replace('\\', "\\\\").replace('"', "\\\"");
-    let script = format!(r#"do shell script "{applescript_safe}" with administrator privileges"#);
+    let prompt_text = Self::build_macos_osascript_prompt(description);
+    let script = format!(
+      r#"do shell script "{applescript_safe}" with prompt "{prompt_text}" with administrator privileges"#
+    );
 
     let mut cmd = tokio::process::Command::new("/usr/bin/osascript");
     cmd.arg("-e").arg(&script).kill_on_drop(true);
@@ -1850,8 +2220,18 @@ impl PrivilegeEscalation {
     Self::execute_argv_with_admin(&program, &args, description).await
   }
 
+  /// Execute a legacy command string with admin privileges on Linux via PolicyKit (`pkexec`).
+  #[cfg(target_os = "linux")]
+  pub async fn execute_with_admin(
+    command: &str,
+    description: &str,
+  ) -> Result<CommandOutput, PrivilegeError> {
+    let (program, args) = Self::split_posix_command_line(command)?;
+    Self::execute_argv_with_admin(&program, &args, description).await
+  }
+
   /// Execute a command with admin privileges (unsupported OS stub).
-  #[cfg(not(any(target_os = "macos", windows)))]
+  #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
   #[allow(dead_code)]
   pub async fn execute_with_admin(
     _command: &str,
@@ -2523,6 +2903,28 @@ mod tests {
         "--steps",
         "1;whoami",
       ],
+      vec![
+        "--execute-signed-package",
+        good_pkg,
+        "--expected-content-hash",
+        &good_hash,
+        "--result-out",
+        good_out,
+        "--backup-scope",
+        "unknown_mode",
+      ],
+      vec![
+        "--execute-signed-package",
+        good_pkg,
+        "--expected-content-hash",
+        &good_hash,
+        "--result-out",
+        good_out,
+        "--backup-scope",
+        "targeted_files",
+        "--steps",
+        "1",
+      ],
     ];
     for case in bad_cases {
       let v: Vec<String> = case.into_iter().map(str::to_string).collect();
@@ -2532,11 +2934,192 @@ mod tests {
       );
     }
 
+    for valid_scope in ["targeted_files", "full_machine", "skip_malware_safe"] {
+      let with_scope: Vec<String> = vec![
+        "--execute-signed-package",
+        good_pkg,
+        "--expected-content-hash",
+        &good_hash,
+        "--result-out",
+        good_out,
+        "--backup-scope",
+        valid_scope,
+      ]
+      .into_iter()
+      .map(str::to_string)
+      .collect();
+      assert!(
+        PrivilegeEscalation::validate_self_elevated_args(&with_scope).is_ok(),
+        "expected acceptance for {with_scope:?}"
+      );
+
+      let with_steps_and_scope: Vec<String> = vec![
+        "--execute-signed-package",
+        good_pkg,
+        "--expected-content-hash",
+        &good_hash,
+        "--result-out",
+        good_out,
+        "--steps",
+        "1,2",
+        "--backup-scope",
+        valid_scope,
+      ]
+      .into_iter()
+      .map(str::to_string)
+      .collect();
+      assert!(
+        PrivilegeEscalation::validate_self_elevated_args(&with_steps_and_scope).is_ok(),
+        "expected acceptance for {with_steps_and_scope:?}"
+      );
+    }
+
     assert!(PrivilegeEscalation::is_agent_self_executable(
       std::path::Path::new("/Applications/JustFixIt.app/Contents/MacOS/justfixit-agent")
     ));
     assert!(!PrivilegeEscalation::is_agent_self_executable(
       std::path::Path::new("/tmp/wire_jfx_runner-abc123")
     ));
+  }
+
+  #[test]
+  fn bug019_linux_elevated_program_syntax_blocks_traversal_and_forbidden_wrappers() {
+    assert!(PrivilegeEscalation::validate_linux_elevated_program_syntax("systemctl").is_ok());
+    assert!(
+      PrivilegeEscalation::validate_linux_elevated_program_syntax("/usr/bin/systemctl").is_ok()
+    );
+
+    for bad in [
+      "",
+      "../../tmp/evil",
+      "../evil",
+      "bin/evil",
+      "/usr/bin/../../tmp/evil",
+      "-flag",
+      "foo=bar",
+      "pkexec",
+      "doas",
+      "sudo",
+      "bash",
+      "/bin/sh",
+      "sys temctl",
+      "systemctl\nwhoami",
+    ] {
+      assert!(
+        PrivilegeEscalation::validate_linux_elevated_program_syntax(bad).is_err(),
+        "expected Linux elevated syntax rejection for {bad:?}"
+      );
+    }
+  }
+
+  #[test]
+  fn bug019_osascript_prompt_sanitizes_unicode_separators_and_avoids_double_prefix() {
+    let empty = PrivilegeEscalation::build_macos_osascript_prompt("");
+    assert_eq!(
+      empty,
+      "JustFixIt needs administrator privileges to apply this repair."
+    );
+    assert!(!empty.starts_with("JustFixIt: JustFixIt"));
+
+    let normal = PrivilegeEscalation::build_macos_osascript_prompt("Flush DNS cache");
+    assert_eq!(normal, "JustFixIt: Flush DNS cache");
+
+    let malicious = PrivilegeEscalation::build_macos_osascript_prompt(
+      "Fix\"\\evil\u{2028}line2\u{2029}line3\nctl",
+    );
+    assert!(!malicious.contains('"'));
+    assert!(!malicious.contains('\\'));
+    assert!(!malicious.contains('\u{2028}'));
+    assert!(!malicious.contains('\u{2029}'));
+    assert!(!malicious.contains('\n'));
+  }
+
+  #[test]
+  fn bug027_forbidden_elevated_programs_blocks_versioned_interpreters_and_busybox() {
+    for forbidden in [
+      "python3.12",
+      "/usr/bin/python3.12",
+      "/usr/bin/python3.11m",
+      "python3-minimal",
+      "perl5.38",
+      "/usr/bin/perl5.38.2",
+      "ruby3.2",
+      "/usr/bin/ruby3.2",
+      "php8.3",
+      "/usr/bin/php8.3",
+      "lua5.4",
+      "/usr/bin/lua5.4",
+      "busybox",
+      "/bin/busybox",
+      "busybox-static",
+      "bash5",
+    ] {
+      assert!(
+        PrivilegeEscalation::is_forbidden_elevated_program(forbidden),
+        "expected forbidden interpreter/wrapper rejection for {forbidden:?}"
+      );
+    }
+
+    // Legitimate system tools remain allowed
+    for allowed in [
+      "systemctl",
+      "/usr/bin/systemctl",
+      "resolvectl",
+      "dscacheutil",
+      "pmset",
+      "networksetup",
+      "reg.exe",
+      "sc.exe",
+    ] {
+      assert!(
+        !PrivilegeEscalation::is_forbidden_elevated_program(allowed),
+        "expected {allowed:?} to remain allowed"
+      );
+    }
+  }
+
+  #[test]
+  fn bug027_linux_single_level_path_and_root_owned_pkexec_checks() {
+    assert!(PrivilegeEscalation::is_trusted_linux_single_level_system_path("/usr/bin/systemctl"));
+    assert!(PrivilegeEscalation::is_trusted_linux_single_level_system_path("/sbin/ip"));
+    assert!(
+      !PrivilegeEscalation::is_trusted_linux_single_level_system_path("/usr/bin/subdir/evil")
+    );
+    assert!(
+      !PrivilegeEscalation::is_trusted_linux_single_level_system_path("/usr/local/bin/systemctl")
+    );
+    assert!(!PrivilegeEscalation::is_trusted_linux_single_level_system_path("/usr/bin/"));
+
+    #[cfg(unix)]
+    {
+      // Non-root temp file and symlink must both fail `verify_root_owned_non_writable_file`
+      let dir = tempfile::TempDir::new().unwrap();
+      let user_bin = dir.path().join("fake-pkexec");
+      std::fs::write(&user_bin, b"#!/bin/sh\n").unwrap();
+      let link_bin = dir.path().join("link-pkexec");
+      std::os::unix::fs::symlink(&user_bin, &link_bin).unwrap();
+
+      if !PrivilegeEscalation::is_process_elevated() {
+        assert!(PrivilegeEscalation::verify_root_owned_non_writable_file(&user_bin).is_err());
+      }
+      assert!(PrivilegeEscalation::verify_root_owned_non_writable_file(&link_bin).is_err());
+
+      let user_str = user_bin.to_string_lossy().to_string();
+      let link_str = link_bin.to_string_lossy().to_string();
+      if !PrivilegeEscalation::is_process_elevated() {
+        assert_eq!(
+          PrivilegeEscalation::resolve_verified_pkexec_binary(&[&link_str, &user_str]),
+          None
+        );
+      }
+
+      // Real root-owned non-writable OS binary (`/usr/bin/true`) passes verification
+      if std::path::Path::new("/usr/bin/true").is_file() {
+        assert_eq!(
+          PrivilegeEscalation::resolve_verified_pkexec_binary(&[&link_str, "/usr/bin/true"]),
+          Some("/usr/bin/true".to_string())
+        );
+      }
+    }
   }
 }

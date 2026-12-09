@@ -180,8 +180,8 @@ pub(crate) async fn execute_wire_package_inner(
   dry_run: bool,
   allow_elevation_delegation: bool,
 ) -> Result<ExecutionOutcome, ExecutorError> {
-  // 0. Safety gates — kill switch + consent, BEFORE anything else.
-  gates.check()?;
+  // 0. Safety gates — local + remote catalog kill switch + consent, BEFORE anything else.
+  gates.check_package(&loaded.package_id, &loaded.version)?;
 
   // 1. Extract execution plan from Wire JSON.
   let plan = JfxExecutionPlan::from_raw(&loaded.raw).map_err(|e| {
@@ -224,8 +224,8 @@ pub(crate) async fn execute_wire_package_plan_with_undo_context(
   let started_at = Utc::now();
   let pkg_uuid = wire_package_uuid(loaded);
 
-  // 0. Safety gates — kill switch + consent, BEFORE anything else.
-  gates.check()?;
+  // 0. Safety gates — local + remote catalog kill switch + consent, BEFORE anything else.
+  gates.check_package(&loaded.package_id, &loaded.version)?;
 
   let steps_total = plan.steps.len() as u32;
   if plan.steps.is_empty() {
@@ -272,8 +272,12 @@ pub(crate) async fn execute_wire_package_plan_with_undo_context(
   //     to ONE elevated child process (1 UAC / 1 macOS prompt total + real
   //     WMI VSS / APFS snapshot).
   if allow_elevation_delegation {
-    if let Some(delegated_result) =
-      crate::agent::elevated_runner::try_delegate_elevated_execution(loaded, plan).await
+    if let Some(delegated_result) = crate::agent::elevated_runner::try_delegate_elevated_execution(
+      loaded,
+      plan,
+      gates.backup_scope(),
+    )
+    .await
     {
       return delegated_result;
     }
@@ -288,19 +292,24 @@ pub(crate) async fn execute_wire_package_plan_with_undo_context(
     }
   }
 
-  // 4. Execute-only backup detection, pre-health, and rollback point.
-  let backup_status = detect_backup_status_safe();
-  info!(
-    package_id = %loaded.package_id,
-    has_backup = backup_status.has_any_backup,
-    "backup detection complete (Wire JFX)"
-  );
+  // 4. Execute-only backup detection (skipped in malware-safe mode so we never
+  //    probe Time Machine/backup state when backups are intentionally skipped),
+  //    pre-health, and rollback point.
+  if gates.backup_scope() != snapshot::BackupScope::SkipMalwareSafe {
+    let backup_status = detect_backup_status_safe();
+    info!(
+      package_id = %loaded.package_id,
+      has_backup = backup_status.has_any_backup,
+      "backup detection complete (Wire JFX)"
+    );
+  }
 
   let health_before = collect_current_health().await;
   let targets = extract_wire_backup_targets_from_plan(plan);
-  let snapshot_handle = snapshot::RollbackPoint::create(
+  let snapshot_handle = snapshot::RollbackPoint::create_for_scope(
     &format!("pre-fix-{}-{}", loaded.package_id, loaded.version),
     targets,
+    gates.backup_scope(),
   )
   .await
   .map_err(ExecutorError::SnapshotFailed)?;
@@ -726,6 +735,17 @@ async fn attempt_rollback(
   translator: &dyn platform::PlatformTranslator,
   denied_cfg: &DeniedPathsConfig,
 ) -> bool {
+  if snapshot_handle.is_malware_safe_skipped() {
+    // Malware-safe mode (FEAT-011): intentionally skip ALL rollback actions
+    // (file restore, Windows registry undo, and package rollback_steps) so
+    // partially removed malware files or persistence keys are never re-created,
+    // and report `false` so callers never falsely claim `RolledBack`.
+    let _ = std::mem::take(registry_undo);
+    info!(
+      "skipping rollback in malware-safe mode (no snapshot, registry undo, or rollback steps replayed)"
+    );
+    return false;
+  }
   let mut owned_reg = std::mem::take(registry_undo);
   let reg_ok = if owned_reg.is_empty() {
     true
@@ -2936,6 +2956,13 @@ fn read_regular_file_bounded(path: &Path) -> Result<(String, std::fs::Metadata),
   Ok((text, file_meta))
 }
 
+/// Atomically copy a regular file without following symlinks on either source
+/// or destination (BUG-027).
+///
+/// Opens `src` with `O_NOFOLLOW` on Unix (plus symlink/reparse checks), streams
+/// into a freshly created sibling temp file (`create_new(true)` + `O_NOFOLLOW`
+/// + `0o600`), syncs, preserves source permissions, re-checks `dst` for leaf
+/// symlink/reparse swaps, and atomically replaces `dst` via `rename`.
 fn copy_file_native(src: &Path, dst: &Path) -> Result<(), String> {
   ensure_no_symlink_ancestors(src)?;
   ensure_no_symlink_ancestors(dst)?;
@@ -2947,6 +2974,27 @@ fn copy_file_native(src: &Path, dst: &Path) -> Result<(), String> {
       src.display()
     ));
   }
+
+  let mut src_opts = OpenOptions::new();
+  src_opts.read(true);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    src_opts.custom_flags(libc::O_NOFOLLOW);
+  }
+  let mut src_file = src_opts
+    .open(src)
+    .map_err(|e| format!("failed to open source '{}': {e}", src.display()))?;
+  let opened_src_meta = src_file
+    .metadata()
+    .map_err(|e| format!("failed to stat open source '{}': {e}", src.display()))?;
+  if !opened_src_meta.is_file() {
+    return Err(format!(
+      "refusing to copy non-regular source: {}",
+      src.display()
+    ));
+  }
+
   if let Ok(dst_meta) = std::fs::symlink_metadata(dst)
     && is_symlink_or_reparse(&dst_meta)
   {
@@ -2955,13 +3003,62 @@ fn copy_file_native(src: &Path, dst: &Path) -> Result<(), String> {
       dst.display()
     ));
   }
-  if let Some(parent) = dst.parent() {
-    std::fs::create_dir_all(parent)
-      .map_err(|e| format!("failed to create parent '{}': {e}", parent.display()))?;
+  let parent = dst
+    .parent()
+    .filter(|p| !p.as_os_str().is_empty())
+    .ok_or_else(|| format!("destination '{}' has no parent directory", dst.display()))?;
+  std::fs::create_dir_all(parent)
+    .map_err(|e| format!("failed to create parent '{}': {e}", parent.display()))?;
+  ensure_no_symlink_ancestors(dst)?;
+
+  let tmp_name = format!(
+    ".{}.jfx-copy-{}.tmp",
+    dst.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
+    Uuid::new_v4()
+  );
+  let tmp_path = parent.join(tmp_name);
+
+  let mut tmp_opts = OpenOptions::new();
+  tmp_opts.write(true).create_new(true);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    tmp_opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
   }
-  std::fs::copy(src, dst).map_err(|e| {
+  let mut tmp_file = tmp_opts.open(&tmp_path).map_err(|e| {
     format!(
+      "failed to create atomic temp copy '{}': {e}",
+      tmp_path.display()
+    )
+  })?;
+
+  if let Err(e) = std::io::copy(&mut src_file, &mut tmp_file).and_then(|_| tmp_file.sync_all()) {
+    let _ = std::fs::remove_file(&tmp_path);
+    return Err(format!(
       "failed to copy '{}' -> '{}': {e}",
+      src.display(),
+      dst.display()
+    ));
+  }
+  drop(tmp_file);
+
+  // Preserve source permissions before swapping into place.
+  let _ = std::fs::set_permissions(&tmp_path, opened_src_meta.permissions());
+
+  if let Ok(dst_meta) = std::fs::symlink_metadata(dst)
+    && is_symlink_or_reparse(&dst_meta)
+  {
+    let _ = std::fs::remove_file(&tmp_path);
+    return Err(format!(
+      "refusing to overwrite symlink/reparse destination: {}",
+      dst.display()
+    ));
+  }
+
+  std::fs::rename(&tmp_path, dst).map_err(|e| {
+    let _ = std::fs::remove_file(&tmp_path);
+    format!(
+      "failed to finalize copy '{}' -> '{}': {e}",
       src.display(),
       dst.display()
     )
@@ -4523,6 +4620,120 @@ Aktiviert      Verbunden        Dediziert        WLAN\r\n";
     assert!(
       validate_plan_steps(&rhs_sensitive.steps).is_err(),
       "READ_REGISTRY on RHS of IF targeting HKLM\\SECURITY must fail closed"
+    );
+  }
+
+  #[test]
+  fn bug027_copy_file_native_atomic_and_rejects_symlinks() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let src = dir.path().join("source.conf");
+    let dst = dir.path().join("dest.conf");
+    std::fs::write(&src, b"key=value\n").unwrap();
+
+    copy_file_native(&src, &dst).expect("copying regular file should succeed");
+    assert_eq!(std::fs::read(&dst).unwrap(), b"key=value\n");
+
+    // Ensure no leftover sibling `.jfx-copy-*.tmp` files remain after atomic rename
+    let leftover: Vec<_> = std::fs::read_dir(dir.path())
+      .unwrap()
+      .filter_map(Result::ok)
+      .filter(|e| e.file_name().to_string_lossy().contains(".jfx-copy-"))
+      .collect();
+    assert!(
+      leftover.is_empty(),
+      "atomic copy must not leave sibling temp files behind: {leftover:?}"
+    );
+
+    // Overwriting an existing regular destination succeeds atomically
+    std::fs::write(&src, b"key=updated\n").unwrap();
+    copy_file_native(&src, &dst).expect("atomic overwrite of regular destination should succeed");
+    assert_eq!(std::fs::read(&dst).unwrap(), b"key=updated\n");
+
+    #[cfg(unix)]
+    {
+      let victim = dir.path().join("victim.txt");
+      std::fs::write(&victim, b"do-not-touch").unwrap();
+
+      // Symlink destination must be rejected without modifying the symlink target
+      let dst_link = dir.path().join("dst_link.conf");
+      std::os::unix::fs::symlink(&victim, &dst_link).unwrap();
+      let err = copy_file_native(&src, &dst_link).expect_err("symlink dst must be rejected");
+      assert!(err.contains("symlink"), "got: {err}");
+      assert_eq!(std::fs::read(&victim).unwrap(), b"do-not-touch");
+
+      // Symlink source must be rejected
+      let src_link = dir.path().join("src_link.conf");
+      std::os::unix::fs::symlink(&src, &src_link).unwrap();
+      let out2 = dir.path().join("out2.conf");
+      let err_src = copy_file_native(&src_link, &out2).expect_err("symlink src must be rejected");
+      assert!(err_src.contains("symlink"), "got: {err_src}");
+      assert!(!out2.exists());
+    }
+  }
+
+  #[tokio::test]
+  async fn skip_malware_safe_failure_skips_rollback_steps_and_reports_not_rolled_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("payload.bin");
+    std::fs::write(&src, b"simulated-malware").unwrap();
+    let sentinel = dir.path().join("reintroduced_by_rollback.bin");
+    let raw = serde_json::json!({
+      "package_id": "com.justfixit.test.malware-cleanup.fix",
+      "version": "1.0.0",
+      "jfx_version": "1.0",
+      "metadata": {
+        "name": "Malware Cleanup Test",
+        "platform": ["windows", "macos", "linux"]
+      },
+      "execution": {
+        "steps": [
+          { "step": 1, "op": "LOG 'step 1 cleaned artifact'", "on_fail": "ROLLBACK" },
+          {
+            "step": 2,
+            "op": format!(
+              "COPY_FILE '{}' '{}'",
+              dir.path().join("does_not_exist.bin").display(),
+              dir.path().join("dest.bin").display()
+            ),
+            "on_fail": "ROLLBACK"
+          }
+        ]
+      },
+      "rollback": {
+        "steps": [
+          {
+            "step": 1,
+            "op": format!("COPY_FILE '{}' '{}'", src.display(), sentinel.display())
+          }
+        ]
+      }
+    });
+    let loaded = justfixit_jfx::LoadedPackage {
+      package_id: "com.justfixit.test.malware-cleanup.fix".into(),
+      version: "1.0.0".into(),
+      jfx_version: "1.0".into(),
+      raw,
+    };
+    let gates = ExecutionGates::none()
+      .with_backup_scope(crate::agent::snapshot::BackupScope::SkipMalwareSafe);
+    let outcome = execute_wire_package_gated(&loaded, &gates, false)
+      .await
+      .expect("runner should return structured ExecutionOutcome on step failure");
+
+    assert!(
+      !outcome.rolled_back,
+      "SkipMalwareSafe must never falsely claim rolled_back=true"
+    );
+    assert_ne!(
+      outcome.status,
+      ExecutionStatus::RolledBack,
+      "SkipMalwareSafe must never report ExecutionStatus::RolledBack"
+    );
+    assert_eq!(outcome.status, ExecutionStatus::PartialSuccess);
+    assert!(outcome.undo_handle.is_none());
+    assert!(
+      !sentinel.exists(),
+      "SkipMalwareSafe must NOT replay rollback_steps (would re-introduce malware)"
     );
   }
 }

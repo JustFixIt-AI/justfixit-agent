@@ -12,9 +12,16 @@
   let accepting = $state(false);
   let starting = $state(false);
   let direction = $state<"forward" | "back">("forward");
+  // Capture re-consent status before consent.accept() updates the ToS version
+  // on step 4 so re-consent never clobbers existing user settings (BUG-046).
+  let isReConsent = $state(consent.needsReConsent);
 
   onMount(() => {
+    if (consent.needsReConsent) {
+      isReConsent = true;
+    }
     permissions.load();
+    void settings.load();
     // Re-check live permission status when returning from System Settings so
     // the step-3 badges update immediately without re-navigating.
     const refreshOnFocus = () => permissions.load();
@@ -42,6 +49,9 @@
   }
 
   async function handleAccept() {
+    if (consent.needsReConsent) {
+      isReConsent = true;
+    }
     accepting = true;
     try {
       await consent.accept();
@@ -60,9 +70,14 @@
     starting = true;
     try {
       // Registers the LaunchAgent (autoStart defaults true from 34-02) as the
-      // final step of onboarding, per D-06 — not on the permission step, not
-      // on first process launch.
-      await settings.save();
+      // final step of first-time onboarding per D-06, never clobbering saved
+      // user settings during ToS re-consent (BUG-046).
+      if (!isReConsent) {
+        if (settings.loading) {
+          await settings.load();
+        }
+        await settings.save();
+      }
     } finally {
       starting = false;
     }
@@ -129,10 +144,19 @@
     {:else if step === 3}
       <div class="step step-permissions">
         <h2 class="permissions-heading">One more thing</h2>
-        <p class="permissions-subtitle">JustFixIt needs a couple of permissions to keep your Mac safe. You can skip this and grant them later.</p>
+        <p class="permissions-subtitle">
+          {#if permissions.platform === "macos"}
+            JustFixIt needs these permissions to back up files and apply fixes safely on your Mac. You can skip this and grant them later.
+          {:else if permissions.platform === "windows"}
+            JustFixIt uses Windows administrator privileges when applying system repairs and safety backups.
+          {:else}
+            JustFixIt uses PolicyKit (pkexec) or the root helper service when applying system repairs on Linux.
+          {/if}
+        </p>
 
         <div class="cards">
-          <div class="card">
+          {#if permissions.platform === "macos"}
+            <div class="card">
             <div class="card-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="3" y="11" width="18" height="11" rx="2"/>
@@ -164,19 +188,103 @@
             </div>
             <div class="permission-body">
               <div class="permission-row">
-                <h3>Automation & Accessibility</h3>
+                <h3>Accessibility</h3>
                 {#if permissions.loading}
                   <span class="perm-pill perm-pill-checking">Checking…</span>
-                {:else if permissions.automation}
+                {:else if permissions.accessibility}
                   <span class="perm-pill perm-pill-granted">Granted</span>
                 {:else}
                   <span class="perm-pill perm-pill-needed">Not granted</span>
                 {/if}
               </div>
               <p>So we can safely apply fixes to your apps and settings on your behalf.</p>
-              <button data-testid="onboarding-open-system-settings-2" class="perm-open-btn" onclick={() => permissions.openPane('automation')}>Open System Settings</button>
+              <button data-testid="onboarding-open-system-settings-2" class="perm-open-btn" onclick={() => permissions.openPane('accessibility')}>Open System Settings</button>
             </div>
           </div>
+
+          <div class="card">
+            <div class="card-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              </svg>
+            </div>
+            <div class="permission-body">
+              <div class="permission-row">
+                <h3>Administrator Access</h3>
+                {#if permissions.loading}
+                  <span class="perm-pill perm-pill-checking">Checking…</span>
+                {:else if permissions.helperInstalled || permissions.isElevated}
+                  <span class="perm-pill perm-pill-granted">Helper Active</span>
+                {:else}
+                  <span class="perm-pill perm-pill-granted">On-Demand Prompt</span>
+                {/if}
+              </div>
+              <p>
+                {#if permissions.helperInstalled || permissions.isElevated}
+                  The background repair helper is active — certified fixes can run without repeated password prompts.
+                {:else}
+                  When a repair needs administrator access (like flushing DNS or restarting system services), macOS will ask for your password before running it.
+                {/if}
+              </p>
+            </div>
+          </div>
+          {:else if permissions.platform === "windows"}
+            <div class="card">
+              <div class="card-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                </svg>
+              </div>
+              <div class="permission-body">
+                <div class="permission-row">
+                  <h3>Administrator Privileges (UAC)</h3>
+                  {#if permissions.loading}
+                    <span class="perm-pill perm-pill-checking">Checking…</span>
+                  {:else if permissions.helperInstalled || permissions.isElevated}
+                    <span class="perm-pill perm-pill-granted">Helper Active</span>
+                  {:else}
+                    <span class="perm-pill perm-pill-granted">On-Demand UAC</span>
+                  {/if}
+                </div>
+                <p>
+                  {#if permissions.helperInstalled || permissions.isElevated}
+                    The JustFixIt Windows helper service is active, enabling seamless system repairs and restore points.
+                  {:else}
+                    Windows will show a User Account Control (UAC) prompt when a repair needs administrator access (such as Windows Update, services, or HKLM registry fixes).
+                  {/if}
+                </p>
+              </div>
+            </div>
+          {:else}
+            <div class="card">
+              <div class="card-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                </svg>
+              </div>
+              <div class="permission-body">
+                <div class="permission-row">
+                  <h3>Administrator Elevation (PolicyKit)</h3>
+                  {#if permissions.loading}
+                    <span class="perm-pill perm-pill-checking">Checking…</span>
+                  {:else if permissions.helperInstalled || permissions.isElevated}
+                    <span class="perm-pill perm-pill-granted">Helper Active</span>
+                  {:else if permissions.canElevate}
+                    <span class="perm-pill perm-pill-granted">pkexec Ready</span>
+                  {:else}
+                    <span class="perm-pill perm-pill-needed">Missing pkexec</span>
+                  {/if}
+                </div>
+                <p>
+                  {#if permissions.canElevate}
+                    System repairs (like restarting systemd services or flushing DNS) will prompt for your administrator password via PolicyKit (pkexec).
+                  {:else}
+                    PolicyKit (pkexec) was not found. Install polkit/pkexec so JustFixIt can elevate when repairing system services.
+                  {/if}
+                </p>
+              </div>
+            </div>
+          {/if}
         </div>
 
         <div class="nav-buttons">

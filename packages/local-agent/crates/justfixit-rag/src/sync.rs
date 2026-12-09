@@ -154,7 +154,8 @@ pub struct CorpusSyncClient {
 
 impl CorpusSyncClient {
   pub fn new(cloud: CloudRagClient, sync_config: SyncConfig) -> Self {
-    let builder = reqwest::Client::builder()
+    let builder = crate::tls::hardened_http_client_builder()
+      .expect("hardened TLS config should not fail")
       .connect_timeout(std::time::Duration::from_secs(10))
       .timeout(std::time::Duration::from_secs(60))
       .redirect(reqwest::redirect::Policy::none());

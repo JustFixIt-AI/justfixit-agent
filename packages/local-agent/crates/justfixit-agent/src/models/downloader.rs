@@ -205,13 +205,10 @@ pub async fn download_file(
     0
   };
 
-  let client = reqwest::Client::builder()
-    .connect_timeout(std::time::Duration::from_secs(10))
-    .timeout(std::time::Duration::from_secs(30))
-    .pool_max_idle_per_host(10)
-    .pool_idle_timeout(std::time::Duration::from_secs(90))
+  let client = crate::security::tls::hardened_http_client_builder()
+    .map_err(|e| DownloadError::NetworkError(format!("hardened TLS init failed: {e}")))?
     .build()
-    .map_err(|e| DownloadError::NetworkError(format!("client build failed: {}", e)))?;
+    .map_err(|e| DownloadError::NetworkError(format!("client build failed: {e}")))?;
 
   // HEAD request to get total size
   let head_resp = client

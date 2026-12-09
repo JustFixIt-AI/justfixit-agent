@@ -1,9 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  BACKUP_SCOPE_OPTIONS,
   NO_FIX_FALLBACK,
   STILL_THERE_FALLBACK,
   approveArgs,
+  backupRollbackExplanation,
+  defaultBackupScope,
   fixAllCandidates,
   fixSourceLabel,
   noFixReason,
@@ -185,4 +188,54 @@ test("the fix source is named plainly", () => {
   assert.equal(fixSourceLabel({ source: "ai" }), "AI-suggested");
   assert.equal(fixSourceLabel({ source: "none" }), null);
   assert.equal(fixSourceLabel({ source: "cloud+generated-fallback" }), null);
+});
+
+test("approveArgs includes backupScope only when provided", () => {
+  const p = problem("sec-1", { category: "security" });
+  assert.equal("backupScope" in approveArgs(p, "tok"), false);
+  assert.deepEqual(approveArgs(p, "tok", "skip_malware_safe"), {
+    ...proposeArgs(p),
+    consentToken: "tok",
+    backupScope: "skip_malware_safe",
+  });
+  assert.equal(approveArgs(p, "tok", "targeted_files").backupScope, "targeted_files");
+  assert.equal(approveArgs(p, "tok", "full_machine").backupScope, "full_machine");
+});
+
+test("defaultBackupScope honors agent recommendation and defaults safely to targeted_files", () => {
+  assert.equal(
+    defaultBackupScope({ backup_recommendation: { recommended_scope: "skip_malware_safe" } }),
+    "skip_malware_safe",
+  );
+  assert.equal(
+    defaultBackupScope({ backup_recommendation: { recommended_scope: "full_machine" } }),
+    "full_machine",
+  );
+  assert.equal(defaultBackupScope({ backup_recommendation: { recommended_scope: "bogus" } }), "targeted_files");
+  assert.equal(defaultBackupScope(null), "targeted_files");
+});
+
+test("backup scope options and rollback explanations cover all three policies accurately", () => {
+  assert.deepEqual(
+    BACKUP_SCOPE_OPTIONS.map((o) => o.value),
+    ["targeted_files", "full_machine", "skip_malware_safe"],
+  );
+  assert.match(backupRollbackExplanation("skip_malware_safe"), /cannot be undone/i);
+  assert.match(backupRollbackExplanation("targeted_files"), /specific files/i);
+  assert.match(backupRollbackExplanation("full_machine"), /whole-machine restore point/i);
+});
+
+test("withExecutionResult preserves valid backup_scope and ignores invalid values", () => {
+  const ok = withExecutionResult(problem("a"), {
+    success: true,
+    verification: "passed",
+    backup_scope: "targeted_files",
+  });
+  assert.equal(ok.backup_scope, "targeted_files");
+  const bad = withExecutionResult(problem("b"), {
+    success: true,
+    verification: "passed",
+    backup_scope: "invalid_mode",
+  });
+  assert.equal(bad.backup_scope, undefined);
 });

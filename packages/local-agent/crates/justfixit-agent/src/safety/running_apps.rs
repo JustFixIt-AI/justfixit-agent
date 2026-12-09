@@ -118,11 +118,77 @@ pub fn detect_apps_windows() -> Result<Vec<RunningApp>, RunningAppsError> {
   Ok(parse_tasklist_csv_output(&stdout))
 }
 
-/// Detect running applications on Linux (stub).
+/// Detect running applications on Linux by scanning `/proc/<pid>/comm`
+/// (with `ps -eo pid,comm` fallback if `/proc` is unavailable).
 #[cfg(target_os = "linux")]
 pub fn detect_apps_linux() -> Result<Vec<RunningApp>, RunningAppsError> {
-  info!("Linux app detection: stub implementation");
-  Ok(vec![])
+  info!("Linux app detection: scanning /proc");
+  let proc_path = std::path::Path::new("/proc");
+  if proc_path.is_dir() {
+    let from_proc = detect_apps_from_proc_dir(proc_path);
+    if !from_proc.is_empty() {
+      return Ok(from_proc);
+    }
+  }
+
+  let output = std::process::Command::new("ps")
+    .args(["-eo", "pid,comm"])
+    .output()
+    .map_err(|e| RunningAppsError::CommandFailed(format!("ps failed: {e}")))?;
+
+  if !output.status.success() {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    return Err(RunningAppsError::CommandFailed(format!(
+      "ps command failed: {stderr}"
+    )));
+  }
+
+  Ok(parse_ps_output(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Platform-neutral `/proc` process scanner (unit-testable on all OSes).
+///
+/// Walks numeric `<pid>` subdirectories under `proc_root`, reads `<pid>/comm`,
+/// deduplicates by process name, and classifies each entry via `categorize_app`.
+pub fn detect_apps_from_proc_dir(proc_root: &std::path::Path) -> Vec<RunningApp> {
+  let Ok(entries) = std::fs::read_dir(proc_root) else {
+    return Vec::new();
+  };
+
+  let mut seen = std::collections::HashSet::new();
+  let mut apps = Vec::new();
+
+  for entry in entries.flatten() {
+    let file_name = entry.file_name();
+    let Some(pid_str) = file_name.to_str() else {
+      continue;
+    };
+    let Ok(pid) = pid_str.parse::<u32>() else {
+      continue;
+    };
+
+    let comm_path = entry.path().join("comm");
+    let Ok(raw_comm) = std::fs::read_to_string(&comm_path) else {
+      continue;
+    };
+    let name = raw_comm.trim().to_string();
+    if name.is_empty() || !seen.insert(name.clone()) {
+      continue;
+    }
+
+    let category = categorize_app(&name);
+    let has_unsaved_work =
+      category == AppCategory::Document || category == AppCategory::Development;
+
+    apps.push(RunningApp {
+      name,
+      pid,
+      has_unsaved_work,
+      category,
+    });
+  }
+
+  apps
 }
 
 /// Parse `tasklist /FO CSV /NH` output into `RunningApp` entries.
@@ -787,5 +853,28 @@ mod tests {
   #[test]
   fn parse_csv_line_empty() {
     assert!(parse_csv_line("").is_empty());
+  }
+
+  #[test]
+  fn detect_apps_from_proc_dir_reads_and_deduplicates() {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(tmp.path().join("101")).unwrap();
+    std::fs::write(tmp.path().join("101/comm"), "firefox\n").unwrap();
+    std::fs::create_dir_all(tmp.path().join("102")).unwrap();
+    std::fs::write(tmp.path().join("102/comm"), "firefox\n").unwrap();
+    std::fs::create_dir_all(tmp.path().join("205")).unwrap();
+    std::fs::write(tmp.path().join("205/comm"), "code\n").unwrap();
+    std::fs::create_dir_all(tmp.path().join("not-a-pid")).unwrap();
+
+    let apps = detect_apps_from_proc_dir(tmp.path());
+    assert_eq!(apps.len(), 2);
+    let code = apps.iter().find(|a| a.name == "code").expect("code found");
+    assert_eq!(code.category, AppCategory::Development);
+    assert!(code.has_unsaved_work);
+    let ff = apps
+      .iter()
+      .find(|a| a.name == "firefox")
+      .expect("firefox found");
+    assert_eq!(ff.category, AppCategory::Browser);
   }
 }

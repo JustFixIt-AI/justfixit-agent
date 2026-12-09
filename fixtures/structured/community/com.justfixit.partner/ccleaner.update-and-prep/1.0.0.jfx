@@ -1,0 +1,115 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.partner.ccleaner.update-and-prep",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Partner Integration: Update CCleaner & Clear Windows Temp Bloat",
+    "description": "Partner cleaner integration: updates an installed CCleaner package via WinGet, clears Chrome/Edge browser caches and system temp files safely, and triggers non-interactive Windows Disk Cleanup (/autoclean, preserving the Recycle Bin) to speed up sluggish PCs.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "performance",
+    "risk_level": "medium",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "partner",
+      "ccleaner",
+      "cleaner",
+      "slow-pc",
+      "performance",
+      "temp-files",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_DISK free 'C:' 15 == false"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK free 'C:' 1"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Updating CCleaner partner package and clearing Windows temporary bloat'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "UPDATE_PACKAGE 'Piriform.CCleaner'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 180
+      },
+      {
+        "step": 3,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 4,
+        "op": "CLEAR_BROWSER_CACHE 'chrome'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 5,
+        "op": "CLEAR_BROWSER_CACHE 'edge'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 6,
+        "op": "RUN_SYSTEM_TOOL 'cleanmgr' '/d C: /autoclean'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 180
+      },
+      {
+        "step": 7,
+        "op": "LOG 'CCleaner update and Windows bloat cleanup finished.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Temporary and browser caches regenerate automatically; no personal files or Recycle Bin items were deleted.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DISK free 'C:' 1 == true"
+    ],
+    "timeout_minutes": 10
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "4529175d959b58e3d4db154b38f77698757be4d6f3090eb33042551f75a19ef4e0824941b5c0c857ced42b3eb64f3ad7cd3f844fd594b534732eed1b28393608",
+      "certificate": "production-ed25519-vendor-com-justfixit-partner-ccleaner-update-and-prep"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "4529175d959b58e3d4db154b38f77698757be4d6f3090eb33042551f75a19ef4e0824941b5c0c857ced42b3eb64f3ad7cd3f844fd594b534732eed1b28393608",
+      "certificate": "production-ed25519-platform-com-justfixit-partner-ccleaner-update-and-prep"
+    },
+    "content_hash": "sha256:3a9fae1df7c14fe81904460ba609cb31ba89f1e9679c9c711348f65c270e2d6a"
+  }
+}

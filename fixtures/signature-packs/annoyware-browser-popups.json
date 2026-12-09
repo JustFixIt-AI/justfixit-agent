@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "pack_id": "annoyware-browser-popups",
+  "version": "2026.12.05",
+  "sequence": 1,
+  "ring": "production",
+  "min_agent": "0.1.0",
+  "license": "Apache-2.0",
+  "rules": [
+    {
+      "id": "annoyware.chrome.push-notification-spam",
+      "category": "annoyware",
+      "severity": "high",
+      "description": "Detects rogue Chrome site push-notification permissions generating fake virus/alert popups",
+      "pattern": "chrome:notification_spam_origin",
+      "recommended_package_id": "com.justfixit.browser.popup-notifications.chrome-reset"
+    },
+    {
+      "id": "annoyware.chrome.fake-av-scareware-toast",
+      "category": "annoyware",
+      "severity": "high",
+      "description": "Detects deceptive fake-antivirus browser toast alerts urging immediate downloads or support calls",
+      "pattern": "mcafee-alert-expired-toast",
+      "recommended_package_id": "com.justfixit.browser.popup-notifications.chrome-reset"
+    },
+    {
+      "id": "annoyware.edge.push-notification-spam",
+      "category": "annoyware",
+      "severity": "high",
+      "description": "Detects abusive Microsoft Edge web push notification origins causing persistent desktop popups",
+      "pattern": "edge:notification_spam_origin",
+      "recommended_package_id": "com.justfixit.browser.popup-notifications.edge-reset"
+    },
+    {
+      "id": "annoyware.firefox.push-notification-spam",
+      "category": "annoyware",
+      "severity": "high",
+      "description": "Detects unwanted Firefox push-notification subscriptions and service-worker popup spam",
+      "pattern": "firefox:notification_spam_origin",
+      "recommended_package_id": "com.justfixit.browser.popup-notifications.firefox-cleanup"
+    },
+    {
+      "id": "annoyware.safari.macos-popup-hijack",
+      "category": "annoyware",
+      "severity": "high",
+      "description": "Detects macOS Safari website notification spam and rogue redirect caches",
+      "pattern": "safari:notification_spam_origin",
+      "recommended_package_id": "com.justfixit.browser.macos-safari-popup.clean"
+    },
+    {
+      "id": "hijack.chrome.managed-policy-extension-forcelist",
+      "category": "browser-hijack",
+      "severity": "critical",
+      "description": "Detects unauthorized Chrome ExtensionInstallForcelist or HomepageLocation policy hijacking ('Managed by your organization')",
+      "pattern": "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\ExtensionInstallForcelist",
+      "recommended_package_id": "com.justfixit.browser.chrome-policies.unhijack"
+    },
+    {
+      "id": "hijack.edge.managed-policy-extension-forcelist",
+      "category": "browser-hijack",
+      "severity": "critical",
+      "description": "Detects unauthorized Microsoft Edge policy hijacking forcing adware extensions or rogue search engines",
+      "pattern": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\ExtensionInstallForcelist",
+      "recommended_package_id": "com.justfixit.browser.edge-policies.unhijack"
+    },
+    {
+      "id": "hijack.network.rogue-wininet-proxy",
+      "category": "browser-hijack",
+      "severity": "critical",
+      "description": "Detects adware/PUP WinINET ProxyServer or AutoConfigURL redirection hijacking web traffic",
+      "pattern": "Internet Settings\\AutoConfigURL=http://127.0.0.1",
+      "recommended_package_id": "com.justfixit.browser.hijack-proxy.reset"
+    },
+    {
+      "id": "annoyware.browser.search-redirect-myway",
+      "category": "annoyware",
+      "severity": "medium",
+      "description": "Detects legacy toolbar/search-hijack redirector domain (MyWay / Ask / Conduit style search redirect)",
+      "pattern": "search.myway.com",
+      "recommended_package_id": "com.justfixit.browser.hijack-proxy.reset"
+    },
+    {
+      "id": "annoyware.browser.ad-injection-tracking-cookies",
+      "category": "privacy",
+      "severity": "medium",
+      "description": "Detects heavy cross-site tracking cache and residual ad-network cookies across browsers",
+      "pattern": "browser:excessive_ad_tracking_state",
+      "recommended_package_id": "com.justfixit.browser.privacy-traces.windows-clean"
+    }
+  ]
+}

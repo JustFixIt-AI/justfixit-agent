@@ -62,7 +62,7 @@ fn validate_billing_portal_url(raw: &str) -> Result<String, String> {
 }
 
 fn build_billing_client() -> Result<reqwest::Client, String> {
-  reqwest::Client::builder()
+  crate::tls::hardened_http_client_builder()?
     .https_only(true)
     .connect_timeout(std::time::Duration::from_secs(10))
     .timeout(std::time::Duration::from_secs(10))

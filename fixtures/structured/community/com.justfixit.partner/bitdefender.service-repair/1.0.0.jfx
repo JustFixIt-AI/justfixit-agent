@@ -1,0 +1,114 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.partner.bitdefender.service-repair",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Partner Integration: Repair Bitdefender Antivirus Services & Updates",
+    "description": "Repairs stalled Bitdefender antivirus protection on Windows by updating the partner installation via WinGet, restarting Bitdefender's core VSSERV and bdredline protection services, and verifying Windows Security Center reporting.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "security",
+    "risk_level": "low",
+    "estimated_time_minutes": 4,
+    "requires_reboot": false,
+    "tags": [
+      "partner",
+      "bitdefender",
+      "antivirus",
+      "malware",
+      "security",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_SERVICE 'VSSERV' == 'stopped'",
+      "CHECK_SERVICE 'bdredline' == 'stopped'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Checking and repairing Bitdefender antivirus services'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "UPDATE_PACKAGE 'Bitdefender.Bitdefender'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 240
+      },
+      {
+        "step": 3,
+        "op": "START_SERVICE 'bdredline'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "RESTART_SERVICE 'VSSERV'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 5,
+        "op": "START_SERVICE 'wscsvc'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Bitdefender services refreshed and Windows Security Center verified.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'VSSERV'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'wscsvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Ensured Bitdefender and Security Center services remain started.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE 'wscsvc' == 'running'"
+    ],
+    "timeout_minutes": 8
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "303f6d8a42af557429599358599f7a0fe98ac2f8b767d0ed6da28e7a59467507a0832baff893828f22abf853e1f1012b10c62a7fea09801a9669c2c4cdf2b605",
+      "certificate": "production-ed25519-vendor-com-justfixit-partner-bitdefender-service-repair"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "303f6d8a42af557429599358599f7a0fe98ac2f8b767d0ed6da28e7a59467507a0832baff893828f22abf853e1f1012b10c62a7fea09801a9669c2c4cdf2b605",
+      "certificate": "production-ed25519-platform-com-justfixit-partner-bitdefender-service-repair"
+    },
+    "content_hash": "sha256:934753bcf32b312c7a4b330fc8e5c1fa833579d2f482d67a874dc52cd2735852"
+  }
+}

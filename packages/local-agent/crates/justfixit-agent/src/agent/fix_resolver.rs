@@ -49,6 +49,27 @@ pub trait FixResolver: Send + Sync {
     Box::pin(async { None })
   }
 
+  /// Resolve and Ed25519-verify a canonical Wire JFX 1.0 package against one or
+  /// more trusted keys (primary + validated rotation keys, `BUG-041`).
+  fn resolve_wire_with_keys<'a>(
+    &'a self,
+    fix_id: &'a str,
+    trusted_keys: &'a [String],
+  ) -> Pin<Box<dyn Future<Output = Option<Result<justfixit_jfx::LoadedPackage, String>>> + Send + 'a>>
+  {
+    Box::pin(async move {
+      let mut last_err = None;
+      for key in trusted_keys {
+        match self.resolve_wire(fix_id, key).await {
+          Some(Ok(pkg)) => return Some(Ok(pkg)),
+          Some(Err(e)) => last_err = Some(e),
+          None => return None,
+        }
+      }
+      last_err.map(Err)
+    })
+  }
+
   /// Return multiple ranked fix candidates for the given symptoms and platform.
   ///
   /// Default implementation returns an empty vec (backward compatible).
@@ -115,7 +136,8 @@ impl FixResolver for CacheFixResolver {
     fix_id: &'a str,
   ) -> Pin<Box<dyn Future<Output = Result<JfxPackage, String>> + Send + 'a>> {
     Box::pin(async move {
-      let cache = crate::cache::PackageCache::new(&self.base_dir).map_err(|e| e.to_string())?;
+      let cache =
+        crate::cache::PackageCache::open_active(&self.base_dir).map_err(|e| e.to_string())?;
       let bytes = cache.load_by_id(fix_id, None).map_err(|e| e.to_string())?;
       serde_json::from_slice(&bytes).map_err(|e| e.to_string())
     })
@@ -128,11 +150,34 @@ impl FixResolver for CacheFixResolver {
   ) -> Pin<Box<dyn Future<Output = Option<Result<justfixit_jfx::LoadedPackage, String>>> + Send + 'a>>
   {
     Box::pin(async move {
-      let cache = match crate::cache::PackageCache::new(&self.base_dir) {
+      let cache = match crate::cache::PackageCache::open_active(&self.base_dir) {
         Ok(c) => c,
-        Err(e) => return Some(Err(format!("failed to open package cache: {e}"))),
+        Err(e) => return Some(Err(format!("failed to open active package cache: {e}"))),
       };
       match crate::agent::fix_flow::load_cached_verified_package(&cache, fix_id, trusted_key_hex) {
+        Ok(crate::agent::fix_flow::VerifiedPackage::Wire(loaded)) => Some(Ok(loaded)),
+        Ok(crate::agent::fix_flow::VerifiedPackage::Legacy(_)) => None,
+        Err(e) => Some(Err(e.to_string())),
+      }
+    })
+  }
+
+  fn resolve_wire_with_keys<'a>(
+    &'a self,
+    fix_id: &'a str,
+    trusted_keys: &'a [String],
+  ) -> Pin<Box<dyn Future<Output = Option<Result<justfixit_jfx::LoadedPackage, String>>> + Send + 'a>>
+  {
+    Box::pin(async move {
+      let cache = match crate::cache::PackageCache::open_active(&self.base_dir) {
+        Ok(c) => c,
+        Err(e) => return Some(Err(format!("failed to open active package cache: {e}"))),
+      };
+      match crate::agent::fix_flow::load_cached_verified_package_with_keys(
+        &cache,
+        fix_id,
+        trusted_keys,
+      ) {
         Ok(crate::agent::fix_flow::VerifiedPackage::Wire(loaded)) => Some(Ok(loaded)),
         Ok(crate::agent::fix_flow::VerifiedPackage::Legacy(_)) => None,
         Err(e) => Some(Err(e.to_string())),

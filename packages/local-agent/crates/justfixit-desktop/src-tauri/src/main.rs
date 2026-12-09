@@ -36,10 +36,12 @@ mod menu;
 mod outcome;
 mod permissions;
 mod platform;
+mod privacy_cleaner;
 mod process;
 mod remote_config;
 mod settings;
 mod telemetry;
+mod tls;
 mod tray;
 mod updater;
 mod webview_guard;
@@ -539,6 +541,7 @@ fn main() {
 
   let auth_state = auth::AuthState::new();
   let remote_config_state = remote_config::RemoteConfigManager::new();
+  let privacy_cleaner_state = privacy_cleaner::PrivacyCleanerState::new();
 
   // Before any webview exists: drop a previous version's web cache.
   let cleared = webview_guard::clear_stale_web_cache_on_upgrade();
@@ -577,7 +580,7 @@ fn main() {
     .on_menu_event(|app, event| {
       match event.id().as_ref() {
         "support" => {
-          let _ = open::that("https://justfixit.ai/support");
+          let _ = open::that("https://justfixit.ai/contact");
         }
         "check_updates" => {
           let handle = app.clone();
@@ -657,6 +660,7 @@ fn main() {
     .manage(agent_state)
     .manage(auth_state)
     .manage(remote_config_state)
+    .manage(privacy_cleaner_state)
     .manage(webview_guard::FrontendReady::default())
     .invoke_handler(tauri::generate_handler![
       commands::get_health,
@@ -667,6 +671,8 @@ fn main() {
       commands::approve_and_execute_fix,
       commands::get_knowledge_status,
       commands::discover_and_fix,
+      commands::check_for_updates,
+      commands::refresh_catalog,
       commands::rollback_fix,
       commands::minecraft_detect_instances,
       commands::minecraft_scan,
@@ -693,6 +699,10 @@ fn main() {
       outcome::record_fix_outcome,
       permissions::get_permission_status,
       permissions::open_system_settings,
+      privacy_cleaner::privacy_cleaner_propose,
+      privacy_cleaner::privacy_cleaner_execute,
+      privacy_cleaner::privacy_cleaner_vault_summary,
+      privacy_cleaner::privacy_cleaner_restore,
       remote_config::get_remote_config,
       settings::get_settings,
       settings::update_settings,
@@ -758,35 +768,70 @@ fn resolve_agent_binary_path(
   }
 
   let exe = std::env::current_exe().ok();
-  resolve_release_agent_binary_path(justfixit_dir, agent_file, exe.as_deref())
+  match resolve_release_agent_binary_path(justfixit_dir, agent_file, exe.as_deref()) {
+    Ok(path) => path,
+    Err(reason) => {
+      log::error!(
+        "[desktop] Refusing unverified/downgraded installed agent with no bundled fallback: {reason}"
+      );
+      std::path::PathBuf::new()
+    }
+  }
 }
 
 fn resolve_release_agent_binary_path(
   justfixit_dir: &std::path::Path,
   agent_file: &str,
   desktop_exe: Option<&std::path::Path>,
-) -> std::path::PathBuf {
+) -> Result<std::path::PathBuf, String> {
+  resolve_release_agent_binary_path_with_keys(
+    justfixit_dir,
+    agent_file,
+    desktop_exe,
+    bootstrap::trusted_signing_keys(),
+    &platform::detect_platform(),
+    bootstrap::AgentLaunchPolicy::default(),
+  )
+}
+
+fn resolve_release_agent_binary_path_with_keys(
+  justfixit_dir: &std::path::Path,
+  agent_file: &str,
+  desktop_exe: Option<&std::path::Path>,
+  trusted_keys: &[[u8; 32]],
+  expected_platform: &str,
+  policy: bootstrap::AgentLaunchPolicy,
+) -> Result<std::path::PathBuf, String> {
   let installed = justfixit_dir.join("bin").join(agent_file);
   let bundled = desktop_exe.and_then(|exe| bundled_helper_candidate(exe, agent_file));
 
   if installed.exists() {
-    // BUG-018 version floor: an installed agent only wins over the bundled
-    // helper when its recorded version is >= the bundled (shell) version.
-    match bundled {
-      Some(bundled)
-        if !bootstrap::installed_agent_meets_version_floor(
-          &installed,
-          bootstrap::bundled_agent_version(),
-        ) =>
-      {
+    // BUG-018: an installed agent only wins when its binary signature AND
+    // domain-separated signed release record verify, bind the exact SHA-256 +
+    // platform, meet the bundled version floor, and satisfy the monotonic
+    // high-water-mark floor. If verification fails and no bundled helper
+    // exists, fail closed (`Err`) rather than returning `installed` (`P1-4`).
+    let verification = bootstrap::verify_installed_agent_for_launch_with_keys(
+      &installed,
+      bootstrap::bundled_agent_version(),
+      expected_platform,
+      trusted_keys,
+      policy,
+    );
+    return match (verification, bundled) {
+      (Ok(_), _) => Ok(installed),
+      (Err(reason), Some(bundled)) => {
         log::warn!(
-          "[desktop] Installed agent is older than the bundled helper (or its version is unknown); using bundled helper: {}",
+          "[desktop] Installed agent failed signed version/downgrade check ({reason}); using bundled helper: {}",
           bundled.display()
         );
-        return bundled;
+        Ok(bundled)
       }
-      _ => return installed,
-    }
+      (Err(reason), None) => Err(format!(
+        "installed agent {} failed signed version/downgrade check ({reason}) and no bundled helper is present",
+        installed.display()
+      )),
+    };
   }
 
   if let Some(bundled) = bundled {
@@ -794,10 +839,10 @@ fn resolve_release_agent_binary_path(
       "[desktop] Using bundled helper binary: {}",
       bundled.display()
     );
-    return bundled;
+    return Ok(bundled);
   }
 
-  installed
+  Ok(installed)
 }
 
 fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
@@ -923,35 +968,138 @@ mod helper_path_tests {
       Some(helper_path.clone())
     );
 
-    // Release resolver prefers ~/.justfixit/bin/<agent> when present AND its
-    // recorded version meets the bundled version floor (BUG-018), so bootstrap
-    // updates are not shadowed by a stale bundled binary and an older installed
-    // agent cannot shadow a newer bundled one.
+    // Release resolver prefers ~/.justfixit/bin/<agent> ONLY when present AND
+    // its binary signature + domain-separated signed release record verify,
+    // bind the binary SHA-256 + platform, meet the bundled version floor, and
+    // satisfy the monotonic per-user high-water-mark (BUG-018).
+    use ed25519_dalek::{Signer, SigningKey};
+    use sha2::{Digest, Sha256};
+
+    let signing_key = SigningKey::from_bytes(&[0x77u8; 32]);
+    let trusted_keys = [signing_key.verifying_key().to_bytes()];
+    let platform_key = platform::detect_platform();
+
+    let write_signed_installed = |path: &std::path::Path, bytes: &[u8], version: &str| {
+      std::fs::write(path, bytes).unwrap();
+      let bin_sig = hex::encode(signing_key.sign(bytes).to_bytes());
+      std::fs::write(bootstrap::agent_signature_path(path), bin_sig).unwrap();
+      let record = bootstrap::AgentReleaseRecord {
+        agent_version: version.to_string(),
+        platform: platform_key.clone(),
+        sha256: format!("{:x}", Sha256::digest(bytes)),
+      };
+      let rec_bytes = serde_json::to_vec(&record).unwrap();
+      let mut payload =
+        Vec::with_capacity(bootstrap::AGENT_RELEASE_SIG_DOMAIN.len() + rec_bytes.len());
+      payload.extend_from_slice(bootstrap::AGENT_RELEASE_SIG_DOMAIN);
+      payload.extend_from_slice(&rec_bytes);
+      let rec_sig = hex::encode(signing_key.sign(&payload).to_bytes());
+      std::fs::write(bootstrap::agent_release_record_path(path), rec_bytes).unwrap();
+      std::fs::write(bootstrap::agent_release_sig_path(path), rec_sig).unwrap();
+    };
+
     let justfixit_dir = dir.path().join("home-jfi");
     let installed_path = justfixit_dir.join("bin").join(agent_name);
     assert_eq!(
-      resolve_release_agent_binary_path(&justfixit_dir, agent_name, Some(&desktop_exe)),
+      resolve_release_agent_binary_path_with_keys(
+        &justfixit_dir,
+        agent_name,
+        Some(&desktop_exe),
+        &trusted_keys,
+        &platform_key,
+        bootstrap::AgentLaunchPolicy::default(),
+      )
+      .unwrap(),
       helper_path
     );
     std::fs::create_dir_all(installed_path.parent().unwrap()).unwrap();
     std::fs::write(&installed_path, b"updated-agent").unwrap();
-    // No recorded version: unknown, so the bundled helper wins.
-    assert_eq!(
-      resolve_release_agent_binary_path(&justfixit_dir, agent_name, Some(&desktop_exe)),
-      helper_path
-    );
+    // Forged plain-text `.version` without a signed release record MUST fail closed -> bundled wins.
     let version_path = bootstrap::agent_version_path(&installed_path);
-    // Older installed agent: bundled helper wins.
-    std::fs::write(&version_path, b"0.0.1").unwrap();
+    std::fs::write(&version_path, b"9.9.9").unwrap();
     assert_eq!(
-      resolve_release_agent_binary_path(&justfixit_dir, agent_name, Some(&desktop_exe)),
+      resolve_release_agent_binary_path_with_keys(
+        &justfixit_dir,
+        agent_name,
+        Some(&desktop_exe),
+        &trusted_keys,
+        &platform_key,
+        bootstrap::AgentLaunchPolicy::default(),
+      )
+      .unwrap(),
       helper_path
     );
-    // Same-or-newer installed agent: installed wins.
-    std::fs::write(&version_path, bootstrap::bundled_agent_version().as_bytes()).unwrap();
+    // P1-4: without a bundled helper, failing verification MUST return Err (never `installed`).
+    assert!(
+      resolve_release_agent_binary_path_with_keys(
+        &justfixit_dir,
+        agent_name,
+        None,
+        &trusted_keys,
+        &platform_key,
+        bootstrap::AgentLaunchPolicy::default(),
+      )
+      .is_err(),
+      "unverified installed agent with no bundled fallback must fail closed"
+    );
+    // Validly signed but older installed agent: bundled helper wins.
+    write_signed_installed(&installed_path, b"older-agent", "0.0.1");
     assert_eq!(
-      resolve_release_agent_binary_path(&justfixit_dir, agent_name, Some(&desktop_exe)),
+      resolve_release_agent_binary_path_with_keys(
+        &justfixit_dir,
+        agent_name,
+        Some(&desktop_exe),
+        &trusted_keys,
+        &platform_key,
+        bootstrap::AgentLaunchPolicy::default(),
+      )
+      .unwrap(),
+      helper_path
+    );
+    // Validly signed same-or-newer installed agent: installed wins and advances HWM.
+    write_signed_installed(&installed_path, b"newer-agent-v0.9.0", "0.9.0");
+    assert_eq!(
+      resolve_release_agent_binary_path_with_keys(
+        &justfixit_dir,
+        agent_name,
+        Some(&desktop_exe),
+        &trusted_keys,
+        &platform_key,
+        bootstrap::AgentLaunchPolicy::default(),
+      )
+      .unwrap(),
       installed_path
+    );
+    // Downgrade to validly signed bundled version (0.1.5 < HWM 0.9.0) fails closed -> bundled wins,
+    // and with no bundled helper returns Err (never `installed`).
+    write_signed_installed(
+      &installed_path,
+      b"downgraded-agent",
+      bootstrap::bundled_agent_version(),
+    );
+    assert_eq!(
+      resolve_release_agent_binary_path_with_keys(
+        &justfixit_dir,
+        agent_name,
+        Some(&desktop_exe),
+        &trusted_keys,
+        &platform_key,
+        bootstrap::AgentLaunchPolicy::default(),
+      )
+      .unwrap(),
+      helper_path
+    );
+    assert!(
+      resolve_release_agent_binary_path_with_keys(
+        &justfixit_dir,
+        agent_name,
+        None,
+        &trusted_keys,
+        &platform_key,
+        bootstrap::AgentLaunchPolicy::default(),
+      )
+      .is_err(),
+      "downgraded installed agent with no bundled fallback must fail closed"
     );
 
     #[cfg(unix)]

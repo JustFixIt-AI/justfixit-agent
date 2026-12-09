@@ -1,4 +1,5 @@
-//! JFX package cache — on-disk storage, catalog index, version resolution, and CDN sync.
+//! JFX package cache — on-disk storage, catalog index, version resolution,
+//! resilience controls (ADR-018), and CDN sync.
 //!
 //! Implements the package storage layout specified in
 //! `docs/architecture/PACKAGE_STORAGE_LAYOUT.md`. Packages are organized by
@@ -7,20 +8,43 @@
 //!
 //! # Modules
 //!
-//! - [`catalog`] — catalog.json parsing, serialization, and query
-//! - [`package_cache`] — high-level cache operations (load, save, list)
+//! - [`catalog`] — catalog.json parsing, serialization, detached Ed25519 verification, and query
+//! - [`package_cache`] — high-level cache operations (load, save, remove, list)
+//! - [`resilience`] — anti-rollback, rollout rings, kill switch, A/B LKG generations, `.jfxsig.gz` packs
 //! - [`sync`] — CDN catalog sync with ETag-based conditional requests
 //! - [`sync_service`] — sync→verify→cache→reindex orchestrator + poll loop (AGNT-01)
 //! - [`version`] — semver parsing and constraint resolution
 
 pub mod catalog;
 pub mod package_cache;
+pub mod resilience;
 pub mod sync;
 pub mod sync_service;
 pub mod version;
 
-pub use catalog::{Catalog, CatalogEntry, VersionEntry};
+pub use catalog::{
+  CATALOG_SIG_DOMAIN, Catalog, CatalogEntry, CatalogSecurityError, KillSwitch, RevokedPackage,
+  RolloutPolicy, RolloutRing, SignaturePackEntry, VersionEntry, verify_catalog_signature,
+};
 pub use package_cache::PackageCache;
+pub use resilience::{
+  CATALOG_POLICY_FILE, CatalogPolicyConfig, DEFAULT_MAX_BOOT_FAILURES,
+  DEFAULT_RUNTIME_CONFIRM_SOAK, GenerationSlot, GenerationState, GenerationStore, IndicatorKind,
+  MAX_BOOT_FAILURES_LIMIT, ObservedIndicator, ResilienceError, SIGPACK_SIG_DOMAIN,
+  SignatureEvaluation, SignatureEvaluationStatus, SignatureMatch, SignaturePack, SignatureRule,
+  StartupDecision, StoredSignaturePackMeta, VerifiedSignaturePackBytes, cohort_bucket,
+  collect_trusted_jfx_keys, confirm_runtime_soak_if_healthy, default_require_signed_catalog,
+  default_require_signed_catalog_for_release, encode_signature_pack,
+  evaluate_active_signature_packs, evaluate_active_signature_packs_for_ring, is_domain_pattern,
+  is_safe_pack_segment, is_signature_pack_revoked, load_active_signature_packs,
+  load_active_signature_packs_for_ring, load_kill_switch, load_or_create_device_id,
+  load_verified_with_trusted_keys, match_signature_packs, match_typed_signature_packs,
+  matches_domain_pattern, purge_revoked_signature_packs, read_reusable_signature_pack,
+  resolve_active_cache_dir, resolve_active_index_path, resolve_all_trusted_jfx_keys,
+  save_kill_switch, save_reused_signature_pack, save_verified_signature_pack,
+  should_accept_rollout, validate_catalog_freshness_and_sequence, verify_and_load_signature_pack,
+  verify_signature_pack_signature,
+};
 pub use sync::{CatalogSync, SyncReport};
 pub use sync_service::{DEFAULT_POLL_INTERVAL, SyncService, resolve_catalog_url, run_sync_loop};
 pub use version::{parse_semver, resolve_version, resolve_version_for_platform, satisfies};

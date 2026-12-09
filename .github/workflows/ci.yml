@@ -32,7 +32,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy justfixit-jfx & justfixit-agent (-D warnings)
         working-directory: packages/local-agent
-        run: cargo clippy --no-deps -p justfixit-jfx -p justfixit-agent --no-default-features --lib --bins --locked -- -D warnings
+        # Rust 1.100 flags clippy::needless_bool on Unix when #[cfg(windows)] reparse-point guards compile out
+        run: cargo clippy --no-deps -p justfixit-jfx -p justfixit-agent --no-default-features --lib --bins --locked -- -D warnings -A clippy::needless_bool
       - name: Test justfixit-jfx
         working-directory: packages/local-agent
         run: cargo test -p justfixit-jfx --locked

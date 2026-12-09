@@ -663,14 +663,64 @@ pub async fn run_with_shutdown(
   Ok(())
 }
 
+/// Returns `true` when `local_only_env` (`JUSTFIXIT_LOCAL_ONLY`) is truthy
+/// (`1|true|yes|on`) OR either `<base_dir>/settings.json` or
+/// `home_settings_path` (`~/.justfixit/settings.json`) sets `"local_only": true`.
+fn is_catalog_sync_disabled_by_local_only(
+  base_dir: &std::path::Path,
+  local_only_env: Option<&str>,
+  home_settings_path: Option<&std::path::Path>,
+) -> bool {
+  if crate::logging::otel::is_local_only_flag_truthy(local_only_env) {
+    return true;
+  }
+  let base_settings = base_dir.join("settings.json");
+  if let Ok(raw) = std::fs::read_to_string(&base_settings)
+    && crate::logging::otel::settings_json_has_local_only(Some(&raw))
+  {
+    return true;
+  }
+  if let Some(home_path) = home_settings_path
+    && home_path != base_settings
+    && let Ok(raw) = std::fs::read_to_string(home_path)
+    && crate::logging::otel::settings_json_has_local_only(Some(&raw))
+  {
+    return true;
+  }
+  false
+}
+
 /// AGNT-01 / ADR-018 Phase 2: build the catalog sync service from validated
 /// machine policy and spawn its background poll loop. Returns `None` (and logs)
-/// when no catalog URL is configured, so the agent runs without cloud sync.
+/// when local-only mode is active (`JUSTFIXIT_LOCAL_ONLY` or
+/// `settings.json` `"local_only": true`) or no catalog URL is configured, so
+/// the agent runs with zero outbound catalog HTTP requests.
 fn spawn_catalog_sync_loop_with_policy(
   base_dir: &std::path::Path,
   policy: &CatalogPolicyConfig,
 ) -> Option<tokio::task::JoinHandle<()>> {
+  let local_only_env = std::env::var("JUSTFIXIT_LOCAL_ONLY").ok();
+  let home_settings = dirs::home_dir().map(|h| h.join(".justfixit").join("settings.json"));
+  spawn_catalog_sync_loop_with_policy_inner(
+    base_dir,
+    policy,
+    local_only_env.as_deref(),
+    home_settings.as_deref(),
+  )
+}
+
+fn spawn_catalog_sync_loop_with_policy_inner(
+  base_dir: &std::path::Path,
+  policy: &CatalogPolicyConfig,
+  local_only_env: Option<&str>,
+  home_settings_path: Option<&std::path::Path>,
+) -> Option<tokio::task::JoinHandle<()>> {
   use crate::cache::{DEFAULT_POLL_INTERVAL, SyncService, resolve_catalog_url, run_sync_loop};
+
+  if is_catalog_sync_disabled_by_local_only(base_dir, local_only_env, home_settings_path) {
+    info!("local-only mode active; cloud catalog sync disabled (zero outbound HTTP egress)");
+    return None;
+  }
 
   let catalog_url = match resolve_catalog_url() {
     Some(u) => u,
@@ -696,7 +746,10 @@ fn spawn_catalog_sync_loop_with_policy(
   // verification is fail-closed — packages download but are never cached/indexed.
   let trusted_pubkey_hex = justfixit_jfx::resolve_trusted_key();
 
-  if trusted_pubkey_hex.is_none() && policy.rotation_public_keys.is_empty() {
+  if trusted_pubkey_hex.is_none()
+    && policy.rotation_public_keys.is_empty()
+    && policy.hybrid_v2_public_keys.is_empty()
+  {
     warn!(
       "no trust anchor resolved (env override unset, compiled default empty); catalog sync will fail-closed (no packages cached)"
     );
@@ -1840,5 +1893,73 @@ mod background_auto_fix_opt_in_tests {
     // Corrupt JSON is logged and ignored without panicking or installing a rogue key
     std::fs::write(tmp.path().join("trust-key-rotation.json"), b"{invalid").unwrap();
     super::init_trust_key_rotation(tmp.path());
+  }
+
+  #[test]
+  fn catalog_sync_loop_respects_local_only_env_and_settings_json() {
+    let base_dir = tempfile::tempdir().unwrap();
+    let home_dir = tempfile::tempdir().unwrap();
+    let home_settings = home_dir.path().join("settings.json");
+    let policy = super::CatalogPolicyConfig::default();
+
+    // Baseline: neither env nor settings.json sets local_only -> sync is allowed
+    assert!(!super::is_catalog_sync_disabled_by_local_only(
+      base_dir.path(),
+      None,
+      Some(&home_settings)
+    ));
+
+    // 1. Any truthy JUSTFIXIT_LOCAL_ONLY value suppresses catalog sync loop immediately
+    for truthy in ["1", "true", "TRUE", "yes", "on", " On "] {
+      assert!(
+        super::spawn_catalog_sync_loop_with_policy_inner(
+          base_dir.path(),
+          &policy,
+          Some(truthy),
+          Some(&home_settings)
+        )
+        .is_none(),
+        "JUSTFIXIT_LOCAL_ONLY={truthy} must disable catalog sync loop"
+      );
+    }
+
+    // 2. <base_dir>/settings.json with "local_only": true suppresses catalog sync loop
+    std::fs::write(
+      base_dir.path().join("settings.json"),
+      r#"{"local_only": true}"#,
+    )
+    .unwrap();
+    assert!(
+      super::spawn_catalog_sync_loop_with_policy_inner(
+        base_dir.path(),
+        &policy,
+        Some("0"),
+        Some(&home_settings)
+      )
+      .is_none(),
+      "base_dir/settings.json local_only=true must disable catalog sync loop"
+    );
+
+    // 3. ~/.justfixit/settings.json with "local_only": true suppresses catalog sync loop
+    let base_dir2 = tempfile::tempdir().unwrap();
+    std::fs::write(&home_settings, r#"{"local_only": true}"#).unwrap();
+    assert!(
+      super::spawn_catalog_sync_loop_with_policy_inner(
+        base_dir2.path(),
+        &policy,
+        None,
+        Some(&home_settings)
+      )
+      .is_none(),
+      "home settings.json local_only=true must disable catalog sync loop"
+    );
+
+    // 4. Explicit "local_only": false does not suppress catalog sync
+    std::fs::write(&home_settings, r#"{"local_only": false}"#).unwrap();
+    assert!(!super::is_catalog_sync_disabled_by_local_only(
+      base_dir2.path(),
+      Some("0"),
+      Some(&home_settings)
+    ));
   }
 }

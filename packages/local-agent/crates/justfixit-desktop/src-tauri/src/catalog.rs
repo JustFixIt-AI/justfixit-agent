@@ -41,6 +41,8 @@ pub enum CatalogError {
   Io(#[from] std::io::Error),
   #[error("The catalog file is not valid JSON: {0}")]
   Parse(#[from] serde_json::Error),
+  #[error("Catalog refresh is disabled in local-only mode")]
+  LocalOnlyDisabled,
 }
 
 fn count_fixes(bytes: &[u8]) -> Result<usize, CatalogError> {
@@ -78,6 +80,10 @@ fn verify_downloaded_catalog(
 /// the file is allowed to replace the current one — the same gate bootstrap
 /// applies, because a fix catalog is executable intent even though it is JSON.
 pub async fn refresh() -> Result<CatalogInfo, CatalogError> {
+  if crate::settings::is_local_only_active() {
+    log::info!("[catalog] local-only mode enabled — skipping remote catalog refresh");
+    return Err(CatalogError::LocalOnlyDisabled);
+  }
   let manifest = manifest::fetch_manifest().await?;
   let catalog = &manifest.components.catalog;
 

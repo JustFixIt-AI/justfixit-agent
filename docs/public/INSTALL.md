@@ -103,10 +103,27 @@ Then add `justfixit-mcp` to your MCP client pointing at
 `JUSTFIXIT_API_URL=http://localhost:8080` and
 `JUSTFIXIT_API_KEY=jfx_local_ce_key` (see the `justfixit-mcp` README).
 
-## Updates, uninstall and recovery
+## Updates, local-only mode, uninstall and recovery
 
 Use the instructions shipped with the same distribution. A community fork must
 not silently reuse the official updater, catalog, or signing identity.
+
+- **Zero-egress local-only mode (`JUSTFIXIT_LOCAL_ONLY=1`):** Set
+  `JUSTFIXIT_LOCAL_ONLY=1` (or `"true"` — honored in **both debug and release
+  builds**) or toggle **Local-Only Mode (Zero Egress)** in desktop Settings
+  (`local_only: true` in `~/.justfixit/settings.json`) to skip automatic/manual
+  updater checks, remote bootstrap manifest fetches, remote catalog/config
+  fetches, telemetry, and hosted billing requests completely.
+- **Community builds (`VITE_JUSTFIXIT_COMMUNITY_BUILD=1`):** Building the
+  desktop frontend with `VITE_JUSTFIXIT_COMMUNITY_BUILD=1` (or setting
+  `JUSTFIXIT_COMMUNITY_BUILD=1`) hides hosted billing UI controls and skips
+  hosted billing requests.
+- **Debug-only runtime overrides:** `JUSTFIXIT_UPDATER_ENDPOINT` and
+  `JUSTFIXIT_MANIFEST_URL` are **debug builds only (ignored in release builds)**
+  so unprivileged local processes cannot redirect release update checks or
+  bootstrap manifests. Forks shipping release installers must configure their
+  own endpoints and keys at build time.
+
 Uninstalling the app removes the application and `~/.justfixit/` cache/logs,
 but does not reverse repairs already applied to the OS — rely on the pre-fix
 snapshot (Windows VSS/System Restore, macOS APFS, or Linux LVM/Btrfs) or package

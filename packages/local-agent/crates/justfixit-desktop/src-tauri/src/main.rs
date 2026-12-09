@@ -585,9 +585,15 @@ fn main() {
         "check_updates" => {
           let handle = app.clone();
           tauri::async_runtime::spawn(async move {
-            // A debug build has no updater endpoint configured, so say that
-            // rather than surfacing a confusing failure.
-            if cfg!(debug_assertions) {
+            if settings::is_local_only_active() {
+              show_result(
+                &handle,
+                "Check for Updates",
+                "Updates are disabled in local-only mode.",
+              );
+            } else if cfg!(debug_assertions) {
+              // A debug build has no updater endpoint configured, so say that
+              // rather than surfacing a confusing failure.
               show_result(
                 &handle,
                 "Check for Updates",
@@ -611,6 +617,11 @@ fn main() {
                 &format!(
                   "JustFixIt {current} has no update published for this computer yet. (The public feed is Mac-only while Windows builds stay in QA.)"
                 ),
+              ),
+              Ok(updater::UpdateOutcome::DisabledLocalOnly) => show_result(
+                &handle,
+                "Check for Updates",
+                "Updates are disabled in local-only mode.",
               ),
               Err(e) => {
                 log::warn!("[updater] manual check failed: {e}");
@@ -704,6 +715,7 @@ fn main() {
       privacy_cleaner::privacy_cleaner_vault_summary,
       privacy_cleaner::privacy_cleaner_restore,
       remote_config::get_remote_config,
+      settings::get_egress_flags,
       settings::get_settings,
       settings::update_settings,
       telemetry::telemetry_enabled,

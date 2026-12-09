@@ -78,6 +78,25 @@ client = JustFixItClient(
 matches = client.search_sync("dns")
 ```
 
+## Desktop Local-Only Mode & Runtime Override Boundaries
+
+When running the desktop app in a self-hosted or air-gapped environment:
+
+- **Zero-egress mode (`JUSTFIXIT_LOCAL_ONLY=1`):** Honored in **both debug and
+  release builds** (and persisted via `local_only: true` in
+  `~/.justfixit/settings.json` or the Settings UI toggle). Skips automatic and
+  manual updater checks to `updates.justfixit.ai`, remote bootstrap manifest
+  fetches, remote catalog/config fetches, telemetry, and hosted billing HTTP
+  requests with zero outbound attempts.
+- **Community UI builds (`VITE_JUSTFIXIT_COMMUNITY_BUILD=1`):** Hides hosted
+  billing controls in Settings and prevents hosted billing requests.
+- **Debug-only endpoint overrides:** `JUSTFIXIT_UPDATER_ENDPOINT` and
+  `JUSTFIXIT_MANIFEST_URL` are **debug builds only (ignored in release builds)**
+  (except non-promotable `qa-staging-feed` builds for `JUSTFIXIT_MANIFEST_URL`).
+  Self-hosted forks distributing release binaries must compile their own
+  endpoints and signing keys into `tauri.conf.json`, `manifest.rs`, and
+  `bootstrap.rs` rather than relying on runtime environment overrides.
+
 ## Community Edition vs. JustFixIt Cloud
 
 | Capability | Self-Hosted CE (`$0`, Apache-2.0) | JustFixIt Cloud (`justfixit.ai`) |

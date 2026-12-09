@@ -535,3 +535,190 @@ async fn bug036_bypass3_execute_signed_package_file_omitted_scope_uses_malware_s
   assert!(err.contains("skip_malware_safe"), "got: {err}");
   assert!(!result_out_2.exists());
 }
+
+#[tokio::test]
+async fn bug055_elevated_runner_enforces_hybrid_v2_policy_and_rejects_downgrade_and_cross_domain() {
+  use ed25519_dalek::{Signer, SigningKey};
+  use justfixit_jfx::{
+    HybridDomain, HybridKeyPairV2, SignatureVerificationPolicy, canonical_package_bytes,
+    recompute_content_hash, recompute_content_hash_sha384, sign_hybrid_v2,
+  };
+  use rand::rngs::OsRng;
+
+  let v1_key = SigningKey::generate(&mut OsRng);
+  let v1_pub: String = v1_key
+    .verifying_key()
+    .to_bytes()
+    .iter()
+    .map(|b| format!("{b:02x}"))
+    .collect();
+  let v2_key = HybridKeyPairV2::generate("prod-pqc-2026").unwrap();
+
+  let body = json!({
+    "jfx_version": "1.0",
+    "package_id": "com.justfixit.test.elevated-hybrid-v2",
+    "version": "1.0.0",
+    "metadata": {
+      "name": "Elevated Hybrid v2 Test",
+      "description": "Verifies Hybrid v2 enforcement at privileged elevated_runner boundary",
+      "category": "security"
+    },
+    "execution": {
+      "steps": [
+        { "step": 1, "action": "LOG 'elevated hybrid v2 ok'", "on_fail": "ABORT" },
+        { "step": 2, "action": "IF CHECK_FILE '/nonexistent/justfixit-never-exists'", "on_fail": "CONTINUE" },
+        { "step": 3, "action": "STOP_SERVICE 'nonexistent-service-guard'", "on_fail": "ABORT" },
+        { "step": 4, "action": "END_IF", "on_fail": "CONTINUE" }
+      ]
+    },
+    "rollback": { "steps": [{ "step": 1, "action": "LOG 'rb'", "on_fail": "CONTINUE" }] }
+  });
+
+  let content_hash = recompute_content_hash(&body).unwrap();
+  let content_hash_sha384 = recompute_content_hash_sha384(&body).unwrap();
+  let canonical = canonical_package_bytes(&body).unwrap();
+  let v1_sig: String = v1_key
+    .sign(content_hash.as_bytes())
+    .to_bytes()
+    .iter()
+    .map(|b| format!("{b:02x}"))
+    .collect();
+  let v2_env_jfx = sign_hybrid_v2(HybridDomain::Jfx, &canonical, &v2_key).unwrap();
+  let v2_env_cross = sign_hybrid_v2(HybridDomain::Catalog, &canonical, &v2_key).unwrap();
+
+  // 1. Pure Hybrid v2 package (zero v1 signature, empty v1 keys) executes cleanly under HybridV2Required
+  let mut pure_v2 = body.clone();
+  pure_v2.as_object_mut().unwrap().insert(
+    "signatures".into(),
+    json!({
+      "content_hash": content_hash,
+      "content_hash_sha384": content_hash_sha384,
+      "v2": v2_env_jfx
+    }),
+  );
+  let pure_v2_bytes = serde_json::to_vec(&pure_v2).unwrap();
+  let ok = execute_signed_package_bytes_with_policy(
+    &pure_v2_bytes,
+    &content_hash,
+    None,
+    &[],
+    std::slice::from_ref(v2_key.public_key()),
+    SignatureVerificationPolicy::HybridV2Required,
+    jfx_runner::UndoContext::default(),
+    None,
+    #[cfg(unix)]
+    None,
+    #[cfg(windows)]
+    None,
+  )
+  .await
+  .expect("pure Hybrid v2 package must succeed at elevated_runner boundary under HybridV2Required");
+  assert_eq!(ok.status, crate::ExecutionStatus::Success);
+
+  // 2. v1-only package fails closed under HybridV2Required
+  let mut v1_only = body.clone();
+  v1_only.as_object_mut().unwrap().insert(
+    "signatures".into(),
+    json!({
+      "platform": { "signer": "justfixit.ai", "signature": v1_sig, "certificate": "cert" },
+      "content_hash": content_hash,
+      "signature_format": "ed25519"
+    }),
+  );
+  let v1_only_bytes = serde_json::to_vec(&v1_only).unwrap();
+  let err_v1 = execute_signed_package_bytes_with_policy(
+    &v1_only_bytes,
+    &content_hash,
+    None,
+    std::slice::from_ref(&v1_pub),
+    std::slice::from_ref(v2_key.public_key()),
+    SignatureVerificationPolicy::HybridV2Required,
+    jfx_runner::UndoContext::default(),
+    None,
+    #[cfg(unix)]
+    None,
+    #[cfg(windows)]
+    None,
+  )
+  .await
+  .expect_err("v1-only package must fail closed under HybridV2Required");
+  assert!(
+    err_v1.contains("signature verification failed"),
+    "got: {err_v1}"
+  );
+
+  // 3. Stripped-v2 downgrade fails closed under both HybridV2Required and DualTransition
+  let mut stripped_v2 = body.clone();
+  stripped_v2.as_object_mut().unwrap().insert(
+    "signatures".into(),
+    json!({
+      "platform": { "signer": "justfixit.ai", "signature": v1_sig, "certificate": "cert" },
+      "content_hash": content_hash,
+      "content_hash_sha384": content_hash_sha384,
+      "signature_format": "ed25519"
+    }),
+  );
+  let stripped_bytes = serde_json::to_vec(&stripped_v2).unwrap();
+  for policy in [
+    SignatureVerificationPolicy::HybridV2Required,
+    SignatureVerificationPolicy::DualTransition {
+      require_v2_when_present: true,
+    },
+  ] {
+    let err = execute_signed_package_bytes_with_policy(
+      &stripped_bytes,
+      &content_hash,
+      None,
+      std::slice::from_ref(&v1_pub),
+      std::slice::from_ref(v2_key.public_key()),
+      policy,
+      jfx_runner::UndoContext::default(),
+      None,
+      #[cfg(unix)]
+      None,
+      #[cfg(windows)]
+      None,
+    )
+    .await
+    .expect_err("stripped-v2 downgrade must fail closed");
+    assert!(err.contains("signature verification failed"), "got: {err}");
+  }
+
+  // 4. Cross-domain HybridDomain::Catalog signature fails closed under both policies
+  let mut cross_domain = body;
+  cross_domain.as_object_mut().unwrap().insert(
+    "signatures".into(),
+    json!({
+      "platform": { "signer": "justfixit.ai", "signature": v1_sig, "certificate": "cert" },
+      "content_hash": content_hash,
+      "content_hash_sha384": content_hash_sha384,
+      "signature_format": "ed25519",
+      "v2": v2_env_cross
+    }),
+  );
+  let cross_bytes = serde_json::to_vec(&cross_domain).unwrap();
+  for policy in [
+    SignatureVerificationPolicy::HybridV2Required,
+    SignatureVerificationPolicy::DualTransition {
+      require_v2_when_present: true,
+    },
+  ] {
+    let err = execute_signed_package_bytes_with_policy(
+      &cross_bytes,
+      &content_hash,
+      None,
+      std::slice::from_ref(&v1_pub),
+      std::slice::from_ref(v2_key.public_key()),
+      policy,
+      jfx_runner::UndoContext::default(),
+      None,
+      #[cfg(unix)]
+      None,
+      #[cfg(windows)]
+      None,
+    )
+    .await
+    .expect_err("cross-domain signature must fail closed");
+    assert!(err.contains("signature verification failed"), "got: {err}");
+  }
+}

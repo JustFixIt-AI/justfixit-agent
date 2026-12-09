@@ -2240,8 +2240,12 @@ impl PrivilegeEscalation {
     Err(PrivilegeError::UnsupportedPlatform)
   }
 
-  /// Execute a command without admin privileges.
-  pub async fn execute_normal(command: &str) -> Result<CommandOutput, PrivilegeError> {
+  /// Test-only unprivileged shell execution helper gated strictly behind `#[cfg(test)]` (`BUG-056`).
+  ///
+  /// Production builds MUST NEVER expose a public `sh -c` / `cmd /C` shell
+  /// primitive; all production command execution uses argv-only whitelisted paths.
+  #[cfg(test)]
+  pub(crate) async fn execute_normal(command: &str) -> Result<CommandOutput, PrivilegeError> {
     // Windows has no `sh`; route through `cmd /C`. The payload MUST go via
     // raw_arg: `.args(["/C", command])` would apply MSVC CRT quoting (wrap in
     // `"`, escape embedded `"` as `\"`), which cmd.exe does NOT parse — any
@@ -2280,6 +2284,24 @@ impl PrivilegeEscalation {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn production_privilege_module_exposes_no_public_execute_normal_shell_primitive() {
+    // Normalize CRLF so this invariant test stays identical on Windows MSVC checkouts.
+    let src = include_str!("privilege.rs").replace("\r\n", "\n");
+    let prod_section = src
+      .split("\n#[cfg(test)]\nmod tests")
+      .next()
+      .expect("privilege.rs must contain unit test module");
+    assert!(
+      !prod_section.contains("pub async fn execute_normal"),
+      "execute_normal must never be a public shell primitive in production builds"
+    );
+    assert!(
+      prod_section.contains("#[cfg(test)]\n  pub(crate) async fn execute_normal"),
+      "execute_normal must be strictly gated behind #[cfg(test)]"
+    );
+  }
 
   #[test]
   fn detects_sudo_commands() {

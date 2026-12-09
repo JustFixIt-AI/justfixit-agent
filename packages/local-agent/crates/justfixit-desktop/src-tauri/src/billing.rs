@@ -21,6 +21,29 @@ const BILLING_URL: &str = "https://api.justfixit.ai/api/v1/billing";
 const BILLING_PORTAL_URL: &str = "https://api.justfixit.ai/api/v1/billing/portal";
 const PRICING_PAGE_URL: &str = "https://justfixit.ai/pricing";
 
+/// Optional restrictive environment variable disabling hosted billing requests
+/// in community builds (`1`, `true`, `yes`, `on` — honored in debug & release).
+pub const COMMUNITY_BUILD_ENV: &str = "JUSTFIXIT_COMMUNITY_BUILD";
+
+/// Pure evaluator for deterministic unit tests: returns `true` when hosted
+/// billing HTTP requests must be skipped (either `local_only` mode or community
+/// build).
+pub(crate) fn is_hosted_billing_disabled_with(
+  settings: &crate::settings::Settings,
+  local_only_env: Option<&str>,
+  community_env: Option<&str>,
+) -> bool {
+  crate::settings::is_local_only_enabled_with_env(settings, local_only_env)
+    || crate::settings::parse_local_only_env(community_env)
+}
+
+/// Returns `true` when hosted billing requests must be skipped in this process.
+pub fn is_hosted_billing_disabled() -> bool {
+  crate::settings::is_local_only_active()
+    || crate::settings::parse_local_only_env(option_env!("VITE_JUSTFIXIT_COMMUNITY_BUILD"))
+    || crate::settings::parse_local_only_env(std::env::var(COMMUNITY_BUILD_ENV).ok().as_deref())
+}
+
 #[derive(Debug, Deserialize)]
 struct PortalSessionResponse {
   url: String,
@@ -71,12 +94,13 @@ fn build_billing_client() -> Result<reqwest::Client, String> {
     .map_err(|e| format!("Failed to build HTTP client: {}", e.without_url()))
 }
 
-/// Returns `None` when the user isn't signed in (there's nothing to query —
-/// billing is tied to the Firebase account, not the device) rather than an
-/// error, since Settings always calls this on mount regardless of sign-in
-/// state, same convention as `account.load()`/`permissions.load()`.
-#[tauri::command]
-pub async fn get_billing_info() -> Result<Option<BillingInfo>, String> {
+pub(crate) async fn get_billing_info_with_disabled(
+  disabled: bool,
+) -> Result<Option<BillingInfo>, String> {
+  if disabled {
+    log::info!("[billing] local-only/community mode enabled — skipping billing status request");
+    return Ok(None);
+  }
   let Some(token) = auth::get_stored_token_internal().await? else {
     return Ok(None);
   };
@@ -101,11 +125,18 @@ pub async fn get_billing_info() -> Result<Option<BillingInfo>, String> {
   Ok(Some(info))
 }
 
-/// Opens the Stripe-hosted billing portal for a signed-in paid subscriber
-/// (repair-api rejects this with `BILLING_NO_CUSTOMER` for a free user who
-/// never checked out — see `open_pricing_page` for that case instead).
+/// Returns `None` when the user isn't signed in (there's nothing to query —
+/// billing is tied to the Firebase account, not the device) or when
+/// `local_only` / community build mode is active (zero outbound HTTP calls).
 #[tauri::command]
-pub async fn open_billing_portal() -> Result<(), String> {
+pub async fn get_billing_info() -> Result<Option<BillingInfo>, String> {
+  get_billing_info_with_disabled(is_hosted_billing_disabled()).await
+}
+
+pub(crate) async fn open_billing_portal_with_disabled(disabled: bool) -> Result<(), String> {
+  if disabled {
+    return Err("Hosted billing is disabled in local-only or community mode".to_string());
+  }
   let Some(token) = auth::get_stored_token_internal().await? else {
     return Err("Not signed in".to_string());
   };
@@ -132,11 +163,26 @@ pub async fn open_billing_portal() -> Result<(), String> {
   open::that_detached(&safe_url).map_err(|e| format!("Failed to open browser: {e}"))
 }
 
+/// Opens the Stripe-hosted billing portal for a signed-in paid subscriber
+/// (repair-api rejects this with `BILLING_NO_CUSTOMER` for a free user who
+/// never checked out — see `open_pricing_page` for that case instead).
+#[tauri::command]
+pub async fn open_billing_portal() -> Result<(), String> {
+  open_billing_portal_with_disabled(is_hosted_billing_disabled()).await
+}
+
+pub(crate) fn open_pricing_page_with_disabled(disabled: bool) -> Result<(), String> {
+  if disabled {
+    return Err("Hosted billing is disabled in local-only or community mode".to_string());
+  }
+  open::that_detached(PRICING_PAGE_URL).map_err(|e| format!("Failed to open browser: {e}"))
+}
+
 /// Opens the public pricing page — the upgrade path for a free user, who
 /// has no Stripe customer yet for the portal flow above.
 #[tauri::command]
 pub async fn open_pricing_page() -> Result<(), String> {
-  open::that_detached(PRICING_PAGE_URL).map_err(|e| format!("Failed to open browser: {e}"))
+  open_pricing_page_with_disabled(is_hosted_billing_disabled())
 }
 
 #[cfg(test)]
@@ -167,5 +213,52 @@ mod tests {
         "must reject unsafe billing portal URL: {bad}"
       );
     }
+  }
+
+  #[tokio::test]
+  async fn local_only_or_community_mode_skips_all_hosted_billing_requests() {
+    let default_settings = crate::settings::Settings::default();
+    assert!(
+      !is_hosted_billing_disabled_with(&default_settings, None, None),
+      "default settings must keep hosted billing enabled"
+    );
+
+    let local_only_settings = crate::settings::Settings {
+      local_only: true,
+      ..crate::settings::Settings::default()
+    };
+    assert!(is_hosted_billing_disabled_with(
+      &local_only_settings,
+      None,
+      None
+    ));
+    assert!(is_hosted_billing_disabled_with(
+      &default_settings,
+      Some("1"),
+      None
+    ));
+    assert!(is_hosted_billing_disabled_with(
+      &default_settings,
+      Some("true"),
+      None
+    ));
+    assert!(is_hosted_billing_disabled_with(
+      &default_settings,
+      None,
+      Some("1")
+    ));
+
+    // Zero outbound HTTP calls or browser launches when disabled.
+    let info = get_billing_info_with_disabled(true).await.unwrap();
+    assert!(info.is_none());
+
+    let portal_err = open_billing_portal_with_disabled(true)
+      .await
+      .expect_err("open_billing_portal must refuse in local-only/community mode");
+    assert!(portal_err.contains("disabled"));
+
+    let pricing_err = open_pricing_page_with_disabled(true)
+      .expect_err("open_pricing_page must refuse in local-only/community mode");
+    assert!(pricing_err.contains("disabled"));
   }
 }

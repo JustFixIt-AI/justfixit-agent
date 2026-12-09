@@ -88,13 +88,33 @@ pub fn load_verified_from_cache(
 }
 
 fn load_verified_bytes(data: &[u8]) -> Result<LoadedPackage, LoaderError> {
-  let trusted_hex = resolve_trusted_pubkey_hex().ok_or(LoaderError::NoTrustedKey)?;
-  load_verified_bytes_with_key(data, Some(&trusted_hex))
+  let (v2_keys, policy) = crate::cache::resolve_hybrid_v2_trust_config();
+  let v1_keys = crate::cache::resolve_all_trusted_jfx_keys();
+  if v1_keys.is_empty() && v2_keys.is_empty() {
+    return Err(LoaderError::NoTrustedKey);
+  }
+  load_verified_bytes_with_policy(data, &v1_keys, &v2_keys, policy)
+}
+
+/// Verify and load a JFX package under an explicit
+/// [`justfixit_jfx::SignatureVerificationPolicy`] (`ADR-019` / `BUG-055`).
+pub fn load_verified_bytes_with_policy(
+  data: &[u8],
+  v1_trusted_pubkeys_hex: &[String],
+  v2_trusted_keys: &[justfixit_jfx::HybridPublicKeyV2],
+  policy: justfixit_jfx::SignatureVerificationPolicy,
+) -> Result<LoadedPackage, LoaderError> {
+  if v1_trusted_pubkeys_hex.is_empty() && v2_trusted_keys.is_empty() {
+    return Err(LoaderError::NoTrustedKey);
+  }
+  justfixit_jfx::load_verified_with_policy(data, v1_trusted_pubkeys_hex, v2_trusted_keys, policy)
+    .map_err(|e| LoaderError::SignatureRejected(e.to_string()))
 }
 
 /// Testable inner verifier — accepts the trusted public key explicitly rather
 /// than reading it from the environment (mirrors minecraft's
 /// `verify_signatures_with_key`). Fail-closed: `None` → [`LoaderError::NoTrustedKey`].
+#[cfg(test)]
 fn load_verified_bytes_with_key(
   data: &[u8],
   trusted_pubkey_hex: Option<&str>,
@@ -110,6 +130,7 @@ fn load_verified_bytes_with_key(
 /// resolver shared by the executor and the minecraft repair path. Precedence:
 /// `JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX` env override > compiled-in channel
 /// default (fresh installs verify with zero setup).
+#[cfg(test)]
 fn resolve_trusted_pubkey_hex() -> Option<String> {
   justfixit_jfx::resolve_trusted_key()
 }

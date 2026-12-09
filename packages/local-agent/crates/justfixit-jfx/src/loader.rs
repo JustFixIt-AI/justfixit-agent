@@ -84,6 +84,67 @@ pub fn load_verified_hybrid_v2(
   Ok(package)
 }
 
+/// Load a JFX package from raw bytes under an explicit [`crate::hybrid_v2::SignatureVerificationPolicy`].
+///
+/// # Security Invariants (Fail-Closed)
+/// - `HybridV2Required` unconditionally
+///   verifies `signatures.content_hash_sha384` and `signatures.v2` over `HybridDomain::Jfx`
+///   against `v2_trusted_keys`. Legacy v1-only packages and empty `v2_trusted_keys` fail closed.
+/// - `DualTransition` enforces:
+///   - If the package carries ANY v2 signature material (`signatures.v2` or
+///     `signatures.content_hash_sha384`) and either `require_v2_when_present` is `true`
+///     or `v2_trusted_keys` is non-empty, full hybrid v2 verification MUST succeed —
+///     corrupt, forged, cross-domain, or stripped-v2 downgrade attempts NEVER fall back to v1.
+///   - Otherwise verifies legacy v1 Ed25519 against `v1_trusted_pubkeys_hex` (failing closed
+///     if empty or if no key verifies).
+pub fn load_verified_with_policy(
+  data: &[u8],
+  v1_trusted_pubkeys_hex: &[String],
+  v2_trusted_keys: &[crate::hybrid_v2::HybridPublicKeyV2],
+  policy: crate::hybrid_v2::SignatureVerificationPolicy,
+) -> Result<LoadedPackage, LoaderError> {
+  let package = parse_jfx_bytes(data)?;
+  match policy {
+    crate::hybrid_v2::SignatureVerificationPolicy::HybridV2Required => {
+      crate::hybrid_v2::verify_package_hybrid_v2(&package.raw, v2_trusted_keys)
+        .map_err(|e| LoaderError::SignatureRejected(e.to_string()))?;
+      Ok(package)
+    }
+    crate::hybrid_v2::SignatureVerificationPolicy::DualTransition {
+      require_v2_when_present,
+    } => {
+      let has_v2 = crate::hybrid_v2::package_has_v2_signature_material(&package.raw);
+      if has_v2 && (require_v2_when_present || !v2_trusted_keys.is_empty()) {
+        crate::hybrid_v2::verify_package_hybrid_v2(&package.raw, v2_trusted_keys)
+          .map_err(|e| LoaderError::SignatureRejected(e.to_string()))?;
+        return Ok(package);
+      }
+
+      let mut attempted = false;
+      let mut last_err: Option<LoaderError> = None;
+      for key in v1_trusted_pubkeys_hex {
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+          continue;
+        }
+        attempted = true;
+        match verify_package_signature(&package.raw, trimmed) {
+          Ok(()) => return Ok(package),
+          Err(e) => last_err = Some(e),
+        }
+      }
+      if !attempted {
+        return Err(LoaderError::SignatureRejected(
+          "no trusted Ed25519 public keys configured".into(),
+        ));
+      }
+      Err(last_err.unwrap_or_else(|| {
+        LoaderError::SignatureRejected("Ed25519 signature verification failed".into())
+      }))
+    }
+  }
+}
+
 /// Load a JFX package from a file path through the load-time SignatureGate.
 ///
 /// See [`load_verified`]. Unsigned/untrusted packages are rejected before a
@@ -485,5 +546,152 @@ mod tests {
     )
     .unwrap_err();
     assert!(matches!(err, LoaderError::SignatureRejected(_)));
+  }
+
+  fn dual_signed_package_value(
+    v1_key: &SigningKey,
+    v2_key: &crate::hybrid_v2::HybridKeyPairV2,
+    v2_domain: crate::hybrid_v2::HybridDomain,
+  ) -> serde_json::Value {
+    let body = serde_json::json!({
+      "package_id": "test-hybrid-pkg",
+      "version": "1.0.0",
+      "jfx_version": "1.0"
+    });
+    let content_hash = crate::canonical::recompute_content_hash(&body).unwrap();
+    let content_hash_sha384 = crate::canonical::recompute_content_hash_sha384(&body).unwrap();
+    let canonical = crate::canonical::canonical_package_bytes(&body).unwrap();
+    let v1_sig_hex = hex_encode(&v1_key.sign(content_hash.as_bytes()).to_bytes());
+    let v2_env = crate::hybrid_v2::sign_hybrid_v2(v2_domain, &canonical, v2_key).unwrap();
+
+    let mut full = body;
+    full.as_object_mut().unwrap().insert(
+      "signatures".to_string(),
+      serde_json::json!({
+        "platform": { "signer": "justfixit.ai", "signature": v1_sig_hex, "certificate": "cert" },
+        "content_hash": content_hash,
+        "content_hash_sha384": content_hash_sha384,
+        "signature_format": "ed25519",
+        "v2": v2_env
+      }),
+    );
+    full
+  }
+
+  #[test]
+  fn load_verified_with_policy_rejects_v1_only_under_hybrid_v2_required() {
+    let v1_key = SigningKey::generate(&mut OsRng);
+    let v1_pub = hex_encode(&v1_key.verifying_key().to_bytes());
+    let v2_key = crate::hybrid_v2::HybridKeyPairV2::generate("prod-pqc-2026").unwrap();
+    let v1_only_json = signed_package_json(&v1_key);
+
+    let err = load_verified_with_policy(
+      v1_only_json.as_bytes(),
+      std::slice::from_ref(&v1_pub),
+      std::slice::from_ref(v2_key.public_key()),
+      crate::hybrid_v2::SignatureVerificationPolicy::HybridV2Required,
+    )
+    .unwrap_err();
+    assert!(
+      matches!(err, LoaderError::SignatureRejected(_)),
+      "v1-only package must be rejected under HybridV2Required, got {err:?}"
+    );
+
+    // Same v1-only package succeeds under explicit DualTransition
+    let loaded = load_verified_with_policy(
+      v1_only_json.as_bytes(),
+      &[v1_pub],
+      std::slice::from_ref(v2_key.public_key()),
+      crate::hybrid_v2::SignatureVerificationPolicy::DualTransition {
+        require_v2_when_present: true,
+      },
+    )
+    .expect("v1-only package must load under explicit DualTransition");
+    assert_eq!(loaded.package_id, "test-pkg");
+  }
+
+  #[test]
+  fn load_verified_with_policy_accepts_valid_v2_and_rejects_cross_domain_and_downgrade() {
+    let v1_key = SigningKey::generate(&mut OsRng);
+    let v1_pub = hex_encode(&v1_key.verifying_key().to_bytes());
+    let v2_key = crate::hybrid_v2::HybridKeyPairV2::generate("prod-pqc-2026").unwrap();
+
+    // 1. Valid HybridDomain::Jfx succeeds under HybridV2Required (even without v1 keys)
+    let valid_val =
+      dual_signed_package_value(&v1_key, &v2_key, crate::hybrid_v2::HybridDomain::Jfx);
+    let valid_bytes = serde_json::to_vec(&valid_val).unwrap();
+    let loaded = load_verified_with_policy(
+      &valid_bytes,
+      &[],
+      std::slice::from_ref(v2_key.public_key()),
+      crate::hybrid_v2::SignatureVerificationPolicy::HybridV2Required,
+    )
+    .expect("valid Hybrid v2 package must load under HybridV2Required");
+    assert_eq!(loaded.package_id, "test-hybrid-pkg");
+
+    // 2. Cross-domain (HybridDomain::Catalog) rejected fail-closed under BOTH policies
+    let cross_val =
+      dual_signed_package_value(&v1_key, &v2_key, crate::hybrid_v2::HybridDomain::Catalog);
+    let cross_bytes = serde_json::to_vec(&cross_val).unwrap();
+    for policy in [
+      crate::hybrid_v2::SignatureVerificationPolicy::HybridV2Required,
+      crate::hybrid_v2::SignatureVerificationPolicy::DualTransition {
+        require_v2_when_present: true,
+      },
+    ] {
+      let err = load_verified_with_policy(
+        &cross_bytes,
+        std::slice::from_ref(&v1_pub),
+        std::slice::from_ref(v2_key.public_key()),
+        policy,
+      )
+      .unwrap_err();
+      assert!(
+        matches!(err, LoaderError::SignatureRejected(_)),
+        "cross-domain v2 signature must be rejected under {policy:?}, got {err:?}"
+      );
+    }
+
+    // 3. Downgrade attempt: strip `signatures.v2` while leaving `content_hash_sha384`
+    let mut stripped = valid_val;
+    stripped
+      .get_mut("signatures")
+      .unwrap()
+      .as_object_mut()
+      .unwrap()
+      .remove("v2");
+    let stripped_bytes = serde_json::to_vec(&stripped).unwrap();
+    for policy in [
+      crate::hybrid_v2::SignatureVerificationPolicy::HybridV2Required,
+      crate::hybrid_v2::SignatureVerificationPolicy::DualTransition {
+        require_v2_when_present: true,
+      },
+    ] {
+      let err = load_verified_with_policy(
+        &stripped_bytes,
+        std::slice::from_ref(&v1_pub),
+        std::slice::from_ref(v2_key.public_key()),
+        policy,
+      )
+      .unwrap_err();
+      assert!(
+        matches!(err, LoaderError::SignatureRejected(_)),
+        "stripped v2 downgrade must fail closed under {policy:?}, got {err:?}"
+      );
+    }
+
+    // 4. Default policy helper switches to HybridV2Required when hybrid keys are present
+    assert_eq!(
+      crate::hybrid_v2::SignatureVerificationPolicy::default_for_hybrid_keys(&[]),
+      crate::hybrid_v2::SignatureVerificationPolicy::DualTransition {
+        require_v2_when_present: true
+      }
+    );
+    assert_eq!(
+      crate::hybrid_v2::SignatureVerificationPolicy::default_for_hybrid_keys(std::slice::from_ref(
+        v2_key.public_key()
+      )),
+      crate::hybrid_v2::SignatureVerificationPolicy::HybridV2Required
+    );
   }
 }

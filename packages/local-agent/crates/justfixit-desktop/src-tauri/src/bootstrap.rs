@@ -157,6 +157,8 @@ pub enum BootstrapError {
   Io(#[from] std::io::Error),
   #[error("HTTP error: {0}")]
   Http(#[from] reqwest::Error),
+  #[error("Remote bootstrap disabled in local-only mode")]
+  LocalOnlyDisabled,
 }
 
 /// URL/redirect trust boundary for a bootstrap component download (ADR-017).
@@ -240,8 +242,22 @@ impl BootstrapManager {
   }
 
   pub async fn run(&self) -> Result<Manifest, BootstrapError> {
-    let res = self.run_inner().await;
+    self
+      .run_with_local_only(crate::settings::is_local_only_active())
+      .await
+  }
+
+  /// Run bootstrap with an explicit `local_only` flag (`ISSUE-009`).
+  ///
+  /// When `local_only` is `true`, skips all remote manifest and binary/catalog
+  /// fetches (zero outbound HTTP attempts) and marks status as `"ready"` so the
+  /// desktop shell can operate offline without stalling on an error screen.
+  pub async fn run_with_local_only(&self, local_only: bool) -> Result<Manifest, BootstrapError> {
+    let res = self.run_inner_with_local_only(local_only).await;
     if let Err(ref err) = res {
+      if matches!(err, BootstrapError::LocalOnlyDisabled) {
+        return res;
+      }
       // Ensure every early `?` failure (e.g., offline first-launch manifest fetch
       // or filesystem error) emits `stage: "error"` + `error: Some(...)` so
       // Bootstrap.svelte shows an error card with Retry instead of spinning at 10%.
@@ -254,14 +270,22 @@ impl BootstrapManager {
     res
   }
 
-  async fn run_inner(&self) -> Result<Manifest, BootstrapError> {
+  async fn run_inner_with_local_only(&self, local_only: bool) -> Result<Manifest, BootstrapError> {
     self.update_status("checking", 0.0, "Detecting platform...");
+
+    if local_only {
+      log::info!(
+        "[bootstrap] local-only mode enabled — skipping remote manifest fetch and downloads"
+      );
+      self.update_status("ready", 1.0, "Ready (local-only mode)");
+      return Err(BootstrapError::LocalOnlyDisabled);
+    }
 
     let platform_key = platform::detect_platform();
     let _tier = platform::detect_hardware_tier();
 
     self.update_status("checking", 0.1, "Fetching manifest...");
-    let manifest = manifest::fetch_or_cached().await?;
+    let manifest = manifest::fetch_or_cached_with_local_only(false).await?;
 
     let current_version = env!("CARGO_PKG_VERSION");
     if !version_satisfies(current_version, &manifest.minimum_shell_version) {
@@ -2311,5 +2335,48 @@ mod tests {
     assert!(!is_valid_semver("1.2.3-"));
     assert!(!is_valid_semver("1.2.3+"));
     assert!(!is_valid_semver(" 1.2.3 "));
+  }
+
+  #[tokio::test]
+  async fn local_only_bootstrap_skips_remote_manifest_and_marks_ready() {
+    let local_only_settings = crate::settings::Settings {
+      local_only: true,
+      ..crate::settings::Settings::default()
+    };
+    let default_settings = crate::settings::Settings::default();
+
+    for (label, enabled) in [
+      (
+        "persisted local_only=true",
+        crate::settings::is_local_only_enabled_with_env(&local_only_settings, None),
+      ),
+      (
+        "JUSTFIXIT_LOCAL_ONLY=1",
+        crate::settings::is_local_only_enabled_with_env(&default_settings, Some("1")),
+      ),
+      (
+        "JUSTFIXIT_LOCAL_ONLY=true",
+        crate::settings::is_local_only_enabled_with_env(&default_settings, Some("true")),
+      ),
+    ] {
+      assert!(enabled, "{label} must enable local-only mode");
+      let (mgr, status_rx) = BootstrapManager::new();
+      let err = mgr
+        .run_with_local_only(enabled)
+        .await
+        .expect_err("local-only bootstrap must skip remote manifest fetch");
+      assert!(
+        matches!(err, BootstrapError::LocalOnlyDisabled),
+        "{label}: expected LocalOnlyDisabled, got {err}"
+      );
+      let status = status_rx.borrow().clone();
+      assert_eq!(status.stage, "ready", "{label}: status should be ready");
+      assert!(status.error.is_none(), "{label}: status error must be None");
+      assert!(
+        status.message.contains("local-only"),
+        "{label}: message should note local-only mode, got {}",
+        status.message
+      );
+    }
   }
 }

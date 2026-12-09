@@ -2,6 +2,12 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// Release-honored environment variable forcing zero-egress local-only mode.
+///
+/// Honored in BOTH debug and release builds because it strictly restricts
+/// outbound network traffic (`1`, `true`, `yes`, `on` — case-insensitive).
+pub const LOCAL_ONLY_ENV: &str = "JUSTFIXIT_LOCAL_ONLY";
+
 /// Persisted desktop settings. Stored as JSON at `~/.justfixit/settings.json`,
 /// mirroring the persistence pattern used by `consent.rs` and `outcome.rs`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +28,13 @@ pub struct Settings {
   /// default) to match Onboarding and About copy; toggled via Settings.
   #[serde(default = "default_telemetry")]
   pub telemetry: bool,
+  /// Zero-egress local-only mode (`ISSUE-009`). Defaults to `false` to preserve
+  /// standard hosted behavior. When `true` (or when `JUSTFIXIT_LOCAL_ONLY` is
+  /// set in either debug or release builds), disables updater checks, remote
+  /// bootstrap manifest fetches, remote catalog/config fetches, telemetry, and
+  /// hosted billing HTTP requests.
+  #[serde(default = "default_local_only")]
+  pub local_only: bool,
   /// Explicit per-user local opt-in for silent Tier-1 background auto-fix
   /// (`ISSUE-006`). Defaults to `false` everywhere and can NEVER be flipped to
   /// `true` by remote config or release manifests; remote inputs may only
@@ -45,6 +58,10 @@ fn default_telemetry() -> bool {
   false
 }
 
+fn default_local_only() -> bool {
+  false
+}
+
 fn default_background_auto_fix_enabled() -> bool {
   false
 }
@@ -65,6 +82,7 @@ impl Default for Settings {
       model_id: "none".to_string(),
       model_size: String::new(),
       telemetry: false,
+      local_only: false,
       background_auto_fix_enabled: false,
       background_auto_fix_consent_at: None,
       background_auto_fix_policy_version: None,
@@ -84,9 +102,47 @@ pub struct SettingsPatch {
   pub model_id: Option<String>,
   pub model_size: Option<String>,
   pub telemetry: Option<bool>,
+  pub local_only: Option<bool>,
   pub background_auto_fix_enabled: Option<bool>,
   pub background_auto_fix_consent_at: Option<String>,
   pub background_auto_fix_policy_version: Option<String>,
+}
+
+/// Parse a boolean restrictive environment variable (`1`, `true`, `yes`, `on` —
+/// case-insensitive, trimmed). Honored in both debug and release builds because
+/// it strictly restricts outbound network egress.
+pub fn parse_local_only_env(raw: Option<&str>) -> bool {
+  raw.is_some_and(|v| {
+    matches!(
+      v.trim().to_ascii_lowercase().as_str(),
+      "1" | "true" | "yes" | "on"
+    )
+  })
+}
+
+/// Pure evaluator combining persisted [`Settings::local_only`] with an explicit
+/// `JUSTFIXIT_LOCAL_ONLY` value for deterministic unit tests.
+pub fn is_local_only_enabled_with_env(settings: &Settings, env_val: Option<&str>) -> bool {
+  settings.local_only || parse_local_only_env(env_val)
+}
+
+/// Evaluate whether zero-egress `local_only` mode is active from persisted
+/// `settings` OR the release-honored `JUSTFIXIT_LOCAL_ONLY` environment variable.
+pub fn is_local_only_enabled(settings: &Settings) -> bool {
+  is_local_only_enabled_with_env(settings, std::env::var(LOCAL_ONLY_ENV).ok().as_deref())
+}
+
+/// Evaluate whether zero-egress `local_only` mode is currently active in this
+/// process (checking `JUSTFIXIT_LOCAL_ONLY` first, then persisted
+/// `~/.justfixit/settings.json`). Defaults to `false` when unset/missing.
+pub fn is_local_only_active() -> bool {
+  if parse_local_only_env(std::env::var(LOCAL_ONLY_ENV).ok().as_deref()) {
+    return true;
+  }
+  settings_path()
+    .and_then(|p| read_settings_at(&p))
+    .map(|s| s.local_only)
+    .unwrap_or(false)
 }
 
 impl Settings {
@@ -156,6 +212,9 @@ impl Settings {
     }
     if let Some(v) = patch.telemetry {
       self.telemetry = v;
+    }
+    if let Some(v) = patch.local_only {
+      self.local_only = v;
     }
     if let Some(enabled) = patch.background_auto_fix_enabled {
       if enabled {
@@ -391,6 +450,53 @@ fn update_settings_at(path: &Path, changes: SettingsPatch) -> Result<Settings, S
   maybe_reconcile_launch_agent(auto_start_change)?;
 
   Ok(settings)
+}
+
+/// Effective runtime egress and community-build flags exposed to the desktop
+/// frontend so `Settings.svelte` can suppress hosted billing controls and
+/// requests whenever any persisted, runtime-env, or compile-time restriction
+/// is active (`ISSUE-009`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EgressFlags {
+  /// True when `JUSTFIXIT_LOCAL_ONLY` is set to a truthy value (`1`/`true`/`yes`/`on`).
+  pub local_only_env: bool,
+  /// True when `JUSTFIXIT_COMMUNITY_BUILD` or compile-time `VITE_JUSTFIXIT_COMMUNITY_BUILD` is truthy.
+  pub community_build: bool,
+  /// True when hosted billing UI and HTTP requests must be disabled.
+  pub hosted_billing_disabled: bool,
+}
+
+/// Pure evaluator computing [`EgressFlags`] from explicit inputs for deterministic unit tests.
+pub fn compute_egress_flags_with(
+  settings: &Settings,
+  local_only_env: Option<&str>,
+  community_env: Option<&str>,
+  compile_time_community: Option<&str>,
+) -> EgressFlags {
+  let local_only_from_env = parse_local_only_env(local_only_env);
+  let community_build =
+    parse_local_only_env(community_env) || parse_local_only_env(compile_time_community);
+  let hosted_billing_disabled = settings.local_only || local_only_from_env || community_build;
+  EgressFlags {
+    local_only_env: local_only_from_env,
+    community_build,
+    hosted_billing_disabled,
+  }
+}
+
+#[tauri::command]
+pub async fn get_egress_flags() -> Result<EgressFlags, String> {
+  let persisted = settings_path()
+    .and_then(|p| read_settings_at(&p))
+    .unwrap_or_default();
+  Ok(compute_egress_flags_with(
+    &persisted,
+    std::env::var(LOCAL_ONLY_ENV).ok().as_deref(),
+    std::env::var(crate::billing::COMMUNITY_BUILD_ENV)
+      .ok()
+      .as_deref(),
+    option_env!("VITE_JUSTFIXIT_COMMUNITY_BUILD"),
+  ))
 }
 
 #[tauri::command]
@@ -843,6 +949,138 @@ mod tests {
     assert!(
       !opted_in.effective_background_auto_fix(Some(&halt_cfg), None),
       "remote config halt_all_auto_fixes=true must force background auto-fix OFF"
+    );
+  }
+
+  #[test]
+  fn local_only_defaults_false_and_round_trips() {
+    assert!(
+      !Settings::default().local_only,
+      "local_only must default to false to preserve default behavior"
+    );
+    let legacy: Settings = serde_json::from_str(r#"{"notifications":true}"#).unwrap();
+    assert!(!legacy.local_only);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+
+    let enabled = update_settings_at(
+      &path,
+      SettingsPatch {
+        local_only: Some(true),
+        ..Default::default()
+      },
+    )
+    .unwrap();
+    assert!(enabled.local_only);
+    assert!(read_settings_at(&path).unwrap().local_only);
+
+    // Partial updates preserve local_only.
+    let after_other = update_settings_at(
+      &path,
+      SettingsPatch {
+        notifications: Some(false),
+        ..Default::default()
+      },
+    )
+    .unwrap();
+    assert!(after_other.local_only);
+
+    // Turning local_only off persists cleanly.
+    let disabled = update_settings_at(
+      &path,
+      SettingsPatch {
+        local_only: Some(false),
+        ..Default::default()
+      },
+    )
+    .unwrap();
+    assert!(!disabled.local_only);
+    assert!(!read_settings_at(&path).unwrap().local_only);
+  }
+
+  #[test]
+  fn local_only_env_honored_for_truthy_values_and_overrides_persisted_false() {
+    let default_settings = Settings::default();
+    assert!(!is_local_only_enabled_with_env(&default_settings, None));
+    assert!(!is_local_only_enabled_with_env(&default_settings, Some("")));
+    assert!(!is_local_only_enabled_with_env(
+      &default_settings,
+      Some("0")
+    ));
+    assert!(!is_local_only_enabled_with_env(
+      &default_settings,
+      Some("false")
+    ));
+
+    for truthy in ["1", "true", "TRUE", " yes ", "On"] {
+      assert!(
+        is_local_only_enabled_with_env(&default_settings, Some(truthy)),
+        "expected truthy JUSTFIXIT_LOCAL_ONLY={truthy:?} to enable local-only mode"
+      );
+    }
+
+    let persisted_local_only = Settings {
+      local_only: true,
+      ..Settings::default()
+    };
+    assert!(is_local_only_enabled_with_env(&persisted_local_only, None));
+    assert!(
+      is_local_only_enabled_with_env(&persisted_local_only, Some("0")),
+      "persisted local_only=true stays active even if env is unset or 0"
+    );
+  }
+
+  #[test]
+  fn egress_flags_combine_persisted_local_only_runtime_env_and_community_build() {
+    let default_settings = Settings::default();
+    assert_eq!(
+      compute_egress_flags_with(&default_settings, None, None, None),
+      EgressFlags {
+        local_only_env: false,
+        community_build: false,
+        hosted_billing_disabled: false,
+      }
+    );
+
+    let persisted_local = Settings {
+      local_only: true,
+      ..Settings::default()
+    };
+    assert_eq!(
+      compute_egress_flags_with(&persisted_local, None, None, None),
+      EgressFlags {
+        local_only_env: false,
+        community_build: false,
+        hosted_billing_disabled: true,
+      }
+    );
+
+    assert_eq!(
+      compute_egress_flags_with(&default_settings, Some("1"), None, None),
+      EgressFlags {
+        local_only_env: true,
+        community_build: false,
+        hosted_billing_disabled: true,
+      }
+    );
+
+    assert_eq!(
+      compute_egress_flags_with(&default_settings, None, Some("yes"), None),
+      EgressFlags {
+        local_only_env: false,
+        community_build: true,
+        hosted_billing_disabled: true,
+      }
+    );
+
+    assert_eq!(
+      compute_egress_flags_with(&default_settings, None, None, Some("on")),
+      EgressFlags {
+        local_only_env: false,
+        community_build: true,
+        hosted_billing_disabled: true,
+      }
     );
   }
 }

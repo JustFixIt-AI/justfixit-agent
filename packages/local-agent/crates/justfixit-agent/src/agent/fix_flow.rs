@@ -119,7 +119,8 @@ pub enum VerifiedPackage {
 ///
 /// Enforces:
 /// 1. Non-empty trust anchor list (`NoTrustedKey` fail-closed).
-/// 2. Load-time Ed25519 SignatureGate (`load_verified_with_trusted_keys`, RFC 8785 JCS).
+/// 2. Load-time SignatureGate honoring [`justfixit_jfx::SignatureVerificationPolicy`]
+///    via [`crate::cache::resolve_hybrid_v2_trust_config`] (`BUG-055`).
 /// 3. Exact `loaded.package_id == fix_package_id` binding (prevents cross-package
 ///    cache substitution attacks).
 pub fn load_cached_verified_package_with_keys_and_hash(
@@ -127,7 +128,32 @@ pub fn load_cached_verified_package_with_keys_and_hash(
   fix_package_id: &str,
   trusted_keys: &[String],
 ) -> Result<(VerifiedPackage, String), FixFlowError> {
-  if !trusted_keys.iter().any(|k| !k.trim().is_empty()) {
+  let (v2_keys, policy) = crate::cache::resolve_hybrid_v2_trust_config();
+  load_cached_verified_package_with_policy_and_hash(
+    cache,
+    fix_package_id,
+    trusted_keys,
+    &v2_keys,
+    policy,
+  )
+}
+
+/// Load and verify a certified package by id from the local cache under an
+/// explicit [`justfixit_jfx::SignatureVerificationPolicy`] (`ADR-019` / `BUG-055`).
+///
+/// Accepts pure Hybrid v2 packages when `v2_trusted_keys` is configured (even
+/// when `v1_trusted_keys` is empty) and fails closed on v1-only downgrades,
+/// stripped v2 envelopes, cross-domain signatures, or `package_id` mismatches.
+pub fn load_cached_verified_package_with_policy_and_hash(
+  cache: &PackageCache,
+  fix_package_id: &str,
+  v1_trusted_keys: &[String],
+  v2_trusted_keys: &[justfixit_jfx::HybridPublicKeyV2],
+  policy: justfixit_jfx::SignatureVerificationPolicy,
+) -> Result<(VerifiedPackage, String), FixFlowError> {
+  let has_v1 = v1_trusted_keys.iter().any(|k| !k.trim().is_empty());
+  let has_v2 = !v2_trusted_keys.is_empty();
+  if !has_v1 && !has_v2 {
     return Err(FixFlowError::NoTrustedKey);
   }
 
@@ -143,12 +169,11 @@ pub fn load_cached_verified_package_with_keys_and_hash(
   let sha256_hex = format!("{:x}", Sha256::digest(&bytes));
 
   let loaded =
-    crate::cache::load_verified_with_trusted_keys(&bytes, trusted_keys).map_err(|reason| {
-      FixFlowError::SignatureRejected {
+    crate::cache::load_verified_with_policy(&bytes, v1_trusted_keys, v2_trusted_keys, policy)
+      .map_err(|reason| FixFlowError::SignatureRejected {
         id: fix_package_id.to_string(),
         reason,
-      }
-    })?;
+      })?;
 
   if loaded.package_id != fix_package_id {
     return Err(FixFlowError::SignatureRejected {
@@ -478,7 +503,8 @@ pub async fn diagnose_and_fix_with_keys_and_context(
   context: Option<&BackupScopeContext<'_>>,
   dry_run: bool,
 ) -> Result<(FixFlowOutcome, Option<crate::agent::snapshot::BackupScope>), FixFlowError> {
-  if !trusted_keys.iter().any(|k| !k.trim().is_empty()) {
+  let (v2_keys, _) = crate::cache::resolve_hybrid_v2_trust_config();
+  if !trusted_keys.iter().any(|k| !k.trim().is_empty()) && v2_keys.is_empty() {
     return Err(FixFlowError::NoTrustedKey);
   }
 
@@ -558,4 +584,178 @@ pub async fn diagnose_and_fix(
   )
   .await
   .map(|(outcome, _)| outcome)
+}
+
+#[cfg(test)]
+mod hybrid_v2_fix_flow_tests {
+  use super::*;
+  use ed25519_dalek::{Signer, SigningKey};
+  use justfixit_jfx::{
+    HybridDomain, HybridKeyPairV2, SignatureVerificationPolicy, canonical_package_bytes,
+    recompute_content_hash, recompute_content_hash_sha384, sign_hybrid_v2,
+  };
+  use rand::rngs::OsRng;
+
+  fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+  }
+
+  fn sample_wire_body() -> serde_json::Value {
+    serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": "com.justfixit.test.hybrid-fix-flow",
+      "version": "1.0.0",
+      "metadata": {
+        "name": "Hybrid Fix Flow Test",
+        "description": "Verifies Hybrid v2 enforcement at fix_flow load boundary",
+        "category": "network"
+      },
+      "execution": {
+        "steps": [
+          { "step": 1, "action": "LOG 'hybrid v2 ok'", "on_fail": "ABORT" }
+        ]
+      },
+      "rollback": { "steps": [] }
+    })
+  }
+
+  fn save_pkg_to_temp_cache(pkg_bytes: &[u8]) -> (tempfile::TempDir, PackageCache) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cache = PackageCache::new(dir.path()).unwrap();
+    let platforms = vec![
+      "macos".to_string(),
+      "linux".to_string(),
+      "windows".to_string(),
+    ];
+    cache
+      .save_package(
+        "com.justfixit.test.hybrid-fix-flow",
+        "1.0.0",
+        1,
+        &platforms,
+        &[],
+        pkg_bytes,
+      )
+      .unwrap();
+    (dir, cache)
+  }
+
+  #[test]
+  fn fix_flow_accepts_pure_hybrid_v2_and_rejects_v1_stripped_and_cross_domain() {
+    let v1_key = SigningKey::generate(&mut OsRng);
+    let v1_pub = hex(&v1_key.verifying_key().to_bytes());
+    let v2_key = HybridKeyPairV2::generate("prod-pqc-2026").unwrap();
+
+    let body = sample_wire_body();
+    let content_hash = recompute_content_hash(&body).unwrap();
+    let content_hash_sha384 = recompute_content_hash_sha384(&body).unwrap();
+    let canonical = canonical_package_bytes(&body).unwrap();
+    let v1_sig = hex(&v1_key.sign(content_hash.as_bytes()).to_bytes());
+    let v2_env_jfx = sign_hybrid_v2(HybridDomain::Jfx, &canonical, &v2_key).unwrap();
+    let v2_env_cross = sign_hybrid_v2(HybridDomain::Catalog, &canonical, &v2_key).unwrap();
+
+    // 1. Pure Hybrid v2 package (no v1 signature, empty v1 trust keys) succeeds under HybridV2Required
+    let mut pure_v2 = body.clone();
+    pure_v2.as_object_mut().unwrap().insert(
+      "signatures".into(),
+      serde_json::json!({
+        "content_hash": content_hash,
+        "content_hash_sha384": content_hash_sha384,
+        "v2": v2_env_jfx
+      }),
+    );
+    let (_d1, cache1) = save_pkg_to_temp_cache(&serde_json::to_vec(&pure_v2).unwrap());
+    let (verified, _hash) = load_cached_verified_package_with_policy_and_hash(
+      &cache1,
+      "com.justfixit.test.hybrid-fix-flow",
+      &[],
+      std::slice::from_ref(v2_key.public_key()),
+      SignatureVerificationPolicy::HybridV2Required,
+    )
+    .expect("pure Hybrid v2 package must load at fix_flow boundary under HybridV2Required");
+    assert!(matches!(verified, VerifiedPackage::Wire(_)));
+
+    // 2. v1-only package rejected under HybridV2Required
+    let mut v1_only = body.clone();
+    v1_only.as_object_mut().unwrap().insert(
+      "signatures".into(),
+      serde_json::json!({
+        "platform": { "signer": "justfixit.ai", "signature": v1_sig, "certificate": "cert" },
+        "content_hash": content_hash,
+        "signature_format": "ed25519"
+      }),
+    );
+    let (_d2, cache2) = save_pkg_to_temp_cache(&serde_json::to_vec(&v1_only).unwrap());
+    assert!(matches!(
+      load_cached_verified_package_with_policy_and_hash(
+        &cache2,
+        "com.justfixit.test.hybrid-fix-flow",
+        std::slice::from_ref(&v1_pub),
+        std::slice::from_ref(v2_key.public_key()),
+        SignatureVerificationPolicy::HybridV2Required,
+      ),
+      Err(FixFlowError::SignatureRejected { .. })
+    ));
+
+    // 3. Stripped-v2 downgrade (v1 valid + content_hash_sha384 present, signatures.v2 removed) fails closed
+    let mut stripped_v2 = body.clone();
+    stripped_v2.as_object_mut().unwrap().insert(
+      "signatures".into(),
+      serde_json::json!({
+        "platform": { "signer": "justfixit.ai", "signature": v1_sig, "certificate": "cert" },
+        "content_hash": content_hash,
+        "content_hash_sha384": content_hash_sha384,
+        "signature_format": "ed25519"
+      }),
+    );
+    let (_d3, cache3) = save_pkg_to_temp_cache(&serde_json::to_vec(&stripped_v2).unwrap());
+    for policy in [
+      SignatureVerificationPolicy::HybridV2Required,
+      SignatureVerificationPolicy::DualTransition {
+        require_v2_when_present: true,
+      },
+    ] {
+      assert!(matches!(
+        load_cached_verified_package_with_policy_and_hash(
+          &cache3,
+          "com.justfixit.test.hybrid-fix-flow",
+          std::slice::from_ref(&v1_pub),
+          std::slice::from_ref(v2_key.public_key()),
+          policy,
+        ),
+        Err(FixFlowError::SignatureRejected { .. })
+      ));
+    }
+
+    // 4. Cross-domain HybridDomain::Catalog signature fails closed under both policies
+    let mut cross_domain = body;
+    cross_domain.as_object_mut().unwrap().insert(
+      "signatures".into(),
+      serde_json::json!({
+        "platform": { "signer": "justfixit.ai", "signature": v1_sig, "certificate": "cert" },
+        "content_hash": content_hash,
+        "content_hash_sha384": content_hash_sha384,
+        "signature_format": "ed25519",
+        "v2": v2_env_cross
+      }),
+    );
+    let (_d4, cache4) = save_pkg_to_temp_cache(&serde_json::to_vec(&cross_domain).unwrap());
+    for policy in [
+      SignatureVerificationPolicy::HybridV2Required,
+      SignatureVerificationPolicy::DualTransition {
+        require_v2_when_present: true,
+      },
+    ] {
+      assert!(matches!(
+        load_cached_verified_package_with_policy_and_hash(
+          &cache4,
+          "com.justfixit.test.hybrid-fix-flow",
+          std::slice::from_ref(&v1_pub),
+          std::slice::from_ref(v2_key.public_key()),
+          policy,
+        ),
+        Err(FixFlowError::SignatureRejected { .. })
+      ));
+    }
+  }
 }

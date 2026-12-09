@@ -10,6 +10,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/svelte";
 
 import {
   getInvokeCalls,
+  resetTauriMocks,
   setInvokeHandler,
   setInvokeHandlers,
 } from "./tauri-mock";
@@ -936,7 +937,7 @@ describe("Settings, ActivityFeed, & Licenses views", () => {
     // Signed-out still shows Version, Device, Permissions, Plan, Upgrade to Pro
     expect(await screen.findByText("Studio-M4")).toBeInTheDocument();
     expect(screen.getByText(/Protected/i)).toBeInTheDocument();
-    const upgradeBtn = screen.getByTestId("settings-upgrade-to-pro");
+    const upgradeBtn = await screen.findByTestId("settings-upgrade-to-pro");
     await fireEvent.click(upgradeBtn);
     expect(getInvokeCalls("open_pricing_page").length).toBe(1);
 
@@ -994,11 +995,219 @@ describe("Settings, ActivityFeed, & Licenses views", () => {
         auto_start: false,
         notifications: false,
         telemetry: true,
+        local_only: false,
         background_auto_fix_enabled: false,
         background_auto_fix_consent_at: null,
         background_auto_fix_policy_version: null,
       },
     });
+  });
+
+  it("hides hosted billing controls and issues zero billing requests in local_only mode while persisting the toggle (ISSUE-009)", async () => {
+    setInvokeHandlers({
+      get_current_user: () => ({
+        email: "pro@example.com",
+        display_name: "Pro User",
+        photo_url: null,
+      }),
+      get_settings: () => ({
+        auto_start: true,
+        notifications: true,
+        telemetry: false,
+        local_only: true,
+        background_auto_fix_enabled: false,
+        background_auto_fix_consent_at: null,
+        background_auto_fix_policy_version: null,
+        model_id: "none",
+        model_size: "",
+      }),
+    });
+
+    const onBack = vi.fn();
+    render(Settings, {
+      props: { onBack, onLicenses: vi.fn(), onSignIn: vi.fn() },
+    });
+
+    const localOnlyToggle = (await screen.findByTestId("settings-local-only")) as HTMLInputElement;
+    expect(localOnlyToggle).toBeChecked();
+    expect(settings.localOnly).toBe(true);
+
+    // Zero billing requests on mount and on window focus.
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(getInvokeCalls("get_settings").length).toBe(1));
+    expect(getInvokeCalls("get_billing_info").length).toBe(0);
+    expect(screen.queryByTestId("settings-billing-section")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("settings-manage-billing")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("settings-upgrade-to-pro")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("settings-retry-billing")).not.toBeInTheDocument();
+
+    // Toggling off and saving persists local_only: false cleanly.
+    await fireEvent.click(localOnlyToggle);
+    expect(localOnlyToggle).not.toBeChecked();
+    await fireEvent.click(screen.getByTestId("settings-save"));
+    await waitFor(() => expect(onBack).toHaveBeenCalledTimes(1));
+    expect(getInvokeCalls("update_settings")[0].args).toEqual({
+      settings: {
+        auto_start: true,
+        notifications: true,
+        telemetry: false,
+        local_only: false,
+        background_auto_fix_enabled: false,
+        background_auto_fix_consent_at: null,
+        background_auto_fix_policy_version: null,
+      },
+    });
+  });
+
+  it("hides hosted billing controls and issues zero billing requests in community builds (VITE_JUSTFIXIT_COMMUNITY_BUILD) (ISSUE-009)", async () => {
+    vi.stubEnv("VITE_JUSTFIXIT_COMMUNITY_BUILD", "1");
+    try {
+      setInvokeHandlers({
+        get_current_user: () => ({
+          email: "community@example.com",
+          display_name: "Community User",
+          photo_url: null,
+        }),
+        get_settings: () => ({
+          auto_start: true,
+          notifications: true,
+          telemetry: false,
+          local_only: false,
+          background_auto_fix_enabled: false,
+          background_auto_fix_consent_at: null,
+          background_auto_fix_policy_version: null,
+          model_id: "none",
+          model_size: "",
+        }),
+      });
+
+      render(Settings, {
+        props: { onBack: vi.fn(), onLicenses: vi.fn(), onSignIn: vi.fn() },
+      });
+
+      const localOnlyToggle = (await screen.findByTestId("settings-local-only")) as HTMLInputElement;
+      expect(localOnlyToggle).not.toBeChecked();
+
+      window.dispatchEvent(new Event("focus"));
+      await waitFor(() => expect(getInvokeCalls("get_settings").length).toBe(1));
+      expect(getInvokeCalls("get_billing_info").length).toBe(0);
+      expect(screen.queryByTestId("settings-billing-section")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("settings-manage-billing")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("settings-upgrade-to-pro")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("settings-retry-billing")).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("blocks window focus billing refresh before settings.load() resolves in local_only mode (ISSUE-009)", async () => {
+    let resolveSettings!: (value: Record<string, unknown>) => void;
+    const pendingSettings = new Promise<Record<string, unknown>>((resolve) => {
+      resolveSettings = resolve;
+    });
+
+    setInvokeHandlers({
+      get_current_user: () => ({
+        email: "pro@example.com",
+        display_name: "Pro User",
+        photo_url: null,
+      }),
+      get_settings: () => pendingSettings,
+      get_egress_flags: () => ({
+        local_only_env: false,
+        community_build: false,
+        hosted_billing_disabled: true,
+      }),
+    });
+
+    render(Settings, {
+      props: { onBack: vi.fn(), onLicenses: vi.fn(), onSignIn: vi.fn() },
+    });
+
+    // Dispatch focus BEFORE get_settings resolves — must NOT trigger billing.load().
+    window.dispatchEvent(new Event("focus"));
+    expect(getInvokeCalls("get_billing_info").length).toBe(0);
+
+    resolveSettings({
+      auto_start: true,
+      notifications: true,
+      telemetry: false,
+      local_only: true,
+      background_auto_fix_enabled: false,
+      background_auto_fix_consent_at: null,
+      background_auto_fix_policy_version: null,
+      model_id: "none",
+      model_size: "",
+    });
+
+    const localOnlyToggle = (await screen.findByTestId("settings-local-only")) as HTMLInputElement;
+    expect(localOnlyToggle).toBeChecked();
+
+    // Post-load focus must also issue ZERO billing requests.
+    window.dispatchEvent(new Event("focus"));
+    expect(getInvokeCalls("get_billing_info").length).toBe(0);
+    expect(screen.queryByTestId("settings-billing-section")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("settings-manage-billing")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("settings-upgrade-to-pro")).not.toBeInTheDocument();
+  });
+
+  it("hides hosted billing controls and issues zero billing requests when runtime egress flags disable billing or VITE_JUSTFIXIT_COMMUNITY_BUILD is yes/on (ISSUE-009)", async () => {
+    // 1. Runtime env flag (JUSTFIXIT_LOCAL_ONLY=1 or JUSTFIXIT_COMMUNITY_BUILD=1) with persisted local_only: false.
+    setInvokeHandlers({
+      get_current_user: () => ({
+        email: "runtime@example.com",
+        display_name: "Runtime Local User",
+        photo_url: null,
+      }),
+      get_settings: () => ({
+        auto_start: true,
+        notifications: true,
+        telemetry: false,
+        local_only: false,
+        background_auto_fix_enabled: false,
+        background_auto_fix_consent_at: null,
+        background_auto_fix_policy_version: null,
+        model_id: "none",
+        model_size: "",
+      }),
+      get_egress_flags: () => ({
+        local_only_env: true,
+        community_build: false,
+        hosted_billing_disabled: true,
+      }),
+    });
+
+    const firstRender = render(Settings, {
+      props: { onBack: vi.fn(), onLicenses: vi.fn(), onSignIn: vi.fn() },
+    });
+
+    const toggle = (await screen.findByTestId("settings-local-only")) as HTMLInputElement;
+    expect(toggle).not.toBeChecked();
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(getInvokeCalls("get_egress_flags").length).toBe(1));
+    expect(getInvokeCalls("get_billing_info").length).toBe(0);
+    expect(screen.queryByTestId("settings-billing-section")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("settings-manage-billing")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("settings-upgrade-to-pro")).not.toBeInTheDocument();
+    firstRender.unmount();
+
+    // 2. Aligns truthy env parsing ("yes" / "on") with Rust parse_local_only_env.
+    for (const val of ["yes", "on"]) {
+      resetTauriMocks();
+      vi.stubEnv("VITE_JUSTFIXIT_COMMUNITY_BUILD", val);
+      try {
+        const rendered = render(Settings, {
+          props: { onBack: vi.fn(), onLicenses: vi.fn(), onSignIn: vi.fn() },
+        });
+        await screen.findByTestId("settings-local-only");
+        window.dispatchEvent(new Event("focus"));
+        expect(getInvokeCalls("get_billing_info").length).toBe(0);
+        expect(screen.queryByTestId("settings-billing-section")).not.toBeInTheDocument();
+        rendered.unmount();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
   });
 
   it("enforces local opt-in consent dialog for Background Auto-Fix (default OFF, cancel stays OFF, confirm enables with timestamp+policy, toggle OFF disables immediately) (ISSUE-006)", async () => {

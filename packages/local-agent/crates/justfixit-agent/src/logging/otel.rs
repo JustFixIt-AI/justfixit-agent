@@ -21,17 +21,40 @@ pub(crate) struct OtelConfig {
   service_name: String,
 }
 
+/// Returns `true` for truthy boolean environment values (`1`, `true`, `yes`, `on`).
+pub fn is_local_only_flag_truthy(raw: Option<&str>) -> bool {
+  raw.is_some_and(|v| {
+    matches!(
+      v.trim().to_ascii_lowercase().as_str(),
+      "1" | "true" | "yes" | "on"
+    )
+  })
+}
+
+/// Returns `true` when `settings_json` parses as JSON containing `"local_only": true`.
+pub fn settings_json_has_local_only(settings_json: Option<&str>) -> bool {
+  settings_json
+    .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+    .and_then(|v| v.get("local_only").and_then(serde_json::Value::as_bool))
+    == Some(true)
+}
+
 /// Evaluate fail-closed opt-in telemetry policy from env vars and raw
 /// `settings.json` text (matches desktop `telemetry.rs`, `BUG-046`):
+/// - `JUSTFIXIT_LOCAL_ONLY=1|true|yes|on` or `"local_only": true` in `settings.json` -> `false`
 /// - `JUSTFIXIT_TELEMETRY=0|off|false|no` or non-zero `DO_NOT_TRACK` -> `false`
 /// - `JUSTFIXIT_TELEMETRY=1|on|true|yes` -> `true`
 /// - Otherwise `"telemetry": true` in `~/.justfixit/settings.json` -> `true`
 /// - Missing, unset, or malformed settings -> `false` (strict opt-in).
-pub fn evaluate_telemetry_opt_in(
+pub fn evaluate_telemetry_opt_in_with_local_only(
   jfx_telemetry_env: Option<&str>,
   do_not_track_env: Option<&str>,
+  local_only_env: Option<&str>,
   settings_json: Option<&str>,
 ) -> bool {
+  if is_local_only_flag_truthy(local_only_env) || settings_json_has_local_only(settings_json) {
+    return false;
+  }
   if let Some(raw) = jfx_telemetry_env {
     match raw.trim().to_ascii_lowercase().as_str() {
       "0" | "off" | "false" | "no" => return false,
@@ -53,17 +76,34 @@ pub fn evaluate_telemetry_opt_in(
     == Some(true)
 }
 
+/// Evaluate fail-closed opt-in telemetry policy from `JUSTFIXIT_TELEMETRY`,
+/// `DO_NOT_TRACK`, and raw `settings.json` text (also honors `"local_only": true`).
+pub fn evaluate_telemetry_opt_in(
+  jfx_telemetry_env: Option<&str>,
+  do_not_track_env: Option<&str>,
+  settings_json: Option<&str>,
+) -> bool {
+  evaluate_telemetry_opt_in_with_local_only(
+    jfx_telemetry_env,
+    do_not_track_env,
+    None,
+    settings_json,
+  )
+}
+
 /// Check whether outbound telemetry is enabled (matches desktop `telemetry.rs`
-/// fail-closed opt-in policy, `BUG-046`).
+/// fail-closed opt-in policy, `BUG-046`, and zero-egress `local_only` mode).
 pub fn is_telemetry_enabled() -> bool {
   let jfx_env = std::env::var("JUSTFIXIT_TELEMETRY").ok();
   let dnt_env = std::env::var("DO_NOT_TRACK").ok();
+  let local_only_env = std::env::var("JUSTFIXIT_LOCAL_ONLY").ok();
   let settings_json = dirs::home_dir()
     .map(|h| h.join(".justfixit").join("settings.json"))
     .and_then(|p| std::fs::read_to_string(p).ok());
-  evaluate_telemetry_opt_in(
+  evaluate_telemetry_opt_in_with_local_only(
     jfx_env.as_deref(),
     dnt_env.as_deref(),
+    local_only_env.as_deref(),
     settings_json.as_deref(),
   )
 }
@@ -233,5 +273,48 @@ mod tests {
     ));
     assert!(evaluate_telemetry_opt_in(Some("1"), None, None));
     assert!(!evaluate_telemetry_opt_in(Some("1"), Some("1"), None));
+  }
+
+  #[test]
+  fn local_only_env_or_settings_unconditionally_suppresses_telemetry() {
+    let opted_in_settings = r#"{"telemetry": true}"#;
+    for truthy in ["1", "true", "TRUE", " yes ", "on", "ON"] {
+      assert!(
+        !evaluate_telemetry_opt_in_with_local_only(
+          Some("1"),
+          None,
+          Some(truthy),
+          Some(opted_in_settings)
+        ),
+        "JUSTFIXIT_LOCAL_ONLY={truthy} must suppress telemetry even when opted in"
+      );
+    }
+
+    // settings.json "local_only": true suppresses telemetry via BOTH entrypoints
+    let local_only_settings = r#"{"telemetry": true, "local_only": true}"#;
+    assert!(!evaluate_telemetry_opt_in(
+      Some("1"),
+      None,
+      Some(local_only_settings)
+    ));
+    assert!(!evaluate_telemetry_opt_in_with_local_only(
+      Some("1"),
+      None,
+      Some("0"),
+      Some(local_only_settings)
+    ));
+
+    // Non-truthy JUSTFIXIT_LOCAL_ONLY with local_only=false preserves explicit opt-in
+    for falsy in ["0", "false", "no", "off", ""] {
+      assert!(
+        evaluate_telemetry_opt_in_with_local_only(
+          None,
+          None,
+          Some(falsy),
+          Some(r#"{"telemetry": true, "local_only": false}"#)
+        ),
+        "JUSTFIXIT_LOCAL_ONLY={falsy} must not suppress explicit telemetry opt-in"
+      );
+    }
   }
 }

@@ -2,7 +2,7 @@
 
 How the agent, the desktop shell and the JFX runtime fit together, how a
 problem becomes an applied (and reversible) fix, and where every trust
-decision is made. Grounded in the code at export commit `9c919ec552a6`;
+decision is made. Grounded in the code at export commit `891af816759e`;
 anything the code cannot confirm is marked **TODO**. Paths are relative to
 `packages/local-agent/crates/` unless they start with `/`.
 
@@ -263,7 +263,7 @@ flowchart LR
 
 | Boundary | Threat | Control | Code |
 | --- | --- | --- | --- |
-| Bootstrap downloads | Tampered agent binary or catalog | New downloads require matching SHA-256; release downloads also require Ed25519 under the distribution key. **Debug exception:** a `placeholder…` signature skips Ed25519 after the hash matches. Existing cached components with matching SHA-256 are reused without repeating the download signature check. **Separate hash-based exception:** a `placeholder…` hash selects an existing local binary without verifying it; this branch is not restricted to debug builds. Only use a locally controlled manifest/binary for disposable development. Do not distribute a placeholder manifest or describe an arbitrary manifest override as preserving binary verification. Minimum shell version and manifest kill switch are separate checks. | `src-tauri/src/bootstrap.rs`, `manifest.rs` |
+| Bootstrap downloads | Tampered agent binary or catalog | New downloads require matching SHA-256; release downloads also require Ed25519 under the distribution key. **Debug-only exceptions:** `placeholder…` signatures and `placeholder…` hashes are honored **only in debug builds** (`cfg!(debug_assertions)`), never in release builds. `JUSTFIXIT_MANIFEST_URL` is ignored in standard release builds. When `JUSTFIXIT_LOCAL_ONLY=1` (or `local_only: true` in settings) is enabled, remote manifest and download fetches are skipped completely in both debug and release builds. Minimum shell version and manifest kill switch are separate checks. | `src-tauri/src/bootstrap.rs`, `manifest.rs`, `settings.rs` |
 | Fix packages | Tampered, unsigned or wrong-key package | `load_verified` before caching and before execution; algorithm fixed to Ed25519; hash recomputed; key from the build, never from the package. | `justfixit-jfx/src/loader.rs`, `trust.rs`, `canonical.rs`; `cache/sync_service.rs`; `agent/fix_flow.rs` |
 | Trust anchor | Shipping the demo key | `build.rs` fails release builds without a real key (override only for local QA). | `justfixit-jfx/build.rs` |
 | Model output | Hallucinated or dangerous steps | Grammar-constrained generation, JFX validation, closed operation vocabulary, safety pipeline, explicit approval. | `jfx/generator.rs`, `safety/` |
@@ -312,22 +312,25 @@ flowchart LR
   protected job with maintainer-only secrets. **TODO:** no workflow is in
   this snapshot yet.
 - Shell self-update: Tauri updater (`updates.justfixit.ai/latest.json`,
-  override with `JUSTFIXIT_UPDATER_ENDPOINT`; either way the update must verify
-  against the built-in minisign key). **Compatibility requirement:** 0.1.x
+  debug-only override `JUSTFIXIT_UPDATER_ENDPOINT` — ignored in release builds;
+  skipped completely when `JUSTFIXIT_LOCAL_ONLY=1` or `local_only: true`;
+  updates must verify against the built-in minisign key). **Compatibility requirement:** 0.1.x
   installs have `updates.justfixit.ai` compiled in. If official releases move
   to GitHub Releases, that host must keep answering, as a redirect to the new
   `latest.json` and artifacts, or those installs will never update.
 - Agent update: the manifest's agent entry; the shell re-downloads when the
   hash differs. The shell also asks for remote config
   (`api.justfixit.ai/config/desktop.json`, 1 h cache) that could force an
-  update via `min_version` and carry feature flags and announcements; the
-  hosted API **does not serve this route yet**, so the app uses its bundled
-  defaults.
-- Self-hosting: `JUSTFIXIT_API_URL` / `JUSTFIXIT_API_KEY` (optional Repair
-  API), `JUSTFIXIT_CATALOG_URL`, `JUSTFIXIT_UPDATER_ENDPOINT`,
-  `JUSTFIXIT_MANIFEST_URL`, `JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX` (dev/test
-  anchor override; compile real keys in). See the README's self-hosting
-  checklist.
+  update via `min_version` and carry feature flags and announcements; skipped
+  in `local_only` mode.
+- Self-hosting: `JUSTFIXIT_LOCAL_ONLY=1` (zero-egress mode honored in both
+  debug and release builds), `JUSTFIXIT_API_URL` / `JUSTFIXIT_API_KEY`
+  (optional Repair API), `JUSTFIXIT_CATALOG_URL`,
+  `JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX` (dev/test anchor override; compile real
+  keys in). `JUSTFIXIT_UPDATER_ENDPOINT` and `JUSTFIXIT_MANIFEST_URL` are
+  debug-only overrides (ignored in release builds); forks shipping release
+  binaries must configure endpoints and signing keys at build time. See the
+  README's self-hosting checklist.
 - Catalog update: bootstrap download plus the agent's 6-hour sync.
 - Forks must use their own identity, keys, manifest, updater endpoint and
   catalog.

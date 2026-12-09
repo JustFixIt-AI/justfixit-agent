@@ -1417,7 +1417,7 @@ pub struct CatalogPolicyConfig {
   /// Target rollout ring for this endpoint (default: `RolloutRing::Production`).
   #[serde(default)]
   pub rollout_ring: RolloutRing,
-  /// Require detached Ed25519 `catalog.json.sig` verification (fail closed if absent).
+  /// Require detached catalog signature verification (fail closed if absent).
   /// Defaults to `true` in production release builds.
   #[serde(default = "default_require_signed_catalog")]
   pub require_signed_catalog: bool,
@@ -1427,6 +1427,16 @@ pub struct CatalogPolicyConfig {
   /// Optional additional Ed25519 verifying keys (64-char hex) for key rotation.
   #[serde(default)]
   pub rotation_public_keys: Vec<String>,
+  /// Optional trusted hybrid v2 (`ML-DSA-87 + ECDSA P-384 / SHA-384`) public keys (`ADR-019` / `BUG-055`).
+  #[serde(default)]
+  pub hybrid_v2_public_keys: Vec<justfixit_jfx::HybridPublicKeyV2>,
+  /// Optional explicit [`justfixit_jfx::SignatureVerificationPolicy`].
+  ///
+  /// When omitted (`None`), [`Self::effective_signature_policy`] defaults to
+  /// `HybridV2Required` whenever `hybrid_v2_public_keys` is non-empty, and
+  /// `DualTransition { require_v2_when_present: true }` otherwise.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub signature_policy: Option<justfixit_jfx::SignatureVerificationPolicy>,
 }
 
 impl Default for CatalogPolicyConfig {
@@ -1436,6 +1446,8 @@ impl Default for CatalogPolicyConfig {
       require_signed_catalog: default_require_signed_catalog(),
       max_boot_failures: DEFAULT_MAX_BOOT_FAILURES,
       rotation_public_keys: Vec::new(),
+      hybrid_v2_public_keys: Vec::new(),
+      signature_policy: None,
     }
   }
 }
@@ -1449,7 +1461,21 @@ impl CatalogPolicyConfig {
       require_signed_catalog: true,
       max_boot_failures: DEFAULT_MAX_BOOT_FAILURES,
       rotation_public_keys: Vec::new(),
+      hybrid_v2_public_keys: Vec::new(),
+      signature_policy: None,
     }
+  }
+
+  /// Resolve the effective [`justfixit_jfx::SignatureVerificationPolicy`]:
+  /// uses explicit `signature_policy` when configured, otherwise defaults to
+  /// `HybridV2Required` whenever `hybrid_v2_public_keys` is non-empty and
+  /// `DualTransition { require_v2_when_present: true }` when empty.
+  pub fn effective_signature_policy(&self) -> justfixit_jfx::SignatureVerificationPolicy {
+    self.signature_policy.unwrap_or_else(|| {
+      justfixit_jfx::SignatureVerificationPolicy::default_for_hybrid_keys(
+        &self.hybrid_v2_public_keys,
+      )
+    })
   }
 
   /// Validate all bounds and cryptographic key syntax (fail-closed).
@@ -1480,6 +1506,23 @@ impl CatalogPolicyConfig {
       ed25519_dalek::VerifyingKey::from_bytes(&bytes).map_err(|e| {
         ResilienceError::InvalidPolicy(format!("invalid Ed25519 rotation key: {e}"))
       })?;
+    }
+    if self.hybrid_v2_public_keys.len() > MAX_POLICY_ROTATION_KEYS {
+      return Err(ResilienceError::InvalidPolicy(format!(
+        "hybrid_v2_public_keys exceeds maximum of {MAX_POLICY_ROTATION_KEYS} keys"
+      )));
+    }
+    let mut seen_v2_ids = HashSet::with_capacity(self.hybrid_v2_public_keys.len());
+    for key in &self.hybrid_v2_public_keys {
+      justfixit_jfx::validate_hybrid_public_key_v2(key).map_err(|e| {
+        ResilienceError::InvalidPolicy(format!("invalid hybrid v2 public key: {e}"))
+      })?;
+      if !seen_v2_ids.insert(key.key_id.as_str()) {
+        return Err(ResilienceError::InvalidPolicy(format!(
+          "duplicate hybrid_v2_public_keys key_id '{}'",
+          key.key_id
+        )));
+      }
     }
     Ok(())
   }
@@ -1951,36 +1994,65 @@ pub fn resolve_all_trusted_jfx_keys() -> Vec<String> {
   collect_trusted_jfx_keys(primary.as_deref(), &rotation_keys)
 }
 
-/// Verify and load a signed JFX package against a slice of trusted Ed25519
-/// verifying keys (64-char hex), failing closed if `keys` is empty or no key
-/// validates the signature (`BUG-041`).
+/// Resolve trusted hybrid v2 (`ML-DSA-87 + ECDSA P-384`) public keys and the
+/// active [`justfixit_jfx::SignatureVerificationPolicy`] from the tamper-hardened
+/// system [`CatalogPolicyConfig::load_system`] (`ADR-019` / `BUG-055`).
+///
+/// Fails closed: if `catalog-policy.json` exists and fails ownership/ACL/schema
+/// validation, returns `(Vec::new(), HybridV2Required)` so untrusted artifacts
+/// cannot silently bypass verification.
+pub fn resolve_hybrid_v2_trust_config() -> (
+  Vec<justfixit_jfx::HybridPublicKeyV2>,
+  justfixit_jfx::SignatureVerificationPolicy,
+) {
+  match CatalogPolicyConfig::load_system() {
+    Ok(policy) => {
+      let sig_policy = policy.effective_signature_policy();
+      (policy.hybrid_v2_public_keys, sig_policy)
+    }
+    Err(e) => {
+      tracing::warn!(
+        error = %e,
+        "system catalog-policy.json failed validation while resolving hybrid v2 trust config; failing closed"
+      );
+      (
+        Vec::new(),
+        justfixit_jfx::SignatureVerificationPolicy::HybridV2Required,
+      )
+    }
+  }
+}
+
+/// Verify and load a signed JFX package under an explicit
+/// [`justfixit_jfx::SignatureVerificationPolicy`] (`ADR-019` / `BUG-055`).
+///
+/// Delegates to [`justfixit_jfx::load_verified_with_policy`], enforcing
+/// `HybridDomain::Jfx` when hybrid v2 is required or present and failing closed
+/// on any downgrade or cross-domain replay attempt.
+pub fn load_verified_with_policy(
+  bytes: &[u8],
+  v1_keys: &[String],
+  v2_keys: &[justfixit_jfx::HybridPublicKeyV2],
+  policy: justfixit_jfx::SignatureVerificationPolicy,
+) -> Result<justfixit_jfx::LoadedPackage, String> {
+  justfixit_jfx::load_verified_with_policy(bytes, v1_keys, v2_keys, policy)
+    .map_err(|e| e.to_string())
+}
+
+/// Verify and load a signed JFX package against trusted Ed25519 keys AND the
+/// active system Hybrid v2 trust configuration (`resolve_hybrid_v2_trust_config`),
+/// failing closed on missing keys, downgrade attempts, or cross-domain replay
+/// (`BUG-041` / `BUG-055`).
 ///
 /// # Errors
-/// Returns an `Err(String)` when `keys` contains no non-empty key or when
-/// [`justfixit_jfx::load_verified`] rejects `bytes` under every key in `keys`.
+/// Returns an `Err(String)` when no trusted key verifies `bytes` under the
+/// active [`justfixit_jfx::SignatureVerificationPolicy`].
 pub fn load_verified_with_trusted_keys(
   bytes: &[u8],
   keys: &[String],
 ) -> Result<justfixit_jfx::LoadedPackage, String> {
-  let mut attempted = false;
-  let mut last_err: Option<String> = None;
-
-  for key in keys {
-    let trimmed = key.trim();
-    if trimmed.is_empty() {
-      continue;
-    }
-    attempted = true;
-    match justfixit_jfx::load_verified(bytes, trimmed) {
-      Ok(loaded) => return Ok(loaded),
-      Err(e) => last_err = Some(e.to_string()),
-    }
-  }
-
-  if !attempted {
-    return Err("no trusted Ed25519 signing keys configured".to_string());
-  }
-  Err(last_err.unwrap_or_else(|| "Ed25519 signature verification failed".to_string()))
+  let (v2_keys, policy) = resolve_hybrid_v2_trust_config();
+  load_verified_with_policy(bytes, keys, &v2_keys, policy)
 }
 
 // ---------------------------------------------------------------------------
@@ -2130,6 +2202,111 @@ pub fn verify_sigpack_signature_v2(
     trusted_keys,
   )
   .map_err(map_hybrid_v2_security_err)
+}
+
+/// Verify a detached `catalog.json` signature (`catalog.json.sig` and/or
+/// `catalog.json.sig.v2`) under an explicit [`justfixit_jfx::SignatureVerificationPolicy`]
+/// (`ADR-019` / `BUG-055`).
+///
+/// - `HybridV2Required`: requires `sig_v2_json` and verifies `HybridDomain::Catalog`
+///   against `v2_trusted_keys`. Legacy v1-only catalogs are rejected fail-closed.
+/// - `DualTransition { require_v2_when_present }`:
+///   - If `sig_v2_json` is present and `require_v2_when_present || !v2_trusted_keys.is_empty()`,
+///     MUST verify `HybridDomain::Catalog` via hybrid v2 (never falls back to v1).
+///   - Otherwise requires `sig_v1_bytes` and verifies v1 Ed25519 (`CATALOG_SIG_DOMAIN`).
+pub fn verify_catalog_signature_with_policy(
+  payload_bytes: &[u8],
+  sig_v1_bytes: Option<&[u8]>,
+  sig_v2_json: Option<&[u8]>,
+  v1_trusted_pubkeys_hex: &[String],
+  v2_trusted_keys: &[justfixit_jfx::HybridPublicKeyV2],
+  policy: justfixit_jfx::SignatureVerificationPolicy,
+) -> Result<String, CatalogSecurityError> {
+  match policy {
+    justfixit_jfx::SignatureVerificationPolicy::HybridV2Required => {
+      let v2_json = sig_v2_json.ok_or_else(|| {
+        CatalogSecurityError::InvalidSignatureFormat(
+          "missing required catalog.json.sig.v2 under HybridV2Required policy".into(),
+        )
+      })?;
+      verify_catalog_signature_v2(payload_bytes, v2_json, v2_trusted_keys)
+    }
+    justfixit_jfx::SignatureVerificationPolicy::DualTransition {
+      require_v2_when_present,
+    } => {
+      if let Some(v2_json) = sig_v2_json
+        && (require_v2_when_present || !v2_trusted_keys.is_empty())
+      {
+        return verify_catalog_signature_v2(payload_bytes, v2_json, v2_trusted_keys);
+      }
+      let v1_sig = sig_v1_bytes.ok_or_else(|| {
+        CatalogSecurityError::InvalidSignatureFormat("missing catalog.json.sig".into())
+      })?;
+      verify_catalog_signature(payload_bytes, v1_sig, v1_trusted_pubkeys_hex)
+    }
+  }
+}
+
+/// Verify a detached `.jfxsig.gz` signature pack signature (`.sig` and/or `.sig.v2`)
+/// under an explicit [`justfixit_jfx::SignatureVerificationPolicy`] BEFORE any gzip
+/// decompression (`ADR-019` / `BUG-055`).
+pub fn verify_sigpack_signature_with_policy(
+  compressed_bytes: &[u8],
+  sig_v1_bytes: Option<&[u8]>,
+  sig_v2_json: Option<&[u8]>,
+  v1_trusted_pubkeys_hex: &[String],
+  v2_trusted_keys: &[justfixit_jfx::HybridPublicKeyV2],
+  policy: justfixit_jfx::SignatureVerificationPolicy,
+) -> Result<String, CatalogSecurityError> {
+  match policy {
+    justfixit_jfx::SignatureVerificationPolicy::HybridV2Required => {
+      let v2_json = sig_v2_json.ok_or_else(|| {
+        CatalogSecurityError::InvalidSignatureFormat(
+          "missing required .jfxsig.gz.sig.v2 under HybridV2Required policy".into(),
+        )
+      })?;
+      verify_sigpack_signature_v2(compressed_bytes, v2_json, v2_trusted_keys)
+    }
+    justfixit_jfx::SignatureVerificationPolicy::DualTransition {
+      require_v2_when_present,
+    } => {
+      if let Some(v2_json) = sig_v2_json
+        && (require_v2_when_present || !v2_trusted_keys.is_empty())
+      {
+        return verify_sigpack_signature_v2(compressed_bytes, v2_json, v2_trusted_keys);
+      }
+      let v1_sig = sig_v1_bytes.ok_or_else(|| {
+        CatalogSecurityError::InvalidSignatureFormat("missing .jfxsig.gz.sig".into())
+      })?;
+      verify_signature_pack_signature(compressed_bytes, v1_sig, v1_trusted_pubkeys_hex)
+    }
+  }
+}
+
+/// Strictly verify and load a `.jfxsig.gz` signature pack under an explicit
+/// [`justfixit_jfx::SignatureVerificationPolicy`] (verify BEFORE decompress).
+#[allow(clippy::too_many_arguments)]
+pub fn verify_and_load_signature_pack_with_policy(
+  expected_pack_id: &str,
+  expected_version: &str,
+  expected_sha256: &str,
+  compressed_bytes: &[u8],
+  sig_v1_bytes: Option<&[u8]>,
+  sig_v2_json: Option<&[u8]>,
+  v1_trusted_pubkeys_hex: &[String],
+  v2_trusted_keys: &[justfixit_jfx::HybridPublicKeyV2],
+  policy: justfixit_jfx::SignatureVerificationPolicy,
+) -> Result<SignaturePack, ResilienceError> {
+  verify_compressed_pack_size_and_hash(expected_sha256, compressed_bytes)?;
+  verify_sigpack_signature_with_policy(
+    compressed_bytes,
+    sig_v1_bytes,
+    sig_v2_json,
+    v1_trusted_pubkeys_hex,
+    v2_trusted_keys,
+    policy,
+  )?;
+  gunzip_and_validate_signature_pack(expected_pack_id, expected_version, compressed_bytes)
 }
 
 /// Strictly verify and load a `.jfxsig.gz` signature pack using a detached
@@ -2314,18 +2491,20 @@ pub fn is_signature_pack_revoked(ks: &KillSwitch, pack_id: &str, version: Option
 }
 
 /// Cryptographically verified signature-pack bytes returned by
-/// [`read_reusable_signature_pack`] so unchanged packs can be staged across
-/// A/B generations without redundant decompression or re-verification.
+/// [`read_reusable_signature_pack`] / [`read_reusable_signature_pack_with_policy`]
+/// so unchanged packs can be staged across A/B generations without redundant
+/// decompression or re-verification.
 ///
 /// Fields are private so callers cannot construct this type without passing
-/// [`verify_and_load_signature_pack`].
+/// signature verification.
 #[derive(Debug, Clone)]
 pub struct VerifiedSignaturePackBytes {
   pack_id: String,
   version: String,
   hash: String,
   gz_bytes: Vec<u8>,
-  sig_bytes: Vec<u8>,
+  sig_bytes: Option<Vec<u8>>,
+  sig_v2_bytes: Option<Vec<u8>>,
 }
 
 impl VerifiedSignaturePackBytes {
@@ -2341,11 +2520,13 @@ fn write_signature_pack_files(
   version: &str,
   expected_sha256: &str,
   compressed_bytes: &[u8],
-  sig_bytes: &[u8],
+  sig_bytes: Option<&[u8]>,
+  sig_v2_bytes: Option<&[u8]>,
 ) -> Result<(), ResilienceError> {
   ensure_safe_dir(packs_dir)?;
   let gz_path = packs_dir.join(format!("{pack_id}.jfxsig.gz"));
   let sig_path = packs_dir.join(format!("{pack_id}.jfxsig.gz.sig"));
+  let sig_v2_path = packs_dir.join(format!("{pack_id}.jfxsig.gz.sig.v2"));
   let meta_path = packs_dir.join(format!("{pack_id}.jfxsig.meta.json"));
 
   let meta = StoredSignaturePackMeta {
@@ -2356,7 +2537,22 @@ fn write_signature_pack_files(
   let meta_bytes = serde_json::to_vec_pretty(&meta)?;
 
   atomic_write_checked(&gz_path, compressed_bytes)?;
-  atomic_write_checked(&sig_path, sig_bytes)?;
+  if let Some(sig) = sig_bytes {
+    atomic_write_checked(&sig_path, sig)?;
+  } else {
+    reject_if_symlink(&sig_path)?;
+    if std::fs::symlink_metadata(&sig_path).is_ok() {
+      std::fs::remove_file(&sig_path)?;
+    }
+  }
+  if let Some(sig_v2) = sig_v2_bytes {
+    atomic_write_checked(&sig_v2_path, sig_v2)?;
+  } else {
+    reject_if_symlink(&sig_v2_path)?;
+    if std::fs::symlink_metadata(&sig_v2_path).is_ok() {
+      std::fs::remove_file(&sig_v2_path)?;
+    }
+  }
   atomic_write_checked(&meta_path, &meta_bytes)?;
   Ok(())
 }
@@ -2373,18 +2569,53 @@ pub fn save_verified_signature_pack(
   sig_bytes: &[u8],
   trusted_pubkeys_hex: &[String],
 ) -> Result<SignaturePack, ResilienceError> {
+  save_verified_signature_pack_with_policy(
+    packs_dir,
+    pack_id,
+    version,
+    expected_sha256,
+    compressed_bytes,
+    Some(sig_bytes),
+    None,
+    trusted_pubkeys_hex,
+    &[],
+    justfixit_jfx::SignatureVerificationPolicy::DualTransition {
+      require_v2_when_present: true,
+    },
+  )
+}
+
+/// Verify a `.jfxsig.gz` signature pack under an explicit
+/// [`justfixit_jfx::SignatureVerificationPolicy`] BEFORE writing `<pack_id>.jfxsig.gz`,
+/// optional `.sig`, optional `.sig.v2`, and `.meta.json` atomically into `packs_dir`.
+#[allow(clippy::too_many_arguments)]
+pub fn save_verified_signature_pack_with_policy(
+  packs_dir: &Path,
+  pack_id: &str,
+  version: &str,
+  expected_sha256: &str,
+  compressed_bytes: &[u8],
+  sig_v1_bytes: Option<&[u8]>,
+  sig_v2_bytes: Option<&[u8]>,
+  v1_trusted_pubkeys_hex: &[String],
+  v2_trusted_keys: &[justfixit_jfx::HybridPublicKeyV2],
+  policy: justfixit_jfx::SignatureVerificationPolicy,
+) -> Result<SignaturePack, ResilienceError> {
   if !is_safe_pack_segment(pack_id) || !is_safe_pack_segment(version) {
     return Err(ResilienceError::InvalidPackSchema(format!(
       "unsafe signature pack identity: {pack_id}@{version}"
     )));
   }
-  let verified = verify_and_load_signature_pack(
+  let verified = verify_and_load_signature_pack_with_policy(
     pack_id,
     version,
     expected_sha256,
     compressed_bytes,
-    sig_bytes,
-    trusted_pubkeys_hex,
+    sig_v1_bytes,
+    sig_v2_bytes,
+    v1_trusted_pubkeys_hex,
+    v2_trusted_keys,
+    policy,
   )?;
 
   write_signature_pack_files(
@@ -2393,7 +2624,8 @@ pub fn save_verified_signature_pack(
     version,
     expected_sha256,
     compressed_bytes,
-    sig_bytes,
+    sig_v1_bytes,
+    sig_v2_bytes,
   )?;
   Ok(verified)
 }
@@ -2410,7 +2642,8 @@ pub fn save_reused_signature_pack(
     &verified.version,
     &verified.hash,
     &verified.gz_bytes,
-    &verified.sig_bytes,
+    verified.sig_bytes.as_deref(),
+    verified.sig_v2_bytes.as_deref(),
   )
 }
 
@@ -2424,21 +2657,56 @@ pub fn read_reusable_signature_pack(
   expected_sha256: &str,
   trusted_pubkeys_hex: &[String],
 ) -> Option<VerifiedSignaturePackBytes> {
+  read_reusable_signature_pack_with_policy(
+    packs_dir,
+    pack_id,
+    version,
+    expected_sha256,
+    trusted_pubkeys_hex,
+    &[],
+    justfixit_jfx::SignatureVerificationPolicy::DualTransition {
+      require_v2_when_present: true,
+    },
+  )
+}
+
+/// Policy-aware variant of [`read_reusable_signature_pack`] supporting `.sig.v2`
+/// hybrid v2 sidecars (`ADR-019` / `BUG-055`).
+#[allow(clippy::too_many_arguments)]
+pub fn read_reusable_signature_pack_with_policy(
+  packs_dir: &Path,
+  pack_id: &str,
+  version: &str,
+  expected_sha256: &str,
+  v1_trusted_pubkeys_hex: &[String],
+  v2_trusted_keys: &[justfixit_jfx::HybridPublicKeyV2],
+  policy: justfixit_jfx::SignatureVerificationPolicy,
+) -> Option<VerifiedSignaturePackBytes> {
   if !is_safe_pack_segment(pack_id) || !is_safe_pack_segment(version) {
     return None;
   }
   let gz_path = packs_dir.join(format!("{pack_id}.jfxsig.gz"));
   let sig_path = packs_dir.join(format!("{pack_id}.jfxsig.gz.sig"));
+  let sig_v2_path = packs_dir.join(format!("{pack_id}.jfxsig.gz.sig.v2"));
   let gz =
     read_regular_file_if_present(packs_dir, &gz_path, MAX_COMPRESSED_PACK_BYTES as u64).ok()??;
-  let sig = read_regular_file_if_present(packs_dir, &sig_path, 1024).ok()??;
-  verify_and_load_signature_pack(
+  let sig = read_regular_file_if_present(packs_dir, &sig_path, 1024).ok()?;
+  let sig_v2 = read_regular_file_if_present(
+    packs_dir,
+    &sig_v2_path,
+    justfixit_jfx::MAX_ENVELOPE_V2_HEADER_BYTES as u64,
+  )
+  .ok()?;
+  verify_and_load_signature_pack_with_policy(
     pack_id,
     version,
     expected_sha256,
     &gz,
-    &sig,
-    trusted_pubkeys_hex,
+    sig.as_deref(),
+    sig_v2.as_deref(),
+    v1_trusted_pubkeys_hex,
+    v2_trusted_keys,
+    policy,
   )
   .ok()?;
   Some(VerifiedSignaturePackBytes {
@@ -2447,6 +2715,7 @@ pub fn read_reusable_signature_pack(
     hash: expected_sha256.to_string(),
     gz_bytes: gz,
     sig_bytes: sig,
+    sig_v2_bytes: sig_v2,
   })
 }
 
@@ -2482,6 +2751,7 @@ pub fn purge_revoked_signature_packs(
     };
     let stem = name
       .strip_suffix(".jfxsig.meta.json")
+      .or_else(|| name.strip_suffix(".jfxsig.gz.sig.v2"))
       .or_else(|| name.strip_suffix(".jfxsig.gz.sig"))
       .or_else(|| name.strip_suffix(".jfxsig.gz"));
     if let Some(pack_id) = stem {
@@ -2529,6 +2799,7 @@ pub fn purge_revoked_signature_packs(
       for target in [
         packs_dir.join(format!("{pack_id}.jfxsig.gz")),
         packs_dir.join(format!("{pack_id}.jfxsig.gz.sig")),
+        packs_dir.join(format!("{pack_id}.jfxsig.gz.sig.v2")),
         meta_path,
       ] {
         reject_if_symlink(&target)?;
@@ -2586,6 +2857,27 @@ pub fn load_active_signature_packs_for_ring(
   device_ring: RolloutRing,
   trusted_pubkeys_hex: &[String],
 ) -> Result<Vec<SignaturePack>, ResilienceError> {
+  let (v2_keys, policy) = resolve_hybrid_v2_trust_config();
+  load_active_signature_packs_with_policy(
+    base_dir,
+    device_ring,
+    trusted_pubkeys_hex,
+    &v2_keys,
+    policy,
+  )
+}
+
+/// Policy-aware loader for active non-revoked `.jfxsig.gz` signature packs
+/// enforcing [`justfixit_jfx::SignatureVerificationPolicy`] across BOTH
+/// `<active_slot>/catalog.json` (`HybridDomain::Catalog`) and each pack
+/// (`HybridDomain::Sigpack`) (`ADR-019` / `BUG-055`).
+pub fn load_active_signature_packs_with_policy(
+  base_dir: &Path,
+  device_ring: RolloutRing,
+  v1_trusted_pubkeys_hex: &[String],
+  v2_trusted_keys: &[justfixit_jfx::HybridPublicKeyV2],
+  policy: justfixit_jfx::SignatureVerificationPolicy,
+) -> Result<Vec<SignaturePack>, ResilienceError> {
   let store = GenerationStore::open(base_dir)?;
   let ks = load_kill_switch(&base_dir.join("cache"))?;
 
@@ -2595,6 +2887,7 @@ pub fn load_active_signature_packs_for_ring(
     reject_if_symlink(&active_dir)?;
     let cat_path = active_dir.join("catalog.json");
     let cat_sig_path = active_dir.join("catalog.json.sig");
+    let cat_sig_v2_path = active_dir.join("catalog.json.sig.v2");
     let cat_raw = read_regular_file_if_present(&active_dir, &cat_path, 16 * 1024 * 1024)?
       .ok_or_else(|| {
         ResilienceError::InvalidPolicy(format!(
@@ -2602,14 +2895,20 @@ pub fn load_active_signature_packs_for_ring(
           cat_path.display()
         ))
       })?;
-    let cat_sig =
-      read_regular_file_if_present(&active_dir, &cat_sig_path, 1024)?.ok_or_else(|| {
-        ResilienceError::InvalidPolicy(format!(
-          "active generation catalog.json.sig missing: {}",
-          cat_sig_path.display()
-        ))
-      })?;
-    verify_catalog_signature(&cat_raw, &cat_sig, trusted_pubkeys_hex)?;
+    let cat_sig_v1 = read_regular_file_if_present(&active_dir, &cat_sig_path, 1024)?;
+    let cat_sig_v2 = read_regular_file_if_present(
+      &active_dir,
+      &cat_sig_v2_path,
+      justfixit_jfx::MAX_ENVELOPE_V2_HEADER_BYTES as u64,
+    )?;
+    verify_catalog_signature_with_policy(
+      &cat_raw,
+      cat_sig_v1.as_deref(),
+      cat_sig_v2.as_deref(),
+      v1_trusted_pubkeys_hex,
+      v2_trusted_keys,
+      policy,
+    )?;
     let catalog: Catalog = serde_json::from_slice(&cat_raw)?;
     if catalog.sequence != active_sequence {
       return Err(ResilienceError::InvalidPolicy(format!(
@@ -2653,7 +2952,8 @@ pub fn load_active_signature_packs_for_ring(
     if let Some(stem) = name.strip_suffix(".jfxsig.meta.json") {
       meta_stems.insert(stem.to_string());
     } else if let Some(stem) = name
-      .strip_suffix(".jfxsig.gz.sig")
+      .strip_suffix(".jfxsig.gz.sig.v2")
+      .or_else(|| name.strip_suffix(".jfxsig.gz.sig"))
       .or_else(|| name.strip_suffix(".jfxsig.gz"))
     {
       payload_stems.insert(stem.to_string());
@@ -2707,6 +3007,7 @@ pub fn load_active_signature_packs_for_ring(
 
     let gz_path = packs_dir.join(format!("{}.jfxsig.gz", meta.pack_id));
     let sig_path = packs_dir.join(format!("{}.jfxsig.gz.sig", meta.pack_id));
+    let sig_v2_path = packs_dir.join(format!("{}.jfxsig.gz.sig.v2", meta.pack_id));
     let gz = read_regular_file_if_present(&packs_dir, &gz_path, MAX_COMPRESSED_PACK_BYTES as u64)?
       .ok_or_else(|| {
         ResilienceError::InvalidPackSchema(format!(
@@ -2714,20 +3015,23 @@ pub fn load_active_signature_packs_for_ring(
           meta.pack_id
         ))
       })?;
-    let sig = read_regular_file_if_present(&packs_dir, &sig_path, 1024)?.ok_or_else(|| {
-      ResilienceError::InvalidPackSchema(format!(
-        "missing .jfxsig.gz.sig detached signature for pack {}",
-        meta.pack_id
-      ))
-    })?;
+    let sig_v1 = read_regular_file_if_present(&packs_dir, &sig_path, 1024)?;
+    let sig_v2 = read_regular_file_if_present(
+      &packs_dir,
+      &sig_v2_path,
+      justfixit_jfx::MAX_ENVELOPE_V2_HEADER_BYTES as u64,
+    )?;
 
-    let pack = verify_and_load_signature_pack(
+    let pack = verify_and_load_signature_pack_with_policy(
       &meta.pack_id,
       &meta.version,
       &meta.hash,
       &gz,
-      &sig,
-      trusted_pubkeys_hex,
+      sig_v1.as_deref(),
+      sig_v2.as_deref(),
+      v1_trusted_pubkeys_hex,
+      v2_trusted_keys,
+      policy,
     )?;
     loaded_ids.insert(pack.pack_id.clone());
     loaded.push(pack);
@@ -2859,21 +3163,54 @@ pub fn evaluate_active_signature_packs_for_ring(
   trusted_pubkeys_hex: &[String],
   indicators: &[String],
 ) -> SignatureEvaluation {
-  if trusted_pubkeys_hex.iter().all(|k| k.trim().is_empty()) {
+  let (v2_keys, policy) = resolve_hybrid_v2_trust_config();
+  evaluate_active_signature_packs_with_policy(
+    base_dir,
+    device_ring,
+    trusted_pubkeys_hex,
+    &v2_keys,
+    policy,
+    indicators,
+  )
+}
+
+/// Policy-aware evaluation of active `.jfxsig.gz` signature packs under
+/// `base_dir` for `device_ring`, enforcing
+/// [`justfixit_jfx::SignatureVerificationPolicy`] across both catalog
+/// (`HybridDomain::Catalog`) and signature packs (`HybridDomain::Sigpack`)
+/// (`ADR-019` / `BUG-055`).
+pub fn evaluate_active_signature_packs_with_policy(
+  base_dir: &Path,
+  device_ring: RolloutRing,
+  v1_trusted_pubkeys_hex: &[String],
+  v2_trusted_keys: &[justfixit_jfx::HybridPublicKeyV2],
+  policy: justfixit_jfx::SignatureVerificationPolicy,
+  indicators: &[String],
+) -> SignatureEvaluation {
+  let has_v1 = v1_trusted_pubkeys_hex.iter().any(|k| !k.trim().is_empty());
+  let has_v2 = !v2_trusted_keys.is_empty();
+  if !has_v2 && (policy.requires_hybrid_v2() || !has_v1) {
     tracing::warn!(
       base_dir = %base_dir.display(),
-      "skipping active signature pack evaluation: no trusted Ed25519 keys configured"
+      ?policy,
+      "skipping active signature pack evaluation: no trusted signing keys configured for active policy"
     );
     return SignatureEvaluation {
       status: SignatureEvaluationStatus::NoTrustedKeys,
       packs_loaded: 0,
       rules_evaluated: 0,
       matches: Vec::new(),
-      error: Some("no trusted Ed25519 keys configured".to_string()),
+      error: Some("no trusted signing keys configured for active policy".to_string()),
     };
   }
 
-  match load_active_signature_packs_for_ring(base_dir, device_ring, trusted_pubkeys_hex) {
+  match load_active_signature_packs_with_policy(
+    base_dir,
+    device_ring,
+    v1_trusted_pubkeys_hex,
+    v2_trusted_keys,
+    policy,
+  ) {
     Ok(packs) => {
       let packs_loaded = packs.len();
       let rules_evaluated: usize = packs.iter().map(|p| p.rules.len()).sum();
@@ -5010,5 +5347,191 @@ mod tests {
       ),
       Err(CatalogSecurityError::InvalidSignature)
     ));
+  }
+
+  #[test]
+  fn active_signature_packs_with_policy_supports_dual_and_pure_v2_and_rejects_v1_downgrade() {
+    use ed25519_dalek::{Signer, SigningKey};
+    use justfixit_jfx::{
+      HybridDomain, HybridKeyPairV2, SignatureVerificationPolicy, sign_hybrid_v2,
+    };
+    use rand::rngs::OsRng;
+
+    let v1_key = SigningKey::generate(&mut OsRng);
+    let v1_pub: String = v1_key
+      .verifying_key()
+      .to_bytes()
+      .iter()
+      .map(|b| format!("{b:02x}"))
+      .collect();
+    let v2_key = HybridKeyPairV2::generate("prod-pqc-2026").unwrap();
+
+    let pack = SignaturePack {
+      schema_version: 1,
+      pack_id: "pqc-active".into(),
+      version: "1.0.0".into(),
+      sequence: 42,
+      rules: vec![SignatureRule {
+        id: "r-pqc-1".into(),
+        category: "adware".into(),
+        severity: "high".into(),
+        description: "PQC active rule".into(),
+        pattern: "evil-pqc.example".into(),
+        recommended_package_id: None,
+        indicator_kind: None,
+      }],
+    };
+    let gz = encode_signature_pack(&pack).unwrap();
+    let hash = format!(
+      "sha256:{}",
+      Sha256::digest(&gz)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()
+    );
+
+    let mut sig_msg_v1 = Vec::new();
+    sig_msg_v1.extend_from_slice(SIGPACK_SIG_DOMAIN);
+    sig_msg_v1.extend_from_slice(&gz);
+    let pack_sig_v1 = v1_key.sign(&sig_msg_v1).to_bytes().to_vec();
+    let pack_sig_v2 =
+      serde_json::to_vec(&sign_hybrid_v2(HybridDomain::Sigpack, &gz, &v2_key).unwrap()).unwrap();
+
+    let cat_raw = serde_json::to_vec(&serde_json::json!({
+      "version": 1,
+      "updated_at": "2026-12-09T00:00:00Z",
+      "sequence": 42,
+      "expires_at": "2099-01-01T00:00:00Z",
+      "packages": {},
+      "signature_packs": {
+        "pqc-active": {
+          "version": "1.0.0",
+          "hash": hash,
+          "size_bytes": gz.len(),
+          "format": "jfxsig-v1",
+          "ring": "production"
+        }
+      }
+    }))
+    .unwrap();
+    let mut cat_msg_v1 = Vec::new();
+    cat_msg_v1.extend_from_slice(crate::cache::catalog::CATALOG_SIG_DOMAIN);
+    cat_msg_v1.extend_from_slice(&cat_raw);
+    let cat_sig_v1 = v1_key.sign(&cat_msg_v1).to_bytes().to_vec();
+    let cat_sig_v2 =
+      serde_json::to_vec(&sign_hybrid_v2(HybridDomain::Catalog, &cat_raw, &v2_key).unwrap())
+        .unwrap();
+
+    // 1. Dual-signed active slot succeeds under HybridV2Required AND DualTransition
+    let dir_dual = tempfile::tempdir().unwrap();
+    let mut store = GenerationStore::open(dir_dual.path()).unwrap();
+    let stage = store.prepare_staging_slot().unwrap();
+    std::fs::create_dir_all(stage.join("cache")).unwrap();
+    std::fs::write(stage.join("catalog.json"), &cat_raw).unwrap();
+    std::fs::write(stage.join("catalog.json.sig"), &cat_sig_v1).unwrap();
+    std::fs::write(stage.join("catalog.json.sig.v2"), &cat_sig_v2).unwrap();
+    save_verified_signature_pack_with_policy(
+      &stage.join("signature-packs"),
+      "pqc-active",
+      "1.0.0",
+      &hash,
+      &gz,
+      Some(&pack_sig_v1),
+      Some(&pack_sig_v2),
+      std::slice::from_ref(&v1_pub),
+      std::slice::from_ref(v2_key.public_key()),
+      SignatureVerificationPolicy::HybridV2Required,
+    )
+    .unwrap();
+    store.promote_staging(42).unwrap();
+
+    let eval_dual = evaluate_active_signature_packs_with_policy(
+      dir_dual.path(),
+      RolloutRing::Production,
+      std::slice::from_ref(&v1_pub),
+      std::slice::from_ref(v2_key.public_key()),
+      SignatureVerificationPolicy::HybridV2Required,
+      &["https://evil-pqc.example/dropper".to_string()],
+    );
+    assert_eq!(eval_dual.status, SignatureEvaluationStatus::Ok);
+    assert_eq!(eval_dual.packs_loaded, 1);
+    assert_eq!(eval_dual.matches.len(), 1);
+
+    // 2. Pure Hybrid v2 active slot (zero v1 .sig files, empty v1 keys) succeeds under HybridV2Required
+    //    AND overwriting a dual-signed pack with v2-only removes the stale .sig sidecar (P2-1).
+    let dir_v2 = tempfile::tempdir().unwrap();
+    let mut store2 = GenerationStore::open(dir_v2.path()).unwrap();
+    let stage2 = store2.prepare_staging_slot().unwrap();
+    std::fs::create_dir_all(stage2.join("cache")).unwrap();
+    std::fs::write(stage2.join("catalog.json"), &cat_raw).unwrap();
+    std::fs::write(stage2.join("catalog.json.sig.v2"), &cat_sig_v2).unwrap();
+    let packs_dir2 = stage2.join("signature-packs");
+    std::fs::create_dir_all(&packs_dir2).unwrap();
+    // Plant a stale .sig sidecar to prove write_signature_pack_files removes it when sig_v1 is None
+    let stale_v1_sig = packs_dir2.join("pqc-active.jfxsig.gz.sig");
+    std::fs::write(&stale_v1_sig, b"stale-v1-sig").unwrap();
+    save_verified_signature_pack_with_policy(
+      &packs_dir2,
+      "pqc-active",
+      "1.0.0",
+      &hash,
+      &gz,
+      None,
+      Some(&pack_sig_v2),
+      &[],
+      std::slice::from_ref(v2_key.public_key()),
+      SignatureVerificationPolicy::HybridV2Required,
+    )
+    .unwrap();
+    assert!(
+      !stale_v1_sig.exists(),
+      "stale .jfxsig.gz.sig sidecar must be removed when writing v2-only pack"
+    );
+    store2.promote_staging(42).unwrap();
+
+    let eval_v2 = evaluate_active_signature_packs_with_policy(
+      dir_v2.path(),
+      RolloutRing::Production,
+      &[],
+      std::slice::from_ref(v2_key.public_key()),
+      SignatureVerificationPolicy::HybridV2Required,
+      &["https://evil-pqc.example/dropper".to_string()],
+    );
+    assert_eq!(eval_v2.status, SignatureEvaluationStatus::Ok);
+    assert_eq!(eval_v2.packs_loaded, 1);
+    assert_eq!(eval_v2.matches.len(), 1);
+
+    // 3. v1-only active slot MUST fail closed under HybridV2Required
+    let dir_v1 = tempfile::tempdir().unwrap();
+    let mut store3 = GenerationStore::open(dir_v1.path()).unwrap();
+    let stage3 = store3.prepare_staging_slot().unwrap();
+    std::fs::create_dir_all(stage3.join("cache")).unwrap();
+    std::fs::write(stage3.join("catalog.json"), &cat_raw).unwrap();
+    std::fs::write(stage3.join("catalog.json.sig"), &cat_sig_v1).unwrap();
+    save_verified_signature_pack(
+      &stage3.join("signature-packs"),
+      "pqc-active",
+      "1.0.0",
+      &hash,
+      &gz,
+      &pack_sig_v1,
+      std::slice::from_ref(&v1_pub),
+    )
+    .unwrap();
+    store3.promote_staging(42).unwrap();
+
+    let eval_v1_rejected = evaluate_active_signature_packs_with_policy(
+      dir_v1.path(),
+      RolloutRing::Production,
+      std::slice::from_ref(&v1_pub),
+      std::slice::from_ref(v2_key.public_key()),
+      SignatureVerificationPolicy::HybridV2Required,
+      &["https://evil-pqc.example/dropper".to_string()],
+    );
+    assert_eq!(
+      eval_v1_rejected.status,
+      SignatureEvaluationStatus::FailedClosed
+    );
+    assert!(eval_v1_rejected.matches.is_empty());
   }
 }

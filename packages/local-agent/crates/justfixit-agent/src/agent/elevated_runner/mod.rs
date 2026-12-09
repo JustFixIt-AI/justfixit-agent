@@ -145,6 +145,40 @@ pub(crate) async fn execute_signed_package_bytes_with_keys_and_scope(
   #[cfg(unix)] caller_uid: Option<libc::uid_t>,
   #[cfg(windows)] caller_sid: Option<&str>,
 ) -> Result<ExecutionOutcome, String> {
+  let (v2_keys, policy) = crate::cache::resolve_hybrid_v2_trust_config();
+  execute_signed_package_bytes_with_policy(
+    bytes,
+    expected_content_hash,
+    step_indices,
+    trusted_pubkeys,
+    &v2_keys,
+    policy,
+    undo_ctx,
+    backup_scope,
+    #[cfg(unix)]
+    caller_uid,
+    #[cfg(windows)]
+    caller_sid,
+  )
+  .await
+}
+
+/// Policy-aware privileged execution core enforcing
+/// [`justfixit_jfx::SignatureVerificationPolicy`] (`ADR-019` / `BUG-055`)
+/// across both legacy Ed25519 and Hybrid v2 (`ML-DSA-87 + ECDSA P-384`) packages.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_signed_package_bytes_with_policy(
+  bytes: &[u8],
+  expected_content_hash: &str,
+  step_indices: Option<&[usize]>,
+  v1_trusted_pubkeys: &[String],
+  v2_trusted_keys: &[justfixit_jfx::HybridPublicKeyV2],
+  policy: justfixit_jfx::SignatureVerificationPolicy,
+  undo_ctx: jfx_runner::UndoContext,
+  backup_scope: Option<crate::agent::snapshot::BackupScope>,
+  #[cfg(unix)] caller_uid: Option<libc::uid_t>,
+  #[cfg(windows)] caller_sid: Option<&str>,
+) -> Result<ExecutionOutcome, String> {
   if !PrivilegeEscalation::is_valid_sha256_content_hash(expected_content_hash) {
     return Err("invalid --expected-content-hash format".into());
   }
@@ -161,8 +195,9 @@ pub(crate) async fn execute_signed_package_bytes_with_keys_and_scope(
   #[cfg(not(any(unix, windows)))]
   let ks_ctx = check_helper_kill_switches()?;
 
-  let loaded = crate::cache::load_verified_with_trusted_keys(bytes, trusted_pubkeys)
-    .map_err(|e| format!("Ed25519 signature verification failed: {e}"))?;
+  let loaded =
+    crate::cache::load_verified_with_policy(bytes, v1_trusted_pubkeys, v2_trusted_keys, policy)
+      .map_err(|e| format!("signature verification failed: {e}"))?;
 
   // Constant-time content_hash binding defeats package-substitution TOCTOU.
   let recomputed_hash = justfixit_jfx::recompute_content_hash(&loaded.raw)
@@ -528,7 +563,8 @@ fn prepare_verified_delegation_payload(loaded: &LoadedPackage) -> Option<(Vec<u8
       crate::cache::resolve_all_trusted_jfx_keys()
     }
   };
-  if trusted_keys.is_empty() {
+  let (v2_keys, policy) = crate::cache::resolve_hybrid_v2_trust_config();
+  if trusted_keys.is_empty() && v2_keys.is_empty() {
     return None;
   }
 
@@ -541,7 +577,7 @@ fn prepare_verified_delegation_payload(loaded: &LoadedPackage) -> Option<(Vec<u8
     );
     return None;
   }
-  if crate::cache::load_verified_with_trusted_keys(&pkg_bytes, &trusted_keys).is_err() {
+  if crate::cache::load_verified_with_policy(&pkg_bytes, &trusted_keys, &v2_keys, policy).is_err() {
     return None;
   }
   let expected_hash = justfixit_jfx::recompute_content_hash(&loaded.raw).ok()?;

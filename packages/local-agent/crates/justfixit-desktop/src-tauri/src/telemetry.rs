@@ -46,13 +46,24 @@ fn settings_enables(settings_json: &Path) -> bool {
     == Some(true)
 }
 
+fn settings_local_only(settings_json: &Path) -> bool {
+  std::fs::read_to_string(settings_json)
+    .ok()
+    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+    .and_then(|v| v.get("local_only").and_then(serde_json::Value::as_bool))
+    == Some(true)
+}
+
 /// Pure core, for tests. Fails closed (`false`) unless explicitly opted in and
-/// not suppressed by environment opt-out flags.
+/// not suppressed by environment opt-out flags or `local_only` mode.
 pub fn enabled_with(
   telemetry: Option<&str>,
   do_not_track: Option<&str>,
   settings_json: Option<&Path>,
 ) -> bool {
+  if settings_json.is_some_and(settings_local_only) {
+    return false;
+  }
   if env_disables(telemetry, do_not_track) {
     return false;
   }
@@ -64,6 +75,9 @@ pub fn enabled_with(
 
 /// Whether crash/error reports may be sent from this machine.
 pub fn enabled() -> bool {
+  if crate::settings::is_local_only_active() {
+    return false;
+  }
   let settings = dirs::home_dir().map(|h| h.join(".justfixit").join("settings.json"));
   enabled_with(
     std::env::var("JUSTFIXIT_TELEMETRY").ok().as_deref(),
@@ -128,5 +142,10 @@ mod tests {
     // Malformed JSON fails closed (false).
     std::fs::write(&p, "not json").unwrap();
     assert!(!enabled_with(None, None, Some(&p)));
+
+    // local_only: true suppresses telemetry even when telemetry: true or env opt-in is set.
+    std::fs::write(&p, r#"{"telemetry":true,"local_only":true}"#).unwrap();
+    assert!(!enabled_with(None, None, Some(&p)));
+    assert!(!enabled_with(Some("1"), None, Some(&p)));
   }
 }

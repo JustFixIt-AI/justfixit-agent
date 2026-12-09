@@ -529,6 +529,9 @@ impl RemoteConfigManager {
     &self,
     min_issued_at_unix: Option<i64>,
   ) -> Result<(RemoteConfig, Vec<u8>, String), String> {
+    if crate::settings::is_local_only_active() {
+      return Err("remote config disabled in local-only mode".to_string());
+    }
     #[cfg(test)]
     if self.offline_fail_fetch {
       return Err("network disabled in deterministic offline test".to_string());

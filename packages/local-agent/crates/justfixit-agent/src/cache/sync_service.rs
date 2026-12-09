@@ -19,19 +19,21 @@
 //! runtime (`agent::run`), mirroring the existing health-monitor / log-upload
 //! loop patterns: a startup sync followed by a periodic poll.
 
-use super::catalog::{Catalog, KillSwitch, RolloutRing, verify_catalog_signature};
+use super::catalog::{Catalog, KillSwitch, RolloutRing};
 use super::package_cache::PackageCache;
 use super::resilience::{
   CatalogPolicyConfig, DEFAULT_RUNTIME_CONFIRM_SOAK, GenerationStore, MAX_COMPRESSED_PACK_BYTES,
   MAX_STATE_FILE_BYTES, StoredSignaturePackMeta, atomic_write_checked,
   confirm_runtime_soak_if_healthy, default_require_signed_catalog, ensure_safe_dir_under,
-  is_signature_pack_revoked, load_kill_switch, load_or_create_device_id,
-  purge_revoked_signature_packs, read_regular_file_if_present, read_reusable_signature_pack,
-  resolve_active_cache_dir, resolve_active_index_path, save_kill_switch,
-  save_reused_signature_pack, save_verified_signature_pack, should_accept_rollout,
-  validate_catalog_freshness_and_sequence,
+  is_signature_pack_revoked, load_kill_switch, load_or_create_device_id, load_verified_with_policy,
+  purge_revoked_signature_packs, read_regular_file_if_present,
+  read_reusable_signature_pack_with_policy, resolve_active_cache_dir, resolve_active_index_path,
+  save_kill_switch, save_reused_signature_pack, save_verified_signature_pack_with_policy,
+  should_accept_rollout, validate_catalog_freshness_and_sequence,
+  verify_catalog_signature_with_policy,
 };
 use super::sync::{CatalogSync, SyncError, SyncReport};
+use justfixit_jfx::{HybridPublicKeyV2, SignatureVerificationPolicy};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -141,6 +143,8 @@ pub struct SyncService {
   catalog_url: String,
   trusted_pubkey_hex: Option<String>,
   additional_pubkeys_hex: Vec<String>,
+  trusted_hybrid_v2_keys: Vec<HybridPublicKeyV2>,
+  signature_policy: SignatureVerificationPolicy,
   require_signed_catalog: bool,
   rollout_ring: RolloutRing,
   device_id: String,
@@ -187,6 +191,10 @@ impl SyncService {
       catalog_url: catalog_url.to_string(),
       trusted_pubkey_hex,
       additional_pubkeys_hex: Vec::new(),
+      trusted_hybrid_v2_keys: Vec::new(),
+      signature_policy: SignatureVerificationPolicy::DualTransition {
+        require_v2_when_present: true,
+      },
       require_signed_catalog: default_require_signed_catalog(),
       rollout_ring,
       device_id,
@@ -194,7 +202,8 @@ impl SyncService {
   }
 
   /// Apply a validated machine [`CatalogPolicyConfig`] (rollout ring,
-  /// `require_signed_catalog`, and key-rotation public keys).
+  /// `require_signed_catalog`, Ed25519 key-rotation public keys, and hybrid v2
+  /// keys + [`SignatureVerificationPolicy`]).
   pub fn with_policy(mut self, policy: &CatalogPolicyConfig) -> Self {
     self.rollout_ring = policy.rollout_ring;
     self.require_signed_catalog = policy.require_signed_catalog;
@@ -204,6 +213,28 @@ impl SyncService {
         self.additional_pubkeys_hex.push(trimmed);
       }
     }
+    self
+      .trusted_hybrid_v2_keys
+      .clone_from(&policy.hybrid_v2_public_keys);
+    self.signature_policy = policy.effective_signature_policy();
+    self
+  }
+
+  /// Configure trusted hybrid v2 (`ML-DSA-87 + ECDSA P-384`) public keys (`ADR-019` / `BUG-055`).
+  ///
+  /// Defaults [`SignatureVerificationPolicy`] to `HybridV2Required` whenever
+  /// `keys` is non-empty (call [`Self::with_signature_policy`] afterwards only
+  /// when explicitly enabling controlled `DualTransition` mode).
+  pub fn with_hybrid_v2_keys(mut self, keys: Vec<HybridPublicKeyV2>) -> Self {
+    self.signature_policy = SignatureVerificationPolicy::default_for_hybrid_keys(&keys);
+    self.trusted_hybrid_v2_keys = keys;
+    self
+  }
+
+  /// Explicitly configure [`SignatureVerificationPolicy`] (`HybridV2Required` vs
+  /// `DualTransition { require_v2_when_present }`).
+  pub fn with_signature_policy(mut self, policy: SignatureVerificationPolicy) -> Self {
+    self.signature_policy = policy;
     self
   }
 
@@ -341,9 +372,12 @@ impl SyncService {
 
     let mut report = SyncReport::default();
 
-    // 2a. Verify detached `catalog.json.sig` (ADR-018 Pillar 1).
-    //     - If `catalog.json.sig` is present, it MUST verify against a trusted key.
-    //     - If absent and `require_signed_catalog` is enabled, fail closed.
+    // 2a. Verify detached `catalog.json.sig` / `catalog.json.sig.v2` (ADR-018 / ADR-019).
+    //     - Under `HybridV2Required`, any signed catalog (or `require_signed_catalog`)
+    //       MUST ship a valid `catalog.json.sig.v2` verified under `HybridDomain::Catalog`.
+    //     - Under `DualTransition { require_v2_when_present: true }`, if `catalog.json.sig.v2`
+    //       is present it MUST verify cleanly (never falls back to v1 on failure).
+    //     - If both signatures are absent and `require_signed_catalog` is enabled, fail closed.
     let trusted_keys = self.all_trusted_keys();
     let catalog_sig = match sync.download_catalog_signature().await {
       Ok(s) => s,
@@ -353,23 +387,58 @@ impl SyncService {
         return Ok(report);
       }
     };
-    match &catalog_sig {
-      Some(sig_bytes) => {
-        if let Err(e) = verify_catalog_signature(&catalog_raw, sig_bytes, &trusted_keys) {
-          warn!(error = %e, "catalog.json.sig verification REJECTED; sync aborted");
-          report.skipped_reason = Some("invalid_catalog_signature".into());
-          return Ok(report);
-        }
-      }
-      None if self.require_signed_catalog => {
-        warn!("catalog.json.sig missing while require_signed_catalog=true; failing closed");
-        report.skipped_reason = Some("missing_catalog_signature".into());
+    let catalog_sig_v2 = match sync.download_catalog_signature_v2().await {
+      Ok(s) => s,
+      Err(e) => {
+        warn!(error = %e, "catalog.json.sig.v2 fetch failed; failing closed");
+        report.skipped_reason = Some("catalog_signature_fetch_failed".into());
         return Ok(report);
       }
-      None => {}
+    };
+    let has_any_catalog_sig = catalog_sig.is_some() || catalog_sig_v2.is_some();
+    if self.signature_policy.requires_hybrid_v2() {
+      // Unconditionally require and verify `catalog.json.sig.v2` under `HybridV2Required`
+      // regardless of `require_signed_catalog` so 404-stripping both `.sig` and `.sig.v2`
+      // can NEVER downgrade or bypass Hybrid v2 enforcement (`BUG-055`).
+      if catalog_sig_v2.is_none() {
+        warn!(
+          "catalog.json.sig.v2 missing under HybridV2Required policy; failing closed (downgrade rejected)"
+        );
+        report.skipped_reason = Some("missing_catalog_signature_v2".into());
+        return Ok(report);
+      }
+      if let Err(e) = verify_catalog_signature_with_policy(
+        &catalog_raw,
+        catalog_sig.as_deref(),
+        catalog_sig_v2.as_deref(),
+        &trusted_keys,
+        &self.trusted_hybrid_v2_keys,
+        self.signature_policy,
+      ) {
+        warn!(error = %e, "catalog.json.sig.v2 verification REJECTED; sync aborted");
+        report.skipped_reason = Some("invalid_catalog_signature".into());
+        return Ok(report);
+      }
+    } else if has_any_catalog_sig {
+      if let Err(e) = verify_catalog_signature_with_policy(
+        &catalog_raw,
+        catalog_sig.as_deref(),
+        catalog_sig_v2.as_deref(),
+        &trusted_keys,
+        &self.trusted_hybrid_v2_keys,
+        self.signature_policy,
+      ) {
+        warn!(error = %e, "catalog signature verification REJECTED; sync aborted");
+        report.skipped_reason = Some("invalid_catalog_signature".into());
+        return Ok(report);
+      }
+    } else if self.require_signed_catalog {
+      warn!("catalog.json.sig missing while require_signed_catalog=true; failing closed");
+      report.skipped_reason = Some("missing_catalog_signature".into());
+      return Ok(report);
     }
 
-    let catalog_verified = catalog_sig.is_some();
+    let catalog_verified = has_any_catalog_sig;
 
     // 2a-ii. In strict signed-catalog mode (`require_signed_catalog`), require
     //        a positive anti-rollback sequence (`sequence > 0`) AND an explicit
@@ -780,6 +849,10 @@ impl SyncService {
           .and_then(|()| match &catalog_sig {
             Some(sig) => atomic_write_checked(&staging_dir.join("catalog.json.sig"), sig),
             None => Ok(()),
+          })
+          .and_then(|()| match &catalog_sig_v2 {
+            Some(sig_v2) => atomic_write_checked(&staging_dir.join("catalog.json.sig.v2"), sig_v2),
+            None => Ok(()),
           });
         match write_ok {
           Ok(()) => {
@@ -1023,12 +1096,14 @@ impl SyncService {
         *failures += 1;
         continue;
       }
-      let matches_active = read_reusable_signature_pack(
+      let matches_active = read_reusable_signature_pack_with_policy(
         active_packs_dir,
         pack_id,
         &pack_entry.version,
         &pack_entry.hash,
         trusted_keys,
+        &self.trusted_hybrid_v2_keys,
+        self.signature_policy,
       )
       .is_some_and(|verified| verified.compressed_len() as u64 == pack_entry.size_bytes);
       if !matches_active {
@@ -1162,12 +1237,14 @@ impl SyncService {
 
       // Reuse already-verified compressed pack + detached sig when unchanged.
       let reused_pack = reuse_from_dir.and_then(|dir| {
-        let verified = read_reusable_signature_pack(
+        let verified = read_reusable_signature_pack_with_policy(
           dir,
           pack_id,
           &pack_entry.version,
           &pack_entry.hash,
           trusted_keys,
+          &self.trusted_hybrid_v2_keys,
+          self.signature_policy,
         )?;
         if verified.compressed_len() as u64 == pack_entry.size_bytes {
           Some((dir, verified))
@@ -1206,8 +1283,19 @@ impl SyncService {
         *failures += 1;
         continue;
       }
-      let sig_bytes = match sync
-        .download_signature_pack_signature(pack_id, &pack_entry.version)
+      let sig_v2_bytes = match sync
+        .download_signature_pack_signature_v2(pack_id, &pack_entry.version)
+        .await
+      {
+        Ok(s) => s,
+        Err(e) => {
+          warn!(pack_id = %pack_id, version = %pack_entry.version, error = %e, "signature pack .sig.v2 download failed");
+          *failures += 1;
+          continue;
+        }
+      };
+      let sig_v1_bytes = match sync
+        .download_signature_pack_signature_optional(pack_id, &pack_entry.version)
         .await
       {
         Ok(s) => s,
@@ -1218,15 +1306,20 @@ impl SyncService {
         }
       };
 
-      report.bytes_downloaded += (gz_bytes.len() + sig_bytes.len()) as u64;
-      if let Err(e) = save_verified_signature_pack(
+      report.bytes_downloaded += (gz_bytes.len()
+        + sig_v1_bytes.as_ref().map_or(0, Vec::len)
+        + sig_v2_bytes.as_ref().map_or(0, Vec::len)) as u64;
+      if let Err(e) = save_verified_signature_pack_with_policy(
         target_sig_packs_dir,
         pack_id,
         &pack_entry.version,
         &pack_entry.hash,
         &gz_bytes,
-        &sig_bytes,
+        sig_v1_bytes.as_deref(),
+        sig_v2_bytes.as_deref(),
         trusted_keys,
+        &self.trusted_hybrid_v2_keys,
+        self.signature_policy,
       ) {
         warn!(pack_id = %pack_id, version = %pack_entry.version, error = %e, "signature pack verification REJECTED; not staged");
         *failures += 1;
@@ -1238,38 +1331,33 @@ impl SyncService {
     }
   }
 
-  /// Verify a downloaded package's signature through the load-time gate across
-  /// all trusted keys (primary + rotation) and bind the verified package's
-  /// `package_id` and `version` to the catalog entry (#196).
-  /// Fail-closed: no trusted key or ID/version mismatch → rejected.
+  /// Verify a downloaded package's signature under [`Self::signature_policy`]
+  /// across all configured trust keys (hybrid v2 and/or Ed25519 primary +
+  /// rotation) and bind the verified package's `package_id` and `version` to
+  /// the catalog entry (#196, `ADR-019` / `BUG-055`).
+  ///
+  /// Fail-closed: missing trusted keys, downgrade attempts, cross-domain
+  /// signatures, or ID/version mismatches are unconditionally rejected.
   fn verify_signature(
     &self,
     expected_id: &str,
     expected_version: &str,
     bytes: &[u8],
   ) -> Result<(), String> {
-    let keys = self.all_trusted_keys();
-    if keys.is_empty() {
-      return Err("no trusted public key configured".to_string());
+    let v1_keys = self.all_trusted_keys();
+    let loaded = load_verified_with_policy(
+      bytes,
+      &v1_keys,
+      &self.trusted_hybrid_v2_keys,
+      self.signature_policy,
+    )?;
+    if loaded.package_id != expected_id || loaded.version != expected_version {
+      return Err(format!(
+        "signed package identity mismatch: catalog requested {expected_id}@{expected_version}, got {}@{}",
+        loaded.package_id, loaded.version
+      ));
     }
-    let mut last_err = "signature verification failed".to_string();
-    for key in &keys {
-      match justfixit_jfx::load_verified(bytes, key) {
-        Ok(loaded) => {
-          if loaded.package_id != expected_id || loaded.version != expected_version {
-            return Err(format!(
-              "signed package identity mismatch: catalog requested {expected_id}@{expected_version}, got {}@{}",
-              loaded.package_id, loaded.version
-            ));
-          }
-          return Ok(());
-        }
-        Err(e) => {
-          last_err = e.to_string();
-        }
-      }
-    }
-    Err(last_err)
+    Ok(())
   }
 
   /// Rebuild the on-disk JFX problem-signature index (SRCH-01) from the
@@ -3954,5 +4042,537 @@ mod catalog_url_tests {
       resolve_catalog_url_from(Some("ftp://x"), Some(dir.path())),
       DEFAULT_CATALOG_BASE
     );
+  }
+}
+
+#[cfg(test)]
+mod hybrid_v2_runtime_tests {
+  use super::*;
+  use crate::cache::catalog::CATALOG_SIG_DOMAIN;
+  use crate::cache::resilience::{
+    SIGPACK_SIG_DOMAIN, SignaturePack, SignatureRule, encode_signature_pack,
+    load_active_signature_packs_with_policy,
+  };
+  use ed25519_dalek::{Signer, SigningKey};
+  use justfixit_jfx::{HybridDomain, HybridKeyPairV2, sign_hybrid_v2};
+  use rand::rngs::OsRng;
+  use sha2::{Digest, Sha256};
+  use std::collections::HashMap;
+  use std::sync::Arc;
+  use tokio::io::{AsyncReadExt, AsyncWriteExt};
+  use tokio::net::TcpListener;
+
+  fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+  }
+
+  fn sha256_prefixed(data: &[u8]) -> String {
+    format!("sha256:{}", hex(&Sha256::digest(data)))
+  }
+
+  fn build_dual_signed_pkg(
+    v1_key: &SigningKey,
+    v2_key: &HybridKeyPairV2,
+    v2_domain: HybridDomain,
+  ) -> serde_json::Value {
+    let body = serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": "com.generic.dns-cache.flush",
+      "version": "1.0.0",
+      "metadata": {
+        "name": "Flush DNS Cache",
+        "description": "Flushes DNS resolver cache",
+        "category": "network",
+        "platform": ["macos", "linux", "windows"],
+        "tags": ["dns", "flush"]
+      },
+      "diagnostics": { "detection_rules": ["CHECK_DNS resolves 'www.google.com' == false"] },
+      "execution": { "steps": [] },
+      "rollback": { "steps": [] }
+    });
+    let content_hash = justfixit_jfx::recompute_content_hash(&body).unwrap();
+    let content_hash_sha384 = justfixit_jfx::recompute_content_hash_sha384(&body).unwrap();
+    let canonical = justfixit_jfx::canonical_package_bytes(&body).unwrap();
+    let v1_sig = hex(&v1_key.sign(content_hash.as_bytes()).to_bytes());
+    let v2_env = sign_hybrid_v2(v2_domain, &canonical, v2_key).unwrap();
+
+    let mut full = body;
+    full.as_object_mut().unwrap().insert(
+      "signatures".to_string(),
+      serde_json::json!({
+        "platform": { "signer": "justfixit.ai", "signature": v1_sig, "certificate": "cert" },
+        "content_hash": content_hash,
+        "content_hash_sha384": content_hash_sha384,
+        "signature_format": "ed25519",
+        "v2": v2_env
+      }),
+    );
+    full
+  }
+
+  fn build_v1_only_pkg(v1_key: &SigningKey) -> Vec<u8> {
+    let body = serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": "com.generic.dns-cache.flush",
+      "version": "1.0.0",
+      "metadata": {
+        "name": "Flush DNS Cache",
+        "description": "Flushes DNS resolver cache",
+        "category": "network",
+        "platform": ["macos", "linux", "windows"],
+        "tags": ["dns", "flush"]
+      },
+      "diagnostics": { "detection_rules": ["CHECK_DNS resolves 'www.google.com' == false"] },
+      "execution": { "steps": [] },
+      "rollback": { "steps": [] }
+    });
+    let content_hash = justfixit_jfx::recompute_content_hash(&body).unwrap();
+    let v1_sig = hex(&v1_key.sign(content_hash.as_bytes()).to_bytes());
+    let mut full = body;
+    full.as_object_mut().unwrap().insert(
+      "signatures".to_string(),
+      serde_json::json!({
+        "platform": { "signer": "justfixit.ai", "signature": v1_sig, "certificate": "cert" },
+        "content_hash": content_hash,
+        "signature_format": "ed25519"
+      }),
+    );
+    serde_json::to_vec(&full).unwrap()
+  }
+
+  fn sign_v1_domain(key: &SigningKey, domain: &[u8], payload: &[u8]) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(domain.len() + payload.len());
+    msg.extend_from_slice(domain);
+    msg.extend_from_slice(payload);
+    key.sign(&msg).to_bytes().to_vec()
+  }
+
+  async fn spawn_routes_server(routes: HashMap<String, Vec<u8>>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let routes = Arc::new(routes);
+    tokio::spawn(async move {
+      loop {
+        let Ok((mut stream, _)) = listener.accept().await else {
+          break;
+        };
+        let routes = Arc::clone(&routes);
+        tokio::spawn(async move {
+          let mut buf = [0u8; 4096];
+          let n = stream.read(&mut buf).await.unwrap_or(0);
+          let req = String::from_utf8_lossy(&buf[..n]);
+          let first = req.lines().next().unwrap_or("");
+          let path = first.split_whitespace().nth(1).unwrap_or("/");
+          let is_head = first.starts_with("HEAD");
+
+          let (status, body) = match routes.get(path) {
+            Some(bytes) => ("200 OK", bytes.as_slice()),
+            None => ("404 Not Found", b"not found".as_slice()),
+          };
+          let headers = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: \"v2-test\"\r\nConnection: close\r\n\r\n",
+            body.len()
+          );
+          let _ = stream.write_all(headers.as_bytes()).await;
+          if !is_head {
+            let _ = stream.write_all(body).await;
+          }
+          let _ = stream.flush().await;
+        });
+      }
+    });
+    format!("http://{addr}")
+  }
+
+  fn build_catalog_with_pkg_and_pack(sequence: u64, pkg_bytes: &[u8], pack_gz: &[u8]) -> Vec<u8> {
+    let pkg_hash = sha256_prefixed(pkg_bytes);
+    let pack_hash = sha256_prefixed(pack_gz);
+    serde_json::to_vec(&serde_json::json!({
+      "version": 1,
+      "updated_at": "2026-12-09T00:00:00Z",
+      "sequence": sequence,
+      "expires_at": "2099-01-01T00:00:00Z",
+      "packages": {
+        "com.generic.dns-cache.flush": {
+          "latest": "1.0.0",
+          "tier": 1,
+          "versions": {
+            "1.0.0": {
+              "hash": pkg_hash,
+              "size_kb": 1,
+              "platforms": ["macos", "linux", "windows"],
+              "min_agent": "0.1.0"
+            }
+          }
+        }
+      },
+      "signature_packs": {
+        "core-pqc": {
+          "version": "1.0.0",
+          "hash": pack_hash,
+          "size_bytes": pack_gz.len(),
+          "format": "jfxsig-v1",
+          "ring": "production"
+        }
+      }
+    }))
+    .unwrap()
+  }
+
+  fn sample_sigpack_gz() -> Vec<u8> {
+    let pack = SignaturePack {
+      schema_version: 1,
+      pack_id: "core-pqc".into(),
+      version: "1.0.0".into(),
+      sequence: 10,
+      rules: vec![SignatureRule {
+        id: "pqc-rule-1".into(),
+        category: "adware".into(),
+        severity: "high".into(),
+        description: "Test PQC rule".into(),
+        pattern: "bad-pqc.example".into(),
+        recommended_package_id: Some("com.generic.dns-cache.flush".into()),
+        indicator_kind: None,
+      }],
+    };
+    encode_signature_pack(&pack).unwrap()
+  }
+
+  #[tokio::test]
+  async fn hybrid_v2_required_syncs_and_verifies_catalog_package_and_sigpack() {
+    let v1_key = SigningKey::generate(&mut OsRng);
+    let v1_pub = hex(&v1_key.verifying_key().to_bytes());
+    let v2_key = HybridKeyPairV2::generate("prod-pqc-2026").unwrap();
+
+    let pkg_bytes =
+      serde_json::to_vec(&build_dual_signed_pkg(&v1_key, &v2_key, HybridDomain::Jfx)).unwrap();
+    let pack_gz = sample_sigpack_gz();
+    let pack_sig_v2 =
+      serde_json::to_vec(&sign_hybrid_v2(HybridDomain::Sigpack, &pack_gz, &v2_key).unwrap())
+        .unwrap();
+
+    let catalog_raw = build_catalog_with_pkg_and_pack(10, &pkg_bytes, &pack_gz);
+    let catalog_sig_v2 =
+      serde_json::to_vec(&sign_hybrid_v2(HybridDomain::Catalog, &catalog_raw, &v2_key).unwrap())
+        .unwrap();
+
+    // Pure v2 CDN (no v1 catalog.json.sig or .jfxsig.gz.sig sidecars at all!)
+    let mut routes = HashMap::new();
+    routes.insert("/catalog.json".into(), catalog_raw);
+    routes.insert("/catalog.json.sig.v2".into(), catalog_sig_v2);
+    routes.insert(
+      "/packages/com.generic.dns-cache.flush/1.0.0.jfx".into(),
+      pkg_bytes,
+    );
+    routes.insert("/signature-packs/core-pqc/1.0.0.jfxsig.gz".into(), pack_gz);
+    routes.insert(
+      "/signature-packs/core-pqc/1.0.0.jfxsig.gz.sig.v2".into(),
+      pack_sig_v2,
+    );
+    let base = spawn_routes_server(routes).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let index_path = dir.path().join("jfx-index.db");
+    // Configuring hybrid v2 keys defaults policy to HybridV2Required
+    let svc = SyncService::new(dir.path(), &index_path, &base, Some(v1_pub))
+      .with_require_signed_catalog(true)
+      .with_hybrid_v2_keys(vec![v2_key.public_key().clone()]);
+
+    let report = svc.sync_and_reindex().await.unwrap();
+    assert!(
+      report.skipped_reason.is_none(),
+      "unexpected skip: {report:?}"
+    );
+    assert_eq!(report.packages_added, vec!["com.generic.dns-cache.flush"]);
+    assert_eq!(report.signature_packs_added, vec!["core-pqc"]);
+
+    // Verify on-disk active A/B slot re-verifies strictly under HybridV2Required
+    let loaded_packs = load_active_signature_packs_with_policy(
+      dir.path(),
+      RolloutRing::Production,
+      &[],
+      std::slice::from_ref(v2_key.public_key()),
+      SignatureVerificationPolicy::HybridV2Required,
+    )
+    .expect("promoted A/B slot must verify strictly under HybridV2Required");
+    assert_eq!(loaded_packs.len(), 1);
+    assert_eq!(loaded_packs[0].pack_id, "core-pqc");
+  }
+
+  #[tokio::test]
+  async fn hybrid_v2_required_rejects_v1_only_package_catalog_and_sigpack() {
+    let v1_key = SigningKey::generate(&mut OsRng);
+    let v1_pub = hex(&v1_key.verifying_key().to_bytes());
+    let v2_key = HybridKeyPairV2::generate("prod-pqc-2026").unwrap();
+
+    // 1. v1-only catalog rejected under HybridV2Required
+    let pkg_v2 =
+      serde_json::to_vec(&build_dual_signed_pkg(&v1_key, &v2_key, HybridDomain::Jfx)).unwrap();
+    let pack_gz = sample_sigpack_gz();
+    let cat_raw = build_catalog_with_pkg_and_pack(10, &pkg_v2, &pack_gz);
+    let cat_v1_sig = sign_v1_domain(&v1_key, CATALOG_SIG_DOMAIN, &cat_raw);
+    let mut routes = HashMap::new();
+    routes.insert("/catalog.json".into(), cat_raw.clone());
+    routes.insert("/catalog.json.sig".into(), cat_v1_sig);
+    let base = spawn_routes_server(routes).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let index_path = dir.path().join("jfx-index.db");
+    let svc = SyncService::new(dir.path(), &index_path, &base, Some(v1_pub.clone()))
+      .with_require_signed_catalog(true)
+      .with_hybrid_v2_keys(vec![v2_key.public_key().clone()]);
+    let report = svc.sync_and_reindex().await.unwrap();
+    assert_eq!(
+      report.skipped_reason.as_deref(),
+      Some("missing_catalog_signature_v2"),
+      "v1-only catalog must be rejected under HybridV2Required"
+    );
+
+    // 2. Valid v2 catalog + v1-only package + valid v2 sigpack -> package rejected, slot NOT promoted
+    let v1_only_pkg = build_v1_only_pkg(&v1_key);
+    let cat_raw2 = build_catalog_with_pkg_and_pack(11, &v1_only_pkg, &pack_gz);
+    let cat_sig_v2 =
+      serde_json::to_vec(&sign_hybrid_v2(HybridDomain::Catalog, &cat_raw2, &v2_key).unwrap())
+        .unwrap();
+    let pack_sig_v2 =
+      serde_json::to_vec(&sign_hybrid_v2(HybridDomain::Sigpack, &pack_gz, &v2_key).unwrap())
+        .unwrap();
+    let mut routes2 = HashMap::new();
+    routes2.insert("/catalog.json".into(), cat_raw2);
+    routes2.insert("/catalog.json.sig.v2".into(), cat_sig_v2);
+    routes2.insert(
+      "/packages/com.generic.dns-cache.flush/1.0.0.jfx".into(),
+      v1_only_pkg,
+    );
+    routes2.insert(
+      "/signature-packs/core-pqc/1.0.0.jfxsig.gz".into(),
+      pack_gz.clone(),
+    );
+    routes2.insert(
+      "/signature-packs/core-pqc/1.0.0.jfxsig.gz.sig.v2".into(),
+      pack_sig_v2,
+    );
+    let base2 = spawn_routes_server(routes2).await;
+
+    let dir2 = tempfile::tempdir().unwrap();
+    let svc2 = SyncService::new(
+      dir2.path(),
+      &dir2.path().join("jfx-index.db"),
+      &base2,
+      Some(v1_pub.clone()),
+    )
+    .with_require_signed_catalog(true)
+    .with_hybrid_v2_keys(vec![v2_key.public_key().clone()]);
+    let report2 = svc2.sync_and_reindex().await.unwrap();
+    assert!(
+      report2.packages_added.is_empty(),
+      "v1-only package must be rejected under HybridV2Required"
+    );
+    assert_eq!(
+      GenerationStore::open(dir2.path())
+        .unwrap()
+        .state()
+        .active_sequence,
+      0,
+      "failed package verification must not promote A/B slot"
+    );
+
+    // 3. Valid v2 catalog + valid v2 package + v1-only sigpack -> sigpack rejected, slot NOT promoted
+    let cat_raw3 = build_catalog_with_pkg_and_pack(12, &pkg_v2, &pack_gz);
+    let cat_sig_v2_3 =
+      serde_json::to_vec(&sign_hybrid_v2(HybridDomain::Catalog, &cat_raw3, &v2_key).unwrap())
+        .unwrap();
+    let pack_sig_v1 = sign_v1_domain(&v1_key, SIGPACK_SIG_DOMAIN, &pack_gz);
+    let mut routes3 = HashMap::new();
+    routes3.insert("/catalog.json".into(), cat_raw3);
+    routes3.insert("/catalog.json.sig.v2".into(), cat_sig_v2_3);
+    routes3.insert(
+      "/packages/com.generic.dns-cache.flush/1.0.0.jfx".into(),
+      pkg_v2,
+    );
+    routes3.insert("/signature-packs/core-pqc/1.0.0.jfxsig.gz".into(), pack_gz);
+    routes3.insert(
+      "/signature-packs/core-pqc/1.0.0.jfxsig.gz.sig".into(),
+      pack_sig_v1,
+    );
+    let base3 = spawn_routes_server(routes3).await;
+
+    let dir3 = tempfile::tempdir().unwrap();
+    let svc3 = SyncService::new(
+      dir3.path(),
+      &dir3.path().join("jfx-index.db"),
+      &base3,
+      Some(v1_pub),
+    )
+    .with_require_signed_catalog(true)
+    .with_hybrid_v2_keys(vec![v2_key.public_key().clone()]);
+    let report3 = svc3.sync_and_reindex().await.unwrap();
+    assert!(
+      report3.signature_packs_added.is_empty(),
+      "v1-only sigpack must be rejected under HybridV2Required"
+    );
+    assert_eq!(
+      GenerationStore::open(dir3.path())
+        .unwrap()
+        .state()
+        .active_sequence,
+      0
+    );
+  }
+
+  #[tokio::test]
+  async fn rejects_cross_domain_and_downgrade_attempts_fail_closed() {
+    let v1_key = SigningKey::generate(&mut OsRng);
+    let v1_pub = hex(&v1_key.verifying_key().to_bytes());
+    let v2_key = HybridKeyPairV2::generate("prod-pqc-2026").unwrap();
+
+    // Cross-domain package: HybridDomain::Catalog envelope placed in package signatures.v2
+    let cross_pkg = serde_json::to_vec(&build_dual_signed_pkg(
+      &v1_key,
+      &v2_key,
+      HybridDomain::Catalog,
+    ))
+    .unwrap();
+    let pack_gz = sample_sigpack_gz();
+    let cat_raw = build_catalog_with_pkg_and_pack(20, &cross_pkg, &pack_gz);
+    let cat_v1_sig = sign_v1_domain(&v1_key, CATALOG_SIG_DOMAIN, &cat_raw);
+    let cat_v2_sig =
+      serde_json::to_vec(&sign_hybrid_v2(HybridDomain::Catalog, &cat_raw, &v2_key).unwrap())
+        .unwrap();
+    // Cross-domain sigpack: signed with HybridDomain::Catalog instead of HybridDomain::Sigpack
+    let bad_pack_v2_sig =
+      serde_json::to_vec(&sign_hybrid_v2(HybridDomain::Catalog, &pack_gz, &v2_key).unwrap())
+        .unwrap();
+    let pack_v1_sig = sign_v1_domain(&v1_key, SIGPACK_SIG_DOMAIN, &pack_gz);
+
+    let mut routes = HashMap::new();
+    routes.insert("/catalog.json".into(), cat_raw.clone());
+    routes.insert("/catalog.json.sig".into(), cat_v1_sig.clone());
+    routes.insert("/catalog.json.sig.v2".into(), cat_v2_sig);
+    routes.insert(
+      "/packages/com.generic.dns-cache.flush/1.0.0.jfx".into(),
+      cross_pkg,
+    );
+    routes.insert(
+      "/signature-packs/core-pqc/1.0.0.jfxsig.gz".into(),
+      pack_gz.clone(),
+    );
+    routes.insert(
+      "/signature-packs/core-pqc/1.0.0.jfxsig.gz.sig".into(),
+      pack_v1_sig,
+    );
+    routes.insert(
+      "/signature-packs/core-pqc/1.0.0.jfxsig.gz.sig.v2".into(),
+      bad_pack_v2_sig,
+    );
+    let base = spawn_routes_server(routes).await;
+
+    // Even under DualTransition { require_v2_when_present: true } with valid v1 signatures,
+    // cross-domain v2 signatures MUST fail closed (never fall back to v1).
+    let dir = tempfile::tempdir().unwrap();
+    let svc = SyncService::new(
+      dir.path(),
+      &dir.path().join("jfx-index.db"),
+      &base,
+      Some(v1_pub.clone()),
+    )
+    .with_require_signed_catalog(true)
+    .with_hybrid_v2_keys(vec![v2_key.public_key().clone()])
+    .with_signature_policy(SignatureVerificationPolicy::DualTransition {
+      require_v2_when_present: true,
+    });
+    let report = svc.sync_and_reindex().await.unwrap();
+    assert!(
+      report.packages_added.is_empty(),
+      "cross-domain v2 package signature must fail closed even in DualTransition"
+    );
+    assert!(
+      report.signature_packs_added.is_empty(),
+      "cross-domain v2 sigpack signature must fail closed even in DualTransition"
+    );
+
+    // Cross-domain catalog.json.sig.v2 (signed under HybridDomain::Jfx) with valid v1 sig -> MUST fail closed
+    let bad_cat_v2_sig =
+      serde_json::to_vec(&sign_hybrid_v2(HybridDomain::Jfx, &cat_raw, &v2_key).unwrap()).unwrap();
+    let mut routes_cat = HashMap::new();
+    routes_cat.insert("/catalog.json".into(), cat_raw);
+    routes_cat.insert("/catalog.json.sig".into(), cat_v1_sig);
+    routes_cat.insert("/catalog.json.sig.v2".into(), bad_cat_v2_sig);
+    let base_cat = spawn_routes_server(routes_cat).await;
+
+    let dir_cat = tempfile::tempdir().unwrap();
+    let svc_cat = SyncService::new(
+      dir_cat.path(),
+      &dir_cat.path().join("jfx-index.db"),
+      &base_cat,
+      Some(v1_pub.clone()),
+    )
+    .with_require_signed_catalog(true)
+    .with_hybrid_v2_keys(vec![v2_key.public_key().clone()])
+    .with_signature_policy(SignatureVerificationPolicy::DualTransition {
+      require_v2_when_present: true,
+    });
+    let report_cat = svc_cat.sync_and_reindex().await.unwrap();
+    assert_eq!(
+      report_cat.skipped_reason.as_deref(),
+      Some("invalid_catalog_signature"),
+      "cross-domain catalog.json.sig.v2 must never fall back to v1"
+    );
+
+    // Downgrade attempt: strip `signatures.v2` while leaving `content_hash_sha384` + valid v1 sig
+    let mut stripped_val = build_dual_signed_pkg(&v1_key, &v2_key, HybridDomain::Jfx);
+    stripped_val
+      .get_mut("signatures")
+      .unwrap()
+      .as_object_mut()
+      .unwrap()
+      .remove("v2");
+    let stripped_bytes = serde_json::to_vec(&stripped_val).unwrap();
+    assert!(
+      svc
+        .verify_signature("com.generic.dns-cache.flush", "1.0.0", &stripped_bytes)
+        .is_err(),
+      "stripped v2 downgrade attempt must fail closed even in DualTransition"
+    );
+  }
+
+  #[tokio::test]
+  async fn hybrid_v2_required_rejects_unsigned_404_catalog_even_when_require_signed_catalog_false()
+  {
+    let v1_key = SigningKey::generate(&mut OsRng);
+    let v1_pub = hex(&v1_key.verifying_key().to_bytes());
+    let v2_key = HybridKeyPairV2::generate("prod-pqc-2026").unwrap();
+
+    let pkg_v2 =
+      serde_json::to_vec(&build_dual_signed_pkg(&v1_key, &v2_key, HybridDomain::Jfx)).unwrap();
+    let pack_gz = sample_sigpack_gz();
+    let cat_raw = build_catalog_with_pkg_and_pack(30, &pkg_v2, &pack_gz);
+
+    // Server serves ONLY /catalog.json (404 for both catalog.json.sig and catalog.json.sig.v2)
+    let mut routes = HashMap::new();
+    routes.insert("/catalog.json".into(), cat_raw);
+    routes.insert(
+      "/packages/com.generic.dns-cache.flush/1.0.0.jfx".into(),
+      pkg_v2,
+    );
+    let base = spawn_routes_server(routes).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let svc = SyncService::new(
+      dir.path(),
+      &dir.path().join("jfx-index.db"),
+      &base,
+      Some(v1_pub),
+    )
+    .with_require_signed_catalog(false)
+    .with_hybrid_v2_keys(vec![v2_key.public_key().clone()]);
+
+    let report = svc.sync_and_reindex().await.unwrap();
+    assert_eq!(
+      report.skipped_reason.as_deref(),
+      Some("missing_catalog_signature_v2"),
+      "404 for both .sig and .sig.v2 MUST fail closed under HybridV2Required even when require_signed_catalog=false"
+    );
+    assert!(report.packages_added.is_empty());
   }
 }

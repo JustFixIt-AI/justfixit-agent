@@ -126,6 +126,53 @@ pub struct HybridPublicKeyV2 {
   pub ml_dsa_87_pub_b64: String,
 }
 
+/// Cryptographic signature verification policy governing legacy v1 Ed25519 vs
+/// hybrid v2 (`ML-DSA-87 + ECDSA P-384 / SHA-384`) enforcement (`ADR-019` / `BUG-055`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum SignatureVerificationPolicy {
+  /// Fail closed unless a valid hybrid v2 dual signature (`ML-DSA-87 + ECDSA P-384`)
+  /// verifies against a trusted hybrid v2 key. Legacy v1-only artifacts are rejected.
+  HybridV2Required,
+  /// Controlled transition policy accepting legacy v1 Ed25519 artifacts ONLY when
+  /// no hybrid v2 signature material is present.
+  ///
+  /// Anti-downgrade invariant: whenever an artifact carries a v2 signature envelope
+  /// (or `content_hash_sha384` marker) and `require_v2_when_present` is `true`
+  /// (or trusted hybrid v2 keys are configured), full hybrid v2 verification MUST
+  /// succeed — corrupt, forged, stripped, or cross-domain v2 envelopes always fail
+  /// closed rather than falling back to v1.
+  DualTransition {
+    /// Enforce hybrid v2 verification whenever v2 signature material is present.
+    #[serde(default = "default_require_v2_when_present")]
+    require_v2_when_present: bool,
+  },
+}
+
+const fn default_require_v2_when_present() -> bool {
+  true
+}
+
+impl SignatureVerificationPolicy {
+  /// Default policy derived from whether trusted hybrid v2 public keys are configured:
+  /// - Non-empty hybrid key set -> [`Self::HybridV2Required`]
+  /// - Empty hybrid key set -> [`Self::DualTransition`] with `require_v2_when_present: true`
+  pub const fn default_for_hybrid_keys(trusted_v2_keys: &[HybridPublicKeyV2]) -> Self {
+    if trusted_v2_keys.is_empty() {
+      Self::DualTransition {
+        require_v2_when_present: true,
+      }
+    } else {
+      Self::HybridV2Required
+    }
+  }
+
+  /// Returns `true` if this policy unconditionally requires hybrid v2 signatures.
+  pub const fn requires_hybrid_v2(self) -> bool {
+    matches!(self, Self::HybridV2Required)
+  }
+}
+
 /// Typed representation of a JFX package `signatures` block supporting both v1
 /// Ed25519 fields and additive v2 hybrid PQC fields (`ADR-019` Phase 2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -577,6 +624,38 @@ pub fn decode_envelope_v2_header(header: &str) -> Result<SignatureEnvelopeV2, Hy
     .decode(trimmed)
     .map_err(|e| HybridV2Error::InvalidEnvelope(format!("invalid base64url header: {e}")))?;
   parse_envelope_v2_json(&decoded)
+}
+
+/// Validate a [`HybridPublicKeyV2`] bundle (`key_id`, 120-byte P-384 DER SPKI,
+/// and 2,592-byte FIPS 204 ML-DSA-87 public key) fail-closed.
+pub fn validate_hybrid_public_key_v2(key: &HybridPublicKeyV2) -> Result<(), HybridV2Error> {
+  validate_key_id(&key.key_id)?;
+  let _ = extract_p384_raw_point_from_spki(&key.p384_spki_b64)?;
+  let ml_pub_vec = BASE64_STD
+    .decode(&key.ml_dsa_87_pub_b64)
+    .map_err(|e| HybridV2Error::InvalidPublicKey(format!("invalid ML-DSA-87 pub base64: {e}")))?;
+  let ml_pub_arr: [u8; ml_dsa_87::PK_LEN] = ml_pub_vec.try_into().map_err(|v: Vec<u8>| {
+    HybridV2Error::InvalidPublicKey(format!(
+      "expected {ML_DSA_87_PUBLIC_KEY_BYTES}-byte ML-DSA-87 public key, got {} bytes",
+      v.len()
+    ))
+  })?;
+  let _ = ml_dsa_87::PublicKey::try_from_bytes(ml_pub_arr)
+    .map_err(|e| HybridV2Error::InvalidPublicKey(format!("invalid ML-DSA-87 public key: {e}")))?;
+  Ok(())
+}
+
+/// Returns `true` if a raw JFX JSON document's `signatures` object carries any
+/// hybrid v2 signature material (`signatures.v2` or `signatures.content_hash_sha384`).
+///
+/// Used by [`SignatureVerificationPolicy::DualTransition`] to detect both intact
+/// v2 envelopes and partial downgrade tampering (such as stripping `signatures.v2`
+/// while leaving `content_hash_sha384` behind).
+pub fn package_has_v2_signature_material(raw: &serde_json::Value) -> bool {
+  raw
+    .get("signatures")
+    .and_then(|v| v.as_object())
+    .is_some_and(|sigs| sigs.contains_key("v2") || sigs.contains_key("content_hash_sha384"))
 }
 
 /// Verify a JFX package's hybrid v2 dual signature (`signatures.v2`) AND canonical

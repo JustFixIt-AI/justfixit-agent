@@ -1,0 +1,19 @@
+# Reviewed gitleaks findings for JustFixIt-AI/justfixit-agent.
+# One entry per finding as repo-relative "path:rule:line" (line-pinned on purpose:
+# if a line moves or changes, the finding reappears and must be re-reviewed).
+# Never add an entry for a real credential; remove real credentials from source instead.
+#
+# Synthetic placeholder env var names in provider unit tests ("NONEXISTENT_KEY_FOR_TEST_12345")
+packages/local-agent/crates/justfixit-agent/src/llm/providers/openai_compatible.rs:generic-api-key:666
+packages/local-agent/crates/justfixit-agent/src/llm/providers/openai_compatible.rs:generic-api-key:683
+packages/local-agent/crates/justfixit-agent/src/llm/providers/openai_compatible.rs:generic-api-key:704
+# Deterministic Ed25519 signature golden vector over synthetic [0x11u8; 32] test key
+packages/local-agent/crates/justfixit-desktop/src-tauri/src/remote_config.rs:generic-api-key:942
+# Synthetic GitHub-token-shaped & PEM strings that log redactor unit tests must redact
+packages/local-agent/crates/justfixit-agent/src/logging/redact.rs:github-pat:473
+packages/local-agent/crates/justfixit-agent/src/logging/redact.rs:github-pat:618
+packages/local-agent/crates/justfixit-agent/src/logging/redact.rs:private-key:625
+# Synthetic secret patterns that sensitive-data detector unit tests must detect
+packages/local-agent/crates/justfixit-agent/src/privacy/sensitive_detector.rs:generic-api-key:286
+packages/local-agent/crates/justfixit-agent/src/privacy/sensitive_detector.rs:private-key:336
+packages/local-agent/crates/justfixit-agent/src/privacy/sensitive_detector.rs:slack-bot-token:382

@@ -305,6 +305,31 @@ impl CatalogSync {
     Ok(Some(sig))
   }
 
+  /// Download the detached hybrid v2 (`ML-DSA-87 + ECDSA P-384`) signature
+  /// sidecar (`catalog.json.sig.v2`) for the catalog (`ADR-019` / `BUG-055`).
+  ///
+  /// Returns `Ok(None)` when the server responds `404 Not Found`; callers
+  /// enforcing `HybridV2Required` treat `Ok(None)` as fail-closed rejection.
+  pub async fn download_catalog_signature_v2(&self) -> Result<Option<Vec<u8>>, SyncError> {
+    self.ensure_trusted_base()?;
+    let url = format!("{}/catalog.json.sig.v2", self.cdn_base_url);
+    let resp = self.client.get(&url).send().await?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+      return Ok(None);
+    }
+    if !status.is_success() {
+      let raw = read_body_bounded(resp, 4096).await.unwrap_or_default();
+      let body = String::from_utf8_lossy(&raw).chars().take(200).collect();
+      return Err(SyncError::HttpStatus {
+        status: status.as_u16(),
+        body,
+      });
+    }
+    let sig = read_body_bounded(resp, justfixit_jfx::MAX_ENVELOPE_V2_HEADER_BYTES).await?;
+    Ok(Some(sig))
+  }
+
   /// Download a single package file from CDN and verify its SHA-256 hash.
   ///
   /// `expected_hash` is the catalog's `hash`: `sha256:` of the raw `.jfx`
@@ -421,6 +446,82 @@ impl CatalogSync {
       });
     }
     read_body_bounded(resp, 1024).await
+  }
+
+  /// Download the optional detached v1 Ed25519 signature (`<version>.jfxsig.gz.sig`)
+  /// for a signature pack, returning `Ok(None)` on `404 Not Found` so pure hybrid v2
+  /// CDNs do not fail when only `.sig.v2` is published.
+  pub async fn download_signature_pack_signature_optional(
+    &self,
+    pack_id: &str,
+    version: &str,
+  ) -> Result<Option<Vec<u8>>, SyncError> {
+    self.ensure_trusted_base()?;
+    if !super::resilience::is_safe_pack_segment(pack_id)
+      || !super::resilience::is_safe_pack_segment(version)
+    {
+      return Err(SyncError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        format!("unsafe signature pack path segment: {pack_id}@{version}"),
+      )));
+    }
+    let url = format!(
+      "{}/signature-packs/{}/{}.jfxsig.gz.sig",
+      self.cdn_base_url, pack_id, version
+    );
+    let resp = self.client.get(&url).send().await?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+      return Ok(None);
+    }
+    if !status.is_success() {
+      let raw = read_body_bounded(resp, 4096).await.unwrap_or_default();
+      return Err(SyncError::HttpStatus {
+        status: status.as_u16(),
+        body: String::from_utf8_lossy(&raw).chars().take(200).collect(),
+      });
+    }
+    read_body_bounded(resp, 1024).await.map(Some)
+  }
+
+  /// Download the detached hybrid v2 (`ML-DSA-87 + ECDSA P-384`) signature
+  /// (`<version>.jfxsig.gz.sig.v2`) for a signature pack (`ADR-019` / `BUG-055`).
+  ///
+  /// Returns `Ok(None)` on `404 Not Found`; callers enforcing `HybridV2Required`
+  /// reject missing `.sig.v2` fail-closed.
+  pub async fn download_signature_pack_signature_v2(
+    &self,
+    pack_id: &str,
+    version: &str,
+  ) -> Result<Option<Vec<u8>>, SyncError> {
+    self.ensure_trusted_base()?;
+    if !super::resilience::is_safe_pack_segment(pack_id)
+      || !super::resilience::is_safe_pack_segment(version)
+    {
+      return Err(SyncError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        format!("unsafe signature pack path segment: {pack_id}@{version}"),
+      )));
+    }
+    let url = format!(
+      "{}/signature-packs/{}/{}.jfxsig.gz.sig.v2",
+      self.cdn_base_url, pack_id, version
+    );
+    let resp = self.client.get(&url).send().await?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+      return Ok(None);
+    }
+    if !status.is_success() {
+      let raw = read_body_bounded(resp, 4096).await.unwrap_or_default();
+      return Err(SyncError::HttpStatus {
+        status: status.as_u16(),
+        body: String::from_utf8_lossy(&raw).chars().take(200).collect(),
+      });
+    }
+    read_body_bounded(resp, justfixit_jfx::MAX_ENVELOPE_V2_HEADER_BYTES)
+      .await
+      .map(Some)
   }
 
   /// Persist the ETag of the last downloaded catalog, so the next poll can

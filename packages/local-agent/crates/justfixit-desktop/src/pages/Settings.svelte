@@ -27,27 +27,95 @@
   let catalogStatus = $state<string | null>(null);
   let catalogError = $state<string | null>(null);
 
+  interface EgressFlags {
+    local_only_env: boolean;
+    community_build: boolean;
+    hosted_billing_disabled: boolean;
+  }
+
+  let settingsLoaded = $state(false);
+  let runtimeLocalOnlyEnv = $state(false);
+  let runtimeCommunityBuild = $state(false);
+  let runtimeHostedBillingDisabled = $state(false);
+
+  function isCommunityBuildEnv(): boolean {
+    const raw = String(import.meta.env.VITE_JUSTFIXIT_COMMUNITY_BUILD ?? "")
+      .trim()
+      .toLowerCase();
+    return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+  }
+
+  const isCommunityBuild = $derived(
+    isCommunityBuildEnv() || runtimeCommunityBuild || settings.localOnly || runtimeLocalOnlyEnv,
+  );
+  const hostedBillingEnabled = $derived(
+    settingsLoaded
+      && !settings.localOnly
+      && !runtimeLocalOnlyEnv
+      && !isCommunityBuild
+      && !runtimeHostedBillingDisabled,
+  );
+
   $effect(() => {
     void account.photoUrl;
     avatarFailed = false;
   });
 
   onMount(() => {
-    settings.load();
+    let disposed = false;
     account.load();
     permissions.load();
-    billing.load();
     knowledge.load();
+
+    const loadEgressFlags = async (): Promise<EgressFlags> => {
+      try {
+        const resp = await invoke<EgressFlags>("get_egress_flags");
+        return {
+          local_only_env: Boolean(resp?.local_only_env),
+          community_build: Boolean(resp?.community_build),
+          hosted_billing_disabled: Boolean(resp?.hosted_billing_disabled),
+        };
+      } catch {
+        return {
+          local_only_env: false,
+          community_build: false,
+          hosted_billing_disabled: false,
+        };
+      }
+    };
+
+    // Load persisted settings and runtime egress flags before deciding whether
+    // to query hosted billing, and block window-focus refreshes until both
+    // resolve so local-only/community builds issue ZERO billing requests (ISSUE-009).
+    void Promise.all([settings.load(), loadEgressFlags()]).then(([, flags]) => {
+      if (disposed) return;
+      runtimeLocalOnlyEnv = flags.local_only_env;
+      runtimeCommunityBuild = flags.community_build;
+      runtimeHostedBillingDisabled = flags.hosted_billing_disabled;
+      settingsLoaded = true;
+
+      if (hostedBillingEnabled) {
+        void billing.load();
+      } else {
+        billing.clear();
+      }
+    });
 
     // System Settings and browser-based Stripe Checkout/Billing Portal run in
     // external apps — refresh permissions and billing state on focus so plan
     // changes take effect immediately without restarting (BUG-022).
     const refreshOnFocus = () => {
       permissions.load();
-      billing.load();
+      if (!settingsLoaded) return;
+      if (hostedBillingEnabled) {
+        void billing.load();
+      }
     };
     window.addEventListener("focus", refreshOnFocus);
-    return () => window.removeEventListener("focus", refreshOnFocus);
+    return () => {
+      disposed = true;
+      window.removeEventListener("focus", refreshOnFocus);
+    };
   });
 
   async function handleSave() {
@@ -323,26 +391,28 @@
                     <span class="version-badge permission-badge-warning">{permissions.outstandingCount} permissions needed</span>
                   {/if}
                 </div>
-                <div class="legal-item">
-                  <span class="legal-label">Plan</span>
-                  {#if billing.loading}
-                    <span class="version-badge permission-badge-checking">Checking…</span>
-                  {:else if billing.error}
-                    <span class="version-badge permission-badge-warning">Unavailable</span>
-                  {:else}
-                    <span class="version-badge">
-                      {billing.planLabel}{#if billing.info?.status && billing.info.status !== "active"} ({billing.info.status.replace(/_/g, " ")}){/if}
-                    </span>
-                    {#if billing.info?.currentPeriodEnd}
-                      <span class="legal-value">
-                        {billing.info.cancelAtPeriodEnd ? "Cancels" : "Renews"} on {new Date(billing.info.currentPeriodEnd).toLocaleDateString()}
+                {#if hostedBillingEnabled}
+                  <div class="legal-item" data-testid="settings-billing-section">
+                    <span class="legal-label">Plan</span>
+                    {#if billing.loading}
+                      <span class="version-badge permission-badge-checking">Checking…</span>
+                    {:else if billing.error}
+                      <span class="version-badge permission-badge-warning">Unavailable</span>
+                    {:else}
+                      <span class="version-badge">
+                        {billing.planLabel}{#if billing.info?.status && billing.info.status !== "active"} ({billing.info.status.replace(/_/g, " ")}){/if}
                       </span>
+                      {#if billing.info?.currentPeriodEnd}
+                        <span class="legal-value">
+                          {billing.info.cancelAtPeriodEnd ? "Cancels" : "Renews"} on {new Date(billing.info.currentPeriodEnd).toLocaleDateString()}
+                        </span>
+                      {/if}
                     {/if}
-                  {/if}
-                </div>
+                  </div>
+                {/if}
               </div>
 
-              {#if !billing.loading}
+              {#if hostedBillingEnabled && !billing.loading}
                 {#if billing.error}
                   <button data-testid="settings-retry-billing" onclick={() => billing.load()} class="account-action-link">
                     Retry Plan Status
@@ -394,6 +464,20 @@
               <p class="setting-desc">Share anonymous crash and error reports (opt-in only)</p>
             </div>
             <input data-testid="settings-telemetry" data-checked={String(settings.telemetry)} type="checkbox" bind:checked={settings.telemetry} class="toggle" />
+          </label>
+
+          <label class="setting-row">
+            <div>
+              <p class="setting-title">Local-Only Mode (Zero Egress)</p>
+              <p class="setting-desc">Disable automatic update checks, remote manifest fetches, and hosted billing requests</p>
+            </div>
+            <input
+              data-testid="settings-local-only"
+              data-checked={String(settings.localOnly)}
+              type="checkbox"
+              bind:checked={settings.localOnly}
+              class="toggle"
+            />
           </label>
 
           <label class="setting-row">

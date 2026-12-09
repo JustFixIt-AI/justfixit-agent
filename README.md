@@ -6,7 +6,7 @@ fix, checks the result and rolls back if needed — plus the Tauri 2 desktop
 app (Svelte 5 UI) that people actually click.
 
 > **Status: source preview.** This repository is a curated snapshot of the
-> JustFixIt source, exported from source commit `9c919ec552a6`. Repository
+> JustFixIt source, exported from source commit `891af816759e`. Repository
 > history is not published. There is no public installer built from this
 > repository yet, and the hosted JustFixIt API is not open to community users
 > yet. See [docs/public/RELEASE_STATUS.md](docs/public/RELEASE_STATUS.md).
@@ -258,7 +258,8 @@ Optional agent features: `--features metal` (macOS GPU), `--features cuda`
 ```text
 justfixit-agent/
 ├── README.md, CONTRIBUTING.md
-├── LICENSE, NOTICE, TRADEMARKS.md         Apache-2.0, attribution, brand rules
+├── LICENSE, LICENSE-CC-BY-SA-4.0, NOTICE, TRADEMARKS.md  Apache-2.0, CC BY-SA 4.0, attribution, brand rules
+├── logo/ARTWORK-NOTICE.md                 brand artwork copyright & trademark notice
 ├── THIRD_PARTY_NOTICES.md, sbom.cdx.json  dependency licenses, CycloneDX SBOM
 ├── EXPORT_MANIFEST.json                   source commit, checks, SHA-256 per file
 ├── config/trust/
@@ -387,30 +388,33 @@ template is in `resources/`). Automatic repair is **off** by default
 On start the shell runs the **bootstrap**:
 
 1. Fetch the manifest from `https://justfixit.ai/downloads/manifest.json`
-   (override with an `https://` URL in `JUSTFIXIT_MANIFEST_URL`).
+   (override with a trusted `https://` URL in `JUSTFIXIT_MANIFEST_URL`,
+   **debug builds only — ignored in standard release builds**). When
+   `JUSTFIXIT_LOCAL_ONLY=1` (or persisted `local_only: true` in
+   `~/.justfixit/settings.json`) is set, bootstrap skips the remote manifest
+   fetch and component downloads completely (honored in both debug and release
+   builds).
 2. Refuse to continue if this shell is older than the manifest's minimum
    version (shows the update link) or if the manifest's kill switch is on.
 3. Download a missing or changed agent for this platform to `~/.justfixit/bin/`
    and require its SHA-256 to match. Release downloads also require a valid
-   Ed25519 signature under the key in `bootstrap.rs`. **Debug exception:** a
-   signature starting with `placeholder` skips Ed25519 verification after the
-   SHA-256 matches. An existing binary whose SHA-256 already matches is reused
-   without repeating the download signature check. Separately, a manifest hash
-   starting with `placeholder` means "use the agent already on disk" without
-   verifying it; that hash-based exception is not restricted to debug builds.
+   Ed25519 signature under the key in `bootstrap.rs`. **Debug-only exceptions:**
+   a signature or hash starting with `placeholder` is honored **only in debug
+   builds** (`cfg!(debug_assertions)`), never in release builds. An existing
+   binary whose SHA-256 and Ed25519 signature verify is reused without
+   re-downloading.
 4. Download the fix catalog to `~/.justfixit/cache/catalog.json` with the
    same checks. Model download is opt-in from the UI.
 5. Start the agent with `--ipc ~/.justfixit/agent.sock` (named pipe on
    Windows), passing `JUSTFIXIT_API_URL` and `JUSTFIXIT_CATALOG_URL`.
 
-So an unmodified source build still runs the **official** agent. To run your
-own agent from the desktop, serve a manifest over HTTPS whose agent hash is a
-`placeholder…` value, point `JUSTFIXIT_MANIFEST_URL` at it, and copy your
-build to `~/.justfixit/bin/`. This placeholder branch is not restricted to
-debug builds and does not verify that local binary. Only use a locally
-controlled manifest and binary for disposable development; do not distribute
-a placeholder manifest. **TODO (maintainers):** document a supported
-"local agent" developer mode.
+So an unmodified source build still runs the **official** agent unless you
+enable `JUSTFIXIT_LOCAL_ONLY=1` (or `local_only: true` in Settings). In debug
+builds only, you may also point `JUSTFIXIT_MANIFEST_URL` at a trusted HTTPS
+manifest whose agent hash is a `placeholder…` value and copy your build to
+`~/.justfixit/bin/`; release builds ignore both `JUSTFIXIT_MANIFEST_URL` and
+`placeholder…` hashes and fail closed. Only use a locally controlled manifest
+and binary for disposable development; do not distribute a placeholder manifest.
 
 ## Configuration (environment variables)
 
@@ -420,9 +424,11 @@ None are needed to build or test. All are optional at run time.
 | --- | --- | --- | --- |
 | `JUSTFIXIT_API_URL` (`REPAIR_API_URL` also read for cloud diagnosis) | agent, desktop | Repair API base URL | `https://api.justfixit.ai` |
 | `JUSTFIXIT_API_KEY` (or `REPAIR_API_KEY`) | agent | `jfx_…` key for the API | unset: cloud diagnosis is skipped ("not signed in"), reporters stay off |
-| `JUSTFIXIT_CATALOG_URL` | agent, desktop | Catalog base (or `…/catalog.json`) | last verified manifest's catalog, else the built-in published catalog |
-| `JUSTFIXIT_MANIFEST_URL` | desktop | Alternative `https://` bootstrap manifest | official manifest |
-| `JUSTFIXIT_UPDATER_ENDPOINT` | desktop | Alternative `https://` `latest.json` for the shell self-updater; updates are still verified against the built-in updater public key | `https://updates.justfixit.ai/latest.json` (from `tauri.conf.json`) |
+| `JUSTFIXIT_LOCAL_ONLY` | desktop | Zero-egress local-only mode (`1`/`true`/`yes`/`on` — **honored in both debug and release builds**, also persisted as `local_only: true` in `~/.justfixit/settings.json`): disables updater checks, remote bootstrap manifest fetches, remote catalog/config fetches, telemetry, and hosted billing requests | **off** (`false`) |
+| `VITE_JUSTFIXIT_COMMUNITY_BUILD` (build time) / `JUSTFIXIT_COMMUNITY_BUILD` | desktop | Community build flag (`1`/`true`): hides hosted billing UI controls in Settings and disables hosted billing HTTP requests | **off** |
+| `JUSTFIXIT_CATALOG_URL` | agent, desktop | Catalog base (or `…/catalog.json`); desktop override is **debug builds only (ignored in release builds)** | last verified manifest's catalog, else the built-in published catalog |
+| `JUSTFIXIT_MANIFEST_URL` | desktop | Alternative trusted `https://` bootstrap manifest — **debug builds only (ignored in standard release builds)**; non-promotable `qa-staging-feed` QA builds accept only `https://updates.justfixit.ai/releases/<ver>-test/manifest.json` | official manifest |
+| `JUSTFIXIT_UPDATER_ENDPOINT` | desktop | Alternative trusted `https://` `latest.json` for the shell self-updater — **debug builds only (ignored in release builds)**; updates are still verified against the built-in updater public key | `https://updates.justfixit.ai/latest.json` (from `tauri.conf.json`) |
 | `JUSTFIXIT_AUTO_REPAIR` | agent monitor | Let the monitor repair without a click (`true`/`1`/`yes`) | **off** |
 | `JUSTFIXIT_SCAN_INTERVAL_SECS` | agent monitor | Health scan interval | 300 |
 | `JUSTFIXIT_MAX_REPAIRS_PER_HOUR` | agent monitor | Repair rate cap | 3 (cooldown 15 min, 1 concurrent) |
@@ -460,9 +466,10 @@ service or to local-only behaviour):
 | `JUSTFIXIT_API_URL` | Your Repair API base URL (`https://…`). |
 | `JUSTFIXIT_API_KEY` | A key your API accepts. Without it, cloud diagnosis is skipped and the agent works locally. |
 | `JUSTFIXIT_CATALOG_URL` | Your catalog of JFX packages. Packages must be signed by a key the agent trusts (next rows). |
-| `JUSTFIXIT_UPDATER_ENDPOINT` | Your `latest.json`. Forks that ship their own builds should also change the updater public key in `tauri.conf.json`, because the override does not change which key is trusted. |
+| `JUSTFIXIT_LOCAL_ONLY=1` | Enable zero-egress local-only mode in **both debug and release builds** (skips updater, bootstrap manifest, remote catalog/config, telemetry, and hosted billing requests). |
+| `JUSTFIXIT_UPDATER_ENDPOINT` | **Debug builds only (ignored in release builds).** For release forks, change the updater endpoint and public key in `tauri.conf.json` at build time rather than relying on this env var. |
 | `JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX` | Run-time trust anchor override for development and testing. For real builds compile your key in with `JUSTFIXIT_BUILD_TRUSTED_KEY_FILE`. |
-| `JUSTFIXIT_MANIFEST_URL` | Your bootstrap manifest. Its agent and catalog entries must be signed by the distribution key in `bootstrap.rs`, so a fork that distributes its own agent must change that key and rebuild the shell. |
+| `JUSTFIXIT_MANIFEST_URL` | **Debug builds only (ignored in standard release builds).** For release forks, update `MANIFEST_URL` in `manifest.rs` and the distribution key in `bootstrap.rs` at build time and rebuild the shell. |
 
 The hosted Repair API is optional. Routes the agent uses that the hosted API
 implements include cloud diagnosis (`POST /api/v1/diagnose`) and outcome
@@ -504,7 +511,7 @@ Desktop UI (Svelte) ──Tauri commands──▶ Desktop shell (Rust) ──JSO
 | Bootstrap manifest + agent download | First run of the desktop | **TODO:** confirm behaviour when offline with an agent already installed. |
 | Catalog sync (`cache/sync_service.rs`) | Optional | Uses the cached catalog; fixes already cached still work. |
 | Remote config (`remote_config.rs`, `api.justfixit.ai/config/desktop.json`) | Optional; **not served by the hosted API yet** | Falls back to bundled defaults (this is what happens today). |
-| Shell updater (Tauri, `updates.justfixit.ai/latest.json`, override `JUSTFIXIT_UPDATER_ENDPOINT`) | Optional | No update. Installed 0.1.x apps have this URL built in, so if official updates move to GitHub Releases, `updates.justfixit.ai` must keep answering (as a redirect) or those installs stop updating. |
+| Shell updater (Tauri, `updates.justfixit.ai/latest.json`; debug-only override `JUSTFIXIT_UPDATER_ENDPOINT`) | Optional (skipped when `JUSTFIXIT_LOCAL_ONLY=1` or `local_only: true`) | No update. Installed 0.1.x apps have this URL built in, so if official updates move to GitHub Releases, `updates.justfixit.ai` must keep answering (as a redirect) or those installs stop updating. |
 | Repair API: cloud diagnosis (stage 3), outcome reports, billing | Optional | Stage 3 is skipped without a key; outcome reports are off by default. Local stages 1–2 still run. Scan reports target a route the hosted API does not serve yet (off by default). |
 | Local model | Optional | Routing falls back to signature matching. |
 | Sign-in (Firebase, Google, Apple) | Optional | Runs signed-out. |
@@ -634,7 +641,7 @@ Every pull request must include a
 | What you contribute | License you submit under | Notes |
 | --- | --- | --- |
 | Source code, Rust crates, desktop UI, docs, and test fixtures in this repo | **Apache License 2.0** | See [LICENSE](LICENSE) and [NOTICE](NOTICE). |
-| Community JFX fix packages submitted for the published fix catalog | **CC BY-SA 4.0** | Submitted unsigned via PR to [`JustFixIt-AI/justfixit-jfx`](https://github.com/JustFixIt-AI/justfixit-jfx); maintainers review, test, and co-sign with the official Ed25519 key. |
+| Community JFX fix packages submitted for the published fix catalog | **CC BY-SA 4.0** ([LICENSE-CC-BY-SA-4.0](LICENSE-CC-BY-SA-4.0)) | Submitted unsigned with `metadata.license: "CC-BY-SA-4.0"` via PR to [`JustFixIt-AI/justfixit-jfx`](https://github.com/JustFixIt-AI/justfixit-jfx); see [docs/public/CATALOG_LICENSE_POLICY.md](docs/public/CATALOG_LICENSE_POLICY.md). Maintainers review, test, and co-sign with the official Ed25519 key. |
 | Brand names, logos, and mascot artwork | **Reserved** ([TRADEMARKS.md](TRADEMARKS.md)) | Not licensed under Apache-2.0; forks must replace brand assets. |
 
 ## Open source
@@ -655,8 +662,9 @@ Every pull request must include a
   [packages/local-agent/NOTICE](packages/local-agent/NOTICE).
   Copyright 2026 JustFixIt.AI LLC.
 - **Fix catalog:** the official signed JFX fix catalog is published separately
-  under **CC BY-SA 4.0**. Packages under `fixtures/` in this repository are
-  Apache-2.0 test data.
+  under **CC BY-SA 4.0** — see [LICENSE-CC-BY-SA-4.0](LICENSE-CC-BY-SA-4.0) and
+  [docs/public/CATALOG_LICENSE_POLICY.md](docs/public/CATALOG_LICENSE_POLICY.md).
+  Packages under `fixtures/` in this repository are Apache-2.0 test data.
 - **Brand:** the JustFixIt name, logo and mascot icon/artwork are reserved and
   not licensed under Apache-2.0. You may redistribute those files unmodified
   with the source and in unmodified official builds; forks must replace them.

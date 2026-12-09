@@ -42,7 +42,7 @@ contributors:
 | Contribution | Include in the patch |
 | --- | --- |
 | Bug fix | Minimal reproducer, regression test that fails without the fix, relevant tests/build/lint, the affected `CHANGELOG.md` (where present), and affected docs |
-| JFX package | [Authoring workflow](DEVELOP_JFX.md), 52-op typed vocabulary (zero shell/`RUN_COMMAND`), applicability/risk/recovery design, `--dry-run` preview, and provenance; signing remains a maintainer gate |
+| JFX package | [Authoring workflow](DEVELOP_JFX.md), 52-op typed vocabulary (zero shell/`RUN_COMMAND`), explicit `metadata.license` ([CATALOG_LICENSE_POLICY.md](CATALOG_LICENSE_POLICY.md)), applicability/risk/recovery design, `--dry-run` preview, and provenance; signing remains a maintainer gate |
 | Agent/MCP/SDK adapter | Versioned request/response contract, auth/origin/error handling, signature/consent/restore invariants, and deterministic unit/protocol tests |
 | AI provider | Explicit endpoint/model/credential ownership, streaming/timeouts/cancellation/usage behavior, payer/egress policy, and no-paid-account tests |
 | Documentation | Commands checked against a clean source revision/toolchain, links/examples that run, and explicit implemented/unverified labels |
@@ -63,11 +63,23 @@ contributors:
 5. Open a GitHub Pull Request referencing the issue. Explain the trigger,
    changed behavior, tests, and material risks.
 
+## Licensing and Catalog Policy
+
+- **Source code, docs, and repository test fixtures (`fixtures/`):** Licensed under the [Apache License, Version 2.0](../../LICENSE).
+- **Published community JFX fix catalog packages:** Licensed under [Creative Commons Attribution-ShareAlike 4.0 International (`CC-BY-SA-4.0`)](../../LICENSE-CC-BY-SA-4.0). Every submitted JFX package must declare an explicit `metadata.license` (`CC-BY-SA-4.0` for community catalog packages, or `Apache-2.0` for repository test fixtures).
+- **Brand assets & trademarks:** Reserved under [TRADEMARKS.md](../../TRADEMARKS.md) and [logo/ARTWORK-NOTICE.md](../../logo/ARTWORK-NOTICE.md).
+
+Full licensing boundaries and package metadata rules are documented in [CATALOG_LICENSE_POLICY.md](CATALOG_LICENSE_POLICY.md).
+
 ## Developer Certificate of Origin (DCO)
 
 Every commit in a pull request requires a [DCO 1.1](https://developercertificate.org/)
-sign-off. By signing off, you certify that you wrote the change or otherwise
-have the right to submit it under the project's open-source license.
+sign-off. **No Contributor License Agreement (CLA) is required** for open-source
+pull requests. By signing off, you certify that you wrote the change or
+otherwise have the right to submit it under the applicable open-source license
+([Apache-2.0](../../LICENSE) for source code/docs/fixtures or
+[CC BY-SA 4.0](../../LICENSE-CC-BY-SA-4.0) for community catalog JFX packages;
+see [CATALOG_LICENSE_POLICY.md](CATALOG_LICENSE_POLICY.md)).
 
 This is a rights-to-submit certification in the commit message, not a
 cryptographic package signature. It requires no maintainer signing key.

@@ -43,9 +43,21 @@ async fn ensure_agent(state: &AgentState) -> Result<(), String> {
 /// is signed out (`token: None`), fails closed if clearing the agent's cached
 /// token fails so a stale token cannot be reused across sessions.
 pub(crate) async fn sync_auth_token_to_agent(state: &AgentState) -> Result<(), String> {
-  let token = match crate::auth::get_stored_token_internal().await {
-    Ok(Some(t)) if !t.id_token.trim().is_empty() => Some(t.id_token),
-    _ => None,
+  sync_auth_token_to_agent_with_local_only(state, crate::settings::is_local_only_active()).await
+}
+
+pub(crate) async fn sync_auth_token_to_agent_with_local_only(
+  state: &AgentState,
+  local_only: bool,
+) -> Result<(), String> {
+  let token = if local_only {
+    log::info!("[ipc] local-only mode enabled — skipping cloud auth token sync to agent");
+    None
+  } else {
+    match crate::auth::get_stored_token_internal().await {
+      Ok(Some(t)) if !t.id_token.trim().is_empty() => Some(t.id_token),
+      _ => None,
+    }
   };
   let is_clearing = token.is_none();
   let payload = serde_json::json!({ "token": token });
@@ -157,6 +169,9 @@ pub async fn start_bootstrap(state: tauri::State<'_, BootstrapState>) -> Result<
     match result {
       Ok(manifest) => {
         *manifest_store.lock().await = Some(manifest);
+      }
+      Err(crate::bootstrap::BootstrapError::LocalOnlyDisabled) => {
+        log::info!("[bootstrap] Remote bootstrap skipped in local-only mode");
       }
       Err(e) => {
         eprintln!("[bootstrap] Bootstrap failed: {e}");
@@ -274,15 +289,25 @@ pub async fn get_model_status(state: tauri::State<'_, AgentState>) -> Result<Val
     .map_err(|e| format!("{e}"))
 }
 
-/// Download the local AI model via Ollama.
-#[tauri::command]
-pub async fn download_model(state: tauri::State<'_, AgentState>) -> Result<Value, String> {
-  ensure_agent(&state).await?;
+pub(crate) async fn download_model_with_local_only(
+  state: &AgentState,
+  local_only: bool,
+) -> Result<Value, String> {
+  if local_only {
+    return Err("Model downloads are disabled in local-only mode.".to_string());
+  }
+  ensure_agent(state).await?;
   state
     .ipc
     .call("download_model", None)
     .await
     .map_err(|e| format!("{e}"))
+}
+
+/// Download the local AI model via Ollama.
+#[tauri::command]
+pub async fn download_model(state: tauri::State<'_, AgentState>) -> Result<Value, String> {
+  download_model_with_local_only(&state, crate::settings::is_local_only_active()).await
 }
 
 /// Roll back a previously applied fix to restore the system to its pre-fix state.
@@ -592,16 +617,26 @@ pub(crate) fn format_update_outcome(outcome: &crate::updater::UpdateOutcome) -> 
     crate::updater::UpdateOutcome::PlatformUnavailable { current, .. } => format!(
       "JustFixIt {current} has no update published for this computer yet."
     ),
+    crate::updater::UpdateOutcome::DisabledLocalOnly => {
+      "Updates are disabled in local-only mode.".to_string()
+    }
   }
 }
 
 /// Check for desktop application updates on demand from the Settings screen.
 ///
+/// In local-only mode (persisted `settings.local_only` or `JUSTFIXIT_LOCAL_ONLY`),
+/// returns a clean disabled status without hitting external endpoints.
 /// In debug builds, returns a clear development-mode status string without
 /// hitting external endpoints. In release builds, delegates to
 /// `crate::updater::check_now`.
 #[tauri::command]
 pub async fn check_for_updates(app: tauri::AppHandle) -> Result<String, String> {
+  if crate::settings::is_local_only_active() {
+    return Ok(format_update_outcome(
+      &crate::updater::UpdateOutcome::DisabledLocalOnly,
+    ));
+  }
   if cfg!(debug_assertions) {
     return Ok("Updates are disabled in development builds.".to_string());
   }
@@ -814,6 +849,10 @@ mod tests {
       })
       .contains("0.1.5")
     );
+    assert_eq!(
+      format_update_outcome(&crate::updater::UpdateOutcome::DisabledLocalOnly),
+      "Updates are disabled in local-only mode."
+    );
 
     let updated = crate::catalog::CatalogInfo {
       version: "2026.12.06".into(),
@@ -834,5 +873,78 @@ mod tests {
       format_catalog_refresh(&current),
       "Already up to date — 42 fixes available (2026.12.06)."
     );
+  }
+
+  #[tokio::test]
+  async fn local_only_blocks_model_download_before_agent_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("missing-agent.sock");
+    let state = AgentState {
+      ipc: AgentIpc::new(sock.clone()),
+      process: Mutex::new(AgentProcess::new(
+        dir.path().join("nonexistent-agent"),
+        sock,
+      )),
+    };
+
+    let err = download_model_with_local_only(&state, true)
+      .await
+      .expect_err("local_only must refuse download_model");
+    assert!(err.contains("local-only"), "unexpected error: {err}");
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn local_only_sync_auth_token_sends_null_and_never_forwards_cloud_token() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("agent.sock");
+    let listener = UnixListener::bind(&sock).expect("bind fake agent socket");
+    let captured: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_srv = captured.clone();
+
+    let server = tokio::spawn(async move {
+      let Ok((stream, _)) = listener.accept().await else {
+        return;
+      };
+      let (r, mut w) = tokio::io::split(stream);
+      let mut r = BufReader::new(r);
+      let mut line = String::new();
+      if r.read_line(&mut line).await.unwrap_or(0) > 0 {
+        let req: Value = serde_json::from_str(&line).expect("valid JSON-RPC");
+        let id = req["id"].clone();
+        let method = req["method"].as_str().unwrap_or_default().to_string();
+        let params = req["params"].clone();
+        captured_srv.lock().await.push((method, params));
+        let resp = serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}});
+        let _ = w.write_all(format!("{resp}\n").as_bytes()).await;
+      }
+    });
+
+    let state = AgentState {
+      ipc: AgentIpc::new(sock.clone()),
+      process: Mutex::new(AgentProcess::new(
+        dir.path().join("nonexistent-agent"),
+        sock,
+      )),
+    };
+    state.ipc.connect().await.expect("connect fake agent");
+
+    sync_auth_token_to_agent_with_local_only(&state, true)
+      .await
+      .expect("clearing token in local_only mode must succeed");
+
+    let calls = captured.lock().await;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "set_auth_token");
+    assert!(
+      calls[0].1.get("token").is_some_and(Value::is_null),
+      "local_only must send null token, got {:?}",
+      calls[0].1
+    );
+
+    server.abort();
   }
 }

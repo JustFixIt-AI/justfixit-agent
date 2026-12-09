@@ -15,6 +15,7 @@ export class SettingsStore {
   autoStart = $state(true);
   notifications = $state(true);
   telemetry = $state(false);
+  localOnly = $state(false);
   backgroundAutoFixEnabled = $state(false);
   backgroundAutoFixConsentAt = $state<string | null>(null);
   backgroundAutoFixPolicyVersion = $state<string | null>(null);
@@ -33,6 +34,7 @@ export class SettingsStore {
       this.autoStart = (r.auto_start as boolean) ?? true;
       this.notifications = (r.notifications as boolean) ?? true;
       this.telemetry = (r.telemetry as boolean) ?? false;
+      this.localOnly = Boolean(r.local_only);
       const consentAt =
         typeof r.background_auto_fix_consent_at === "string" &&
         r.background_auto_fix_consent_at.trim()
@@ -131,6 +133,7 @@ export class SettingsStore {
           auto_start: this.autoStart,
           notifications: this.notifications,
           telemetry: this.telemetry,
+          local_only: this.localOnly,
           background_auto_fix_enabled: this.backgroundAutoFixEnabled,
           background_auto_fix_consent_at: this.backgroundAutoFixConsentAt,
           background_auto_fix_policy_version: this.backgroundAutoFixPolicyVersion,

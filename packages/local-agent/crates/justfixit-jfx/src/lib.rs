@@ -33,14 +33,15 @@ pub use hybrid_v2::{
   HYBRID_V2_ALG, HYBRID_V2_DIGEST_ALG, HYBRID_V2_SIG_VERSION, HybridDomain, HybridKeyPairV2,
   HybridPublicKeyV2, HybridV2Error, MAX_ENVELOPE_V2_HEADER_BYTES, MAX_SECURITY_POLICY_BYTES,
   ML_DSA_87_PUBLIC_KEY_BYTES, ML_DSA_87_SIGNATURE_BYTES, P384_RAW_POINT_BYTES, P384_SPKI_DER_BYTES,
-  P384_SPKI_PREFIX, SECURITY_POLICY_SIG_DOMAIN_V1, SignatureEnvelopeV2, Signatures,
-  build_security_policy_signed_payload, build_security_policy_v1_signing_input,
-  decode_envelope_v2_header, encode_envelope_v2_header, parse_envelope_v2_json, sign_hybrid_v2,
-  verify_hybrid_v2, verify_package_hybrid_v2,
+  P384_SPKI_PREFIX, SECURITY_POLICY_SIG_DOMAIN_V1, SignatureEnvelopeV2,
+  SignatureVerificationPolicy, Signatures, build_security_policy_signed_payload,
+  build_security_policy_v1_signing_input, decode_envelope_v2_header, encode_envelope_v2_header,
+  package_has_v2_signature_material, parse_envelope_v2_json, sign_hybrid_v2,
+  validate_hybrid_public_key_v2, verify_hybrid_v2, verify_package_hybrid_v2,
 };
 pub use loader::{
   LoaderError, load_from_bytes, load_from_path, load_verified, load_verified_from_path,
-  load_verified_hybrid_v2,
+  load_verified_hybrid_v2, load_verified_with_policy,
 };
 pub use operations::{
   ALL_OPERATION_NAMES, JfxOperation, WHITELISTED_SYSTEM_TOOLS, is_destructive, is_known_operation,

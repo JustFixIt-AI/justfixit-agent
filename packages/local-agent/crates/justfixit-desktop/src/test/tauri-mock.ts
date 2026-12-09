@@ -48,10 +48,16 @@ const DEFAULT_HANDLERS: Record<string, InvokeHandler> = {
     missing_privileges: [],
   }),
   open_system_settings: () => null,
+  get_egress_flags: () => ({
+    local_only_env: false,
+    community_build: false,
+    hosted_billing_disabled: false,
+  }),
   get_settings: () => ({
     auto_start: true,
     notifications: true,
     telemetry: false,
+    local_only: false,
     background_auto_fix_enabled: false,
     background_auto_fix_consent_at: null,
     background_auto_fix_policy_version: null,

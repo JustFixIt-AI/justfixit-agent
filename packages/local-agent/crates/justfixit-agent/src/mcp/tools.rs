@@ -43,40 +43,27 @@ impl From<ToolError> for ErrorData {
 
 // ─── Helper: call Repair API ─────────────────────────────────────────────────
 
-const MAX_API_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_API_RESPONSE_BYTES: usize = crate::security::http_bounds::DEFAULT_MAX_API_JSON_BYTES;
 
-async fn read_json_bounded(mut resp: reqwest::Response) -> Result<serde_json::Value, ToolError> {
-  if let Some(len) = resp.content_length() {
-    if len > MAX_API_RESPONSE_BYTES as u64 {
-      return Err(ToolError::Api(format!(
-        "Repair API response too large ({len} bytes)"
-      )));
-    }
-  }
-  let mut buf = Vec::new();
-  while let Some(chunk) = resp
-    .chunk()
+async fn read_json_bounded(resp: reqwest::Response) -> Result<serde_json::Value, ToolError> {
+  crate::security::http_bounds::read_json_bounded(resp, MAX_API_RESPONSE_BYTES)
     .await
-    .map_err(|e| ToolError::Network(e.without_url().to_string()))?
-  {
-    if buf.len().saturating_add(chunk.len()) > MAX_API_RESPONSE_BYTES {
-      return Err(ToolError::Api(
-        "Repair API response exceeded maximum size".into(),
-      ));
-    }
-    buf.extend_from_slice(&chunk);
-  }
-  serde_json::from_slice(&buf).map_err(|e| ToolError::Api(e.to_string()))
+    .map_err(|e| match e {
+      crate::security::http_bounds::HttpBodyError::Transport(msg) => ToolError::Network(msg),
+      other => ToolError::Api(other.to_string()),
+    })
 }
 
 async fn api_get(state: &McpState, path: &str) -> Result<serde_json::Value, ToolError> {
+  let base_url = state.require_api_url().map_err(ToolError::Api)?;
+
   // Validate API key on first use (cached after first check)
   state
     .validate_api_key()
     .await
     .map_err(|e| ToolError::Api(format!("API key validation failed: {e}")))?;
 
-  let url = format!("{}{}", state.api_url, path);
+  let url = format!("{base_url}{path}");
   let resp = state
     .http
     .get(&url)
@@ -105,13 +92,15 @@ async fn api_post(
   path: &str,
   body: &impl Serialize,
 ) -> Result<serde_json::Value, ToolError> {
+  let base_url = state.require_api_url().map_err(ToolError::Api)?;
+
   // Validate API key on first use (cached after first check)
   state
     .validate_api_key()
     .await
     .map_err(|e| ToolError::Api(format!("API key validation failed: {e}")))?;
 
-  let url = format!("{}{}", state.api_url, path);
+  let url = format!("{base_url}{path}");
   let resp = state
     .http
     .post(&url)

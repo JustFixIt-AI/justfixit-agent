@@ -671,6 +671,127 @@ fn is_safe_unit_identifier(val: &str) -> bool {
       .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'@' | b'+' | b'-'))
 }
 
+/// Canonical denylist of Linux security, firewall, audit, session, and
+/// self-protection systemd units that mutating `systemctl` verbs (`stop`,
+/// `disable`, `mask`, `kill`, `restart`, `reload`, `try-restart`,
+/// `reload-or-restart`) must NEVER disrupt or disable (`BUG-056`).
+///
+/// Stored lowercase without `.service`/unit-type or `@...` template suffixes;
+/// compare via [`is_protected_systemd_unit`].
+pub const PROTECTED_SYSTEMD_UNITS: &[&str] = &[
+  "ufw",
+  "firewalld",
+  "iptables",
+  "ip6tables",
+  "nftables",
+  "auditd",
+  "sshd",
+  "ssh",
+  "systemd-journald",
+  "systemd-journald-dev-log",
+  "systemd-journald-audit",
+  "apparmor",
+  "selinux",
+  "fail2ban",
+  "clamav-daemon",
+  "clamav-freshclam",
+  "crowdsec",
+  "polkit",
+  "dbus",
+  "systemd-logind",
+  "systemd-udevd",
+  "systemd-udevd-control",
+  "systemd-udevd-kernel",
+  "justfixit-helper",
+  "justfixit-agent",
+];
+
+const SYSTEMD_UNIT_TYPE_SUFFIXES: &[&str] = &[
+  ".service", ".socket", ".target", ".timer", ".path", ".mount", ".scope", ".slice",
+];
+
+/// Normalize a systemd unit name by trimming whitespace, ASCII-lowercasing,
+/// stripping known unit-type suffixes (`.service`, `.socket`, etc.), and
+/// stripping any `@...` template instance suffix (`sshd@1.service` -> `sshd`).
+pub fn normalize_systemd_unit_name(unit: &str) -> String {
+  let lower = unit.trim().to_ascii_lowercase();
+  let mut base = lower.as_str();
+  for suffix in SYSTEMD_UNIT_TYPE_SUFFIXES {
+    if let Some(stripped) = base.strip_suffix(suffix) {
+      base = stripped;
+      break;
+    }
+  }
+  if let Some((prefix, _)) = base.split_once('@') {
+    base = prefix;
+  }
+  base.to_string()
+}
+
+/// Returns `true` if `unit` matches any protected security/core systemd unit in
+/// [`PROTECTED_SYSTEMD_UNITS`] after [`normalize_systemd_unit_name`] normalization.
+pub fn is_protected_systemd_unit(unit: &str) -> bool {
+  let normalized = normalize_systemd_unit_name(unit);
+  PROTECTED_SYSTEMD_UNITS.contains(&normalized.as_str())
+}
+
+/// Returns `true` for mutating `systemctl` verbs that disrupt, stop, reload,
+/// kill, mask, or disable a unit.
+fn is_protected_denylisted_systemctl_verb(verb_lower: &str) -> bool {
+  matches!(
+    verb_lower,
+    "stop"
+      | "disable"
+      | "mask"
+      | "kill"
+      | "restart"
+      | "reload"
+      | "try-restart"
+      | "reload-or-restart"
+  )
+}
+
+/// Validate a `systemctl` `(verb, unit)` pair against the canonical
+/// [`PROTECTED_SYSTEMD_UNITS`] denylist and an optional per-manifest unit
+/// allowlist (`BUG-056`).
+///
+/// - Rejects any unsafe unit identifier fail-closed.
+/// - Always rejects mutating verbs (`stop`, `disable`, `mask`, `kill`,
+///   `restart`, `reload`, `try-restart`, `reload-or-restart`) on protected
+///   security/core units, even if `allowed_manifest_units` names them.
+/// - When `allowed_manifest_units` is `Some(allowlist)` and `verb` is a mutating
+///   verb (including `start`/`enable`), requires `unit` to match an entry in
+///   `allowlist` after [`normalize_systemd_unit_name`] normalization.
+pub fn validate_systemctl_unit_policy(
+  verb: &str,
+  unit: &str,
+  allowed_manifest_units: Option<&[&str]>,
+) -> Result<(), String> {
+  if !is_safe_unit_identifier(unit) {
+    return Err(format!("unsafe systemd unit identifier '{unit}'"));
+  }
+  let verb_lower = verb.trim().to_ascii_lowercase();
+  if is_protected_denylisted_systemctl_verb(&verb_lower) && is_protected_systemd_unit(unit) {
+    return Err(format!(
+      "systemctl '{verb_lower}' on protected security/core unit '{unit}' is forbidden"
+    ));
+  }
+  let is_any_mutating = is_protected_denylisted_systemctl_verb(&verb_lower)
+    || matches!(verb_lower.as_str(), "start" | "enable" | "reset-failed");
+  if is_any_mutating && let Some(allowlist) = allowed_manifest_units {
+    let target = normalize_systemd_unit_name(unit);
+    let permitted = allowlist
+      .iter()
+      .any(|entry| normalize_systemd_unit_name(entry) == target);
+    if !permitted {
+      return Err(format!(
+        "systemctl '{verb_lower}' target unit '{unit}' is not in the manifest allowlist"
+      ));
+    }
+  }
+  Ok(())
+}
+
 /// Validate a `system_profiler` `SP*DataType` report name.
 fn is_sp_data_type(arg: &str) -> bool {
   arg
@@ -1728,12 +1849,14 @@ pub fn check_dangerous_subcommand_flags(base_lower: &str, args: &[&str]) -> Opti
     "systemctl" => {
       // Pin zero-operand verbs (`--failed`, `daemon-reload`) to exact arity 1
       // so GNU getopt_long cannot smuggle another verb (`--failed poweroff`),
-      // and reject arbitrary trailing flags (`-H`/`--host=`, `-M`, `--root`,
-      // `--now`) that can invoke SSH or alter systemd behavior.
+      // reject arbitrary trailing flags (`-H`/`--host=`, `-M`, `--root`,
+      // `--now`) that can invoke SSH or alter systemd behavior, and strictly
+      // reject mutating verbs against `PROTECTED_SYSTEMD_UNITS` (`BUG-056`).
       let Some(first) = args.first() else {
         return Some("systemctl requires an explicit safe subcommand".to_string());
       };
       let first_lower = first.to_ascii_lowercase();
+      let mut protected_denial: Option<String> = None;
       let allowed = match first_lower.as_str() {
         "--failed" | "daemon-reload" => args.len() == 1,
         "list-units" | "list-unit-files" => {
@@ -1745,9 +1868,25 @@ pub fn check_dangerous_subcommand_flags(base_lower: &str, args: &[&str]) -> Opti
           ["--", unit] => is_safe_unit_identifier(unit),
           _ => false,
         },
-        "status" | "is-active" | "is-enabled" | "start" | "stop" | "restart" | "reload"
-        | "enable" | "disable" => {
-          let is_readonly = matches!(first_lower.as_str(), "status" | "is-active" | "is-enabled");
+        "mask" | "kill" => {
+          // Always forbidden for ALL units; emit explicit protected-unit reason when targeted.
+          for &arg in &args[1..] {
+            if is_safe_unit_identifier(arg) && is_protected_systemd_unit(arg) {
+              protected_denial = Some(format!(
+                "systemctl '{first_lower}' on protected security/core unit '{arg}' is forbidden"
+              ));
+              break;
+            }
+          }
+          false
+        }
+        "status" | "is-active" | "is-enabled" | "show" | "start" | "stop" | "restart"
+        | "reload" | "try-restart" | "reload-or-restart" | "enable" | "disable" => {
+          let is_readonly = matches!(
+            first_lower.as_str(),
+            "status" | "is-active" | "is-enabled" | "show"
+          );
+          let deny_protected = is_protected_denylisted_systemctl_verb(&first_lower);
           let mut seen_double_dash = false;
           let mut units = 0usize;
           let mut valid = true;
@@ -1760,6 +1899,13 @@ pub fn check_dangerous_subcommand_flags(base_lower: &str, args: &[&str]) -> Opti
               continue;
             }
             if is_safe_unit_identifier(arg) {
+              if deny_protected && is_protected_systemd_unit(arg) {
+                protected_denial = Some(format!(
+                  "systemctl '{first_lower}' on protected security/core unit '{arg}' is forbidden"
+                ));
+                valid = false;
+                break;
+              }
               units += 1;
             } else {
               valid = false;
@@ -1770,6 +1916,9 @@ pub fn check_dangerous_subcommand_flags(base_lower: &str, args: &[&str]) -> Opti
         }
         _ => false,
       };
+      if let Some(reason) = protected_denial {
+        return Some(reason);
+      }
       if !allowed {
         return Some(format!(
           "systemctl arguments '{}' are not on the safe allowlist",
@@ -3256,6 +3405,105 @@ shell_interpreters = ["bash"]
     );
     assert!(
       check_dangerous_subcommand_flags("systemctl", &["start", "/tmp/evil.service"]).is_some()
+    );
+    // Protected security/core systemd unit denylist (BUG-056)
+    for verb in [
+      "stop",
+      "disable",
+      "mask",
+      "kill",
+      "restart",
+      "reload",
+      "try-restart",
+      "reload-or-restart",
+    ] {
+      for unit in [
+        "ufw",
+        "auditd",
+        "sshd",
+        "firewalld.service",
+        "sshd@1.service",
+        "SSHD.SERVICE",
+        "dbus.socket",
+        "apparmor",
+        "selinux",
+        "fail2ban",
+        "clamav-daemon",
+        "clamav-freshclam",
+        "crowdsec",
+        "polkit",
+        "systemd-journald",
+        "systemd-journald-dev-log.socket",
+        "systemd-journald-audit.socket",
+        "systemd-logind",
+        "systemd-udevd",
+        "systemd-udevd-control.socket",
+        "systemd-udevd-kernel.socket",
+        "iptables",
+        "ip6tables",
+        "nftables",
+        "justfixit-helper.service",
+        "justfixit-agent",
+      ] {
+        let denial = check_dangerous_subcommand_flags("systemctl", &[verb, unit]);
+        assert!(
+          denial.is_some(),
+          "expected systemctl {verb} {unit} to be rejected as protected unit"
+        );
+        assert!(
+          denial.unwrap().contains("protected"),
+          "expected protected-unit reason for systemctl {verb} {unit}"
+        );
+        // Double-dash smuggling (`systemctl stop -- sshd`) must also be rejected
+        assert!(
+          check_dangerous_subcommand_flags("systemctl", &[verb, "--", unit]).is_some(),
+          "expected systemctl {verb} -- {unit} to be rejected"
+        );
+      }
+    }
+    // Non-protected units remain allowed for safe mutating verbs
+    for unit in ["cups", "cups.service", "avahi-daemon", "bluetooth"] {
+      assert!(
+        check_dangerous_subcommand_flags("systemctl", &["restart", unit]).is_none(),
+        "expected systemctl restart {unit} to be allowed"
+      );
+      assert!(
+        check_dangerous_subcommand_flags("systemctl", &["try-restart", unit]).is_none(),
+        "expected systemctl try-restart {unit} to be allowed"
+      );
+      assert!(
+        check_dangerous_subcommand_flags("systemctl", &["reload-or-restart", unit]).is_none(),
+        "expected systemctl reload-or-restart {unit} to be allowed"
+      );
+    }
+    // Read-only verbs remain allowed on protected units
+    for verb in ["status", "is-active", "is-enabled", "show"] {
+      assert!(
+        check_dangerous_subcommand_flags("systemctl", &[verb, "sshd"]).is_none(),
+        "expected read-only systemctl {verb} sshd to be allowed"
+      );
+      assert!(
+        check_dangerous_subcommand_flags("systemctl", &[verb, "--no-pager", "firewalld.service"])
+          .is_none(),
+        "expected read-only systemctl {verb} --no-pager firewalld.service to be allowed"
+      );
+    }
+    assert!(check_dangerous_subcommand_flags("systemctl", &["list-units"]).is_none());
+    // Manifest-unit allowlist enforcement helper
+    assert!(validate_systemctl_unit_policy("restart", "cups.service", Some(&["cups"])).is_ok());
+    assert!(validate_systemctl_unit_policy("restart", "bluetooth", Some(&["cups"])).is_err());
+    // Protected denylist always overrides manifest allowlist
+    assert!(validate_systemctl_unit_policy("stop", "sshd.service", Some(&["sshd"])).is_err());
+    // Multi-unit smuggling (benign unit paired with protected unit) must fail closed
+    assert!(
+      check_dangerous_subcommand_flags("systemctl", &["stop", "cups", "sshd"])
+        .is_some_and(|r| r.contains("protected"))
+    );
+    // Flag smuggling (--now / --force / --no-block) on protected units must fail closed
+    assert!(check_dangerous_subcommand_flags("systemctl", &["stop", "--now", "sshd"]).is_some());
+    assert!(check_dangerous_subcommand_flags("systemctl", &["stop", "--force", "sshd"]).is_some());
+    assert!(
+      check_dangerous_subcommand_flags("systemctl", &["stop", "--no-block", "sshd"]).is_some()
     );
 
     assert!(check_dangerous_subcommand_flags("uname", &[]).is_none());

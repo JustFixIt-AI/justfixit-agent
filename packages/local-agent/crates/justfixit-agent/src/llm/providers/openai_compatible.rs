@@ -8,6 +8,10 @@
 //! Anthropic uses a different API shape but we wrap it into the same
 //! interface via a small adapter in `complete()`.
 
+use crate::security::http_bounds::{
+  DEFAULT_MAX_ERROR_BODY_BYTES, DEFAULT_MAX_LLM_RESPONSE_BYTES, read_error_snippet_bounded,
+  read_json_bounded,
+};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -139,6 +143,7 @@ pub struct OpenAiCompatibleProvider {
   api_key: Option<SecretString>,
   total_cost_micro_usd: AtomicU64,
   total_requests: AtomicU64,
+  max_response_bytes: usize,
 }
 
 impl OpenAiCompatibleProvider {
@@ -173,6 +178,7 @@ impl OpenAiCompatibleProvider {
       api_key,
       total_cost_micro_usd: AtomicU64::new(0),
       total_requests: AtomicU64::new(0),
+      max_response_bytes: DEFAULT_MAX_LLM_RESPONSE_BYTES,
     }
   }
 
@@ -193,7 +199,15 @@ impl OpenAiCompatibleProvider {
       api_key,
       total_cost_micro_usd: AtomicU64::new(0),
       total_requests: AtomicU64::new(0),
+      max_response_bytes: DEFAULT_MAX_LLM_RESPONSE_BYTES,
     }
+  }
+
+  /// Override the maximum HTTP response body ceiling (test helper).
+  #[cfg(test)]
+  pub(crate) fn with_max_response_bytes(mut self, max_bytes: usize) -> Self {
+    self.max_response_bytes = max_bytes;
+    self
   }
 
   /// Whether this provider has an API key configured.
@@ -325,15 +339,14 @@ impl OpenAiCompatibleProvider {
 
     if !resp.status().is_success() {
       let status = resp.status();
-      let text = resp.text().await.unwrap_or_default();
+      let text = read_error_snippet_bounded(resp, DEFAULT_MAX_ERROR_BODY_BYTES).await;
       return Err(format!(
         "{} API returned {status}: {text}",
         self.config.kind
       ));
     }
 
-    let json: serde_json::Value = resp
-      .json()
+    let json: serde_json::Value = read_json_bounded(resp, self.max_response_bytes)
       .await
       .map_err(|e| format!("{} response parse error: {e}", self.config.kind))?;
 
@@ -388,12 +401,11 @@ impl OpenAiCompatibleProvider {
 
     if !resp.status().is_success() {
       let status = resp.status();
-      let text = resp.text().await.unwrap_or_default();
+      let text = read_error_snippet_bounded(resp, DEFAULT_MAX_ERROR_BODY_BYTES).await;
       return Err(format!("anthropic API returned {status}: {text}"));
     }
 
-    let json: serde_json::Value = resp
-      .json()
+    let json: serde_json::Value = read_json_bounded(resp, self.max_response_bytes)
       .await
       .map_err(|e| format!("anthropic response parse error: {e}"))?;
 
@@ -753,5 +765,92 @@ mod tests {
     assert_eq!(parsed.model, "deepseek-chat");
     assert_eq!(parsed.priority, 30);
     assert_eq!(parsed.supported_tasks.len(), 2);
+  }
+
+  #[tokio::test]
+  async fn openai_and_anthropic_paths_enforce_bounded_http_response_reads() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let ok_openai = r#"{"model":"test-model","choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":5,"completion_tokens":2}}"#;
+    let exact_limit = ok_openai.len();
+
+    // 1. Exact at-limit OpenAI response succeeds
+    let listener1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr1 = listener1.local_addr().unwrap();
+    let ok_owned = ok_openai.to_string();
+    let srv1 = tokio::spawn(async move {
+      let (mut stream, _) = listener1.accept().await.unwrap();
+      let mut buf = [0u8; 4096];
+      let _ = stream.read(&mut buf).await;
+      let resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        ok_owned.len(),
+        ok_owned
+      );
+      let _ = stream.write_all(resp.as_bytes()).await;
+    });
+
+    let cfg1 = CloudProviderConfig {
+      kind: ProviderKind::DeepSeek,
+      base_url: format!("http://{addr1}"),
+      model: "test-model".into(),
+      api_key_env: "UNUSED".into(),
+      input_cost_per_mtok: 0.0,
+      output_cost_per_mtok: 0.0,
+      timeout_secs: 5,
+      supported_tasks: vec![CloudTaskType::Diagnosis],
+      priority: 1,
+    };
+    let p1 = OpenAiCompatibleProvider::new_with_key(cfg1, Some("test-token".into()))
+      .with_max_response_bytes(exact_limit);
+    let res = p1
+      .complete("sys", "user", CloudTaskType::Diagnosis)
+      .await
+      .unwrap();
+    assert_eq!(res.content, "ok");
+    srv1.await.unwrap();
+
+    // 2. Oversized chunked Anthropic response rejected fail-closed without buffering
+    let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let srv2 = tokio::spawn(async move {
+      let (mut stream, _) = listener2.accept().await.unwrap();
+      let mut buf = [0u8; 4096];
+      let _ = stream.read(&mut buf).await;
+      let headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+      if stream.write_all(headers.as_bytes()).await.is_err() {
+        return;
+      }
+      let big_body = format!(
+        r#"{{"model":"claude","content":[{{"text":"{}"}}],"usage":{{"input_tokens":1,"output_tokens":1}}}}"#,
+        "x".repeat(512)
+      );
+      let frame = format!("{:x}\r\n{big_body}\r\n0\r\n\r\n", big_body.len());
+      let _ = stream.write_all(frame.as_bytes()).await;
+    });
+
+    let cfg2 = CloudProviderConfig {
+      kind: ProviderKind::Anthropic,
+      base_url: format!("http://{addr2}"),
+      model: "claude".into(),
+      api_key_env: "UNUSED".into(),
+      input_cost_per_mtok: 0.0,
+      output_cost_per_mtok: 0.0,
+      timeout_secs: 5,
+      supported_tasks: vec![CloudTaskType::Diagnosis],
+      priority: 1,
+    };
+    let p2 = OpenAiCompatibleProvider::new_with_key(cfg2, Some("test-token".into()))
+      .with_max_response_bytes(128);
+    let err = p2
+      .complete("sys", "user", CloudTaskType::Diagnosis)
+      .await
+      .unwrap_err();
+    assert!(
+      err.contains("exceeded maximum allowed size"),
+      "expected bounded size rejection, got: {err}"
+    );
+    let _ = srv2.await;
   }
 }

@@ -13,6 +13,10 @@ use super::{
   CompletionRequest, CompletionResponse, InferenceSource, LlmError, LlmProvider, MessageRole,
 };
 use crate::hardware;
+use crate::security::http_bounds::{
+  DEFAULT_MAX_ERROR_BODY_BYTES, DEFAULT_MAX_LLM_RESPONSE_BYTES, read_error_snippet_bounded,
+  read_json_bounded,
+};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
@@ -88,6 +92,7 @@ pub struct OllamaProvider {
   loaded_memory_bytes: AtomicU64,
   is_loaded: AtomicBool,
   request_timeout: Duration,
+  max_response_bytes: usize,
 }
 
 impl OllamaProvider {
@@ -119,23 +124,36 @@ impl OllamaProvider {
       loaded_memory_bytes: AtomicU64::new(0),
       is_loaded: AtomicBool::new(false),
       request_timeout,
+      max_response_bytes: DEFAULT_MAX_LLM_RESPONSE_BYTES,
     }
+  }
+
+  /// Override the maximum HTTP response body ceiling (test helper).
+  #[cfg(test)]
+  pub(crate) fn with_max_response_bytes(mut self, max_bytes: usize) -> Self {
+    self.max_response_bytes = max_bytes;
+    self
   }
 
   /// List models currently available in Ollama.
   pub async fn list_models(&self) -> Result<Vec<(String, u64)>, LlmError> {
     let url = format!("{}/api/tags", self.base_url);
-    let resp = self
-      .client
-      .get(&url)
-      .send()
-      .await
-      .map_err(|e| LlmError::Unavailable(format!("failed to list models: {}", e)))?;
+    let resp =
+      self.client.get(&url).send().await.map_err(|e| {
+        LlmError::Unavailable(format!("failed to list models: {}", e.without_url()))
+      })?;
 
-    let tags: OllamaTagsResponse = resp
-      .json()
+    if !resp.status().is_success() {
+      let status = resp.status();
+      let body = read_error_snippet_bounded(resp, DEFAULT_MAX_ERROR_BODY_BYTES).await;
+      return Err(LlmError::Unavailable(format!(
+        "failed to list models ({status}): {body}"
+      )));
+    }
+
+    let tags: OllamaTagsResponse = read_json_bounded(resp, self.max_response_bytes)
       .await
-      .map_err(|e| LlmError::Unavailable(format!("failed to parse tags: {}", e)))?;
+      .map_err(|e| LlmError::Unavailable(format!("failed to parse tags: {e}")))?;
 
     Ok(tags.models.into_iter().map(|m| (m.name, m.size)).collect())
   }
@@ -180,7 +198,7 @@ impl LlmProvider for OllamaProvider {
 
         if !resp.status().is_success() {
           let status = resp.status();
-          let body = resp.text().await.unwrap_or_default();
+          let body = read_error_snippet_bounded(resp, DEFAULT_MAX_ERROR_BODY_BYTES).await;
           return Err(LlmError::LoadFailed(format!(
             "pull failed with {}: {}",
             status, body
@@ -213,7 +231,7 @@ impl LlmProvider for OllamaProvider {
         .map_err(|e| LlmError::LoadFailed(format!("warmup failed: {}", e)))?;
 
       if !warm_resp.status().is_success() {
-        let body = warm_resp.text().await.unwrap_or_default();
+        let body = read_error_snippet_bounded(warm_resp, DEFAULT_MAX_ERROR_BODY_BYTES).await;
         return Err(LlmError::LoadFailed(format!(
           "warmup generate failed: {}",
           body
@@ -349,17 +367,16 @@ impl LlmProvider for OllamaProvider {
         })?;
 
       if !resp.status().is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_error_snippet_bounded(resp, DEFAULT_MAX_ERROR_BODY_BYTES).await;
         return Err(LlmError::InferenceFailed(format!(
           "generate failed: {}",
           body
         )));
       }
 
-      let gen_resp: OllamaGenerateResponse = resp
-        .json()
+      let gen_resp: OllamaGenerateResponse = read_json_bounded(resp, self.max_response_bytes)
         .await
-        .map_err(|e| LlmError::InferenceFailed(format!("parse failed: {}", e)))?;
+        .map_err(|e| LlmError::InferenceFailed(format!("parse failed: {e}")))?;
 
       let duration_ms = start.elapsed().as_millis() as u64;
 
@@ -471,5 +488,69 @@ mod tests {
       LlmError::NotLoaded(_) => {} // expected
       other => panic!("expected NotLoaded, got: {:?}", other),
     }
+  }
+
+  #[tokio::test]
+  async fn list_models_rejects_oversized_chunked_response_and_accepts_at_limit() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let ok_body = r#"{"models":[{"name":"phi4:latest","size":1234}]}"#;
+    let exact_limit = ok_body.len();
+
+    // 1. At-limit response succeeds
+    let listener_ok = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr_ok = listener_ok.local_addr().unwrap();
+    let ok_owned = ok_body.to_string();
+    let srv_ok = tokio::spawn(async move {
+      let (mut stream, _) = listener_ok.accept().await.unwrap();
+      let mut req_buf = [0u8; 2048];
+      let _ = stream.read(&mut req_buf).await;
+      let resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        ok_owned.len(),
+        ok_owned
+      );
+      let _ = stream.write_all(resp.as_bytes()).await;
+    });
+
+    let provider_ok = OllamaProvider::new(
+      &format!("http://{addr_ok}"),
+      Duration::from_secs(2),
+      Duration::from_secs(2),
+    )
+    .with_max_response_bytes(exact_limit);
+    let models = provider_ok.list_models().await.unwrap();
+    assert_eq!(models, vec![("phi4:latest".to_string(), 1234)]);
+    srv_ok.await.unwrap();
+
+    // 2. Oversized chunked response fails closed without buffering full stream
+    let listener_big = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr_big = listener_big.local_addr().unwrap();
+    let srv_big = tokio::spawn(async move {
+      let (mut stream, _) = listener_big.accept().await.unwrap();
+      let mut req_buf = [0u8; 2048];
+      let _ = stream.read(&mut req_buf).await;
+      let headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+      if stream.write_all(headers.as_bytes()).await.is_err() {
+        return;
+      }
+      let chunk = "{\"models\":[{\"name\":\"".to_string() + &"a".repeat(256) + "\",\"size\":1}]}";
+      let frame = format!("{:x}\r\n{chunk}\r\n0\r\n\r\n", chunk.len());
+      let _ = stream.write_all(frame.as_bytes()).await;
+    });
+
+    let provider_big = OllamaProvider::new(
+      &format!("http://{addr_big}"),
+      Duration::from_secs(2),
+      Duration::from_secs(2),
+    )
+    .with_max_response_bytes(exact_limit);
+    let err = provider_big.list_models().await.unwrap_err();
+    assert!(
+      err.to_string().contains("exceeded maximum allowed size"),
+      "expected bounded size rejection, got: {err}"
+    );
+    let _ = srv_big.await;
   }
 }

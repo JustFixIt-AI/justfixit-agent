@@ -260,25 +260,38 @@ impl AgentProcess {
     #[cfg(unix)]
     let _ = tokio::fs::remove_file(&self.socket_path).await;
 
-    // Public production API base (same host as billing.rs / remote_config /
-    // manifest.repair_api). In release builds (#189), JUSTFIXIT_API_URL env
-    // override is ignored so a local process cannot redirect API traffic.
-    let api_url = {
-      #[cfg(debug_assertions)]
-      {
-        std::env::var("JUSTFIXIT_API_URL")
-          .ok()
-          .map(|raw| raw.trim().to_string())
-          .filter(|raw| !raw.is_empty())
-          .unwrap_or_else(|| "https://api.justfixit.ai".to_string())
-      }
-      #[cfg(not(debug_assertions))]
-      {
-        if std::env::var_os("JUSTFIXIT_API_URL").is_some() {
-          log::warn!("[process] ignoring JUSTFIXIT_API_URL override in release build");
+    let local_only = crate::settings::is_local_only_active();
+    let child_env = if local_only {
+      log::info!(
+        "[process] local-only mode enabled — propagating JUSTFIXIT_LOCAL_ONLY=1 and stripping hosted URLs"
+      );
+      build_agent_child_env(true, "", "", !cfg!(debug_assertions))
+    } else {
+      // Public production API base (same host as billing.rs / remote_config /
+      // manifest.repair_api). In release builds (#189), JUSTFIXIT_API_URL env
+      // override is ignored so a local process cannot redirect API traffic.
+      let api_url = {
+        #[cfg(debug_assertions)]
+        {
+          std::env::var("JUSTFIXIT_API_URL")
+            .ok()
+            .map(|raw| raw.trim().to_string())
+            .filter(|raw| !raw.is_empty())
+            .unwrap_or_else(|| "https://api.justfixit.ai".to_string())
         }
-        "https://api.justfixit.ai".to_string()
-      }
+        #[cfg(not(debug_assertions))]
+        {
+          if std::env::var_os("JUSTFIXIT_API_URL").is_some() {
+            log::warn!("[process] ignoring JUSTFIXIT_API_URL override in release build");
+          }
+          "https://api.justfixit.ai".to_string()
+        }
+      };
+      // Catalog base for the agent's package sync. Explicit override (debug
+      // builds only), else the base bootstrap derived from the verified
+      // manifest, else the built-in published catalog.
+      let catalog_url = crate::bootstrap::catalog_base_url();
+      build_agent_child_env(false, &api_url, &catalog_url, !cfg!(debug_assertions))
     };
 
     let (stdout, stderr) = crate::logging::agent_output_stdio(&crate::logging::log_dir());
@@ -291,7 +304,6 @@ impl AgentProcess {
     cmd
       .arg("--ipc")
       .arg(&self.socket_path)
-      .env("JUSTFIXIT_API_URL", &api_url)
       .stdin(Stdio::null())
       .stdout(stdout)
       .stderr(stderr)
@@ -302,21 +314,12 @@ impl AgentProcess {
       const CREATE_NO_WINDOW: u32 = 0x0800_0000;
       cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    // Never propagate a runtime trust-anchor override into a release agent child (#189).
-    #[cfg(not(debug_assertions))]
-    {
-      cmd.env_remove("JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX");
+    for (key, value) in &child_env.set {
+      cmd.env(key, value);
     }
-    // Catalog base for the agent's package sync. Before 0.1.3 this was only
-    // forwarded when JUSTFIXIT_CATALOG_URL happened to be set, so the agent
-    // fell back to {api}/api/v1/packages, which answers 401 to an
-    // unauthenticated agent, and no package ever synced. Now: explicit
-    // override (debug builds only), else the base bootstrap derived from the
-    // verified manifest, else the built-in published catalog.
-    cmd.env(
-      "JUSTFIXIT_CATALOG_URL",
-      crate::bootstrap::catalog_base_url(),
-    );
+    for key in &child_env.remove {
+      cmd.env_remove(key);
+    }
 
     // In release builds (#189, BUG-018, P1-4), enforce cryptographic
     // verification immediately before `spawn()` to minimize TOCTOU:
@@ -430,6 +433,97 @@ impl Drop for AgentProcess {
     if !Self::socket_has_listener_blocking(&self.socket_path) {
       let _ = std::fs::remove_file(&self.socket_path);
     }
+  }
+}
+
+/// Environment mutations applied when spawning the `justfixit-agent` child process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AgentChildEnv {
+  /// Variables explicitly set via `Command::env`.
+  pub set: Vec<(&'static str, String)>,
+  /// Variables explicitly stripped via `Command::env_remove`.
+  pub remove: Vec<&'static str>,
+}
+
+/// Build the child-process environment for `justfixit-agent` (`ISSUE-009`).
+///
+/// - When `local_only` is `true`: sets `JUSTFIXIT_LOCAL_ONLY=1` and removes
+///   `JUSTFIXIT_API_URL` and `JUSTFIXIT_CATALOG_URL` so the spawned agent never
+///   receives or inherits hosted endpoints (`api.justfixit.ai` / `updates.justfixit.ai`).
+/// - When `local_only` is `false`: preserves standard hosted behavior by setting
+///   `JUSTFIXIT_API_URL` and `JUSTFIXIT_CATALOG_URL`.
+/// - When `strip_release_overrides` is `true`: strips `JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX`.
+pub(crate) fn build_agent_child_env(
+  local_only: bool,
+  api_url: &str,
+  catalog_url: &str,
+  strip_release_overrides: bool,
+) -> AgentChildEnv {
+  let mut set = Vec::new();
+  let mut remove = Vec::new();
+
+  if local_only {
+    set.push((crate::settings::LOCAL_ONLY_ENV, "1".to_string()));
+    remove.push("JUSTFIXIT_API_URL");
+    remove.push("JUSTFIXIT_CATALOG_URL");
+  } else {
+    set.push(("JUSTFIXIT_API_URL", api_url.to_string()));
+    set.push(("JUSTFIXIT_CATALOG_URL", catalog_url.to_string()));
+  }
+
+  if strip_release_overrides {
+    remove.push("JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX");
+  }
+
+  AgentChildEnv { set, remove }
+}
+
+#[cfg(test)]
+mod child_env_tests {
+  use super::*;
+
+  #[test]
+  fn local_only_child_env_propagates_flag_and_strips_hosted_urls() {
+    let local_env = build_agent_child_env(
+      true,
+      "https://api.justfixit.ai",
+      "https://updates.justfixit.ai/releases/catalog-v2026.10.03",
+      true,
+    );
+    assert_eq!(
+      local_env.set,
+      vec![(crate::settings::LOCAL_ONLY_ENV, "1".to_string())]
+    );
+    assert!(local_env.remove.contains(&"JUSTFIXIT_API_URL"));
+    assert!(local_env.remove.contains(&"JUSTFIXIT_CATALOG_URL"));
+    assert!(local_env
+      .remove
+      .contains(&"JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX"));
+    assert!(
+      !local_env
+        .set
+        .iter()
+        .any(|(k, _)| *k == "JUSTFIXIT_API_URL" || *k == "JUSTFIXIT_CATALOG_URL"),
+      "local_only must never set hosted API or catalog URLs on the child"
+    );
+
+    let hosted_env = build_agent_child_env(
+      false,
+      "https://api.justfixit.ai",
+      "https://updates.justfixit.ai/releases/catalog-v2026.10.03",
+      false,
+    );
+    assert_eq!(
+      hosted_env.set,
+      vec![
+        ("JUSTFIXIT_API_URL", "https://api.justfixit.ai".to_string()),
+        (
+          "JUSTFIXIT_CATALOG_URL",
+          "https://updates.justfixit.ai/releases/catalog-v2026.10.03".to_string()
+        ),
+      ]
+    );
+    assert!(hosted_env.remove.is_empty());
   }
 }
 

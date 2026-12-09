@@ -249,7 +249,7 @@ pub fn is_protected_process(name: &str) -> bool {
 /// Returns `true` if stopping or restarting this service would break core OS boot/security/agent.
 pub fn is_protected_service(name: &str) -> bool {
   let lower = name.trim().to_ascii_lowercase();
-  PROTECTED_SERVICES.contains(&lower.as_str())
+  PROTECTED_SERVICES.contains(&lower.as_str()) || command_whitelist::is_protected_systemd_unit(name)
 }
 
 /// Returns `true` if disabling this service is forbidden (includes core + AV/Defender services).
@@ -257,6 +257,7 @@ pub fn is_protected_disable_service(name: &str) -> bool {
   let lower = name.trim().to_ascii_lowercase();
   PROTECTED_SERVICES.contains(&lower.as_str())
     || PROTECTED_DISABLE_ONLY_SERVICES.contains(&lower.as_str())
+    || command_whitelist::is_protected_systemd_unit(name)
 }
 
 /// Match a `sysinfo::Process` name against a validated target process name.
@@ -2675,7 +2676,18 @@ mod tests {
     assert!(!is_protected_process("chrome.exe"));
     assert!(!is_protected_process("Google Chrome"));
 
-    for svc in ["RpcSs", "eventlog", "mpssvc", "JustFixItAgent", "sshd"] {
+    for svc in [
+      "RpcSs",
+      "eventlog",
+      "mpssvc",
+      "JustFixItAgent",
+      "sshd",
+      "ufw",
+      "firewalld.service",
+      "auditd",
+      "sshd@1.service",
+      "justfixit-helper",
+    ] {
       assert!(is_protected_service(svc), "expected {svc} to be protected");
       assert!(is_protected_disable_service(svc));
     }

@@ -10,6 +10,10 @@
 //!   wire-compatible with `packages/repair-api/src/routes/alerts.ts`)
 
 use crate::privacy::egress_filter::TransmittableSystemState;
+use crate::security::http_bounds::{
+  DEFAULT_MAX_API_JSON_BYTES, DEFAULT_MAX_ERROR_BODY_BYTES, read_error_snippet_bounded,
+  read_json_bounded,
+};
 use crate::security::tls::{CertPinConfig, TlsConfig, configure_pinned_client};
 use crate::{ExecutionOutcome, JfxPackage};
 use chrono::{DateTime, Utc};
@@ -35,7 +39,10 @@ pub const INSTALLATION_ID_HASH_HEX_LEN: usize = 64;
 pub const MAX_HEALTH_SCORE: u8 = 100;
 
 /// Maximum error response body bytes retained in [`ApiClientError::ApiError`].
-pub const MAX_ERROR_BODY_BYTES: usize = 4096;
+pub const MAX_ERROR_BODY_BYTES: usize = DEFAULT_MAX_ERROR_BODY_BYTES;
+
+/// Maximum JSON response body bytes accepted from Repair API endpoints (`8 MiB`).
+pub const MAX_API_RESPONSE_BYTES: usize = DEFAULT_MAX_API_JSON_BYTES;
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -216,25 +223,11 @@ impl AlertPayload {
   }
 }
 
-fn truncate_utf8(s: &str, max_bytes: usize) -> String {
-  if s.len() <= max_bytes {
-    return s.to_string();
-  }
-  let mut end = max_bytes;
-  while end > 0 && !s.is_char_boundary(end) {
-    end -= 1;
-  }
-  s[..end].to_string()
-}
-
-// ---------------------------------------------------------------------------
-// Client
-// ---------------------------------------------------------------------------
-
 /// HTTPS client wrapper for the Repair API.
 pub struct ApiClient {
   client: Client,
   config: ApiClientConfig,
+  max_response_bytes: usize,
 }
 
 impl ApiClient {
@@ -259,14 +252,29 @@ impl ApiClient {
       .build()
       .map_err(|e| ApiClientError::InitFailed(e.to_string()))?;
 
-    Ok(Self { client, config })
+    Ok(Self {
+      client,
+      config,
+      max_response_bytes: MAX_API_RESPONSE_BYTES,
+    })
   }
 
   /// Test-only constructor allowing a custom `reqwest::Client` against a local
   /// loopback mock TCP server without relaxing production `https_only(true)`.
   #[cfg(test)]
   pub(crate) fn with_test_client(config: ApiClientConfig, client: Client) -> Self {
-    Self { client, config }
+    Self {
+      client,
+      config,
+      max_response_bytes: MAX_API_RESPONSE_BYTES,
+    }
+  }
+
+  /// Override the maximum HTTP response body ceiling (test helper).
+  #[cfg(test)]
+  pub(crate) fn with_max_response_bytes(mut self, max_bytes: usize) -> Self {
+    self.max_response_bytes = max_bytes;
+    self
   }
 
   fn endpoint(&self, path: &str) -> String {
@@ -297,15 +305,14 @@ impl ApiClient {
 
     if !resp.status().is_success() {
       let status = resp.status();
-      let body = truncate_utf8(&resp.text().await.unwrap_or_default(), MAX_ERROR_BODY_BYTES);
+      let body = read_error_snippet_bounded(resp, MAX_ERROR_BODY_BYTES).await;
       return Err(ApiClientError::ApiError {
         status: status.as_u16(),
         body,
       });
     }
 
-    resp
-      .json::<DiagnosticsResponse>()
+    read_json_bounded::<DiagnosticsResponse>(resp, self.max_response_bytes)
       .await
       .map_err(|e| ApiClientError::ParseFailed(e.to_string()))
   }
@@ -325,15 +332,14 @@ impl ApiClient {
 
     if !resp.status().is_success() {
       let status = resp.status();
-      let body = truncate_utf8(&resp.text().await.unwrap_or_default(), MAX_ERROR_BODY_BYTES);
+      let body = read_error_snippet_bounded(resp, MAX_ERROR_BODY_BYTES).await;
       return Err(ApiClientError::ApiError {
         status: status.as_u16(),
         body,
       });
     }
 
-    resp
-      .json::<JfxPackage>()
+    read_json_bounded::<JfxPackage>(resp, self.max_response_bytes)
       .await
       .map_err(|e| ApiClientError::ParseFailed(e.to_string()))
   }
@@ -354,7 +360,7 @@ impl ApiClient {
 
     if !resp.status().is_success() {
       let status = resp.status();
-      let body = truncate_utf8(&resp.text().await.unwrap_or_default(), MAX_ERROR_BODY_BYTES);
+      let body = read_error_snippet_bounded(resp, MAX_ERROR_BODY_BYTES).await;
       return Err(ApiClientError::ApiError {
         status: status.as_u16(),
         body,
@@ -393,7 +399,7 @@ impl ApiClient {
 
     if !resp.status().is_success() {
       let status = resp.status();
-      let body = truncate_utf8(&resp.text().await.unwrap_or_default(), MAX_ERROR_BODY_BYTES);
+      let body = read_error_snippet_bounded(resp, MAX_ERROR_BODY_BYTES).await;
       return Err(ApiClientError::ApiError {
         status: status.as_u16(),
         body,
@@ -724,5 +730,75 @@ mod tests {
       client.send_alert(&bad).await,
       Err(ApiClientError::ValidationFailed(_))
     ));
+  }
+
+  #[tokio::test]
+  async fn submit_diagnostics_enforces_bounded_http_response_reads() {
+    let state = TransmittableSystemState {
+      id: uuid::Uuid::new_v4(),
+      collected_at: Utc::now(),
+      os_info: crate::privacy::egress_filter::TransmittableOsInfo {
+        name: "linux".into(),
+        version: "6.8".into(),
+        arch: "x86_64".into(),
+      },
+      cpu: crate::CpuMetrics {
+        usage_percent: 10.0,
+        core_count: 4,
+        frequency_mhz: 3000,
+      },
+      memory: crate::MemoryMetrics {
+        total_bytes: 8_000_000_000,
+        used_bytes: 4_000_000_000,
+        available_bytes: 4_000_000_000,
+        usage_percent: 50.0,
+      },
+      disks: Vec::new(),
+      network: Vec::new(),
+      processes: Vec::new(),
+      services: Vec::new(),
+    };
+
+    // 1. At-limit response succeeds
+    let ok_json = r#"{"session_id":"s-1","recommended_packages":["com.test.fix"]}"#;
+    let exact_limit = ok_json.len();
+    let (base_ok, srv_ok) = spawn_mock_alert_server("200 OK", ok_json).await;
+    let client_ok = build_test_client(base_ok, "tok").with_max_response_bytes(exact_limit);
+    let diag = client_ok.submit_diagnostics(&state).await.unwrap();
+    assert_eq!(diag.session_id, "s-1");
+    let _ = srv_ok.await.unwrap();
+
+    // 2. Oversized chunked response fails closed without buffering
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv_big = tokio::spawn(async move {
+      let (mut stream, _) = listener.accept().await.unwrap();
+      let mut buf = [0u8; 4096];
+      let _ = stream.read(&mut buf).await;
+      let headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+      if stream.write_all(headers.as_bytes()).await.is_err() {
+        return;
+      }
+      let big_body = format!(
+        r#"{{"session_id":"{}","recommended_packages":[]}}"#,
+        "z".repeat(512)
+      );
+      let frame = format!("{:x}\r\n{big_body}\r\n0\r\n\r\n", big_body.len());
+      let _ = stream.write_all(frame.as_bytes()).await;
+    });
+
+    let client_big =
+      build_test_client(format!("http://{addr}"), "tok").with_max_response_bytes(exact_limit);
+    let err = client_big.submit_diagnostics(&state).await.unwrap_err();
+    match err {
+      ApiClientError::ParseFailed(msg) => {
+        assert!(
+          msg.contains("exceeded maximum allowed size"),
+          "expected bounded size rejection, got: {msg}"
+        );
+      }
+      other => panic!("expected ParseFailed due to size cap, got {other:?}"),
+    }
+    let _ = srv_big.await;
   }
 }

@@ -92,11 +92,56 @@ pub fn is_loopback_host(host: &str) -> bool {
     .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// Explicit opt-in hosted Repair API endpoint (NEVER used as a silent fallback — `BUG-057`).
+pub const HOSTED_API_URL: &str = "https://api.justfixit.ai";
+
+/// Parse a boolean environment flag (`1`, `true`, `yes`, `on`, case-insensitive).
+pub fn is_truthy_env_flag(raw: Option<&str>) -> bool {
+  raw.is_some_and(|v| {
+    matches!(
+      v.trim().to_ascii_lowercase().as_str(),
+      "1" | "true" | "yes" | "on"
+    )
+  })
+}
+
+/// Resolve the optional Repair API base URL without silent hosted egress (`BUG-057`).
+///
+/// - When `local_only` is `true` (`JUSTFIXIT_LOCAL_ONLY=1`), unconditionally
+///   returns `Ok(None)` so cloud/hosted API calls are never attempted.
+/// - When `explicit_api_url` (`JUSTFIXIT_API_URL`) is non-empty, validates it
+///   via [`validate_api_url`] and uses it verbatim (returning `Err` if invalid —
+///   never silently falling back to [`HOSTED_API_URL`]).
+/// - When `explicit_api_url` is unset/blank, returns `Ok(Some(HOSTED_API_URL))`
+///   ONLY if `explicit_hosted_opt_in` (`JUSTFIXIT_USE_HOSTED_API=1`) is `true`;
+///   otherwise returns `Ok(None)`.
+pub fn resolve_mcp_api_url(
+  explicit_api_url: Option<&str>,
+  local_only: bool,
+  explicit_hosted_opt_in: bool,
+) -> Result<Option<String>, String> {
+  if local_only {
+    return Ok(None);
+  }
+  if let Some(raw) = explicit_api_url {
+    let trimmed = raw.trim();
+    if !trimmed.is_empty() {
+      return validate_api_url(trimmed).map(Some);
+    }
+  }
+  if explicit_hosted_opt_in {
+    return Ok(Some(HOSTED_API_URL.to_string()));
+  }
+  Ok(None)
+}
+
 // ─── Server state shared across all tool invocations ─────────────────────────
 
 #[derive(Clone)]
 pub struct McpState {
-  pub api_url: String,
+  /// Configured Repair API base URL, or `None` when unconfigured / `JUSTFIXIT_LOCAL_ONLY=1`.
+  pub api_url: Option<String>,
+  local_only: bool,
   api_key: SecretString,
   pub http: reqwest::Client,
   /// Cache: whether the API key has been validated against the repair-api.
@@ -110,24 +155,90 @@ impl std::fmt::Debug for McpState {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.debug_struct("McpState")
       .field("api_url", &self.api_url)
+      .field("local_only", &self.local_only)
       .field("api_key", &"[REDACTED]")
       .finish_non_exhaustive()
   }
 }
 
 impl McpState {
+  /// Construct MCP server state from an explicit URL and API key.
+  ///
+  /// Fail-closed (`BUG-057`): empty or invalid `api_url` sets `api_url = None`
+  /// rather than silently falling back to a hosted cloud endpoint.
   pub fn new(api_url: String, api_key: String) -> Self {
-    let api_url = validate_api_url(&api_url).unwrap_or_else(|e| {
-      tracing::warn!(error = %e, "invalid MCP API URL rejected; falling back to default HTTPS endpoint");
-      "https://api.justfixit.ai".to_string()
-    });
+    let trimmed = api_url.trim();
+    let validated_url = if trimmed.is_empty() {
+      None
+    } else {
+      match validate_api_url(trimmed) {
+        Ok(valid) => Some(valid),
+        Err(e) => {
+          tracing::warn!(
+            error = %e,
+            "invalid MCP API URL rejected; cloud API egress disabled (no silent hosted fallback)"
+          );
+          None
+        }
+      }
+    };
     Self {
-      api_url,
+      api_url: validated_url,
+      local_only: false,
       api_key: SecretString::from(api_key),
       http: build_mcp_http_client(),
       api_key_validated: Arc::new(Mutex::new(None)),
       consent_tokens: Arc::new(Mutex::new(HashMap::new())),
     }
+  }
+
+  /// Pure core of [`Self::from_env`] accepting explicit environment values so
+  /// tests remain deterministic without mutating process-global env vars.
+  pub fn from_env_values(
+    api_url: Option<&str>,
+    api_key: Option<&str>,
+    local_only_flag: Option<&str>,
+    use_hosted_api_flag: Option<&str>,
+  ) -> Self {
+    let local_only = is_truthy_env_flag(local_only_flag);
+    let hosted_opt_in = is_truthy_env_flag(use_hosted_api_flag);
+    let resolved_url = match resolve_mcp_api_url(api_url, local_only, hosted_opt_in) {
+      Ok(url) => url,
+      Err(e) => {
+        tracing::warn!(
+          error = %e,
+          "invalid JUSTFIXIT_API_URL rejected; cloud API egress disabled (no silent hosted fallback)"
+        );
+        None
+      }
+    };
+    Self {
+      api_url: resolved_url,
+      local_only,
+      api_key: SecretString::from(api_key.unwrap_or_default().to_string()),
+      http: build_mcp_http_client(),
+      api_key_validated: Arc::new(Mutex::new(None)),
+      consent_tokens: Arc::new(Mutex::new(HashMap::new())),
+    }
+  }
+
+  /// Returns `true` when `JUSTFIXIT_LOCAL_ONLY` is active.
+  pub fn is_local_only(&self) -> bool {
+    self.local_only
+  }
+
+  /// Return the validated Repair API base URL or a fail-closed error when
+  /// local-only mode is enabled or no endpoint is configured.
+  pub fn require_api_url(&self) -> Result<&str, String> {
+    if self.local_only {
+      return Err(
+        "cloud Repair API calls are disabled because JUSTFIXIT_LOCAL_ONLY is enabled".into(),
+      );
+    }
+    self.api_url.as_deref().ok_or_else(|| {
+      "no Repair API URL configured (set JUSTFIXIT_API_URL or opt in explicitly with JUSTFIXIT_USE_HOSTED_API=1)"
+        .into()
+    })
   }
 
   /// Access the configured API key for outbound Authorization headers.
@@ -210,16 +321,24 @@ impl McpState {
   }
 
   pub fn from_env() -> Self {
-    let api_url =
-      std::env::var("JUSTFIXIT_API_URL").unwrap_or_else(|_| "https://api.justfixit.ai".into());
-    let api_key = std::env::var("JUSTFIXIT_API_KEY").unwrap_or_default();
-    Self::new(api_url, api_key)
+    let api_url = std::env::var("JUSTFIXIT_API_URL").ok();
+    let api_key = std::env::var("JUSTFIXIT_API_KEY").ok();
+    let local_only = std::env::var("JUSTFIXIT_LOCAL_ONLY").ok();
+    let use_hosted = std::env::var("JUSTFIXIT_USE_HOSTED_API").ok();
+    Self::from_env_values(
+      api_url.as_deref(),
+      api_key.as_deref(),
+      local_only.as_deref(),
+      use_hosted.as_deref(),
+    )
   }
 
   /// Validate the API key against the repair-api on first use.
   /// Caches the result so subsequent calls skip the network round-trip.
-  /// Returns Ok(()) if key is valid, Err with message if invalid or unreachable.
+  /// Returns Ok(()) if key is valid, Err with message if invalid, disabled, or unreachable.
   pub async fn validate_api_key(&self) -> Result<(), String> {
+    let base_url = self.require_api_url()?;
+
     // Check cache
     {
       let cached = self
@@ -238,7 +357,7 @@ impl McpState {
     // First-use validation: call POST /api/v1/auth/verify with the key
     let resp = self
       .http
-      .post(format!("{}/api/v1/auth/verify", self.api_url))
+      .post(format!("{base_url}/api/v1/auth/verify"))
       .header("Content-Type", "application/json")
       .json(&serde_json::json!({ "token": self.api_key() }))
       .send()
@@ -248,34 +367,21 @@ impl McpState {
     let valid = resp.status().is_success();
     if valid {
       const MAX_VERIFY_BODY: usize = 64 * 1024;
-      let mut resp = resp;
-      let mut buf = Vec::new();
-      let mut within_limit = resp
-        .content_length()
-        .is_none_or(|len| len <= MAX_VERIFY_BODY as u64);
-      if within_limit {
-        while let Ok(Some(chunk)) = resp.chunk().await {
-          if buf.len().saturating_add(chunk.len()) > MAX_VERIFY_BODY {
-            within_limit = false;
-            break;
-          }
-          buf.extend_from_slice(&chunk);
-        }
-      }
-      if within_limit {
-        if let Ok(body) = serde_json::from_slice::<serde_json::Value>(&buf) {
-          let is_valid = body.get("valid").and_then(|v| v.as_bool()).unwrap_or(false);
-          let mut cached = self
-            .api_key_validated
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-          *cached = Some(is_valid);
-          return if is_valid {
-            Ok(())
-          } else {
-            Err("API key rejected by repair-api".into())
-          };
-        }
+      if let Ok(body) =
+        crate::security::http_bounds::read_json_bounded::<serde_json::Value>(resp, MAX_VERIFY_BODY)
+          .await
+      {
+        let is_valid = body.get("valid").and_then(|v| v.as_bool()).unwrap_or(false);
+        let mut cached = self
+          .api_key_validated
+          .lock()
+          .unwrap_or_else(|e| e.into_inner());
+        *cached = Some(is_valid);
+        return if is_valid {
+          Ok(())
+        } else {
+          Err("API key rejected by repair-api".into())
+        };
       }
     }
 
@@ -320,7 +426,8 @@ pub fn build_router(state: McpState) -> Router<McpState> {
 
 pub async fn start_stdio(state: McpState) -> Result<(), Box<dyn std::error::Error>> {
   info!(
-    api_url = %state.api_url,
+    api_url = state.api_url.as_deref().unwrap_or("<unconfigured>"),
+    local_only = state.is_local_only(),
     "Starting justfixit MCP server (transport=stdio)"
   );
 
@@ -414,7 +521,8 @@ pub async fn start_http(
   let auth_token = Arc::new(SecretString::from(auth_token));
 
   info!(
-    api_url = %state.api_url,
+    api_url = state.api_url.as_deref().unwrap_or("<unconfigured>"),
+    local_only = state.is_local_only(),
     host = %host,
     port = %port,
     "Starting justfixit MCP server (transport=loopback-tcp)"
@@ -478,7 +586,7 @@ mod tests {
   #[test]
   fn test_state_new() {
     let state = McpState::new("http://localhost:8080".into(), "key-123".into());
-    assert_eq!(state.api_url, "http://localhost:8080");
+    assert_eq!(state.api_url.as_deref(), Some("http://localhost:8080"));
     assert_eq!(state.api_key(), "key-123");
     let debug = format!("{state:?}");
     assert!(
@@ -486,6 +594,53 @@ mod tests {
       "Debug output must redact api_key"
     );
     assert!(debug.contains("[REDACTED]"));
+  }
+
+  #[tokio::test]
+  async fn unset_or_invalid_mcp_api_url_never_defaults_to_hosted_and_honors_local_only() {
+    // 1. Unset env never silently targets https://api.justfixit.ai
+    let unset = McpState::from_env_values(None, Some("key"), None, None);
+    assert_eq!(unset.api_url, None);
+    assert!(!unset.is_local_only());
+    let err = unset.validate_api_key().await.unwrap_err();
+    assert!(err.contains("no Repair API URL configured"), "got: {err}");
+
+    // 2. Empty or invalid URL in McpState::new never silently falls back to hosted API
+    let empty = McpState::new(String::new(), "key".into());
+    assert_eq!(empty.api_url, None);
+    let invalid = McpState::new("http://evil.example.com".into(), "key".into());
+    assert_eq!(invalid.api_url, None);
+
+    // 3. Explicit JUSTFIXIT_API_URL is used verbatim (trailing slash stripped)
+    let configured = McpState::from_env_values(
+      Some("https://self-hosted.example.org/repair/"),
+      Some("key"),
+      None,
+      None,
+    );
+    assert_eq!(
+      configured.api_url.as_deref(),
+      Some("https://self-hosted.example.org/repair")
+    );
+
+    // 4. JUSTFIXIT_LOCAL_ONLY=1 disables cloud egress even when URL or hosted opt-in is set
+    let local_only = McpState::from_env_values(
+      Some("https://self-hosted.example.org"),
+      Some("key"),
+      Some("1"),
+      Some("1"),
+    );
+    assert!(local_only.is_local_only());
+    assert_eq!(local_only.api_url, None);
+    let err_local = local_only.validate_api_key().await.unwrap_err();
+    assert!(
+      err_local.contains("JUSTFIXIT_LOCAL_ONLY"),
+      "got: {err_local}"
+    );
+
+    // 5. Explicit hosted opt-in works only when not in local-only mode
+    let hosted = McpState::from_env_values(None, Some("key"), Some("0"), Some("1"));
+    assert_eq!(hosted.api_url.as_deref(), Some(HOSTED_API_URL));
   }
 
   #[test]

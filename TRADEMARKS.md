@@ -5,8 +5,9 @@ The source code of the open-source components of JustFixIt (see the
 [Apache License, Version 2.0](LICENSE). That license covers the code. It does
 **not** grant any rights to the project's names, logos or other brand assets.
 
-"JustFixIt", "justfixit.AI", the JustFixIt logo and mascot, and the files in
-[`logo/`](logo/) are trademarks and brand assets of JustFixIt.AI LLC.
+"JustFixIt", "justfixit.AI", the JustFixIt logo and mascot, and the files
+governed by [`logo/ARTWORK-NOTICE.md`](logo/ARTWORK-NOTICE.md) are trademarks
+and brand assets of JustFixIt.AI LLC.
 
 ## Brand artwork is not Apache-licensed
 

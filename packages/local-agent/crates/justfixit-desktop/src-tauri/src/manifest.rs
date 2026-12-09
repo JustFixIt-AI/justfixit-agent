@@ -330,6 +330,8 @@ pub enum ManifestError {
   NoCachedManifest,
   #[error("Manifest validation failed: {0}")]
   Validation(String),
+  #[error("Remote manifest fetch disabled in local-only mode")]
+  LocalOnlyDisabled,
 }
 
 /// Validate manifest URLs and enforce HTTPS + trusted host allowlist (#189).
@@ -478,6 +480,16 @@ fn cache_path() -> PathBuf {
 }
 
 pub async fn fetch_manifest() -> Result<Manifest, ManifestError> {
+  fetch_manifest_with_local_only(crate::settings::is_local_only_active()).await
+}
+
+pub(crate) async fn fetch_manifest_with_local_only(
+  local_only: bool,
+) -> Result<Manifest, ManifestError> {
+  if local_only {
+    log::info!("[manifest] local-only mode enabled — skipping remote manifest fetch");
+    return Err(ManifestError::LocalOnlyDisabled);
+  }
   let url = manifest_url();
   validate_trusted_https_url(&url).map_err(ManifestError::Validation)?;
   let client = build_hardened_client(15)?;
@@ -556,7 +568,17 @@ pub fn cache_manifest(manifest: &Manifest) -> Result<(), ManifestError> {
 }
 
 pub async fn fetch_or_cached() -> Result<Manifest, ManifestError> {
-  match fetch_manifest().await {
+  fetch_or_cached_with_local_only(crate::settings::is_local_only_active()).await
+}
+
+pub(crate) async fn fetch_or_cached_with_local_only(
+  local_only: bool,
+) -> Result<Manifest, ManifestError> {
+  if local_only {
+    log::info!("[manifest] local-only mode enabled — skipping remote manifest fetch");
+    return Err(ManifestError::LocalOnlyDisabled);
+  }
+  match fetch_manifest_with_local_only(false).await {
     Ok(manifest) => {
       let _ = cache_manifest(&manifest);
       Ok(manifest)
@@ -936,5 +958,18 @@ mod tests {
       false,
     )
     .is_err());
+  }
+
+  #[tokio::test]
+  async fn local_only_skips_remote_manifest_fetch_with_zero_network_calls() {
+    let fetch_err = fetch_manifest_with_local_only(true)
+      .await
+      .expect_err("local_only must skip remote manifest fetch");
+    assert!(matches!(fetch_err, ManifestError::LocalOnlyDisabled));
+
+    let cached_err = fetch_or_cached_with_local_only(true)
+      .await
+      .expect_err("local_only must skip fetch_or_cached remote manifest fetch");
+    assert!(matches!(cached_err, ManifestError::LocalOnlyDisabled));
   }
 }

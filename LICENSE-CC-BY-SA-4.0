@@ -1,0 +1,50 @@
+Creative Commons Attribution-ShareAlike 4.0 International Public License
+SPDX-License-Identifier: CC-BY-SA-4.0
+
+Scope in JustFixIt repositories
+===============================
+This license applies ONLY to community JFX fix catalog packages explicitly
+designated as `CC-BY-SA-4.0` (see `docs/public/CATALOG_LICENSE_POLICY.md`).
+
+- Source code, Rust crates, TypeScript/Python packages, documentation, and
+  repository test fixtures under `fixtures/` are licensed under the Apache
+  License, Version 2.0 (see `LICENSE` and `NOTICE`).
+- JustFixIt names, logos, and mascot artwork are reserved trademarks and brand
+  assets excluded from both Apache-2.0 and CC-BY-SA-4.0 (see `TRADEMARKS.md`
+  and `logo/ARTWORK-NOTICE.md`).
+
+Canonical License Text
+======================
+The authoritative, complete Legal Code for Creative Commons Attribution-
+ShareAlike 4.0 International (CC BY-SA 4.0) is published by Creative Commons at:
+
+  Legal Code: https://creativecommons.org/licenses/by-sa/4.0/legalcode
+  Summary:    https://creativecommons.org/licenses/by-sa/4.0/
+
+Key Terms Summary (Not a Substitute for the Legal Code)
+=======================================================
+Subject to the terms and conditions of the Creative Commons Attribution-
+ShareAlike 4.0 International Public License:
+
+1. License Grant: You are free to share (copy and redistribute the material in
+   any medium or format) and adapt (remix, transform, and build upon the
+   material for any purpose, even commercially).
+2. Attribution (BY): You must give appropriate credit, provide a link to the
+   license, and indicate if changes were made. You may do so in any reasonable
+   manner, but not in any way that suggests the licensor endorses you or your
+   use.
+3. ShareAlike (SA): If you remix, transform, or build upon the material, you
+   must distribute your contributions under the same license (CC BY-SA 4.0 or a
+   Creative Commons BY-SA Compatible License) as the original.
+4. No Additional Restrictions: You may not apply legal terms or technological
+   measures that legally restrict others from doing anything the license
+   permits.
+5. No Endorsement or Trademark Grant: Nothing in CC BY-SA 4.0 grants permission
+   to use JustFixIt trademarks, logos, or cryptographic signing keys.
+6. Disclaimer of Warranties and Limitation of Liability: Unless otherwise
+   separately undertaken by the Licensor, the Licensed Material is offered
+   as-is and as-available, without representations or warranties of any kind.
+
+Creative Commons Corporation ("Creative Commons") is not a law firm and does
+not provide legal services or legal advice. Distribution of Creative Commons
+public licenses does not create a lawyer-client or other relationship.

@@ -1011,9 +1011,25 @@ fn test_mode_token() -> Option<TokenResponse> {
   None
 }
 
-/// Rust-internal token loader/refresher used by `billing.rs` so raw Firebase
-/// tokens never cross the Tauri IPC boundary into the WebView (D-10, #194).
+/// Rust-internal token loader/refresher used by `billing.rs` and `commands.rs`
+/// so raw Firebase tokens never cross the Tauri IPC boundary into the WebView
+/// (D-10, #194).
+///
+/// In `local_only` mode (`ISSUE-009`), returns `Ok(None)` immediately with zero
+/// outbound HTTP requests and without deleting persisted credentials.
 pub(crate) async fn get_stored_token_internal() -> Result<Option<TokenResponse>, String> {
+  get_stored_token_internal_with_local_only(crate::settings::is_local_only_active()).await
+}
+
+pub(crate) async fn get_stored_token_internal_with_local_only(
+  local_only: bool,
+) -> Result<Option<TokenResponse>, String> {
+  if local_only {
+    log::info!(
+      "[auth] local-only mode enabled — skipping token refresh (persisted credentials preserved)"
+    );
+    return Ok(None);
+  }
   if let Some(token) = test_mode_token() {
     return Ok(Some(token));
   }
@@ -1236,26 +1252,46 @@ where
   }
 }
 
-#[tauri::command]
-pub async fn refresh_auth_token(
-  agent_state: tauri::State<'_, crate::commands::AgentState>,
+pub(crate) async fn refresh_auth_token_with_local_only(
+  local_only: bool,
+  agent_state: &crate::commands::AgentState,
 ) -> Result<AuthSessionInfo, String> {
+  if local_only {
+    log::info!(
+      "[auth] local-only mode enabled — skipping token refresh (persisted credentials preserved)"
+    );
+    clear_agent_auth_token(agent_state, "refresh_auth_token(local_only)").await;
+    return Err("transient: token refresh disabled in local-only mode".to_string());
+  }
   let Some(stored) = load_token() else {
-    clear_agent_auth_token(&agent_state, "refresh_auth_token").await;
+    clear_agent_auth_token(agent_state, "refresh_auth_token").await;
     return Err("No stored token".to_string());
   };
   handle_refresh_outcome(
     refresh_token_internal(&stored.refresh_token).await,
     &stored,
     unix_now_secs(),
-    &agent_state,
+    agent_state,
     save_token,
     delete_token,
   )
   .await
 }
 
+#[tauri::command]
+pub async fn refresh_auth_token(
+  agent_state: tauri::State<'_, crate::commands::AgentState>,
+) -> Result<AuthSessionInfo, String> {
+  refresh_auth_token_with_local_only(crate::settings::is_local_only_active(), &agent_state).await
+}
+
 async fn refresh_token_internal(refresh_token: &str) -> Result<TokenResponse, RefreshError> {
+  if crate::settings::is_local_only_active() {
+    return Err(RefreshError {
+      kind: RefreshFailureKind::Transient,
+      message: "token refresh disabled in local-only mode".to_string(),
+    });
+  }
   let cfg = load_auth_config();
   let client = build_auth_http_client().map_err(|message| RefreshError {
     kind: RefreshFailureKind::Transient,
@@ -1751,5 +1787,57 @@ mod tests {
     }
 
     server_task.abort();
+  }
+
+  #[tokio::test]
+  async fn local_only_skips_token_refresh_without_deleting_credentials() {
+    let default_settings = crate::settings::Settings::default();
+    let persisted_local_only = crate::settings::Settings {
+      local_only: true,
+      ..crate::settings::Settings::default()
+    };
+
+    for (label, local_only) in [
+      (
+        "persisted local_only=true",
+        crate::settings::is_local_only_enabled_with_env(&persisted_local_only, None),
+      ),
+      (
+        "JUSTFIXIT_LOCAL_ONLY=1",
+        crate::settings::is_local_only_enabled_with_env(&default_settings, Some("1")),
+      ),
+      (
+        "JUSTFIXIT_LOCAL_ONLY=true",
+        crate::settings::is_local_only_enabled_with_env(&default_settings, Some("true")),
+      ),
+    ] {
+      assert!(local_only, "{label} must activate local_only");
+
+      // Zero outbound HTTP calls; returns Ok(None) cleanly without touching stored credentials.
+      let token = get_stored_token_internal_with_local_only(local_only)
+        .await
+        .expect("local_only get_stored_token_internal must not error");
+      assert!(token.is_none(), "{label}: expected None token");
+
+      let dir = tempfile::tempdir().unwrap();
+      let sock = dir.path().join("missing-agent.sock");
+      let agent_state = crate::commands::AgentState {
+        ipc: crate::ipc::AgentIpc::new(sock.clone()),
+        process: tokio::sync::Mutex::new(crate::process::AgentProcess::new(
+          dir.path().join("nonexistent-agent"),
+          sock,
+        )),
+      };
+
+      // Returns transient error (never permanent, never deletes persisted credentials, zero HTTP).
+      let err = refresh_auth_token_with_local_only(local_only, &agent_state)
+        .await
+        .expect_err("local_only refresh_auth_token must skip refresh");
+      assert!(
+        err.starts_with("transient:"),
+        "{label}: expected transient error so persisted credentials are preserved, got: {err}"
+      );
+      assert!(err.contains("local-only"), "{label}: got {err}");
+    }
   }
 }

@@ -3,9 +3,9 @@
  "inventory_stage": "final",
  "target": "agent",
  "github_repo": "JustFixIt-AI/justfixit-agent",
- "source_commit": "891af816759ee51a258414594194d5e9a3f99161",
+ "source_commit": "0d4e2443a22de8a31feeecaafdb6ee62130d3bfc",
  "exporter": {
-  "commit": "891af816759ee51a258414594194d5e9a3f99161",
+  "commit": "0d4e2443a22de8a31feeecaafdb6ee62130d3bfc",
   "dirty": false,
   "inputs_sha256": {
    "allow-refs.json": "253c0cca187e1a035dc930c4701c0a3131ae3d1dead2329777c044e9bdd13774",
@@ -54,12 +54,12 @@
   "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
   "LICENSE-CC-BY-SA-4.0": "b14d827da85a8aad788fe24b7f778bcccd27abe3b1e38a47eae2762637450b8c",
   "NOTICE": "25139c8090eeda73ff35108ba55cf10d81c762d199b54c32f708dd9a49836cb5",
-  "README.md": "3a62f4b5e8c5a86b7f4d8cd791c7a4f0cd1322fbd90bc5b039f1739c1be15548",
+  "README.md": "e0c17c63016c9aa50b27ecfdba1d668c043d6a732ac450a76db6bd873b03c92e",
   "THIRD_PARTY_NOTICES.md": "96d1261db2857b19abee14e1ff636d419e9f22e4e527a5e30bf99129df62c1d0",
   "TRADEMARKS.md": "12dc46191c64d0924f60b5d0bcab9d4376b3f701b4aced5cfc3aed771c48d55e",
   "config/trust/README.md": "78d90f6fe7e2f036e660c24696404f869564e34d9ecf1f9c78a7a6c15c62674f",
   "config/trust/jfx-production-public-key.hex": "30496446d4524dcf13549ab7401d82d4d0704080576dcf2f7de4b3a87c0a0f6c",
-  "docs/ARCHITECTURE.md": "6587e658b7d5a529cb0d031be57809aa6bf9330099020f89a41a0749d8129799",
+  "docs/ARCHITECTURE.md": "c4981082fee5c9a934af4751022ad51ad7c755988452282f6bb551e41c64993f",
   "docs/public/CATALOG_LICENSE_POLICY.md": "44c70194605a5f0f5136009af63e18f9f9d777c376fc0e895fe4f6555834fcfe",
   "docs/public/CONTRIBUTING.md": "29ce3bf061c0c18295a5afc16c8a1af8eae3cf43c52fd8c4283020113b2e6845",
   "docs/public/DEVELOP_JFX.md": "5d7f386800576d6c3236cb9d583bf3a623052ab410d3725b41ff3ed9891c0f2b",
@@ -603,7 +603,7 @@
   "packages/local-agent/crates/justfixit-agent/src/agent/fix_flow.rs": "3c8de723dc3ae29d60e314cb6502d9a4c278b8488d9770b1d4df054aba1b7b1c",
   "packages/local-agent/crates/justfixit-agent/src/agent/fix_resolver.rs": "9ead15ccb0b1704ae74b3038de6e7ee874b9685e79015c3530133d84c5dcf4e6",
   "packages/local-agent/crates/justfixit-agent/src/agent/health.rs": "672dbed2ea13b5079f270372f93fc2596be547e2d923370034ce60cd593fd396",
-  "packages/local-agent/crates/justfixit-agent/src/agent/helper_ipc/dispatch.rs": "4199e7295d2290ab29b29400e09478276849860e105490cf94eedb8f6690fb6a",
+  "packages/local-agent/crates/justfixit-agent/src/agent/helper_ipc/dispatch.rs": "df43a6c13a40581d26f8b61e86fdfbc475c80eada149b5ac37c0a3498fd581b8",
   "packages/local-agent/crates/justfixit-agent/src/agent/helper_ipc/mod.rs": "bbfbff96c820265eb3985027049f2f4daecfe05eec17a2a9d996a298247f005c",
   "packages/local-agent/crates/justfixit-agent/src/agent/helper_ipc/protocol.rs": "6b768370fd868124b3a409fa7b3140a9cd4047986c5967bde88769ed94f644ec",
   "packages/local-agent/crates/justfixit-agent/src/agent/helper_ipc/unix_transport.rs": "6bc2bd8769aa8ae06486eff54de11897617d9ff25cac2e3d4ef005b67fae5c2a",
@@ -644,7 +644,7 @@
   "packages/local-agent/crates/justfixit-agent/src/fix/file_undo.rs": "77763f48217ffa3203203b64977e74a9d5e486101f03f8b6cb220ee1d76e6976",
   "packages/local-agent/crates/justfixit-agent/src/fix/fuzzy_match.rs": "b2b70a7ee58ff529ce1f72aa9f1b404de3884a6a580dc2324e3ac88d3557ab33",
   "packages/local-agent/crates/justfixit-agent/src/fix/mod.rs": "eadc34b39ec30d0bbcd44511ca357131308d75375a3781f21d97d34b549a401e",
-  "packages/local-agent/crates/justfixit-agent/src/fix/privilege.rs": "45474e56484f5097d094c0cd8a216d668fba8013e941e76f4dbd9a4675e1971a",
+  "packages/local-agent/crates/justfixit-agent/src/fix/privilege.rs": "1ba36945c526940e35b4fbfd1fdf5eb6f9303c7dea155da65524612ad94867bb",
   "packages/local-agent/crates/justfixit-agent/src/hardware/gpu.rs": "d47e39e7802906a44ce33efb7820d5065c58383abb1ddd8174238dec86f71530",
   "packages/local-agent/crates/justfixit-agent/src/hardware/mod.rs": "7a3f37cb4508765147bc6f46d297a9170c5554868ac4ccfbc673236d1f427d4c",
   "packages/local-agent/crates/justfixit-agent/src/jfx/ai_loop.rs": "79ed9d9e1f1876f4c7c3fa5b81f69aab6c58f7ad493da90cb4ae116bd0bacca5",
@@ -1060,7 +1060,7 @@
   "packages/local-agent/supply-chain/audits.toml": "628720e4cf05595b314bd06d3bb73e6434e3d3be10f1a394dfbbfe6ea248403c",
   "packages/local-agent/supply-chain/config.toml": "2aeae78d150672d0216e509506662392b98ff443cfe9f6420ee80c7f52c52128",
   "packages/local-agent/supply-chain/imports.lock": "268da31b1c5357c2d6ec30584715c5955e7779ba8ea4c694e2d94fdd124678e2",
-  "sbom.cdx.json": "d75cc51a534379aee98f1b59e01c5e155501e40e636813c43ebdca3b4380881a"
+  "sbom.cdx.json": "8a0c5f32616a0848d3e38d36beae07246fa50f99d421747cfe3bbc1ecefa22e4"
  },
  "checks": {
   "paths_and_refs": "pass",
@@ -1069,7 +1069,7 @@
   "gitleaks": "pass"
  },
  "finalizer": {
-  "commit": "891af816759ee51a258414594194d5e9a3f99161",
+  "commit": "0d4e2443a22de8a31feeecaafdb6ee62130d3bfc",
   "dirty": false,
   "inputs_sha256": {
    "allow-refs.json": "253c0cca187e1a035dc930c4701c0a3131ae3d1dead2329777c044e9bdd13774",

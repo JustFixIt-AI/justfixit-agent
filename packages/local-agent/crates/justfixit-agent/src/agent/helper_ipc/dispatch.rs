@@ -395,7 +395,15 @@ mod tests {
       exec_lock: Mutex::new(()),
     };
     #[cfg(unix)]
-    let caller = CallerIdentity { uid: 501 };
+    let caller = {
+      use std::os::unix::fs::MetadataExt;
+      // Use the current process UID (via the freshly created TempDir owner) so `/etc/passwd`
+      // home-directory resolution succeeds on both macOS (UID 501) and Linux CI runners (UID 1001)
+      // without requiring `unsafe` FFI.
+      CallerIdentity {
+        uid: std::fs::metadata(tmp.path()).unwrap().uid(),
+      }
+    };
     #[cfg(windows)]
     let caller = CallerIdentity {
       sid: "S-1-5-21-1000".into(),

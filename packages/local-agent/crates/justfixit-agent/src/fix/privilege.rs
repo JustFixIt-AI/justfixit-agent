@@ -3135,13 +3135,35 @@ mod tests {
         );
       }
 
-      // Real root-owned non-writable OS binary (`/usr/bin/true`) passes verification
-      if std::path::Path::new("/usr/bin/true").is_file() {
-        assert_eq!(
-          PrivilegeEscalation::resolve_verified_pkexec_binary(&[&link_str, "/usr/bin/true"]),
-          Some("/usr/bin/true".to_string())
-        );
-      }
+      // Real root-owned, non-symlink, non-group/world-writable OS binary passes verification.
+      // Inspect with `symlink_metadata` (not `Path::is_file`, which follows symlinks) so Linux
+      // distributions where `/usr/bin/true` is a symlink to multicall coreutils still select a
+      // real regular binary.
+      use std::os::unix::fs::MetadataExt;
+      let os_candidates = [
+        "/usr/bin/true",
+        "/usr/bin/bash",
+        "/usr/bin/env",
+        "/usr/bin/pkexec",
+        "/usr/bin/sudo",
+        "/bin/sh",
+      ];
+      let real_os_bin = os_candidates
+        .iter()
+        .copied()
+        .find(|p| {
+          std::fs::symlink_metadata(p).is_ok_and(|m| {
+            !m.file_type().is_symlink()
+              && m.file_type().is_file()
+              && m.uid() == 0
+              && (m.mode() & 0o022) == 0
+          })
+        })
+        .expect("expected at least one non-symlink root-owned regular OS binary on Unix");
+      assert_eq!(
+        PrivilegeEscalation::resolve_verified_pkexec_binary(&[&link_str, real_os_bin]),
+        Some(real_os_bin.to_string())
+      );
     }
   }
 }

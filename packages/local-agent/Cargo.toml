@@ -182,7 +182,7 @@ urlencoding = "2"
 
 # WASM runtime
 wasmtime = { version = "44.0.2", default-features = false, features = ["cranelift", "component-model", "runtime", "std"] }
-wasmtime-wasi = { version = "44.0.2" }
+wasmtime-wasi = { version = "45.0.3" }
 
 # Windows-only
 wmi = "0.14"

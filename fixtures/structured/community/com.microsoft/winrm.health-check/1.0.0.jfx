@@ -1,0 +1,149 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.winrm.health-check",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Read-Only Windows Remote Management (WinRM) Health Check",
+    "description": "Performs a strictly read-only diagnostic check of Windows Remote Management (WinRM) service status, WinRM/WSMAN registry configuration, EventLog status, and TCP port 5985 listener state. Never starts or enables WinRM on workstations where remote management is stopped by default and never alters WS-Management authentication or firewall policies.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "winrm",
+      "wsman",
+      "remote-management",
+      "network",
+      "health-check",
+      "read-only",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_SERVICE status 'WinRM' == 'running'",
+      "CHECK_PORT 5985 == false"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: starting strictly read-only WinRM health check (WinRM will not be started or enabled)'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'WinRM'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'EventLog'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Checking WinRM service registration and WS-Management (WSMAN) registry posture'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\WinRM'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WSMAN'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "READ_REGISTRY 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WSMAN'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Phase 2: Probing WinRM HTTP listener port 5985 and verifying EventLog health'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "CHECK_PORT 5985",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 7,
+        "op": "VERIFY CHECK_SERVICE status 'EventLog' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Read-only WinRM health check completed without starting WinRM or modifying WS-Management policy.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "CHECK_SERVICE status 'WinRM'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_PORT 5985",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Post-flight: read-only WinRM health check finished with zero system mutations.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_SERVICE status 'WinRM'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete: read-only WinRM health check made no service, listener, or policy changes.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'EventLog' == 'running'",
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\WinRM' == true"
+    ],
+    "timeout_minutes": 3
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "4cbdc02682cdb353a37c62767d63eacc3d0eef1e75c47680d9cbac7e51d9c48dd6a3db9755b329c247650becdb36b2cf4735666844100ec821b2c338e181a10c",
+      "certificate": "production-ed25519-vendor-com-microsoft-winrm-health-check"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "4cbdc02682cdb353a37c62767d63eacc3d0eef1e75c47680d9cbac7e51d9c48dd6a3db9755b329c247650becdb36b2cf4735666844100ec821b2c338e181a10c",
+      "certificate": "production-ed25519-platform-com-microsoft-winrm-health-check"
+    },
+    "content_hash": "sha256:4a48a3afc61d7bbcefa1186f8c216b47cd98d7380ed1a2647728c7557824eb42"
+  }
+}

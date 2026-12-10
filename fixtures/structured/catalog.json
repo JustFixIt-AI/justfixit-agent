@@ -1,7 +1,776 @@
 {
   "version": 1,
-  "updated_at": "2026-11-30T00:00:00Z",
+  "updated_at": "2026-12-10T00:00:00Z",
   "packages": {
+    "com.generic.service-logon-failure.diagnose": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:e2a255e4b9d53ad2a338f53612714feef03331f1356524cf2787c48d617c40bd",
+          "size_kb": 6,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.generic.storage.storport-diagnostics": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:47f264f90cdec1fe34db79cc89bd0aa7469f1170b149c71e4f05d39ce78bdd8c",
+          "size_kb": 5,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.browser.chrome-policies.unhijack": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:da1f28cc9387e9ee92aaf71cd647e860e4b907d96117e8d897848bc35442e713",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.browser.edge-policies.unhijack": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:eb6735fe2ad57fd04526784818728c715d08479511ad539eb5386d48f08bfa68",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.browser.hijack-proxy.reset": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:73368f63764148ba8fd42fdc481abdcf071b7e1b489d5033dbebdc2a3c055b5c",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.browser.macos-safari-popup.clean": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:37a7572cdb224d91af57be41e40ed41c331f3a675b097387fc57024af3b25502",
+          "size_kb": 4,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.browser.popup-notifications.chrome-reset": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:8a256d7247ea887c8b358e7653eb9388cc5c47b0ee2348d7341785a568a01606",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.browser.popup-notifications.edge-reset": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:6d0d059b3752a41f4ba11b4f96a7de78148d05c38062a55b17f1ecff6ed4d0a4",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.browser.popup-notifications.firefox-cleanup": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:4cd6d2e5e8805d939082f117edd1b326e72529fb9ebdf9fe14548f954ea89cf4",
+          "size_kb": 3,
+          "platforms": [
+            "windows",
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.browser.privacy-traces.windows-clean": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:3ca349bf4c3571d89f8c3f3b67e64ad31a9241cac36a54a8cbb737f24828a140",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.diagnostics.macos-mystery-health.check": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:a97b38d1ba299a454264e2738aaa2b97b2395940a6528ae35302b8369338ba3c",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.diagnostics.windows-crash-triage.clean": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:3411aefd1fec7f29d5159fc81612ce870e0774148e062ac582de3a67206ea5a9",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.diagnostics.windows-health-repair": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:6d12808507f927410ec004ab7a5c0ce6c1586c050120d7dff9ce8aef1b62dcff",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.diagnostics.windows-taskbar-explorer.fix": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:04633b5d32f4f194bf7eca0e00119cc0f7c5201ce76ec1129115433d8df20e5f",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.partner.adwcleaner.install": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:19daa89ac2c22c2445c9fee61b80afd705cfdeb58a061bb11095fa287c4ddc84",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.partner.bitdefender.service-repair": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:2c669af3b406e618cc10a4f395887690792ab5ed5f40685d27e47beb614713c9",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.partner.bleachbit.install-ready": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:ffb20c5c3865a04fb74ebefd9cbc75828f5b85e4dcbf8558d70c09e1b3be2e2d",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.partner.ccleaner.update-and-prep": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:707572d2852fc6d8d175022aa4cd1f13925f68fd4515714c170a592319016d08",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.partner.eset.service-repair": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:b893c3d3f426d7fc5c4fb1805ebd52e8f16230144b9259b0cdfcd07e8954bae3",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.partner.malwarebytes.install-ready": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:7b585a289348de7a8f30736c06941cdfb09702176b35b26ab6e577b3b19d35c1",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.partner.malwarebytes.service-repair": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:8d7dd9987225c9525779fe229854a465ff0ff77e337d94a11730f688937e7b8f",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.performance.windows-disk-deep-clean": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:a09fa82bc9ce778d31d7a0b4e22c4ff307e1d9892be020b3d15e1b82a189e6ff",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.performance.windows-high-cpu-search-and-store": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:898575997e382bb6fe50e9e8441ed2b340ef58029932dd3b2194ee140205fa25",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.performance.windows-storage-sense.enable": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:b9c32d21cae13f50ac070e7bad5b6dacc3c292d0077fde7baf2c466fa8078a5e",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.performance.windows-visual-responsiveness": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:10f7aab5fc5806e751a61813387da699af5a2145dad72286f2214cea9732ac46",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.recovery.hidden-files-and-folders.reveal": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:5e489ebccb9f206dffeeb7cab2df2ca0ac4ff2139e01e412cb2685b6a53eaf9c",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.recovery.macos-photos-spotlight.reindex": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:a4d661ed6251aad423f7dfbbf80eeb524f4bc1a2cf68f3ba1b20258889b3bfb9",
+          "size_kb": 3,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.recovery.onedrive-sync-photos.fix": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:d4d08345687967512fda516d256273a05016c2ee490e4791ed5f8848ec3da196",
+          "size_kb": 3,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.recovery.windows-photos-app.repair": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:662e8c0c0019b9595b8b4a12cc501aac429b63bba2541489ff2b73f6728fc690",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.security.auth-failure-triage": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:049e95a4429535ac27eef34c8f99cc8657e6e57996cf73be63b33938a33f4023",
+          "size_kb": 7,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.security.defender-deep-scan": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:ddce80148976db896fd493b6d7e5137054a96909499ce20023d164252b9bce99",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.security.firewall-and-smartscreen.restore": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:3843a338c689784fc1f12f251e8dc006855f7061e64fd71e9462403c4dbbd079",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.justfixit.security.macos-malware-hardening": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:268bfc404bf1916173b4d09ba2bddd99f650d98dbd39c72bb9dfaed519cccf08",
+          "size_kb": 4,
+          "platforms": [
+            "macos"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.microsoft.appx.system-package-repair": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:abe3a08f4d77b9fc7bc84ee9e82df3990b0803e410bf126c0076f7c77198a9bc",
+          "size_kb": 6,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.microsoft.dns.hosts-file-repair": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:94fec2e06ea2f49b53d6a54c8314fb61bd53b2f1adadb3561f33758f7d2a6d69",
+          "size_kb": 6,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.microsoft.dns.nrpt-repair": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:c98a5555402a8e254a57f56d4696195ebf92483fe67ef97d6a5152fd5f47f22b",
+          "size_kb": 5,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.microsoft.edge-update.repair": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:baa8ae7bd51829fa26f5fdbbacedd8d24f8b26fa15e0b0a640edb0db74f9198f",
+          "size_kb": 5,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.microsoft.hns.nat-repair": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:c3e7ed177c821f31fea3ddfa760271feb1a7e00abe324325668c74ac78a5edbc",
+          "size_kb": 5,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.microsoft.hyperv.vswitch-driver-repair": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:db08997aa70512d29bb20cbc407eac466d65eeb112ab7c1ba83bab6b865cbe2b",
+          "size_kb": 5,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.microsoft.mapsbroker.stabilize": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:4b5632fd0508461eb9164fa25f3669d0ca68c05b1b3001d77610619d67c15135",
+          "size_kb": 4,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.microsoft.openssh.sshd-repair": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:b666c24ad0123eb10b2867353db25d02a1961c1e379ef4c35725242f321cdc9b",
+          "size_kb": 5,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.microsoft.secureboot.sbat-audit": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:e5d1ac81a047523879b84ccf1dc99fec73684d89c1ee51c6c1a3b0fd8533cc27",
+          "size_kb": 5,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.microsoft.task-scheduler.uac-elevation-audit": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:7a1547129c8e6267b953ce6279551d23c4354a69115ae41b1ffc2858b2513671",
+          "size_kb": 5,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.microsoft.tpm.health-verify": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:a3e26b4c815fed5c197f3ab312545e699373b52b77f1fbb6d001b25cd3f90214",
+          "size_kb": 5,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.microsoft.vss.com-repair": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:db000a53dd255d7a080a17db33169d8578e4c249f6e6836275758ac830fc391e",
+          "size_kb": 6,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.microsoft.winrm.health-check": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:1f34e53a68b7449db3dce93a3f21c73494eedac8e07db32c0cc818a04a748f2e",
+          "size_kb": 5,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.microsoft.wmi.repository-and-query-health": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:3f08179dc0cb3cacf5bd31618982c91403e4f6866912898e9473848b79bf5d23",
+          "size_kb": 6,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
+    "com.nvidia.driver.container-and-nvapi-repair": {
+      "latest": "1.0.0",
+      "tier": 2,
+      "vendor": "justfixit.ai",
+      "versions": {
+        "1.0.0": {
+          "hash": "sha256:b6aaf190f064b1568d439e5bf2f5dfb0c2424713313576245cae946a37727447",
+          "size_kb": 5,
+          "platforms": [
+            "windows"
+          ],
+          "arch": [],
+          "min_agent": "0.1.0"
+        }
+      }
+    },
     "io.justfixit.gaming.minecraft-java-version-fix": {
       "latest": "1.0.0",
       "tier": 2,

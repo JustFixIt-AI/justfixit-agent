@@ -1,0 +1,190 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.appx.system-package-repair",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Repair Windows AppX Deployment & Inbox System Packages",
+    "description": "Repairs broken Windows AppX / Microsoft Store inbox system package deployments (error codes 0x80073CF3, 0x80073D02, 0x80073CFB) by starting AppXSvc, ClipSVC, and InstallService, resetting the Store cache via wsreset, and repairing the Windows component store and protected system manifests via DISM /RestoreHealth and SFC /scannow.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "software-repair",
+    "risk_level": "medium",
+    "estimated_time_minutes": 12,
+    "requires_reboot": false,
+    "tags": [
+      "appx",
+      "store",
+      "uwp",
+      "dism",
+      "sfc",
+      "wsreset",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\AppXSvc' == false",
+      "CHECK_SERVICE status 'CryptSvc' == 'stopped'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK free 'C:' 2"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: checking AppXSvc, ClipSVC, and system volume free space'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'AppXSvc'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'ClipSVC'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_DISK free 'C:' 2",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Starting AppX Deployment Service (AppXSvc), ClipSVC, and Store InstallService'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'AppXSvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "START_SERVICE 'ClipSVC'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "START_SERVICE 'InstallService'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Phase 2: Resetting Microsoft Store AppX cache via wsreset'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "RUN_SYSTEM_TOOL 'wsreset'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Phase 3: Repairing Windows component store and system package manifests via DISM and SFC'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "op": "RUN_SYSTEM_TOOL 'dism' '/Online /Cleanup-Image /RestoreHealth'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 600
+      },
+      {
+        "step": 9,
+        "op": "RUN_SYSTEM_TOOL 'sfc' '/scannow'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 600
+      },
+      {
+        "step": 10,
+        "op": "START_SERVICE 'AppXSvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 11,
+        "op": "VERIFY CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\AppXSvc' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 12,
+        "op": "LOG 'AppX system package and component store repair completed.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\AppXSvc' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Post-flight: AppX deployment services and component store repair finished.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'AppXSvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'ClipSVC'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "RUN_SYSTEM_TOOL 'sfc' '/verifyonly'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 300
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Rollback complete: AppXSvc and ClipSVC started; component repair is non-destructive.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\AppXSvc' == true",
+      "CHECK_DISK free 'C:' 1 == true"
+    ],
+    "timeout_minutes": 20
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "dd5fcb6b80c6578586309d7fb24043182d614a8eb2c7f354a33499b43df25e7f7f52af2a6ecd49bf4379efe4d4dab812fe7dc686f1d00923efa048af0f65d80d",
+      "certificate": "production-ed25519-vendor-com-microsoft-appx-system-package-repair"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "dd5fcb6b80c6578586309d7fb24043182d614a8eb2c7f354a33499b43df25e7f7f52af2a6ecd49bf4379efe4d4dab812fe7dc686f1d00923efa048af0f65d80d",
+      "certificate": "production-ed25519-platform-com-microsoft-appx-system-package-repair"
+    },
+    "content_hash": "sha256:11ac40c9ae8e5233019ed14f93d0d916a51ceee097f3ff54672052b81fd18300"
+  }
+}

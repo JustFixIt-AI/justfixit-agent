@@ -1,0 +1,155 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.openssh.sshd-repair",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Recover Stopped Windows OpenSSH Server (sshd)",
+    "description": "Non-destructively recovers a stopped Windows OpenSSH Server (sshd) service without dropping active SSH sessions or changing a host's startup type. Verifies sshd_config presence without reading private keys, starts the stopped sshd service via START_SERVICE (never stopping or restarting protected sshd), and checks TCP port 22 listener availability.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "network",
+    "risk_level": "medium",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "openssh",
+      "sshd",
+      "remote-access",
+      "network",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\sshd' == true",
+      "CHECK_SERVICE status 'sshd' == 'stopped'",
+      "CHECK_PORT 22 == false"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\sshd'"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: checking OpenSSH Server (sshd) config presence and service status'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE exists 'C:\\ProgramData\\ssh\\sshd_config'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'sshd'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_PORT 22",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Verifying sshd_config file presence without reading private host keys'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE exists 'C:\\ProgramData\\ssh\\sshd_config'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Phase 2: Starting stopped Windows OpenSSH Server (sshd) without altering startup type'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "START_SERVICE 'sshd'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "VERIFY CHECK_SERVICE status 'sshd' == 'running' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 7,
+        "op": "VERIFY CHECK_PORT 22 == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Windows OpenSSH Server (sshd) recovery completed.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'sshd' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_PORT 22 == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Post-flight: OpenSSH Server service and TCP port 22 verified.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_SERVICE status 'sshd'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete: no sshd_config or startup-type changes were made; protected sshd is never stopped.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'sshd' == 'running'",
+      "CHECK_PORT 22 == true"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "dd763f7c731b92c4eee3ba51ce51cbf63bcb854bd1703bc90f8066c33b85cc0afd625b4678d6e0fa40ffeff27930f02b9fc538942b18e3867652d5684b3a2908",
+      "certificate": "production-ed25519-vendor-com-microsoft-openssh-sshd-repair"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "dd763f7c731b92c4eee3ba51ce51cbf63bcb854bd1703bc90f8066c33b85cc0afd625b4678d6e0fa40ffeff27930f02b9fc538942b18e3867652d5684b3a2908",
+      "certificate": "production-ed25519-platform-com-microsoft-openssh-sshd-repair"
+    },
+    "content_hash": "sha256:e0daac044b51512d369ef4163ae1f0aa5dea75a62eced58b81fb5108870cbd6d"
+  }
+}

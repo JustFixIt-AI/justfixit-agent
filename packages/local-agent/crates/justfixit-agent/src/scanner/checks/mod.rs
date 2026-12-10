@@ -12,6 +12,7 @@ pub mod crash_reports;
 pub mod event_log;
 #[cfg(target_os = "macos")]
 pub mod launch_agents;
+pub mod linux_journal;
 #[cfg(target_os = "macos")]
 pub mod log_errors;
 pub mod macos_health;
@@ -86,7 +87,11 @@ fn log_errors_outcome() -> CheckOutcome {
   {
     event_log::outcome()
   }
-  #[cfg(not(any(target_os = "macos", windows)))]
+  #[cfg(target_os = "linux")]
+  {
+    linux_journal::outcome()
+  }
+  #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
   {
     CheckOutcome::unsupported("log_errors")
   }

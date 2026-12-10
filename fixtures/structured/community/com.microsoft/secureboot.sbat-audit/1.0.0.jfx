@@ -1,0 +1,158 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.secureboot.sbat-audit",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Audit UEFI Secure Boot & SBAT Servicing State",
+    "description": "Performs a read-only security audit of Windows UEFI Secure Boot state and SBAT/DBX servicing registry keys (Event IDs 1033, 1034, 1795, 1796), verifies Cryptographic Services (CryptSvc), and checks OS component store and boot-servicing file integrity via DISM /CheckHealth and SFC /verifyonly. Never disables Secure Boot or modifies UEFI firmware variables.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "security",
+    "risk_level": "low",
+    "estimated_time_minutes": 4,
+    "requires_reboot": false,
+    "tags": [
+      "secure-boot",
+      "sbat",
+      "uefi",
+      "dbx",
+      "security",
+      "audit",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\State' == false",
+      "CHECK_SERVICE status 'CryptSvc' == 'stopped'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: starting read-only UEFI Secure Boot and SBAT servicing audit'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\State'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'CryptSvc'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Reading Secure Boot state and SBAT/DBX servicing registry metadata'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\State'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\Servicing'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\Servicing'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Phase 2: Ensuring Cryptographic Services is active and checking OS servicing integrity'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "START_SERVICE 'CryptSvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 7,
+        "op": "RUN_SYSTEM_TOOL 'dism' '/Online /Cleanup-Image /CheckHealth'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 8,
+        "op": "RUN_SYSTEM_TOOL 'sfc' '/verifyonly'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 300
+      },
+      {
+        "step": 9,
+        "op": "VERIFY CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\State' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 10,
+        "op": "LOG 'Secure Boot and SBAT audit completed cleanly without altering UEFI firmware state.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'CryptSvc' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Post-flight: Secure Boot posture and servicing integrity verified.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'CryptSvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete: read-only Secure Boot audit made no firmware or registry modifications.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\State' == true",
+      "CHECK_SERVICE status 'CryptSvc' == 'running'"
+    ],
+    "timeout_minutes": 8
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "693ef01f577148bcddce6a3aeef056ec31c1c556769417ad32ebeb42240122ff2f1e7a8f21e9ea87cabff52379ea3aead4fd4c5270dc8aaaf09411ce7227b106",
+      "certificate": "production-ed25519-vendor-com-microsoft-secureboot-sbat-audit"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "693ef01f577148bcddce6a3aeef056ec31c1c556769417ad32ebeb42240122ff2f1e7a8f21e9ea87cabff52379ea3aead4fd4c5270dc8aaaf09411ce7227b106",
+      "certificate": "production-ed25519-platform-com-microsoft-secureboot-sbat-audit"
+    },
+    "content_hash": "sha256:55902310e8cf116046d39047228d2131caa560af035b88c24b48620214b2f79f"
+  }
+}

@@ -1,0 +1,175 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.dns.nrpt-repair",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Repair Windows DNS NRPT & Resolver Cache",
+    "description": "Diagnoses Name Resolution Policy Table (NRPT) split-DNS policy drift and repairs Windows DNS client resolution by inspecting DnsPolicyConfig registry entries, auditing active DNS servers, ensuring Dnscache is running (never stopping the protected Dnscache service), flushing the DNS cache, and re-registering DNS records.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "network",
+    "risk_level": "medium",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "dns",
+      "nrpt",
+      "dnscache",
+      "vpn",
+      "split-dns",
+      "network",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_DNS resolve 'dns.msftncsi.com' == false",
+      "CHECK_SERVICE status 'Dnscache' == 'stopped'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: checking DNS Client (Dnscache) service and NRPT registry state'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'Dnscache'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\Parameters\\DnsPolicyConfig'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Reading NRPT DnsPolicyConfig and current DNS server assignments'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\Parameters\\DnsPolicyConfig'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'interface ip show dnsservers'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Phase 2: Ensuring DNS Client service is running, flushing cache, and re-registering DNS'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "START_SERVICE 'Dnscache'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "op": "FLUSH_DNS",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 7,
+        "op": "RUN_SYSTEM_TOOL 'ipconfig' '/registerdns'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 8,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "op": "VERIFY CHECK_SERVICE status 'Dnscache' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 10,
+        "op": "VERIFY CHECK_DNS resolve 'dns.msftncsi.com' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 11,
+        "op": "LOG 'DNS NRPT inspection and resolver cache repair completed.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'Dnscache' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_DNS resolve 'dns.msftncsi.com' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Post-flight: DNS resolver health confirmed.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'Dnscache'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Rollback complete: Dnscache running and DNS resolver cache refreshed.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'Dnscache' == 'running'",
+      "CHECK_DNS resolve 'dns.msftncsi.com' == true"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "3b2a38ce30f0566ba9b50ed9fcd045560a79be48ddb49502f2723486cdafdf506f2b4dd058165ae0b32ed4b08dcf03ce5b0bcfa2b2ed689575942e25c368f70e",
+      "certificate": "production-ed25519-vendor-com-microsoft-dns-nrpt-repair"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "3b2a38ce30f0566ba9b50ed9fcd045560a79be48ddb49502f2723486cdafdf506f2b4dd058165ae0b32ed4b08dcf03ce5b0bcfa2b2ed689575942e25c368f70e",
+      "certificate": "production-ed25519-platform-com-microsoft-dns-nrpt-repair"
+    },
+    "content_hash": "sha256:3c731da5de7cc41a68fcd662e50bbecb6c75254e3346958b77bf3b13b2b7ccdd"
+  }
+}

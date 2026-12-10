@@ -2,7 +2,7 @@
 
 How the agent, the desktop shell and the JFX runtime fit together, how a
 problem becomes an applied (and reversible) fix, and where every trust
-decision is made. Grounded in the code at export commit `51af2333898d`.
+decision is made. Grounded in the code at export commit `3aa1fe828ea4`.
 Paths are relative to `packages/local-agent/crates/` unless they start with `/`.
 
 ## 1. Component diagram

@@ -1,0 +1,178 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.hyperv.vswitch-driver-repair",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Repair Hyper-V Virtual Switch & Management Services",
+    "description": "Recovers Hyper-V Virtual Switch (vmsmp) binding stalls and unresponsive VM networking by inspecting the vmsmp driver key and network interfaces, enabling and restarting Hyper-V Virtual Machine Management (vmms) and Host Compute Service (vmcompute), and verifying OS component store health via DISM /CheckHealth.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "network",
+    "risk_level": "medium",
+    "estimated_time_minutes": 6,
+    "requires_reboot": false,
+    "tags": [
+      "hyper-v",
+      "vswitch",
+      "vmsmp",
+      "vmms",
+      "vmcompute",
+      "virtualization",
+      "network",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\vmsmp' == true",
+      "CHECK_SERVICE status 'vmms' == 'stopped'"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\vmsmp'"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: checking Hyper-V vSwitch driver registration, vmms, and vmcompute'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\vmsmp'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'vmms'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_SERVICE status 'vmcompute'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Inspecting active Windows network interfaces via netsh'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'interface show interface'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Phase 2: Enabling and restarting Hyper-V Management (vmms) and Host Compute (vmcompute)'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "ENABLE_SERVICE 'vmms'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "RESTART_SERVICE 'vmms'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 6,
+        "op": "RESTART_SERVICE 'vmcompute'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 7,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Phase 3: Checking Windows component store integrity for Hyper-V drivers'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "op": "RUN_SYSTEM_TOOL 'dism' '/Online /Cleanup-Image /CheckHealth'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 10,
+        "op": "VERIFY CHECK_SERVICE status 'vmms' == 'running' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 11,
+        "op": "LOG 'Hyper-V vSwitch and virtualization management service repair completed.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'vmms' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Post-flight: Hyper-V management service verified running.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'vmms'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'vmcompute'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Rollback complete: Hyper-V vmms and vmcompute services started.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'vmms' == 'running'",
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\vmsmp' == true"
+    ],
+    "timeout_minutes": 8
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "5c49ba7eb50c01d6eb14825db0dd4c0c487a1f562cab856a2835e376483c88ece16f53dc2f0814e8f2277b83bb4bbe52cf7c0bd8cb877640bcb418c517845b0d",
+      "certificate": "production-ed25519-vendor-com-microsoft-hyperv-vswitch-driver-repair"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "5c49ba7eb50c01d6eb14825db0dd4c0c487a1f562cab856a2835e376483c88ece16f53dc2f0814e8f2277b83bb4bbe52cf7c0bd8cb877640bcb418c517845b0d",
+      "certificate": "production-ed25519-platform-com-microsoft-hyperv-vswitch-driver-repair"
+    },
+    "content_hash": "sha256:c02b90085612a79945977f8c2cd766ef70a723c67052aa26ef44118d64c24978"
+  }
+}

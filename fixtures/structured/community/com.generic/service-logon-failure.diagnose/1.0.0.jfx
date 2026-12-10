@@ -1,0 +1,186 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.service-logon-failure.diagnose",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Diagnose Windows Service Logon Failures",
+    "description": "Inspects core Service Control Manager authentication and logging dependencies (RpcSs, SamSs, EventLog, VaultSvc, W32Time) and non-sensitive service registry entries (EventLog, VaultSvc, Winmgmt) when Windows services fail to start with logon errors (Event IDs 7000, 7038, 7041). Never reads sensitive LSA/SAM/SECURITY hives or modifies account passwords.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "software-repair",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "services",
+      "logon-failure",
+      "scm",
+      "eventlog",
+      "diagnostics",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_SERVICE status 'EventLog' == 'stopped'",
+      "CHECK_SERVICE status 'RpcSs' == 'stopped'",
+      "CHECK_SERVICE status 'SamSs' == 'stopped'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: starting read-only Windows service logon dependency diagnostics'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'EventLog'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'RpcSs'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Checking core SCM authentication and logging dependencies (RpcSs, SamSs, EventLog, VaultSvc, W32Time)'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'RpcSs'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'SamSs'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_SERVICE status 'EventLog'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 5,
+        "op": "CHECK_SERVICE status 'VaultSvc'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 6,
+        "op": "CHECK_SERVICE status 'W32Time'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Phase 2: Inspecting non-sensitive EventLog, VaultSvc, and Winmgmt service registrations'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\EventLog'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 9,
+        "op": "READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\EventLog'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 10,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\VaultSvc'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 11,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\Winmgmt'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 12,
+        "op": "LOG 'Phase 3: Ensuring EventLog service is running for service-logon diagnostics'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 13,
+        "op": "START_SERVICE 'EventLog'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 14,
+        "op": "VERIFY CHECK_SERVICE status 'EventLog' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 15,
+        "op": "LOG 'Service logon diagnostics completed without accessing sensitive hives or modifying account credentials.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'EventLog' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_SERVICE status 'RpcSs' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Post-flight: core service logon dependencies verified.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_SERVICE status 'EventLog'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete: diagnostic session made no credential, registry, or startup-type changes.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'EventLog' == 'running'",
+      "CHECK_SERVICE status 'RpcSs' == 'running'",
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\EventLog' == true"
+    ],
+    "timeout_minutes": 4
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "f0674994c4845cb95fea78f3a7c90d9bf9c5a90bce31b9137d2d8d8bc13341c8dd90999f104329c27932ee3266d185f7164b95bd03932025d3957812ce8c5b0c",
+      "certificate": "production-ed25519-vendor-com-generic-service-logon-failure-diagnose"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "f0674994c4845cb95fea78f3a7c90d9bf9c5a90bce31b9137d2d8d8bc13341c8dd90999f104329c27932ee3266d185f7164b95bd03932025d3957812ce8c5b0c",
+      "certificate": "production-ed25519-platform-com-generic-service-logon-failure-diagnose"
+    },
+    "content_hash": "sha256:df4dc39443907ed96715734597c83e5a345b9ecbaac68bb192026d93c0e8b402"
+  }
+}

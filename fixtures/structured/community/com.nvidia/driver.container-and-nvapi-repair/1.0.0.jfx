@@ -1,0 +1,175 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.nvidia.driver.container-and-nvapi-repair",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Repair NVIDIA Display Container & NVAPI Service",
+    "description": "Recovers NVIDIA Display Container Local System (NVDisplay.ContainerLocalSystem) crashes, missing NVIDIA Control Panel, and NVAPI initialization failures after GPU TDR resets or driver updates. Verifies nvlddmkm kernel driver registration, enables and restarts NVDisplay.ContainerLocalSystem, and confirms the container process is active.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "driver",
+    "risk_level": "medium",
+    "estimated_time_minutes": 4,
+    "requires_reboot": false,
+    "tags": [
+      "nvidia",
+      "gpu",
+      "nvapi",
+      "nvlddmkm",
+      "display-container",
+      "driver",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\nvlddmkm' == true",
+      "CHECK_SERVICE status 'NVDisplay.ContainerLocalSystem' == 'stopped'"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\nvlddmkm'"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: checking NVIDIA kernel driver (nvlddmkm) and Display Container service'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\nvlddmkm'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'NVDisplay.ContainerLocalSystem'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_PROCESS running 'NVDisplay.Container.exe'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Inspecting NVIDIA Display Container service registration'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\NVDisplay.ContainerLocalSystem'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Phase 2: Enabling and restarting NVIDIA Display Container Local System service'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "ENABLE_SERVICE 'NVDisplay.ContainerLocalSystem'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "RESTART_SERVICE 'NVDisplay.ContainerLocalSystem'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 6,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "START_SERVICE 'NVDisplay.ContainerLocalSystem'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 8,
+        "op": "VERIFY CHECK_SERVICE status 'NVDisplay.ContainerLocalSystem' == 'running' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 9,
+        "op": "VERIFY CHECK_PROCESS running 'NVDisplay.Container.exe' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 10,
+        "op": "LOG 'NVIDIA Display Container and NVAPI service recovery completed.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'NVDisplay.ContainerLocalSystem' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_PROCESS running 'NVDisplay.Container.exe' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Post-flight: NVIDIA Display Container service and process verified.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "ENABLE_SERVICE 'NVDisplay.ContainerLocalSystem'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'NVDisplay.ContainerLocalSystem'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Rollback complete: NVIDIA Display Container service enabled and started.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'NVDisplay.ContainerLocalSystem' == 'running'",
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\nvlddmkm' == true"
+    ],
+    "timeout_minutes": 5
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "9489b2dc6fb44f178d5c766320975547ba53cd3e9a2af24bdff84c48bc73a6551440806e8db888e2d0a57c77c32e835c740407247447f928b13be049a9a3fd0c",
+      "certificate": "production-ed25519-vendor-com-nvidia-driver-container-and-nvapi-repair"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "9489b2dc6fb44f178d5c766320975547ba53cd3e9a2af24bdff84c48bc73a6551440806e8db888e2d0a57c77c32e835c740407247447f928b13be049a9a3fd0c",
+      "certificate": "production-ed25519-platform-com-nvidia-driver-container-and-nvapi-repair"
+    },
+    "content_hash": "sha256:15947e4609745dd39216a8c01ed883c4bc2063281df52259df48ff7fdbc1a8c0"
+  }
+}

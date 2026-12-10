@@ -1,0 +1,170 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.edge-update.repair",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Repair Microsoft Edge Update Services & Package",
+    "description": "Repairs stalled or failing Microsoft Edge updates (error codes 0x80040154, 0x80070002) by verifying DNS resolution to Edge update endpoints, checking EdgeUpdate registry state, enabling and starting edgeupdate/edgeupdatem services, and running pinned WinGet upgrade for Microsoft.Edge (tolerating already-up-to-date exit codes cleanly).",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "browser",
+    "risk_level": "medium",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "edge",
+      "edgeupdate",
+      "browser",
+      "update",
+      "winget",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_REGISTRY exists 'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate' == false",
+      "CHECK_DNS resolve 'msedge.api.cdp.microsoft.com' == false"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DNS resolve 'msedge.api.cdp.microsoft.com'"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: checking Microsoft Edge Update services, DNS endpoint, and registry registration'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'edgeupdate'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'edgeupdatem'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Enabling and starting Microsoft Edge Update services (edgeupdate, edgeupdatem)'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "ENABLE_SERVICE 'edgeupdate'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "START_SERVICE 'edgeupdate'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "START_SERVICE 'edgeupdatem'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Phase 2: Refreshing Microsoft Edge via pinned official WinGet package'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "UPDATE_PACKAGE 'Microsoft.Edge'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 240
+      },
+      {
+        "step": 7,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "op": "VERIFY CHECK_REGISTRY exists 'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 9,
+        "op": "LOG 'Microsoft Edge Update service and package repair completed.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_REGISTRY exists 'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Post-flight: Microsoft Edge Update installation verified.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "ENABLE_SERVICE 'edgeupdate'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'edgeupdate'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "START_SERVICE 'edgeupdatem'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Rollback complete: Edge Update services enabled and started.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_REGISTRY exists 'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate' == true"
+    ],
+    "timeout_minutes": 8
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "066b3dea53bce994f5a6a1ce88163a56825dbad99ffbe6db1affdff394c3733d8f3b3d4777c44b6e3d414719d5cb1f70d773e3cc9ded3c54830b0a51efa7f701",
+      "certificate": "production-ed25519-vendor-com-microsoft-edge-update-repair"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "066b3dea53bce994f5a6a1ce88163a56825dbad99ffbe6db1affdff394c3733d8f3b3d4777c44b6e3d414719d5cb1f70d773e3cc9ded3c54830b0a51efa7f701",
+      "certificate": "production-ed25519-platform-com-microsoft-edge-update-repair"
+    },
+    "content_hash": "sha256:269ad1d12e2f95fd57de9d5b0457c1aecbacf9f1ef7a03eee28902e40785f75f"
+  }
+}

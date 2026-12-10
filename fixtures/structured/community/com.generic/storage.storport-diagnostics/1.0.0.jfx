@@ -1,0 +1,157 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.storage.storport-diagnostics",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "StorPort & Online NTFS Storage Diagnostics",
+    "description": "Runs strictly non-destructive storage controller and NTFS filesystem health diagnostics after StorPort/NVMe/AHCI I/O reset warnings (Event IDs 129, 153, 51). Inspects stornvme/storahci driver registry state, Virtual Disk Service status, read-only dirty-volume status via chkntfs C:, and online NTFS consistency via chkdsk /scan without modifying BootExecute or admin chkntfs exclusions.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "disk",
+    "risk_level": "low",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "storage",
+      "storport",
+      "nvme",
+      "ahci",
+      "chkdsk",
+      "ntfs",
+      "diagnostics",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_DISK free 'C:' 2 == false"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK free 'C:' 1"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: checking system volume free space and storage controller registry keys'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_DISK free 'C:' 2",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\stornvme'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\storahci'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Inspecting storage services (vds, defragsvc) and controller driver keys'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'vds'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'defragsvc'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Phase 2: Querying NTFS dirty bit via read-only chkntfs and running online chkdsk /scan'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "RUN_SYSTEM_TOOL 'chkntfs' 'C:'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 6,
+        "op": "RUN_SYSTEM_TOOL 'chkdsk' 'C: /scan'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 300
+      },
+      {
+        "step": 7,
+        "op": "VERIFY CHECK_DISK free 'C:' 1 == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 8,
+        "op": "LOG 'StorPort and online NTFS storage diagnostics completed without altering BootExecute.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_DISK free 'C:' 1 == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Post-flight: online storage diagnostics finished without destructive changes.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_DISK free 'C:' 1",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'chkntfs' 'C:'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Rollback complete: read-only storage diagnostics made no BootExecute or chkntfs exclusion changes.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DISK free 'C:' 1 == true"
+    ],
+    "timeout_minutes": 10
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "d4c717aae55fface78700d12fa8092d7524f835b6ba2b1ad78a6a68e748ec165847e76f0e7178da263d9c45810b9a8f96b1f054a1402f7ec396828da397c3109",
+      "certificate": "production-ed25519-vendor-com-generic-storage-storport-diagnostics"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "d4c717aae55fface78700d12fa8092d7524f835b6ba2b1ad78a6a68e748ec165847e76f0e7178da263d9c45810b9a8f96b1f054a1402f7ec396828da397c3109",
+      "certificate": "production-ed25519-platform-com-generic-storage-storport-diagnostics"
+    },
+    "content_hash": "sha256:b1a43ff34dba75fedc972430c435312560b71983f014648f631f1f9ff2725689"
+  }
+}

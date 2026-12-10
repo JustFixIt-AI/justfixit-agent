@@ -1,0 +1,147 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.mapsbroker.stabilize",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Stop & Disable Crash-Looping Downloaded Maps Manager (MapsBroker)",
+    "description": "Stops recurring Downloaded Maps Manager (MapsBroker) crash loops and Event ID 7031/7034 noise on Windows 10/11 systems that do not use Windows offline maps by stopping and disabling MapsBroker exclusively via typed JFX service controls (never directly mutating HKLM Services registry keys), with full rollback to re-enable and start the service.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "mapsbroker",
+      "services",
+      "event-7031",
+      "event-7034",
+      "startup",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\MapsBroker' == true",
+      "CHECK_SERVICE status 'MapsBroker' == 'paused'"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\MapsBroker'"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: checking Downloaded Maps Manager (MapsBroker) service status'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'MapsBroker'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\MapsBroker'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Stopping any running or hung MapsBroker service instance'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "STOP_SERVICE 'MapsBroker'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Phase 2: Disabling MapsBroker via typed service control to halt boot crash loops'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "DISABLE_SERVICE 'MapsBroker'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "VERIFY CHECK_SERVICE status 'MapsBroker' == 'stopped' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 7,
+        "op": "LOG 'MapsBroker stopped and disabled via typed service controls.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'MapsBroker' == 'stopped' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Post-flight: MapsBroker confirmed stopped.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "ENABLE_SERVICE 'MapsBroker'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'MapsBroker'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Rollback complete: re-enabled and started MapsBroker service.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'MapsBroker' == 'stopped'"
+    ],
+    "timeout_minutes": 3
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "9c0bf92bfd1f4c5afef444eb16c7541d0b0be75926ea14cd0c20b0b15feb795f6bc467ccddb06f8e09c2dc039dfcfa749d9dd8ef0e95d6a7f5afdae9e2716c02",
+      "certificate": "production-ed25519-vendor-com-microsoft-mapsbroker-stabilize"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "9c0bf92bfd1f4c5afef444eb16c7541d0b0be75926ea14cd0c20b0b15feb795f6bc467ccddb06f8e09c2dc039dfcfa749d9dd8ef0e95d6a7f5afdae9e2716c02",
+      "certificate": "production-ed25519-platform-com-microsoft-mapsbroker-stabilize"
+    },
+    "content_hash": "sha256:9435dd8443d97b21ad6e1edf5c97153b5cbf990907dfc3979cf52d26fca928a6"
+  }
+}

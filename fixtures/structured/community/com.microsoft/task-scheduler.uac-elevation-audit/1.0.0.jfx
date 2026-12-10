@@ -1,0 +1,150 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.task-scheduler.uac-elevation-audit",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Audit Task Scheduler & UAC Elevation Posture",
+    "description": "Performs a safe, non-weakening audit of Windows Task Scheduler (Schedule), RPC (RpcSs), TaskCache registry structure, and User Account Control (UAC) policy keys when scheduled tasks fail with access denied or elevation errors (0x80070005). Never disables or weakens UAC protections.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "security",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "task-scheduler",
+      "uac",
+      "elevation",
+      "security",
+      "audit",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_SERVICE status 'Schedule' == 'stopped'",
+      "CHECK_REGISTRY exists 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' == false"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: checking Task Scheduler (Schedule) and RPC services'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'Schedule'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'RpcSs'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Reading UAC policy and Task Scheduler TaskCache registry keys'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "READ_REGISTRY 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Phase 2: Ensuring Task Scheduler (Schedule) service is running'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "START_SERVICE 'Schedule'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 7,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "op": "VERIFY CHECK_SERVICE status 'Schedule' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 9,
+        "op": "LOG 'Task Scheduler and UAC elevation audit completed cleanly with UAC protections intact.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'Schedule' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Post-flight: Task Scheduler running and UAC policy untouched.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'Schedule'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete: read-only UAC audit made no policy modifications; Schedule ensured running.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'Schedule' == 'running'",
+      "CHECK_REGISTRY exists 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' == true"
+    ],
+    "timeout_minutes": 4
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "0c803d8da5045fbee6f4254d743b9d37d94fe9372db9b236a48cfa6926a654bdeb174e690e80fe1396bb4c6dffd442cd70c9444227509815e76635a08dd6a004",
+      "certificate": "production-ed25519-vendor-com-microsoft-task-scheduler-uac-elevation-audit"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "0c803d8da5045fbee6f4254d743b9d37d94fe9372db9b236a48cfa6926a654bdeb174e690e80fe1396bb4c6dffd442cd70c9444227509815e76635a08dd6a004",
+      "certificate": "production-ed25519-platform-com-microsoft-task-scheduler-uac-elevation-audit"
+    },
+    "content_hash": "sha256:191cc9eb3548241ba30b3663a4d6a0eb7f398a340060c82a8c60851b2d816bba"
+  }
+}

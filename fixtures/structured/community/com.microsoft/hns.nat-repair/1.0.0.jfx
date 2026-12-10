@@ -1,0 +1,189 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.hns.nat-repair",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Repair Host Network Service (HNS) & WinNAT Networking",
+    "description": "Repairs broken WSL2, container, and Hyper-V NAT networking caused by stalled Host Network Service (hns) or WinNAT state. Audits IP interfaces and Winsock catalog, restarts hns, ensures the protected Dnscache service is running, and flushes the DNS resolver cache.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "network",
+    "risk_level": "medium",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "hns",
+      "winnat",
+      "nat",
+      "wsl2",
+      "containers",
+      "hyper-v",
+      "network",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\hns' == true",
+      "CHECK_SERVICE status 'hns' == 'stopped'"
+    ],
+    "applies_when": "ALL"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\hns'"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: checking Host Network Service (hns) and WinNAT registry state'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'hns'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\hns'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\winnat'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Auditing active IP interfaces before restarting HNS'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'interface ip show interfaces'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Phase 2: Restarting Host Network Service (hns) and refreshing DNS cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "RESTART_SERVICE 'hns'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 5,
+        "op": "START_SERVICE 'Dnscache'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 7,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Phase 3: Verifying Winsock catalog and HNS service state'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'winsock show catalog'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 10,
+        "op": "VERIFY CHECK_SERVICE status 'hns' == 'running' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 11,
+        "op": "LOG 'Host Network Service (HNS) and NAT networking repair completed.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'hns' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_SERVICE status 'Dnscache' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Post-flight: HNS and Dnscache services verified running.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'hns'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'Dnscache'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Rollback complete: HNS and Dnscache started and DNS cache flushed.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'hns' == 'running'",
+      "CHECK_SERVICE status 'Dnscache' == 'running'"
+    ],
+    "timeout_minutes": 6
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "034e5931fe5597298b18b701ff309b7c9efc71395600847c2e13cfd2705b6a212cdd7dc392879bed4726fdf87d43b5e3f82c89beb84a7aa576d1070cfe054009",
+      "certificate": "production-ed25519-vendor-com-microsoft-hns-nat-repair"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "034e5931fe5597298b18b701ff309b7c9efc71395600847c2e13cfd2705b6a212cdd7dc392879bed4726fdf87d43b5e3f82c89beb84a7aa576d1070cfe054009",
+      "certificate": "production-ed25519-platform-com-microsoft-hns-nat-repair"
+    },
+    "content_hash": "sha256:41a19225750a36cb8da028b8ab73fee4d720c692a33b0e121f729945799795a3"
+  }
+}

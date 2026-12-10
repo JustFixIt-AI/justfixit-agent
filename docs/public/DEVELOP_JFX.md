@@ -160,7 +160,51 @@ Ordinary authors do not need maintainer or production signing keys to write and
 preview a package. For generating your own developer Ed25519 keypair to test
 self-signing on macOS, Linux, or Windows, see [SETUP.md](SETUP.md).
 
-## 5. Generate a JFX draft with an AI assistant (Ollama, Claude, or ChatGPT)
+## 5. Convert an existing PowerShell or Bash script (`jfx convert`)
+
+If you already maintain a remediation script in PowerShell (`.ps1`) or Bash
+(`.sh`), you can convert safe, supported commands deterministically into a
+schema-valid JFX 1.0 package with `jfx convert`:
+
+```bash
+# Convert a Windows PowerShell script into a validated JFX 1.0 package
+pnpm --filter @justfixit/jfx-lang cli convert "$PWD/my-fix.ps1" \
+  --platform windows \
+  --id org.example.my-fix \
+  --name "My Remediation Fix" \
+  --out "$PWD/my-fix.jfx.json" \
+  --strict
+
+# Convert a macOS or Linux Bash script
+pnpm --filter @justfixit/jfx-lang cli convert "$PWD/my-fix.sh" \
+  --platform linux \
+  --lang bash \
+  --id org.example.linux-fix \
+  --out "$PWD/linux-fix.jfx.json"
+```
+
+How `jfx convert` enforces fail-closed safety:
+
+- **Deterministic allowlisted mapping:** Maps common safe commands (service
+  restart/start/stop/enable/disable/status, DNS cache flush, safe single-file
+  deletes, Windows registry edits on non-sensitive hives, package install/update/repair,
+  allowlisted `sfc`/`dism`/`netsh`/`mpcmdrun`, and logging) into valid JFX 1.0
+  `op` steps.
+- **Zero raw shell pass-through:** Pipes (`|`), command substitutions (`$()`,
+  backticks), control-flow blocks, `Invoke-Expression`/`iex`, `curl | sh`,
+  arbitrary `Start-Process`, recursive or wildcard deletes (`rm -rf /`,
+  `Remove-Item -Recurse`), sensitive paths, and sensitive registry hives are
+  recorded as unsupported lines with line numbers and rewrite suggestions — they
+  are **never** emitted as shell commands.
+- **Automatic rollback, verification, and canonical hash:** Synthesizes reverse
+  `rollback.steps` (plus pre-flight `BACKUP_FILE` for `DELETE_FILE`),
+  `verification.success_criteria`, and RFC 8785 `signatures.content_hash`, then
+  validates the output with `validatePackage()` and `dryRunPackage()`.
+- **Strict mode (`--strict`):** Exits non-zero without writing `--out` if any
+  line in the input script cannot be safely mapped. Symbolic links and scripts
+  larger than 256 KiB are also rejected fail-closed.
+
+## 6. Generate a JFX draft with an AI assistant (Ollama, Claude, or ChatGPT)
 
 You do not need to write JFX JSON from scratch. You can use any local model
 (Ollama) or cloud assistant (Claude, ChatGPT) to draft a JFX 1.0 package, and
@@ -212,7 +256,7 @@ then validate every field and operation deterministically with `@justfixit/jfx-l
      to `JustFixIt-AI/justfixit-jfx`. Maintainers review, test on target OSes,
      and co-sign accepted fixes with the official Ed25519 / Hybrid PQC v2 keys.
 
-## 6. Develop a real repair proposal
+## 7. Develop a real repair proposal
 
 Start with one reproducible broken condition and describe the user's intended
 working outcome. Record supported OS versions, application versions, and the

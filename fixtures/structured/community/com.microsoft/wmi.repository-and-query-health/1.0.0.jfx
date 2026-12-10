@@ -1,0 +1,194 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.wmi.repository-and-query-health",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Repair Windows Management Instrumentation (WMI) Health",
+    "description": "Recovers unresponsive Windows Management Instrumentation (Winmgmt) queries and WBEM provider errors (Event IDs 5605, 5858, 10) by verifying WBEM CIMOM configuration, ensuring RPC, EventLog, and Winmgmt are enabled and started (avoiding RESTART_SERVICE Win32 error 1051 when dependent services are running), and checking component store and system binary integrity via DISM and SFC.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "software-repair",
+    "risk_level": "medium",
+    "estimated_time_minutes": 10,
+    "requires_reboot": false,
+    "tags": [
+      "wmi",
+      "winmgmt",
+      "wbem",
+      "cimom",
+      "diagnostics",
+      "repair",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_SERVICE status 'Winmgmt' == 'stopped'",
+      "CHECK_REGISTRY exists 'HKLM\\SOFTWARE\\Microsoft\\WBEM\\CIMOM' == false"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK free 'C:' 2"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: inspecting Winmgmt service and WBEM CIMOM registry state'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'Winmgmt'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SOFTWARE\\Microsoft\\WBEM\\CIMOM'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Reading WBEM CIMOM configuration and ensuring RPC/EventLog dependencies are active'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "READ_REGISTRY 'HKLM\\SOFTWARE\\Microsoft\\WBEM\\CIMOM'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "START_SERVICE 'RpcSs'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "START_SERVICE 'EventLog'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Phase 2: Enabling and starting Windows Management Instrumentation (Winmgmt) without disrupting dependent services'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "ENABLE_SERVICE 'Winmgmt'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 7,
+        "op": "START_SERVICE 'Winmgmt'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 8,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "op": "CHECK_SERVICE status 'Winmgmt'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 10,
+        "op": "LOG 'Phase 3: Checking component store and WMI system binary integrity via DISM and SFC'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 11,
+        "op": "RUN_SYSTEM_TOOL 'dism' '/Online /Cleanup-Image /CheckHealth'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 12,
+        "op": "RUN_SYSTEM_TOOL 'sfc' '/scannow'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 600
+      },
+      {
+        "step": 13,
+        "op": "VERIFY CHECK_SERVICE status 'Winmgmt' == 'running' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 14,
+        "op": "LOG 'WMI service and system binary integrity verification completed.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'Winmgmt' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Post-flight: Winmgmt service verified running.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "ENABLE_SERVICE 'Winmgmt'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'Winmgmt'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "RUN_SYSTEM_TOOL 'sfc' '/verifyonly'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 300
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Rollback complete: Winmgmt enabled and started.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'Winmgmt' == 'running'",
+      "CHECK_REGISTRY exists 'HKLM\\SOFTWARE\\Microsoft\\WBEM\\CIMOM' == true"
+    ],
+    "timeout_minutes": 15
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "b782d091d2f413ba781d7455175a8bfc8277b5459a1f613f5097f76337d01546ca9f07c86e282b9acb34755671b6688247d15f9acb344f0723883509adf20309",
+      "certificate": "production-ed25519-vendor-com-microsoft-wmi-repository-and-query-health"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "b782d091d2f413ba781d7455175a8bfc8277b5459a1f613f5097f76337d01546ca9f07c86e282b9acb34755671b6688247d15f9acb344f0723883509adf20309",
+      "certificate": "production-ed25519-platform-com-microsoft-wmi-repository-and-query-health"
+    },
+    "content_hash": "sha256:56243162b07e38d1620276f9ed74fa487935b9f8d4817cef9f1c4a4addf62257"
+  }
+}

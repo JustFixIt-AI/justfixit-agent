@@ -1,0 +1,222 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.vss.com-repair",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Repair Volume Shadow Copy (VSS) & COM+ Event System",
+    "description": "Restores Windows Volume Shadow Copy Service (VSS) and its COM+ Event System, Cryptographic Services, and Software Shadow Copy Provider dependencies when backup jobs, System Restore, or restore-point creation fail with VSS or COM+ service errors (Event IDs 8193, 8194, 12289, 12293). Verifies protected system binaries via SFC, then starts VSS and swprv cleanly and verifies core Automatic dependencies (EventSystem, CryptSvc) remain running.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "software-repair",
+    "risk_level": "medium",
+    "estimated_time_minutes": 8,
+    "requires_reboot": false,
+    "tags": [
+      "vss",
+      "shadow-copy",
+      "com-plus",
+      "backup",
+      "restore-point",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_SERVICE status 'EventSystem' == 'stopped'",
+      "CHECK_SERVICE status 'CryptSvc' == 'stopped'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK free 'C:' 2",
+    "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\VSS'"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: checking COM+ Event System, CryptSvc, VSS, and swprv status'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'EventSystem'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'CryptSvc'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_SERVICE status 'VSS'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 5,
+        "op": "CHECK_SERVICE status 'swprv'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Ensuring core COM+ Event System and Cryptographic dependencies are enabled and running'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "ENABLE_SERVICE 'EventSystem'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "RESTART_SERVICE 'EventSystem'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "START_SERVICE 'CryptSvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "START_SERVICE 'COMSysApp'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Phase 2: Verifying protected COM+ and VSS system binaries via SFC'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "RUN_SYSTEM_TOOL 'sfc' '/scannow'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 600
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Phase 3: Starting Volume Shadow Copy (VSS) and Software Shadow Copy Provider after SFC'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "op": "START_SERVICE 'VSS'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 10,
+        "op": "START_SERVICE 'swprv'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 11,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 12,
+        "op": "VERIFY CHECK_SERVICE status 'EventSystem' == 'running' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 13,
+        "op": "VERIFY CHECK_SERVICE status 'CryptSvc' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 14,
+        "op": "LOG 'Volume Shadow Copy (VSS) and COM+ Event System repair completed.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'EventSystem' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_SERVICE status 'CryptSvc' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'VSS'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Post-flight: COM+ Event System, CryptSvc, and VSS recovery verified.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'EventSystem'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'CryptSvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "START_SERVICE 'VSS'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "START_SERVICE 'swprv'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Rollback complete: COM+ Event System, CryptSvc, VSS, and swprv start attempted.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'EventSystem' == 'running'",
+      "CHECK_SERVICE status 'CryptSvc' == 'running'",
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\VSS' == true"
+    ],
+    "timeout_minutes": 12
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "398886c78b81eff5bd98c60c11785803d46276ed8c7167e64b2660069eee6b8d95e33e3f17441211099ff48513b7706f81328635c80549d6ee6602d5321ebb0c",
+      "certificate": "production-ed25519-vendor-com-microsoft-vss-com-repair"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "398886c78b81eff5bd98c60c11785803d46276ed8c7167e64b2660069eee6b8d95e33e3f17441211099ff48513b7706f81328635c80549d6ee6602d5321ebb0c",
+      "certificate": "production-ed25519-platform-com-microsoft-vss-com-repair"
+    },
+    "content_hash": "sha256:d33bbe33710c0b9f5edc5d0734f56e17966b5c94f09070483a973c009096bfcc"
+  }
+}

@@ -1,0 +1,168 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.tpm.health-verify",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Verify TPM 2.0 & TPM Base Services (TBS) Health",
+    "description": "Performs a strictly non-destructive health check and service recovery for TPM 2.0 driver state and TPM Base Services (TBS) plus Cryptographic Services (CryptSvc) when attestation, Windows Hello, or TPM-WMI errors occur (Event IDs 15, 17, 18). Never clears the TPM or modifies BitLocker/attestation keys.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "security",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "tpm",
+      "tbs",
+      "attestation",
+      "security",
+      "bitlocker-safe",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\TPM' == false",
+      "CHECK_SERVICE status 'CryptSvc' == 'stopped'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: starting non-destructive TPM and TBS health check (TPM will never be cleared)'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\TPM'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'TBS'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_SERVICE status 'CryptSvc'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Reading TPM driver service registration without modifying hardware ownership'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\TPM'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Phase 2: Ensuring TPM Base Services (TBS) and Cryptographic Services (CryptSvc) are running'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "START_SERVICE 'TBS'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "START_SERVICE 'CryptSvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "VERIFY CHECK_SERVICE status 'TBS' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 8,
+        "op": "VERIFY CHECK_SERVICE status 'CryptSvc' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 9,
+        "op": "LOG 'TPM 2.0 and TBS health verification completed safely with TPM keys untouched.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'TBS' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_SERVICE status 'CryptSvc' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Post-flight: TBS and CryptSvc verified running.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'TBS'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'CryptSvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Rollback complete: TBS and CryptSvc ensured running; TPM ownership and keys remain untouched.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'TBS' == 'running'",
+      "CHECK_SERVICE status 'CryptSvc' == 'running'",
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\TPM' == true"
+    ],
+    "timeout_minutes": 4
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "c3400bc89e5a4f42219e9e192376f8470a16c4f94dbf5d7b809523200a88324f895abf61afde728c383601162a67de77745de1c898a19c39eb87144fb4c1bb01",
+      "certificate": "production-ed25519-vendor-com-microsoft-tpm-health-verify"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "c3400bc89e5a4f42219e9e192376f8470a16c4f94dbf5d7b809523200a88324f895abf61afde728c383601162a67de77745de1c898a19c39eb87144fb4c1bb01",
+      "certificate": "production-ed25519-platform-com-microsoft-tpm-health-verify"
+    },
+    "content_hash": "sha256:6d27cdc46814f1419358d87e8187eb838dd97641f1af72649639aa9436c14255"
+  }
+}

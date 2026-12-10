@@ -1,0 +1,194 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.dns.hosts-file-repair",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Audit Hosts File & Repair Windows DNS Resolver / Winsock State",
+    "description": "Audits Windows hosts file presence and Tcpip DataBasePath configuration without overwriting custom hosts entries, inspects cached DNS records via ipconfig /displaydns, ensures the protected Dnscache service is running, flushes stale DNS cache entries, re-registers DNS, and checks Winsock catalog and networking system binaries via read-only SFC verification.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "network",
+    "risk_level": "medium",
+    "estimated_time_minutes": 4,
+    "requires_reboot": false,
+    "tags": [
+      "dns",
+      "hosts-audit",
+      "dnscache",
+      "winsock",
+      "tcpip",
+      "network",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_FILE exists 'C:\\Windows\\System32\\drivers\\etc\\hosts' == false",
+      "CHECK_DNS resolve 'dns.msftncsi.com' == false",
+      "CHECK_SERVICE status 'Dnscache' == 'stopped'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: auditing hosts file presence and DNS Client service state (custom hosts entries are never overwritten)'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE exists 'C:\\Windows\\System32\\drivers\\etc\\hosts'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'Dnscache'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Checking Tcpip DataBasePath configuration, active DNS cache, and Winsock catalog'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "RUN_SYSTEM_TOOL 'ipconfig' '/displaydns'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'winsock show catalog'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Phase 2: Ensuring DNS Client service is running, flushing cache, and re-registering DNS'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "START_SERVICE 'Dnscache'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 8,
+        "op": "FLUSH_DNS",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 9,
+        "op": "RUN_SYSTEM_TOOL 'ipconfig' '/registerdns'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 10,
+        "op": "LOG 'Phase 3: Verifying protected networking system binaries without modifying custom hosts entries'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 11,
+        "op": "RUN_SYSTEM_TOOL 'sfc' '/verifyonly'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 300
+      },
+      {
+        "step": 12,
+        "op": "CHECK_FILE exists 'C:\\Windows\\System32\\drivers\\etc\\hosts'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 13,
+        "op": "VERIFY CHECK_DNS resolve 'dns.msftncsi.com' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 14,
+        "op": "LOG 'Hosts file audit and DNS resolver cache repair completed without overwriting custom hosts entries.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE exists 'C:\\Windows\\System32\\drivers\\etc\\hosts'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_SERVICE status 'Dnscache' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Post-flight: hosts file presence and DNS Client health verified.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'Dnscache'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Rollback complete: Dnscache running and DNS resolver cache flushed; custom hosts entries untouched.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists 'C:\\Windows\\System32\\drivers\\etc\\hosts' == true",
+      "CHECK_SERVICE status 'Dnscache' == 'running'",
+      "CHECK_DNS resolve 'dns.msftncsi.com' == true"
+    ],
+    "timeout_minutes": 8
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "97f741b4a3efffcda9d9d15aa3fbaa3df731353888f054afcd4981f6352f2c52e59934be86ad7403c2182aae28bf0490cbf776f266de29aa44b5d1f9d0ce130c",
+      "certificate": "production-ed25519-vendor-com-microsoft-dns-hosts-file-repair"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "97f741b4a3efffcda9d9d15aa3fbaa3df731353888f054afcd4981f6352f2c52e59934be86ad7403c2182aae28bf0490cbf776f266de29aa44b5d1f9d0ce130c",
+      "certificate": "production-ed25519-platform-com-microsoft-dns-hosts-file-repair"
+    },
+    "content_hash": "sha256:430740d062c8a9d0c6a5e8492ccdbbc037cef4827bce72e94eff616079f0d0fe"
+  }
+}

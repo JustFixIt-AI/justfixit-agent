@@ -1,0 +1,225 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.security.auth-failure-triage",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Triage Windows Authentication Failures & Harden Defenses",
+    "description": "Responds to elevated Windows authentication failure bursts (Security Event ID 4625) by ensuring Windows Event Log, Security Center, Windows Defender Firewall across all profiles, Windows Defender services, and Windows Time are active, auditing firewall profiles, and refreshing threat definitions without weakening any security posture or accessing sensitive LSA/SAM hives.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "security",
+    "risk_level": "medium",
+    "estimated_time_minutes": 4,
+    "requires_reboot": false,
+    "tags": [
+      "security",
+      "auth-failure",
+      "event-4625",
+      "firewall",
+      "defender",
+      "triage",
+      "windows"
+    ],
+    "tier": "community"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_SERVICE status 'mpssvc' == 'stopped'",
+      "CHECK_SERVICE status 'EventLog' == 'stopped'",
+      "CHECK_SERVICE status 'WinDefend' == 'stopped'",
+      "CHECK_SERVICE status 'wscsvc' == 'stopped'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: checking EventLog, Windows Firewall, Security Center, and Windows Defender status'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'EventLog'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'mpssvc'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_SERVICE status 'wscsvc'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 5,
+        "op": "CHECK_SERVICE status 'WinDefend'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Ensuring EventLog, Windows Firewall (mpssvc), and Security Center are active'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'EventLog'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "ENABLE_SERVICE 'mpssvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "START_SERVICE 'mpssvc'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "START_SERVICE 'wscsvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Phase 2: Enforcing Windows Defender Firewall on all profiles and auditing profile state'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'advfirewall set allprofiles state on'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 8,
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'advfirewall show allprofiles'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 9,
+        "op": "LOG 'Phase 3: Verifying Defender services, refreshing signatures, and syncing clock'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 10,
+        "op": "START_SERVICE 'WinDefend'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 11,
+        "op": "START_SERVICE 'WdNisSvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 12,
+        "op": "RUN_SYSTEM_TOOL 'MpCmdRun.exe' '-SignatureUpdate'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 180
+      },
+      {
+        "step": 13,
+        "op": "START_SERVICE 'W32Time'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 14,
+        "op": "VERIFY CHECK_SERVICE status 'mpssvc' == 'running' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 15,
+        "op": "VERIFY CHECK_SERVICE status 'EventLog' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 16,
+        "op": "LOG 'Authentication failure security triage completed with all defenses enabled.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'mpssvc' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_SERVICE status 'WinDefend' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Post-flight: firewall, audit logging, and Defender protection verified.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'mpssvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'EventLog'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "START_SERVICE 'WinDefend'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Rollback complete: Windows Firewall, EventLog, and Defender remain safely enabled.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'mpssvc' == 'running'",
+      "CHECK_SERVICE status 'EventLog' == 'running'",
+      "CHECK_SERVICE status 'WinDefend' == 'running'"
+    ],
+    "timeout_minutes": 6
+  },
+  "signatures": {
+    "vendor": {
+      "signer": "justfixit.ai",
+      "signature": "c5f0ccdbb8b84b2a81b7026d138713f607be933fd2f029074a55d63950f2a8e0c9189da8c835e6419c905d1b65ad90fa8cb3d5007d44a92a93e57316d1cf5603",
+      "certificate": "production-ed25519-vendor-com-justfixit-security-auth-failure-triage"
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "c5f0ccdbb8b84b2a81b7026d138713f607be933fd2f029074a55d63950f2a8e0c9189da8c835e6419c905d1b65ad90fa8cb3d5007d44a92a93e57316d1cf5603",
+      "certificate": "production-ed25519-platform-com-justfixit-security-auth-failure-triage"
+    },
+    "content_hash": "sha256:e50aed70aa464c9c83bd4f97607a87e976500c4e1337617526dea545dea9576a"
+  }
+}

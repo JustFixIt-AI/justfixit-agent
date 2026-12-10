@@ -5,6 +5,7 @@
 //! The `LocalBackend` stores files on disk for testing and offline mode.
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -19,8 +20,22 @@ const MAX_ERROR_RESPONSE_BYTES: usize = 64 * 1024;
 /// Maximum number of `<Contents>` entries accepted in a single S3/B2 listing XML response.
 pub const MAX_LIST_BUCKET_ENTRIES: usize = 10_000;
 
+/// Maximum number of paginated `ListObjectsV2` pages traversed before failing closed.
+pub const MAX_LIST_BUCKET_PAGES: usize = 100;
+
 /// Maximum byte length of any single XML text field (`Key`, `Size`, `ETag`, `LastModified`).
 pub const MAX_XML_FIELD_BYTES: usize = 4096;
+
+/// Fail-closed default Backblaze B2 storage quota safety floor (1 GiB).
+///
+/// Whenever `quota_bytes` is `None`, `B2Backend` enforces this ceiling so a
+/// misconfigured caller can never upload unbounded data to Backblaze B2.
+/// BYO-B2 users can opt into a custom quota via [`B2Backend::new_with_quota`]
+/// or [`B2Backend::with_quota`].
+pub const DEFAULT_B2_QUOTA_BYTES: u64 = 1_073_741_824;
+
+/// Hard per-file upload size ceiling enforced by `B2Backend` (256 MiB).
+pub const MAX_SINGLE_UPLOAD_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Read a `reqwest::Response` body as UTF-8 text while enforcing a hard `max_bytes` ceiling.
 ///
@@ -174,6 +189,23 @@ pub trait BackupDestination: Send + Sync {
 // B2Backend (Backblaze B2 via S3-compatible API)
 // ---------------------------------------------------------------------------
 
+/// RAII guard that releases reserved in-flight upload bytes automatically when
+/// `upload_file` completes, fails, or is cancelled/dropped.
+struct InFlightReservation {
+  counter: Arc<Mutex<u64>>,
+  bytes: u64,
+}
+
+impl Drop for InFlightReservation {
+  fn drop(&mut self) {
+    let mut guard = self
+      .counter
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = guard.saturating_sub(self.bytes);
+  }
+}
+
 pub struct B2Backend {
   client: reqwest::Client,
   endpoint: String,
@@ -181,10 +213,31 @@ pub struct B2Backend {
   key_id: String,
   app_key: String,
   user_prefix: String,
+  quota_bytes: u64,
+  max_single_upload_bytes: u64,
+  max_list_pages: usize,
+  in_flight_bytes: Arc<Mutex<u64>>,
 }
 
 impl B2Backend {
+  /// Create a `B2Backend` enforcing the fail-closed [`DEFAULT_B2_QUOTA_BYTES`]
+  /// (1 GiB) storage cap and [`MAX_SINGLE_UPLOAD_BYTES`] (256 MiB) per-file cap.
   pub fn new(endpoint: &str, bucket: &str, key_id: &str, app_key: &str, user_prefix: &str) -> Self {
+    Self::new_with_quota(endpoint, bucket, key_id, app_key, user_prefix, None)
+  }
+
+  /// Create a `B2Backend` with an optional custom BYO-B2 quota.
+  ///
+  /// Passing `None` falls back fail-closed to [`DEFAULT_B2_QUOTA_BYTES`] (1 GiB)
+  /// so no caller can accidentally leave uploads uncapped.
+  pub fn new_with_quota(
+    endpoint: &str,
+    bucket: &str,
+    key_id: &str,
+    app_key: &str,
+    user_prefix: &str,
+    quota_bytes: Option<u64>,
+  ) -> Self {
     Self {
       client: crate::security::tls::hardened_http_client_builder()
         .expect("hardened TLS config should initialize")
@@ -195,7 +248,95 @@ impl B2Backend {
       key_id: key_id.to_string(),
       app_key: app_key.to_string(),
       user_prefix: user_prefix.trim_matches('/').to_string(),
+      quota_bytes: quota_bytes.unwrap_or(DEFAULT_B2_QUOTA_BYTES),
+      max_single_upload_bytes: MAX_SINGLE_UPLOAD_BYTES,
+      max_list_pages: MAX_LIST_BUCKET_PAGES,
+      in_flight_bytes: Arc::new(Mutex::new(0)),
     }
+  }
+
+  /// Override the storage quota for BYO-B2 users. Passing `None` resets to the
+  /// fail-closed [`DEFAULT_B2_QUOTA_BYTES`] safety floor.
+  pub fn with_quota(mut self, quota_bytes: Option<u64>) -> Self {
+    self.quota_bytes = quota_bytes.unwrap_or(DEFAULT_B2_QUOTA_BYTES);
+    self
+  }
+
+  /// Return the active fail-closed storage quota in bytes.
+  pub fn quota_bytes(&self) -> u64 {
+    self.quota_bytes
+  }
+
+  /// Return the active per-file upload size cap in bytes.
+  pub fn max_single_upload_bytes(&self) -> u64 {
+    self.max_single_upload_bytes
+  }
+
+  /// Validate a prospective upload of `upload_bytes` against the per-file size
+  /// ceiling and cumulative bucket quota using overflow-checked arithmetic.
+  pub fn check_upload_bounds(&self, used_bytes: u64, upload_bytes: u64) -> Result<(), UploadError> {
+    if upload_bytes > self.max_single_upload_bytes {
+      return Err(UploadError::UploadFailed(format!(
+        "single file upload size ({upload_bytes} bytes) exceeds maximum allowed size of {} bytes",
+        self.max_single_upload_bytes
+      )));
+    }
+    let Some(projected) = used_bytes.checked_add(upload_bytes) else {
+      return Err(UploadError::QuotaExceeded {
+        used_bytes: u64::MAX,
+        quota_bytes: self.quota_bytes,
+      });
+    };
+    if projected > self.quota_bytes {
+      return Err(UploadError::QuotaExceeded {
+        used_bytes: projected,
+        quota_bytes: self.quota_bytes,
+      });
+    }
+    Ok(())
+  }
+
+  /// Atomically reserve `upload_bytes` against `used_bytes + in_flight_bytes`
+  /// so concurrent `upload_file` calls cannot bypass `quota_bytes` via TOCTOU.
+  fn reserve_in_flight(
+    &self,
+    used_bytes: u64,
+    upload_bytes: u64,
+  ) -> Result<InFlightReservation, UploadError> {
+    let mut in_flight = self
+      .in_flight_bytes
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(effective_used) = used_bytes.checked_add(*in_flight) else {
+      return Err(UploadError::QuotaExceeded {
+        used_bytes: u64::MAX,
+        quota_bytes: self.quota_bytes,
+      });
+    };
+    self.check_upload_bounds(effective_used, upload_bytes)?;
+    let Some(next_in_flight) = in_flight.checked_add(upload_bytes) else {
+      return Err(UploadError::QuotaExceeded {
+        used_bytes: u64::MAX,
+        quota_bytes: self.quota_bytes,
+      });
+    };
+    *in_flight = next_in_flight;
+    Ok(InFlightReservation {
+      counter: Arc::clone(&self.in_flight_bytes),
+      bytes: upload_bytes,
+    })
+  }
+
+  #[cfg(test)]
+  fn with_max_single_upload_bytes_for_test(mut self, limit: u64) -> Self {
+    self.max_single_upload_bytes = limit;
+    self
+  }
+
+  #[cfg(test)]
+  fn with_max_list_pages_for_test(mut self, pages: usize) -> Self {
+    self.max_list_pages = pages;
+    self
   }
 
   fn full_key(&self, key: &str) -> String {
@@ -228,6 +369,15 @@ impl BackupDestination for B2Backend {
     data: &[u8],
     content_hash: &str,
   ) -> Result<RemoteFileInfo, UploadError> {
+    let upload_bytes = data.len() as u64;
+    // Fast fail-closed pre-check before touching the network.
+    self.check_upload_bounds(0, upload_bytes)?;
+
+    // Fail closed against cumulative bucket usage + concurrent in-flight uploads
+    // so callers cannot exceed `quota_bytes` across sequential or racing uploads.
+    let usage = self.get_usage().await?;
+    let _reservation = self.reserve_in_flight(usage.used_bytes, upload_bytes)?;
+
     let url = self.object_url(key);
     debug!(url = %url, size = data.len(), "uploading to B2");
 
@@ -284,46 +434,68 @@ impl BackupDestination for B2Backend {
       }
     };
 
-    let mut url = self.bucket_url();
-    url.push_str("?list-type=2");
-    if !full_prefix.is_empty() {
-      url.push_str(&format!("&prefix={}", urlencoding::encode(&full_prefix)));
-    }
+    let mut all_files = Vec::new();
+    let mut continuation_token: Option<String> = None;
 
-    debug!(url = %url, "listing files from B2");
+    for _page_idx in 0..self.max_list_pages {
+      let mut url = self.bucket_url();
+      url.push_str("?list-type=2");
+      if !full_prefix.is_empty() {
+        url.push_str(&format!("&prefix={}", urlencoding::encode(&full_prefix)));
+      }
+      if let Some(ref token) = continuation_token {
+        url.push_str(&format!(
+          "&continuation-token={}",
+          urlencoding::encode(token)
+        ));
+      }
 
-    let response = self
-      .client
-      .get(&url)
-      .header("Authorization", self.basic_auth_header())
-      .send()
-      .await
-      .map_err(|e| UploadError::Network(e.to_string()))?;
+      debug!(url = %url, "listing files from B2");
 
-    let status = response.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-      let body = read_bounded_response_text(response, MAX_ERROR_RESPONSE_BYTES)
+      let response = self
+        .client
+        .get(&url)
+        .header("Authorization", self.basic_auth_header())
+        .send()
         .await
-        .unwrap_or_default();
-      return Err(UploadError::AuthFailed(format!(
-        "HTTP {}: {}",
-        status, body
-      )));
+        .map_err(|e| UploadError::Network(e.to_string()))?;
+
+      let status = response.status();
+      if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        let body = read_bounded_response_text(response, MAX_ERROR_RESPONSE_BYTES)
+          .await
+          .unwrap_or_default();
+        return Err(UploadError::AuthFailed(format!(
+          "HTTP {}: {}",
+          status, body
+        )));
+      }
+
+      if !status.is_success() {
+        let body = read_bounded_response_text(response, MAX_ERROR_RESPONSE_BYTES)
+          .await
+          .unwrap_or_default();
+        return Err(UploadError::UploadFailed(format!(
+          "HTTP {}: {}",
+          status, body
+        )));
+      }
+
+      let body = read_bounded_response_text(response, MAX_LIST_RESPONSE_BYTES).await?;
+      let page = parse_s3_list_bucket_xml_page(&body, &self.user_prefix)?;
+      all_files.extend(page.files);
+
+      if !page.is_truncated {
+        return Ok(all_files);
+      }
+
+      continuation_token = page.next_continuation_token;
     }
 
-    if !status.is_success() {
-      let body = read_bounded_response_text(response, MAX_ERROR_RESPONSE_BYTES)
-        .await
-        .unwrap_or_default();
-      return Err(UploadError::UploadFailed(format!(
-        "HTTP {}: {}",
-        status, body
-      )));
-    }
-
-    let body = read_bounded_response_text(response, MAX_LIST_RESPONSE_BYTES).await?;
-
-    parse_s3_list_bucket_xml(&body, &self.user_prefix)
+    Err(UploadError::UploadFailed(format!(
+      "S3/B2 bucket listing remained truncated after maximum of {} pages; failing closed",
+      self.max_list_pages
+    )))
   }
 
   async fn delete_file(&self, key: &str) -> Result<(), UploadError> {
@@ -371,7 +543,7 @@ impl BackupDestination for B2Backend {
 
     Ok(StorageUsage {
       used_bytes,
-      quota_bytes: None,
+      quota_bytes: Some(self.quota_bytes),
       file_count,
     })
   }
@@ -638,23 +810,32 @@ fn is_safe_relative_key(key: &str) -> bool {
       .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
-/// Parse an S3/Backblaze B2 `ListObjectsV2` XML response into `RemoteFileInfo` items.
-///
-/// Strips `user_prefix/` from returned keys so callers receive user-relative keys
-/// matching `LocalBackend::list_files`.
+/// Parsed page of an S3/Backblaze B2 `ListObjectsV2` XML response.
+#[derive(Debug, Clone)]
+pub struct S3ListBucketPage {
+  pub files: Vec<RemoteFileInfo>,
+  pub is_truncated: bool,
+  pub next_continuation_token: Option<String>,
+}
+
+/// Parse a single page of an S3/Backblaze B2 `ListObjectsV2` XML response,
+/// extracting `<Contents>` items along with `<IsTruncated>` and
+/// `<NextContinuationToken>` pagination state.
 ///
 /// Security invariants:
 /// - Enforces [`MAX_LIST_BUCKET_ENTRIES`] on `<Contents>` entries and
 ///   [`MAX_XML_FIELD_BYTES`] on each parsed text field.
-/// - Tracks XML nesting depth inside `<Contents>` so only direct children
-///   (`depth == 1`) populate `Key`, `Size`, `ETag`, and `LastModified`, ignoring
-///   nested structures such as `<Owner><ID>`.
+/// - Tracks XML nesting depth so only direct children of `<ListBucketResult>`
+///   populate pagination state and only direct children of `<Contents>` populate
+///   `Key`, `Size`, `ETag`, and `LastModified` (ignoring nested `<Owner><ID>`).
+/// - Fails closed when `<IsTruncated>true</IsTruncated>` omits
+///   `<NextContinuationToken>` or when `<IsTruncated>` is malformed.
 /// - Filters out any `<Key>` outside `user_prefix/` (when non-empty) or containing
 ///   `..` / unsafe path traversal segments instead of falling back to the raw key.
-pub fn parse_s3_list_bucket_xml(
+pub fn parse_s3_list_bucket_xml_page(
   xml: &str,
   user_prefix: &str,
-) -> Result<Vec<RemoteFileInfo>, UploadError> {
+) -> Result<S3ListBucketPage, UploadError> {
   use quick_xml::Reader;
   use quick_xml::events::Event;
 
@@ -665,13 +846,16 @@ pub fn parse_s3_list_bucket_xml(
   let mut files = Vec::new();
   let mut entries_seen: usize = 0;
   let mut saw_list_bucket_result = false;
+  let mut depth: usize = 0;
   let mut in_contents = false;
-  let mut contents_depth: usize = 0;
+  let mut root_field_tag = String::new();
   let mut current_tag = String::new();
   let mut key = String::new();
   let mut size_raw = String::new();
   let mut content_hash = String::new();
   let mut uploaded_at = String::new();
+  let mut is_truncated_raw = String::new();
+  let mut next_continuation_token_raw = String::new();
 
   let normalized_prefix = user_prefix.trim_matches('/');
   let strip_prefix = if normalized_prefix.is_empty() {
@@ -683,11 +867,12 @@ pub fn parse_s3_list_bucket_xml(
   loop {
     match reader.read_event() {
       Ok(Event::Start(e)) => {
+        depth = depth.saturating_add(1);
         let tag = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
-        if !in_contents {
-          if tag == "ListBucketResult" {
-            saw_list_bucket_result = true;
-          } else if tag == "Contents" {
+        if depth == 1 && tag == "ListBucketResult" {
+          saw_list_bucket_result = true;
+        } else if saw_list_bucket_result && depth == 2 && !in_contents {
+          if tag == "Contents" {
             entries_seen = entries_seen.saturating_add(1);
             if entries_seen > MAX_LIST_BUCKET_ENTRIES {
               return Err(UploadError::UploadFailed(format!(
@@ -695,16 +880,16 @@ pub fn parse_s3_list_bucket_xml(
               )));
             }
             in_contents = true;
-            contents_depth = 0;
             current_tag.clear();
             key.clear();
             size_raw.clear();
             content_hash.clear();
             uploaded_at.clear();
+          } else if tag == "IsTruncated" || tag == "NextContinuationToken" {
+            root_field_tag = tag;
           }
-        } else {
-          contents_depth = contents_depth.saturating_add(1);
-          if contents_depth == 1 {
+        } else if in_contents {
+          if depth == 3 {
             current_tag = tag;
           } else {
             // Ignore nested elements (e.g. <Owner><ID> or nested <Key>/<Size>).
@@ -713,81 +898,109 @@ pub fn parse_s3_list_bucket_xml(
         }
       }
       Ok(Event::Empty(e)) => {
-        if !in_contents && e.local_name().as_ref() == b"ListBucketResult" {
+        if depth == 0 && e.local_name().as_ref() == b"ListBucketResult" {
           saw_list_bucket_result = true;
         }
       }
-      Ok(Event::Text(e)) if in_contents && contents_depth == 1 && !current_tag.is_empty() => {
-        let text = e
-          .unescape()
-          .map_err(|err| UploadError::UploadFailed(format!("XML unescape error: {err}")))?;
-        match current_tag.as_str() {
-          "Key" => append_bounded_field(&mut key, &text, "Key")?,
-          "Size" => append_bounded_field(&mut size_raw, &text, "Size")?,
-          "ETag" => append_bounded_field(&mut content_hash, &text, "ETag")?,
-          "LastModified" => append_bounded_field(&mut uploaded_at, &text, "LastModified")?,
-          _ => {}
+      Ok(Event::Text(e)) => {
+        if in_contents && depth == 3 && !current_tag.is_empty() {
+          let text = e
+            .unescape()
+            .map_err(|err| UploadError::UploadFailed(format!("XML unescape error: {err}")))?;
+          match current_tag.as_str() {
+            "Key" => append_bounded_field(&mut key, &text, "Key")?,
+            "Size" => append_bounded_field(&mut size_raw, &text, "Size")?,
+            "ETag" => append_bounded_field(&mut content_hash, &text, "ETag")?,
+            "LastModified" => append_bounded_field(&mut uploaded_at, &text, "LastModified")?,
+            _ => {}
+          }
+        } else if !in_contents && depth == 2 && !root_field_tag.is_empty() {
+          let text = e
+            .unescape()
+            .map_err(|err| UploadError::UploadFailed(format!("XML unescape error: {err}")))?;
+          match root_field_tag.as_str() {
+            "IsTruncated" => append_bounded_field(&mut is_truncated_raw, &text, "IsTruncated")?,
+            "NextContinuationToken" => append_bounded_field(
+              &mut next_continuation_token_raw,
+              &text,
+              "NextContinuationToken",
+            )?,
+            _ => {}
+          }
         }
       }
-      Ok(Event::CData(e)) if in_contents && contents_depth == 1 && !current_tag.is_empty() => {
-        let text = String::from_utf8_lossy(e.as_ref());
-        match current_tag.as_str() {
-          "Key" => append_bounded_field(&mut key, &text, "Key")?,
-          "Size" => append_bounded_field(&mut size_raw, &text, "Size")?,
-          "ETag" => append_bounded_field(&mut content_hash, &text, "ETag")?,
-          "LastModified" => append_bounded_field(&mut uploaded_at, &text, "LastModified")?,
-          _ => {}
+      Ok(Event::CData(e)) => {
+        if in_contents && depth == 3 && !current_tag.is_empty() {
+          let text = String::from_utf8_lossy(e.as_ref());
+          match current_tag.as_str() {
+            "Key" => append_bounded_field(&mut key, &text, "Key")?,
+            "Size" => append_bounded_field(&mut size_raw, &text, "Size")?,
+            "ETag" => append_bounded_field(&mut content_hash, &text, "ETag")?,
+            "LastModified" => append_bounded_field(&mut uploaded_at, &text, "LastModified")?,
+            _ => {}
+          }
+        } else if !in_contents && depth == 2 && !root_field_tag.is_empty() {
+          let text = String::from_utf8_lossy(e.as_ref());
+          match root_field_tag.as_str() {
+            "IsTruncated" => append_bounded_field(&mut is_truncated_raw, &text, "IsTruncated")?,
+            "NextContinuationToken" => append_bounded_field(
+              &mut next_continuation_token_raw,
+              &text,
+              "NextContinuationToken",
+            )?,
+            _ => {}
+          }
         }
       }
       Ok(Event::End(_)) => {
-        if in_contents {
-          if contents_depth == 0 {
-            in_contents = false;
-            current_tag.clear();
-            if !key.is_empty() {
-              let relative_key = if !strip_prefix.is_empty() {
-                let Some(stripped) = key.strip_prefix(&strip_prefix) else {
-                  warn!(
-                    key = %key,
-                    prefix = %strip_prefix,
-                    "skipping S3/B2 listing key outside user_prefix"
-                  );
-                  continue;
-                };
-                stripped.to_string()
-              } else {
-                key.clone()
-              };
-
-              if !is_safe_relative_key(&relative_key) {
+        if in_contents && depth == 2 {
+          in_contents = false;
+          current_tag.clear();
+          if !key.is_empty() {
+            let relative_key = if !strip_prefix.is_empty() {
+              let Some(stripped) = key.strip_prefix(&strip_prefix) else {
                 warn!(
                   key = %key,
-                  "skipping S3/B2 listing key containing disallowed path traversal or control chars"
+                  prefix = %strip_prefix,
+                  "skipping S3/B2 listing key outside user_prefix"
                 );
+                depth = depth.saturating_sub(1);
                 continue;
-              }
+              };
+              stripped.to_string()
+            } else {
+              key.clone()
+            };
 
-              let size_bytes = size_raw.trim().parse::<u64>().map_err(|_| {
-                UploadError::UploadFailed(format!(
-                  "invalid S3/B2 XML <Size> value: '{}'",
-                  size_raw.trim()
-                ))
-              })?;
+            if !is_safe_relative_key(&relative_key) {
+              warn!(
+                key = %key,
+                "skipping S3/B2 listing key containing disallowed path traversal or control chars"
+              );
+              depth = depth.saturating_sub(1);
+              continue;
+            }
 
-              files.push(RemoteFileInfo {
-                key: relative_key,
-                size_bytes,
-                content_hash: content_hash.trim().trim_matches('"').to_string(),
-                uploaded_at: uploaded_at.trim().to_string(),
-              });
-            }
-          } else {
-            contents_depth -= 1;
-            if contents_depth == 0 {
-              current_tag.clear();
-            }
+            let size_bytes = size_raw.trim().parse::<u64>().map_err(|_| {
+              UploadError::UploadFailed(format!(
+                "invalid S3/B2 XML <Size> value: '{}'",
+                size_raw.trim()
+              ))
+            })?;
+
+            files.push(RemoteFileInfo {
+              key: relative_key,
+              size_bytes,
+              content_hash: content_hash.trim().trim_matches('"').to_string(),
+              uploaded_at: uploaded_at.trim().to_string(),
+            });
           }
+        } else if in_contents && depth == 3 {
+          current_tag.clear();
+        } else if !in_contents && depth == 2 {
+          root_field_tag.clear();
         }
+        depth = depth.saturating_sub(1);
       }
       Ok(Event::Eof) => break,
       Err(err) => {
@@ -805,7 +1018,48 @@ pub fn parse_s3_list_bucket_xml(
     ));
   }
 
-  Ok(files)
+  let is_truncated = match is_truncated_raw.trim().to_ascii_lowercase().as_str() {
+    "" | "false" => false,
+    "true" => true,
+    other => {
+      return Err(UploadError::UploadFailed(format!(
+        "invalid S3/B2 XML <IsTruncated> value: '{other}'"
+      )));
+    }
+  };
+
+  let next_continuation_token = {
+    let trimmed = next_continuation_token_raw.trim();
+    if trimmed.is_empty() {
+      None
+    } else {
+      Some(trimmed.to_string())
+    }
+  };
+
+  if is_truncated && next_continuation_token.is_none() {
+    return Err(UploadError::UploadFailed(
+      "S3/B2 XML response reported <IsTruncated>true</IsTruncated> without <NextContinuationToken>"
+        .into(),
+    ));
+  }
+
+  Ok(S3ListBucketPage {
+    files,
+    is_truncated,
+    next_continuation_token,
+  })
+}
+
+/// Parse an S3/Backblaze B2 `ListObjectsV2` XML response into `RemoteFileInfo` items.
+///
+/// Strips `user_prefix/` from returned keys so callers receive user-relative keys
+/// matching `LocalBackend::list_files`.
+pub fn parse_s3_list_bucket_xml(
+  xml: &str,
+  user_prefix: &str,
+) -> Result<Vec<RemoteFileInfo>, UploadError> {
+  parse_s3_list_bucket_xml_page(xml, user_prefix).map(|page| page.files)
 }
 
 #[cfg(test)]
@@ -827,7 +1081,7 @@ mod tests {
 
   #[tokio::test]
   async fn local_upload_and_list() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = TempDir::new().expect("create tempdir");
     let backend = local_backend(&tmp);
 
     let data = b"backup payload";
@@ -836,32 +1090,41 @@ mod tests {
     let info = backend
       .upload_file("docs/file1.enc", data, &hash)
       .await
-      .unwrap();
+      .expect("upload file1");
     assert_eq!(info.key, "docs/file1.enc");
     assert_eq!(info.size_bytes, data.len() as u64);
     assert_eq!(info.content_hash, hash);
 
-    let files = backend.list_files(None).await.unwrap();
+    let files = backend.list_files(None).await.expect("list files");
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].key, "docs/file1.enc");
   }
 
   #[tokio::test]
   async fn local_upload_and_delete() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = TempDir::new().expect("create tempdir");
     let backend = local_backend(&tmp);
 
     let data = b"to be deleted";
     let hash = sha256_hex(data);
 
-    backend.upload_file("temp.enc", data, &hash).await.unwrap();
+    backend
+      .upload_file("temp.enc", data, &hash)
+      .await
+      .expect("upload temp.enc");
 
-    let files = backend.list_files(None).await.unwrap();
+    let files = backend.list_files(None).await.expect("list files");
     assert_eq!(files.len(), 1);
 
-    backend.delete_file("temp.enc").await.unwrap();
+    backend
+      .delete_file("temp.enc")
+      .await
+      .expect("delete temp.enc");
 
-    let files = backend.list_files(None).await.unwrap();
+    let files = backend
+      .list_files(None)
+      .await
+      .expect("list files after delete");
     assert_eq!(files.len(), 0);
 
     assert!(!tmp.path().join("temp.enc").exists());
@@ -870,26 +1133,39 @@ mod tests {
 
   #[tokio::test]
   async fn local_file_exists_check() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = TempDir::new().expect("create tempdir");
     let backend = local_backend(&tmp);
 
     let data = b"unique content";
     let hash = sha256_hex(data);
 
-    assert!(!backend.file_exists(&hash).await.unwrap());
+    assert!(
+      !backend
+        .file_exists(&hash)
+        .await
+        .expect("check non-existent")
+    );
 
-    backend.upload_file("check.enc", data, &hash).await.unwrap();
+    backend
+      .upload_file("check.enc", data, &hash)
+      .await
+      .expect("upload check.enc");
 
-    assert!(backend.file_exists(&hash).await.unwrap());
-    assert!(!backend.file_exists("nonexistent_hash").await.unwrap());
+    assert!(backend.file_exists(&hash).await.expect("check existing"));
+    assert!(
+      !backend
+        .file_exists("nonexistent_hash")
+        .await
+        .expect("check missing hash")
+    );
   }
 
   #[tokio::test]
   async fn local_get_usage_tracking() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = TempDir::new().expect("create tempdir");
     let backend = local_backend(&tmp);
 
-    let usage = backend.get_usage().await.unwrap();
+    let usage = backend.get_usage().await.expect("get empty usage");
     assert_eq!(usage.used_bytes, 0);
     assert_eq!(usage.file_count, 0);
 
@@ -898,13 +1174,13 @@ mod tests {
     backend
       .upload_file("a.enc", data1, &sha256_hex(data1))
       .await
-      .unwrap();
+      .expect("upload a.enc");
     backend
       .upload_file("b.enc", data2, &sha256_hex(data2))
       .await
-      .unwrap();
+      .expect("upload b.enc");
 
-    let usage = backend.get_usage().await.unwrap();
+    let usage = backend.get_usage().await.expect("get usage");
     assert_eq!(usage.file_count, 2);
     assert_eq!(usage.used_bytes, (data1.len() + data2.len()) as u64);
     assert!(usage.quota_bytes.is_none());
@@ -912,7 +1188,7 @@ mod tests {
 
   #[tokio::test]
   async fn local_duplicate_upload_overwrites() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = TempDir::new().expect("create tempdir");
     let backend = local_backend(&tmp);
 
     let data_v1 = b"version 1";
@@ -923,24 +1199,24 @@ mod tests {
     backend
       .upload_file("doc.enc", data_v1, &hash_v1)
       .await
-      .unwrap();
+      .expect("upload v1");
     backend
       .upload_file("doc.enc", data_v2, &hash_v2)
       .await
-      .unwrap();
+      .expect("upload v2");
 
-    let files = backend.list_files(None).await.unwrap();
+    let files = backend.list_files(None).await.expect("list files");
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].size_bytes, data_v2.len() as u64);
     assert_eq!(files[0].content_hash, hash_v2);
 
-    let on_disk = std::fs::read(tmp.path().join("doc.enc")).unwrap();
+    let on_disk = std::fs::read(tmp.path().join("doc.enc")).expect("read doc.enc");
     assert_eq!(on_disk, data_v2);
   }
 
   #[tokio::test]
   async fn local_list_with_prefix() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = TempDir::new().expect("create tempdir");
     let backend = local_backend(&tmp);
 
     let data = b"x";
@@ -949,29 +1225,29 @@ mod tests {
     backend
       .upload_file("docs/a.enc", data, &hash)
       .await
-      .unwrap();
+      .expect("upload docs/a.enc");
     backend
       .upload_file("docs/b.enc", data, &hash)
       .await
-      .unwrap();
+      .expect("upload docs/b.enc");
     backend
       .upload_file("pics/c.enc", data, &hash)
       .await
-      .unwrap();
+      .expect("upload pics/c.enc");
 
-    let docs = backend.list_files(Some("docs/")).await.unwrap();
+    let docs = backend.list_files(Some("docs/")).await.expect("list docs");
     assert_eq!(docs.len(), 2);
 
-    let pics = backend.list_files(Some("pics/")).await.unwrap();
+    let pics = backend.list_files(Some("pics/")).await.expect("list pics");
     assert_eq!(pics.len(), 1);
 
-    let all = backend.list_files(None).await.unwrap();
+    let all = backend.list_files(None).await.expect("list all");
     assert_eq!(all.len(), 3);
   }
 
   #[tokio::test]
   async fn local_delete_nonexistent_succeeds() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = TempDir::new().expect("create tempdir");
     let backend = local_backend(&tmp);
     let result = backend.delete_file("ghost.enc").await;
     assert!(result.is_ok());
@@ -993,6 +1269,8 @@ mod tests {
     assert_eq!(b2.key_id, "key-id-123");
     assert_eq!(b2.app_key, "app-key-456");
     assert_eq!(b2.user_prefix, "user/abc");
+    assert_eq!(b2.quota_bytes(), DEFAULT_B2_QUOTA_BYTES);
+    assert_eq!(b2.max_single_upload_bytes(), MAX_SINGLE_UPLOAD_BYTES);
   }
 
   #[test]
@@ -1029,9 +1307,371 @@ mod tests {
     assert!(header.starts_with("Basic "));
     use base64::prelude::*;
     let decoded = BASE64_STANDARD
-      .decode(header.strip_prefix("Basic ").unwrap())
-      .unwrap();
-    assert_eq!(String::from_utf8(decoded).unwrap(), "myKeyId:myAppKey");
+      .decode(header.strip_prefix("Basic ").expect("Basic prefix"))
+      .expect("base64 decode");
+    assert_eq!(
+      String::from_utf8(decoded).expect("utf8 credentials"),
+      "myKeyId:myAppKey"
+    );
+  }
+
+  #[test]
+  fn b2_quota_defaults_fail_closed_and_allows_byo_override() {
+    let default_b2 = B2Backend::new_with_quota("https://example.com", "bkt", "k", "s", "u1", None);
+    assert_eq!(default_b2.quota_bytes(), DEFAULT_B2_QUOTA_BYTES);
+
+    // Per-file cap rejects > 256 MiB even when quota is much larger.
+    let byo_b2 = default_b2.with_quota(Some(10 * 1024 * 1024 * 1024));
+    assert_eq!(byo_b2.quota_bytes(), 10 * 1024 * 1024 * 1024);
+    assert!(
+      byo_b2
+        .check_upload_bounds(0, MAX_SINGLE_UPLOAD_BYTES)
+        .is_ok()
+    );
+    let single_err = byo_b2
+      .check_upload_bounds(0, MAX_SINGLE_UPLOAD_BYTES + 1)
+      .expect_err("single file above 256 MiB must fail");
+    assert!(
+      single_err
+        .to_string()
+        .contains("exceeds maximum allowed size")
+    );
+
+    // Resetting quota to None returns to the fail-closed 1 GiB floor.
+    let reset_b2 = byo_b2.with_quota(None);
+    assert_eq!(reset_b2.quota_bytes(), DEFAULT_B2_QUOTA_BYTES);
+
+    // Exact boundary passes; 1 byte over fails closed with QuotaExceeded.
+    assert!(
+      reset_b2
+        .check_upload_bounds(DEFAULT_B2_QUOTA_BYTES - 64, 64)
+        .is_ok()
+    );
+    let over_err = reset_b2
+      .check_upload_bounds(DEFAULT_B2_QUOTA_BYTES - 64, 65)
+      .expect_err("exceeding default 1 GiB quota must fail closed");
+    assert!(matches!(
+      over_err,
+      UploadError::QuotaExceeded {
+        used_bytes,
+        quota_bytes
+      } if used_bytes == DEFAULT_B2_QUOTA_BYTES + 1 && quota_bytes == DEFAULT_B2_QUOTA_BYTES
+    ));
+
+    // Checked addition prevents u64 overflow bypass even if quota_bytes == u64::MAX.
+    let overflow_err = reset_b2
+      .check_upload_bounds(u64::MAX - 5, 10)
+      .expect_err("overflowing sum must fail closed");
+    assert!(matches!(overflow_err, UploadError::QuotaExceeded { .. }));
+
+    let max_quota_b2 = reset_b2.with_quota(Some(u64::MAX));
+    let max_overflow_err = max_quota_b2
+      .check_upload_bounds(u64::MAX, 1)
+      .expect_err("u64::MAX + 1 must fail closed even when quota_bytes == u64::MAX");
+    assert!(matches!(
+      max_overflow_err,
+      UploadError::QuotaExceeded { .. }
+    ));
+  }
+
+  #[tokio::test]
+  async fn b2_upload_enforces_default_quota_and_respects_byo_quota_end_to_end() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // 1. Pre-network rejection when payload exceeds per-file cap or quota.
+    let strict = B2Backend::new("http://127.0.0.1:1", "bkt", "k", "s", "user-1")
+      .with_max_single_upload_bytes_for_test(16);
+    let too_big_file = strict
+      .upload_file("big.enc", &[0u8; 17], "hash")
+      .await
+      .expect_err("per-file cap must reject before network");
+    assert!(
+      too_big_file
+        .to_string()
+        .contains("exceeds maximum allowed size")
+    );
+
+    let tiny_quota =
+      B2Backend::new("http://127.0.0.1:1", "bkt", "k", "s", "user-1").with_quota(Some(10));
+    let over_tiny_quota = tiny_quota
+      .upload_file("over.enc", &[0u8; 11], "hash")
+      .await
+      .expect_err("quota cap must reject before network");
+    assert!(matches!(
+      over_tiny_quota,
+      UploadError::QuotaExceeded {
+        used_bytes: 11,
+        quota_bytes: 10
+      }
+    ));
+
+    // 2. Mock B2 S3 server reporting existing usage = DEFAULT_B2_QUOTA_BYTES - 10.
+    let existing_size = DEFAULT_B2_QUOTA_BYTES - 10;
+    let xml = format!(
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult><Contents><Key>user-1/existing.enc</Key><Size>{existing_size}</Size><ETag>\"aaa\"</ETag><LastModified>2026-12-10T00:00:00Z</LastModified></Contents></ListBucketResult>"
+    );
+
+    let put_count = Arc::new(AtomicUsize::new(0));
+    let listener = TcpListener::bind("127.0.0.1:0")
+      .await
+      .expect("bind mock B2 server");
+    let addr = listener.local_addr().expect("get local addr");
+
+    let put_count_srv = Arc::clone(&put_count);
+    let xml_srv = xml.clone();
+    let server = tokio::spawn(async move {
+      // Handle 3 requests:
+      //   1) GET list for default-quota upload (rejected before PUT)
+      //   2) GET list for BYO-quota upload
+      //   3) PUT for BYO-quota upload
+      for _ in 0..3 {
+        let (mut socket, _) = listener.accept().await.expect("accept connection");
+        let mut req_buf = [0u8; 2048];
+        let n = socket.read(&mut req_buf).await.expect("read request");
+        let req_line = String::from_utf8_lossy(&req_buf[..n]);
+        if req_line.starts_with("PUT ") {
+          put_count_srv.fetch_add(1, Ordering::SeqCst);
+          let resp = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+          socket
+            .write_all(resp.as_bytes())
+            .await
+            .expect("write PUT resp");
+        } else {
+          let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            xml_srv.len(),
+            xml_srv
+          );
+          socket
+            .write_all(resp.as_bytes())
+            .await
+            .expect("write GET resp");
+        }
+      }
+    });
+
+    // Default 1 GiB quota rejects a 20-byte upload when 1 GiB - 10 bytes are already used.
+    let default_b2 = B2Backend::new(&format!("http://{addr}"), "bkt", "k", "s", "user-1");
+    let err = default_b2
+      .upload_file("new.enc", &[1u8; 20], "hash20")
+      .await
+      .expect_err("default quota must reject cumulative overflow");
+    assert!(matches!(
+      err,
+      UploadError::QuotaExceeded {
+        used_bytes,
+        quota_bytes
+      } if used_bytes == DEFAULT_B2_QUOTA_BYTES + 10 && quota_bytes == DEFAULT_B2_QUOTA_BYTES
+    ));
+    assert_eq!(
+      put_count.load(Ordering::SeqCst),
+      0,
+      "PUT must not be sent when quota check fails"
+    );
+
+    // Custom BYO-B2 quota (1 GiB + 1 KiB) allows the same 20-byte upload.
+    let byo_b2 = B2Backend::new_with_quota(
+      &format!("http://{addr}"),
+      "bkt",
+      "k",
+      "s",
+      "user-1",
+      Some(DEFAULT_B2_QUOTA_BYTES + 1024),
+    );
+    let info = byo_b2
+      .upload_file("new.enc", &[1u8; 20], "hash20")
+      .await
+      .expect("BYO quota upload should succeed");
+    assert_eq!(info.size_bytes, 20);
+    assert_eq!(put_count.load(Ordering::SeqCst), 1);
+
+    server
+      .await
+      .expect("mock server task should finish cleanly");
+  }
+
+  #[tokio::test]
+  async fn b2_list_files_paginates_and_fails_closed_on_missing_token_or_page_cap() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // 1. Parser rejects <IsTruncated>true</IsTruncated> without <NextContinuationToken>.
+    let missing_token_xml = r#"<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>u/a.enc</Key><Size>10</Size></Contents></ListBucketResult>"#;
+    let err = parse_s3_list_bucket_xml_page(missing_token_xml, "u")
+      .expect_err("truncated without token must fail closed");
+    assert!(err.to_string().contains("NextContinuationToken"));
+
+    // 2. End-to-end 2-page listing sums usage across both pages.
+    let page1 = r#"<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>tok-page-2</NextContinuationToken><Contents><Key>user-1/p1.enc</Key><Size>600</Size><ETag>"h1"</ETag><LastModified>2026-12-10T00:00:00Z</LastModified></Contents></ListBucketResult>"#;
+    let page2 = r#"<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>user-1/p2.enc</Key><Size>500</Size><ETag>"h2"</ETag><LastModified>2026-12-10T00:01:00Z</LastModified></Contents></ListBucketResult>"#;
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+      .await
+      .expect("bind paginated server");
+    let addr = listener.local_addr().expect("paginated server addr");
+
+    let server = tokio::spawn(async move {
+      for expected_page in 0..2 {
+        let (mut socket, _) = listener.accept().await.expect("accept paginated req");
+        let mut buf = [0u8; 2048];
+        let n = socket.read(&mut buf).await.expect("read paginated req");
+        let req = String::from_utf8_lossy(&buf[..n]);
+        let body = if expected_page == 0 {
+          assert!(!req.contains("continuation-token="));
+          page1
+        } else {
+          assert!(req.contains("continuation-token=tok-page-2"));
+          page2
+        };
+        let resp = format!(
+          "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+          body.len(),
+          body
+        );
+        socket
+          .write_all(resp.as_bytes())
+          .await
+          .expect("write paginated resp");
+      }
+    });
+
+    let b2 = B2Backend::new(&format!("http://{addr}"), "bkt", "k", "s", "user-1");
+    let usage = b2.get_usage().await.expect("paginated get_usage");
+    assert_eq!(usage.file_count, 2);
+    assert_eq!(usage.used_bytes, 1100);
+    assert_eq!(usage.quota_bytes, Some(DEFAULT_B2_QUOTA_BYTES));
+    server.await.expect("paginated server done");
+
+    // 3. Listing still truncated after max_list_pages fails closed.
+    let listener_cap = TcpListener::bind("127.0.0.1:0")
+      .await
+      .expect("bind cap server");
+    let addr_cap = listener_cap.local_addr().expect("cap server addr");
+    let cap_server = tokio::spawn(async move {
+      for _ in 0..2 {
+        let (mut socket, _) = listener_cap.accept().await.expect("accept cap req");
+        let mut buf = [0u8; 2048];
+        let _ = socket.read(&mut buf).await;
+        let resp = format!(
+          "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+          page1.len(),
+          page1
+        );
+        socket
+          .write_all(resp.as_bytes())
+          .await
+          .expect("write cap resp");
+      }
+    });
+
+    let capped_b2 = B2Backend::new(&format!("http://{addr_cap}"), "bkt", "k", "s", "user-1")
+      .with_max_list_pages_for_test(2);
+    let cap_err = capped_b2
+      .get_usage()
+      .await
+      .expect_err("truncated listing at page cap must fail closed");
+    assert!(cap_err.to_string().contains("remained truncated"));
+    cap_server.await.expect("cap server done");
+  }
+
+  #[tokio::test]
+  async fn b2_concurrent_uploads_cannot_bypass_quota_via_toctou() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::Barrier;
+
+    // Bucket currently holds 60 bytes; quota is 100 bytes; two concurrent
+    // uploads of 30 bytes each would total 120 > 100, so only one may succeed.
+    let list_xml = r#"<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>user-1/base.enc</Key><Size>60</Size><ETag>"h0"</ETag><LastModified>2026-12-10T00:00:00Z</LastModified></Contents></ListBucketResult>"#;
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+      .await
+      .expect("bind concurrent server");
+    let addr = listener.local_addr().expect("concurrent server addr");
+
+    let put_count = Arc::new(AtomicUsize::new(0));
+    let put_count_srv = Arc::clone(&put_count);
+    let get_barrier = Arc::new(Barrier::new(2));
+
+    // Spawn accept loop handling both synchronized GETs and the single allowed PUT.
+    let server = tokio::spawn(async move {
+      let mut handles = Vec::new();
+      for _ in 0..3 {
+        let (mut socket, _) = listener.accept().await.expect("accept concurrent req");
+        let put_counter = Arc::clone(&put_count_srv);
+        let barrier = Arc::clone(&get_barrier);
+        handles.push(tokio::spawn(async move {
+          let mut buf = [0u8; 2048];
+          let n = socket.read(&mut buf).await.expect("read concurrent req");
+          let req = String::from_utf8_lossy(&buf[..n]);
+          if req.starts_with("PUT ") {
+            put_counter.fetch_add(1, Ordering::SeqCst);
+            // Hold PUT open briefly so the second upload's reservation runs while in-flight.
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            let resp = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            socket
+              .write_all(resp.as_bytes())
+              .await
+              .expect("write PUT resp");
+          } else {
+            // Synchronize both GET list responses so both callers observe used_bytes = 60 simultaneously.
+            barrier.wait().await;
+            let resp = format!(
+              "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+              list_xml.len(),
+              list_xml
+            );
+            socket
+              .write_all(resp.as_bytes())
+              .await
+              .expect("write GET resp");
+          }
+        }));
+      }
+      for h in handles {
+        h.await.expect("handler finished");
+      }
+    });
+
+    let b2 = Arc::new(B2Backend::new_with_quota(
+      &format!("http://{addr}"),
+      "bkt",
+      "k",
+      "s",
+      "user-1",
+      Some(100),
+    ));
+
+    let b2_a = Arc::clone(&b2);
+    let b2_b = Arc::clone(&b2);
+    let (res_a, res_b) = tokio::join!(
+      b2_a.upload_file("a.enc", &[1u8; 30], "ha"),
+      b2_b.upload_file("b.enc", &[2u8; 30], "hb"),
+    );
+
+    let ok_count = usize::from(res_a.is_ok()) + usize::from(res_b.is_ok());
+    let quota_err_count = usize::from(matches!(res_a, Err(UploadError::QuotaExceeded { .. })))
+      + usize::from(matches!(res_b, Err(UploadError::QuotaExceeded { .. })));
+
+    assert_eq!(ok_count, 1, "exactly one racing upload must succeed");
+    assert_eq!(
+      quota_err_count, 1,
+      "the second racing upload must fail closed with QuotaExceeded"
+    );
+    assert_eq!(put_count.load(Ordering::SeqCst), 1);
+
+    // Reservation must be fully released after Drop.
+    let remaining_in_flight = *b2
+      .in_flight_bytes
+      .lock()
+      .expect("lock in_flight_bytes after completion");
+    assert_eq!(remaining_in_flight, 0);
+
+    server.await.expect("concurrent server done");
   }
 
   // -- UploadProgress tests --
@@ -1095,8 +1735,9 @@ mod tests {
       uploaded_at: "2026-03-20T12:00:00Z".to_string(),
     };
 
-    let json = serde_json::to_string(&info).unwrap();
-    let deserialized: RemoteFileInfo = serde_json::from_str(&json).unwrap();
+    let json = serde_json::to_string(&info).expect("serialize RemoteFileInfo");
+    let deserialized: RemoteFileInfo =
+      serde_json::from_str(&json).expect("deserialize RemoteFileInfo");
     assert_eq!(deserialized.key, info.key);
     assert_eq!(deserialized.size_bytes, info.size_bytes);
     assert_eq!(deserialized.content_hash, info.content_hash);
@@ -1111,8 +1752,8 @@ mod tests {
       file_count: 42,
     };
 
-    let json = serde_json::to_string(&usage).unwrap();
-    let deserialized: StorageUsage = serde_json::from_str(&json).unwrap();
+    let json = serde_json::to_string(&usage).expect("serialize StorageUsage");
+    let deserialized: StorageUsage = serde_json::from_str(&json).expect("deserialize StorageUsage");
     assert_eq!(deserialized.used_bytes, usage.used_bytes);
     assert_eq!(deserialized.quota_bytes, usage.quota_bytes);
     assert_eq!(deserialized.file_count, usage.file_count);
@@ -1136,7 +1777,7 @@ mod tests {
 
   #[tokio::test]
   async fn local_backend_rejects_path_traversal_keys() {
-    let dir = TempDir::new().unwrap();
+    let dir = TempDir::new().expect("create tempdir");
     let backend = local_backend(&dir);
     for bad in [
       "../escape.enc",
@@ -1206,22 +1847,28 @@ mod tests {
     assert_eq!(sum_file_sizes_saturating(&huge_files), u64::MAX);
 
     // Also verify LocalBackend::get_usage saturates on huge sidecar metadata instead of aborting.
-    let tmp = TempDir::new().unwrap();
+    let tmp = TempDir::new().expect("create tempdir");
     let backend = local_backend(&tmp);
-    backend.upload_file("a.enc", b"a", "h1").await.unwrap();
-    backend.upload_file("b.enc", b"b", "h2").await.unwrap();
+    backend
+      .upload_file("a.enc", b"a", "h1")
+      .await
+      .expect("upload a.enc");
+    backend
+      .upload_file("b.enc", b"b", "h2")
+      .await
+      .expect("upload b.enc");
     std::fs::write(
       tmp.path().join("a.enc.meta.json"),
-      serde_json::to_string(&huge_files[0]).unwrap(),
+      serde_json::to_string(&huge_files[0]).expect("serialize meta 0"),
     )
-    .unwrap();
+    .expect("write meta 0");
     std::fs::write(
       tmp.path().join("b.enc.meta.json"),
-      serde_json::to_string(&huge_files[1]).unwrap(),
+      serde_json::to_string(&huge_files[1]).expect("serialize meta 1"),
     )
-    .unwrap();
+    .expect("write meta 1");
 
-    let usage = backend.get_usage().await.unwrap();
+    let usage = backend.get_usage().await.expect("get saturated usage");
     assert_eq!(usage.file_count, 2);
     assert_eq!(usage.used_bytes, u64::MAX);
   }
@@ -1236,7 +1883,7 @@ mod tests {
     }
     xml.push_str("</ListBucketResult>");
 
-    let err = parse_s3_list_bucket_xml(&xml, "user-1").unwrap_err();
+    let err = parse_s3_list_bucket_xml(&xml, "user-1").expect_err("entry cap error");
     assert!(
       err.to_string().contains("exceeded maximum"),
       "unexpected error: {err}"
@@ -1249,7 +1896,7 @@ mod tests {
     let xml = format!(
       "<ListBucketResult><Contents><Key>{oversized_key}</Key><Size>1</Size></Contents></ListBucketResult>"
     );
-    let err = parse_s3_list_bucket_xml(&xml, "user-1").unwrap_err();
+    let err = parse_s3_list_bucket_xml(&xml, "user-1").expect_err("field length cap error");
     assert!(
       err.to_string().contains("exceeded maximum length"),
       "unexpected error: {err}"
@@ -1321,10 +1968,12 @@ mod tests {
     use tokio::net::TcpListener;
 
     // 1. Oversized Content-Length header rejected immediately.
-    let listener1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr1 = listener1.local_addr().unwrap();
+    let listener1 = TcpListener::bind("127.0.0.1:0")
+      .await
+      .expect("bind listener1");
+    let addr1 = listener1.local_addr().expect("addr1");
     let server1 = tokio::spawn(async move {
-      let (mut socket, _) = listener1.accept().await.unwrap();
+      let (mut socket, _) = listener1.accept().await.expect("accept1");
       let mut req_buf = [0u8; 512];
       let _ = socket.read(&mut req_buf).await;
       let resp = format!(
@@ -1335,7 +1984,10 @@ mod tests {
     });
 
     let b2 = B2Backend::new(&format!("http://{addr1}"), "bkt", "k", "s", "user-1");
-    let err = b2.list_files(None).await.unwrap_err();
+    let err = b2
+      .list_files(None)
+      .await
+      .expect_err("oversized Content-Length error");
     assert!(
       err.to_string().contains("exceeds maximum allowed size"),
       "expected Content-Length cap error, got: {err}"
@@ -1343,10 +1995,12 @@ mod tests {
     let _ = server1.await;
 
     // 2. Chunked stream without Content-Length exceeding byte cap rejected mid-stream.
-    let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr2 = listener2.local_addr().unwrap();
+    let listener2 = TcpListener::bind("127.0.0.1:0")
+      .await
+      .expect("bind listener2");
+    let addr2 = listener2.local_addr().expect("addr2");
     let server2 = tokio::spawn(async move {
-      let (mut socket, _) = listener2.accept().await.unwrap();
+      let (mut socket, _) = listener2.accept().await.expect("accept2");
       let mut req_buf = [0u8; 512];
       let _ = socket.read(&mut req_buf).await;
       let body = "x".repeat(256);
@@ -1362,8 +2016,10 @@ mod tests {
       .get(format!("http://{addr2}/"))
       .send()
       .await
-      .unwrap();
-    let stream_err = read_bounded_response_text(resp, 128).await.unwrap_err();
+      .expect("send chunked req");
+    let stream_err = read_bounded_response_text(resp, 128)
+      .await
+      .expect_err("chunked overflow error");
     assert!(
       stream_err
         .to_string()

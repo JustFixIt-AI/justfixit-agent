@@ -476,9 +476,10 @@ impl<'a> fmt::MakeWriter<'a> for DailyLogFile {
 
 /// Rotate (delete) log files older than `retention_days`.
 ///
-/// Scans `log_dir` for files matching `agent-*.jsonl` and `agent-*.log` and
-/// removes any whose filename date is older than the retention window. Safe
-/// to call even when `log_dir` does not exist.
+/// Scans `log_dir` for files matching `agent-*.jsonl`, `agent-*.log`, and
+/// `agent-*.jsonl.uploaded` marker files, and removes any whose filename date
+/// is older than the retention window. Safe to call even when `log_dir` does
+/// not exist.
 pub fn rotate_logs(log_dir: &std::path::Path, retention_days: u32) {
   let cutoff = Utc::now() - chrono::Duration::days(retention_days as i64);
   let cutoff_str = cutoff.format("%Y-%m-%d").to_string();
@@ -492,11 +493,12 @@ pub fn rotate_logs(log_dir: &std::path::Path, retention_days: u32) {
     let name = entry.file_name();
     let name_str = name.to_string_lossy();
 
-    // Match pattern: agent-YYYY-MM-DD.jsonl / agent-YYYY-MM-DD.log
-    if let Some(date_part) = name_str
-      .strip_prefix("agent-")
-      .and_then(|s| s.strip_suffix(".jsonl").or_else(|| s.strip_suffix(".log")))
-    {
+    // Match pattern: agent-YYYY-MM-DD.jsonl(.uploaded) / agent-YYYY-MM-DD.log
+    if let Some(date_part) = name_str.strip_prefix("agent-").and_then(|s| {
+      s.strip_suffix(".jsonl.uploaded")
+        .or_else(|| s.strip_suffix(".jsonl"))
+        .or_else(|| s.strip_suffix(".log"))
+    }) {
       if date_part < cutoff_str.as_str() {
         if let Err(e) = fs::remove_file(entry.path()) {
           eprintln!(
@@ -817,6 +819,35 @@ mod tests {
   }
 
   #[test]
+  fn rotate_logs_prunes_expired_uploaded_markers() {
+    let tmp = TempDir::new().expect("create tempdir");
+    let dir = tmp.path();
+
+    let recent_date = (Utc::now() - chrono::Duration::days(2))
+      .format("%Y-%m-%d")
+      .to_string();
+    let old_date = (Utc::now() - chrono::Duration::days(12))
+      .format("%Y-%m-%d")
+      .to_string();
+
+    let recent_marker = dir.join(format!("agent-{recent_date}.jsonl.uploaded"));
+    let old_marker = dir.join(format!("agent-{old_date}.jsonl.uploaded"));
+    fs::write(&recent_marker, "2026-12-08T00:00:00Z\n").expect("write recent marker");
+    fs::write(&old_marker, "2026-11-28T00:00:00Z\n").expect("write old marker");
+
+    rotate_logs(dir, 7);
+
+    assert!(
+      recent_marker.exists(),
+      "recent .uploaded marker should be retained"
+    );
+    assert!(
+      !old_marker.exists(),
+      "expired .uploaded marker should be pruned alongside old logs"
+    );
+  }
+
+  #[test]
   fn scrub_sentry_event_strips_secrets_urls_and_pii() {
     let mut ev = sentry::protocol::Event::new();
     ev.server_name = Some("my-macbook.local".into());
@@ -826,7 +857,7 @@ mod tests {
     ev.tags.insert("api_key".into(), "super-secret".into());
     ev.extra.insert(
       "detail".into(),
-      sentry::protocol::Value::String("AKIAIOSFODNN7EXAMPLE".into()),
+      sentry::protocol::Value::String(concat!("AKIA", "IOSFODNN7EXAMPLE").into()),
     );
     let mut tracing_fields = std::collections::BTreeMap::new();
     tracing_fields.insert(

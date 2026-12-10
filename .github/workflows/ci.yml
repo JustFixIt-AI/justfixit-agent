@@ -43,6 +43,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
           TMPHOME="$(mktemp -d)"
           trap 'rm -rf "$TMPHOME"' EXIT
           HOME="$TMPHOME" cargo test -p justfixit-agent --no-default-features --lib --locked
@@ -62,10 +64,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install CMake & Clang build dependencies for default llama-cpp-2 feature
+      - name: Install CMake, Clang & protoc build dependencies for default llama-cpp-2 feature
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake libclang-dev g++
+          sudo apt-get install -y cmake libclang-dev g++ protobuf-compiler
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable

@@ -132,7 +132,12 @@ impl ArchiveReader for NativeArchive {
       return Vec::new();
     };
     (0..archive.len())
-      .filter_map(|i| archive.name_for_index(i).map(|s| s.to_string()))
+      .filter_map(|i| {
+        archive
+          .name_for_index(i)
+          .and_then(Result::ok)
+          .map(std::borrow::Cow::into_owned)
+      })
       .collect()
   }
 

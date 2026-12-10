@@ -1,7 +1,7 @@
 # Trademarks
 
 The source code of the open-source components of JustFixIt (see the
-[Open Source](README.md#open-source) table in the README) is licensed under the
+[README](README.md)) is licensed under the
 [Apache License, Version 2.0](LICENSE). That license covers the code. It does
 **not** grant any rights to the project's names, logos or other brand assets.
 

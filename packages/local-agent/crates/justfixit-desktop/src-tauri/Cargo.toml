@@ -11,15 +11,15 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 justfixit-jfx = { path = "../../justfixit-jfx" }
 justfixit-privacy-cleaner = { path = "../../justfixit-privacy-cleaner" }
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
-tauri-plugin-shell = "2"
-tauri-plugin-notification = "2"
+tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
+tauri-plugin-shell = "2.6"
+tauri-plugin-notification = "2.8"
 tauri-plugin-updater = "2"
 # Menu actions need somewhere to put their answer. The app is poll-based with no
 # toast and no event bus, and a notification can be denied — a modal is the one
 # result a person cannot miss, and it is what every Mac app does for this.
 tauri-plugin-dialog = "2"
-tauri-plugin-window-state = "2"
+tauri-plugin-window-state = "2.5"
 tauri-plugin-autostart = "2"
 log = "0.4"
 env_logger = "0.11"

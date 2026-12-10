@@ -37,9 +37,41 @@ jobs:
       - name: Test justfixit-jfx
         working-directory: packages/local-agent
         run: cargo test -p justfixit-jfx --locked
-      - name: Test justfixit-agent
+      - name: Test justfixit-agent with clean HOME (Unix)
+        if: runner.os != 'Windows'
+        working-directory: packages/local-agent
+        shell: bash
+        run: |
+          set -euo pipefail
+          TMPHOME="$(mktemp -d)"
+          trap 'rm -rf "$TMPHOME"' EXIT
+          HOME="$TMPHOME" cargo test -p justfixit-agent --no-default-features --lib --locked
+          if [ -n "$(ls -A "$TMPHOME")" ]; then
+            echo "ERROR: unit tests polluted HOME ($TMPHOME):" >&2
+            ls -la "$TMPHOME" >&2
+            exit 1
+          fi
+      - name: Test justfixit-agent (Windows)
+        if: runner.os == 'Windows'
         working-directory: packages/local-agent
         run: cargo test -p justfixit-agent --no-default-features --lib --locked
+
+  default-features-check:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install CMake & Clang build dependencies for default llama-cpp-2 feature
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libclang-dev g++
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Verify default-feature build (embedded-llm / llama-cpp-2)
+        working-directory: packages/local-agent
+        run: cargo check -p justfixit-agent --locked
 
   desktop-check:
     if: github.event.repository.private == false
@@ -54,10 +86,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - name: Enable pnpm
-        run: |
-          corepack enable
-          corepack prepare pnpm@10.34.5 --activate
+      - name: Install standalone pnpm
+        run: npm install -g pnpm@10.34.5
       - name: Install desktop UI dependencies
         working-directory: packages/local-agent/crates/justfixit-desktop
         run: pnpm install --frozen-lockfile
@@ -75,11 +105,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-      - name: Check & test justfixit-desktop crate
+      - name: Verify Tauri JS/Rust alignment & build desktop binary (--no-bundle)
+        working-directory: packages/local-agent/crates/justfixit-desktop
+        run: pnpm tauri build --debug --no-bundle
+      - name: Test justfixit-desktop crate
         working-directory: packages/local-agent
-        run: |
-          cargo check -p justfixit-desktop --locked
-          cargo test -p justfixit-desktop --no-default-features --locked
+        run: cargo test -p justfixit-desktop --no-default-features --locked
 
   secret-scan:
     if: github.event.repository.private == false
@@ -106,33 +137,124 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Check relative markdown links
+      - name: Check all relative markdown links and heading anchors
         shell: bash
         run: |
           python3 - <<'PY'
-          import pathlib, re, sys
+          import os, pathlib, re, sys
+          from urllib.parse import unquote
+
           root = pathlib.Path('.').resolve()
-          files = sorted(list(root.glob('*.md')) + list((root / 'docs').rglob('*.md')) + list((root / 'logo').rglob('*.md')))
-          link_re = re.compile(r'\[[^\]]+\]\(([^)]+)\)')
+          SKIP_DIRS = {'.git', 'node_modules', 'target', 'dist'}
+          files = {}
+          dirs = set()
+          for dirpath, dirnames, filenames in os.walk(root):
+              dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+              for fn in filenames:
+                  p = pathlib.Path(dirpath) / fn
+                  rel = p.relative_to(root).as_posix()
+                  files[rel] = p
+                  parts = rel.split('/')
+                  for idx in range(1, len(parts)):
+                      dirs.add('/'.join(parts[:idx]))
+
+          FENCE_RE = re.compile(r'^[ \t]*(`{3,}|~{3,})')
+          INLINE_CODE_RE = re.compile(r'`[^`\n]+`')
+          MD_LINK_RE = re.compile(r'!?\[[^\]]*\]\(([^)\n]+)\)')
+          ATX_RE = re.compile(r'^#{1,6}\s+(.+?)\s*#*\s*$')
+          HTML_ANCHOR_RE = re.compile(r"""<[a-z][a-z0-9]*\b[^<>]*\b(?:id|name)=["']([^"']+)["']""", re.I)
+          EXT_SCHEME_RE = re.compile(r'^[a-zA-Z][a-zA-Z0-9+.-]*:')
+
+          def strip_fenced(text):
+              out, ch, ln = [], None, 0
+              for line in text.splitlines():
+                  if ch is None:
+                      m = FENCE_RE.match(line)
+                      if m:
+                          mk = m.group(1)
+                          if mk[0] == '~' or '`' not in line[m.end():]:
+                              ch, ln = mk[0], len(mk)
+                              continue
+                      out.append(line)
+                  else:
+                      s = line.strip(' \t')
+                      if len(s) >= ln and set(s) == {ch}:
+                          ch, ln = None, 0
+              return '\n'.join(out)
+
+          def slugify(h):
+              s = h.strip()
+              s = re.sub(r'`([^`]+)`', r'\1', s)
+              s = re.sub(r'!\[([^\]]*)\]\([^)]+\)', r'\1', s)
+              s = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', s)
+              s = re.sub(r'<[^>]+>', '', s)
+              s = re.sub(r'[*~]', '', s).lower()
+              s = re.sub(r'[^\w\s-]', '', s)
+              return s.strip().replace(' ', '-')
+
+          anchor_cache = {}
+          def anchors_for(rel):
+              if rel not in anchor_cache:
+                  txt = strip_fenced(files[rel].read_text(encoding='utf-8'))
+                  seen, anc = {}, set()
+                  for line in txt.splitlines():
+                      m = ATX_RE.match(line)
+                      if m:
+                          sl = slugify(m.group(1))
+                          if sl:
+                              c = seen.get(sl, 0)
+                              seen[sl] = c + 1
+                              anc.add(sl if c == 0 else f'{sl}-{c}')
+                  for m in HTML_ANCHOR_RE.finditer(txt):
+                      anc.add(m.group(1).strip().lower())
+                  anchor_cache[rel] = anc
+              return anchor_cache[rel]
+
+          def norm_rel(src, path):
+              raw = unquote(path.strip())
+              if raw.startswith('/'):
+                  return None
+              base = os.path.dirname(src)
+              joined = (base + '/' + raw) if base else raw
+              parts = []
+              for part in joined.split('/'):
+                  if part in ('', '.'):
+                      continue
+                  if part == '..':
+                      if not parts:
+                          return None
+                      parts.pop()
+                  else:
+                      parts.append(part)
+              return '/'.join(parts)
+
+          md_files = sorted(r for r in files if r.endswith('.md') and not r.startswith('.github/'))
           broken = []
-          for md in files:
-              if md.relative_to(root).as_posix() == 'docs/public/DEVELOP_JFX.md':
-                  continue
-              text = re.sub(r'```.*?```', '', md.read_text(encoding='utf-8'), flags=re.S)
-              for raw in link_re.findall(text):
-                  target = raw.strip().split()[0]
-                  if not target or target.startswith(('#', 'http://', 'https://', 'mailto:')):
+          for rel in md_files:
+              scan = INLINE_CODE_RE.sub('', strip_fenced(files[rel].read_text(encoding='utf-8')))
+              for m in MD_LINK_RE.finditer(scan):
+                  dest = m.group(1).strip()
+                  if not dest:
                       continue
-                  path_part = target.split('#', 1)[0].split('?', 1)[0]
-                  if not path_part:
+                  dest = dest[1:dest.index('>')].strip() if dest.startswith('<') and '>' in dest else dest.split()[0]
+                  if not dest or EXT_SCHEME_RE.match(dest):
                       continue
-                  resolved = (md.parent / path_part).resolve()
-                  if not resolved.exists():
-                      broken.append(f"{md.relative_to(root)} -> {raw}")
+                  path_part, has_hash, frag = dest.partition('#')
+                  target = rel if not path_part else norm_rel(rel, path_part)
+                  if target is None:
+                      broken.append(f'{rel} -> {dest} (escapes repo root)')
+                      continue
+                  if target not in files and target not in dirs:
+                      broken.append(f'{rel} -> {dest} (missing target: {target})')
+                      continue
+                  if has_hash and frag and target in files and target.endswith('.md'):
+                      fn = unquote(frag).strip().lower()
+                      if fn and fn not in anchors_for(target):
+                          broken.append(f'{rel} -> {dest} (missing anchor #{frag} in {target})')
           if broken:
-              print("Broken relative markdown links:\n" + "\n".join(broken), file=sys.stderr)
+              print('Broken markdown links/anchors:\n' + '\n'.join(broken), file=sys.stderr)
               sys.exit(1)
-          print(f"Verified relative links across {len(files)} markdown files.")
+          print(f'Verified relative links and heading anchors across {len(md_files)} markdown files (0 skipped).')
           PY
 
   dependency-review:

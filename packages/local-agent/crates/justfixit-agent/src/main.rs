@@ -9,8 +9,13 @@
 //! minimal API surface for the (future) Tauri UI and cloud communication.
 //!
 //! CLI modes:
-//!   - No args: starts the daemon (health monitor, model manager, etc.)
-//!   - `--fix-file <path> [--dry-run]`: loads and executes a JFX package
+//!   - `-h`, `--help`: prints usage help and exits 0
+//!   - `-V`, `--version`: prints version and exits 0
+//!   - No args / `--daemon`: starts the daemon (health monitor, model manager, etc.)
+//!   - `--ipc [socket_path]`: starts the daemon + local JSON-RPC IPC server
+//!   - `--mcp-stdio`: starts the native Rust MCP server over stdio (logs to stderr)
+//!   - `--fix-file <path> --dry-run [--trusted-key <hex|path>]`: read-only dry-run
+//!     validation and execution preview (works in debug and release builds)
 //!   - `--debug` or `JUSTFIXIT_DEBUG=true`: enables verbose debug logging
 //!     with JSON output to `~/.justfixit/logs/agent-{date}.jsonl`
 
@@ -70,6 +75,28 @@ fn init_sentry() -> Option<sentry::ClientInitGuard> {
   Some(guard)
 }
 
+const USAGE_TEXT: &str = "Usage: justfixit-agent [OPTIONS]\n\n\
+Modes:\n  \
+  --daemon                       Run the background daemon (default when no mode is given)\n  \
+  --ipc [socket_path]            Enable the local JSON-RPC IPC server (default: ~/.justfixit/agent.sock)\n  \
+  --mcp-stdio                    Run the native MCP server over stdio (logs to stderr)\n  \
+  --fix-file <path>              Load a JFX package file (use with --dry-run for safe read-only preview)\n  \
+  --dry-run                      Preview and validate --fix-file without making system changes\n  \
+  --trusted-key <hex|path>       Ed25519 public key (64-char hex or .hex file) for --fix-file --dry-run verification\n  \
+  --execute-signed-package <p>   One-shot elevated execution of an Ed25519-signed JFX package\n  \
+  --expected-content-hash <h>    Expected sha256:<hex> content hash for --execute-signed-package\n  \
+  --result-out <path>            Output path for --execute-signed-package result JSON\n  \
+  --steps <csv>                  Optional 1-based step indices for --execute-signed-package\n  \
+  --backup-scope <scope>         Backup scope: targeted_files, full_machine, or skip_malware_safe\n  \
+  --service                      Run as a Windows SCM-managed service (falls back to --daemon off Windows)\n  \
+  --helper-service               Run the signed-package-only privileged helper IPC service\n  \
+  --install-service              Register the Windows service\n  \
+  --uninstall-service            Stop and remove the Windows service\n\n\
+Options:\n  \
+  --debug                        Enable verbose debug logging (or JUSTFIXIT_DEBUG=true)\n  \
+  -V, --version                  Print version and exit\n  \
+  -h, --help                     Print this help text and exit";
+
 /// Parsed CLI arguments.
 #[derive(Debug)]
 struct CliArgs {
@@ -80,8 +107,14 @@ struct CliArgs {
 
 #[derive(Debug, PartialEq)]
 enum CliMode {
+  /// Print usage help and exit 0 (`-h`, `--help`).
+  Help,
+  /// Print binary version and exit 0 (`-V`, `--version`).
+  Version,
   /// Run the background daemon (default, no args, or --daemon).
   Daemon,
+  /// Run the native MCP server over stdio (`--mcp-stdio`).
+  McpStdio,
   /// Run as a Windows SCM-managed service (--service).
   /// On non-Windows, falls back to Daemon with a warning.
   Service,
@@ -92,8 +125,13 @@ enum CliMode {
   InstallService,
   /// Stop and remove the Windows `JustFixItAgent` service (`--uninstall-service`).
   UninstallService,
-  /// Execute a single JFX package from a file and exit (dev/debug only).
-  FixFile { path: PathBuf, dry_run: bool },
+  /// Preview (`--dry-run`, works in all builds) or execute (`--features dev`)
+  /// a single JFX package from a file and exit.
+  FixFile {
+    path: PathBuf,
+    dry_run: bool,
+    trusted_key: Option<String>,
+  },
   /// Release-safe one-shot elevated execution of an Ed25519-signed JFX package.
   ExecuteSignedPackage {
     pkg_path: PathBuf,
@@ -110,8 +148,8 @@ enum CliMode {
 ///
 /// `parse_args()` is a thin wrapper that passes `std::env::args().skip(1)`.
 fn parse_args_from(args: &[String]) -> Result<CliArgs, String> {
-  #[cfg_attr(not(any(debug_assertions, test, feature = "dev")), allow(unused_mut))]
   let mut fix_file: Option<PathBuf> = None;
+  let mut trusted_key: Option<String> = None;
   let mut signed_pkg: Option<PathBuf> = None;
   let mut expected_content_hash: Option<String> = None;
   let mut result_out: Option<PathBuf> = None;
@@ -125,8 +163,25 @@ fn parse_args_from(args: &[String]) -> Result<CliArgs, String> {
 
   while i < args.len() {
     match args[i].as_str() {
+      "-h" | "--help" => {
+        return Ok(CliArgs {
+          mode: CliMode::Help,
+          debug: false,
+          ipc: None,
+        });
+      }
+      "-V" | "--version" => {
+        return Ok(CliArgs {
+          mode: CliMode::Version,
+          debug: false,
+          ipc: None,
+        });
+      }
       "--daemon" => {
         explicit_mode = Some(CliMode::Daemon);
+      }
+      "--mcp-stdio" => {
+        explicit_mode = Some(CliMode::McpStdio);
       }
       "--service" => {
         explicit_mode = Some(CliMode::Service);
@@ -141,20 +196,18 @@ fn parse_args_from(args: &[String]) -> Result<CliArgs, String> {
         explicit_mode = Some(CliMode::UninstallService);
       }
       "--fix-file" => {
-        #[cfg(not(any(debug_assertions, test, feature = "dev")))]
-        {
-          return Err(
-            "--fix-file (ephemeral dev re-sign mode) is disabled in release builds".into(),
-          );
+        i += 1;
+        if i >= args.len() {
+          return Err("--fix-file requires a path argument".into());
         }
-        #[cfg(any(debug_assertions, test, feature = "dev"))]
-        {
-          i += 1;
-          if i >= args.len() {
-            return Err("--fix-file requires a path argument".into());
-          }
-          fix_file = Some(PathBuf::from(&args[i]));
+        fix_file = Some(PathBuf::from(&args[i]));
+      }
+      "--trusted-key" => {
+        i += 1;
+        if i >= args.len() {
+          return Err("--trusted-key requires a 64-char hex key or file path".into());
         }
+        trusted_key = Some(args[i].clone());
       }
       "--execute-signed-package" => {
         i += 1;
@@ -221,31 +274,65 @@ fn parse_args_from(args: &[String]) -> Result<CliArgs, String> {
     i += 1;
   }
 
-  let mode = match (signed_pkg, expected_content_hash, result_out) {
+  let mode = resolve_cli_mode(
+    signed_pkg,
+    expected_content_hash,
+    result_out,
+    steps_csv.as_deref(),
+    backup_scope_raw.as_deref(),
+    fix_file,
+    trusted_key,
+    dry_run,
+    explicit_mode,
+    ipc.is_some(),
+  )?;
+
+  Ok(CliArgs { mode, debug, ipc })
+}
+
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+fn resolve_cli_mode(
+  signed_pkg: Option<PathBuf>,
+  expected_content_hash: Option<String>,
+  result_out: Option<PathBuf>,
+  steps_csv: Option<&str>,
+  backup_scope_raw: Option<&str>,
+  fix_file: Option<PathBuf>,
+  trusted_key: Option<String>,
+  dry_run: bool,
+  explicit_mode: Option<CliMode>,
+  has_ipc: bool,
+) -> Result<CliMode, String> {
+  match (signed_pkg, expected_content_hash, result_out) {
     (Some(pkg_path), Some(expected_hash), Some(out_path)) => {
-      if fix_file.is_some() || dry_run || explicit_mode.is_some() || ipc.is_some() {
+      if fix_file.is_some()
+        || trusted_key.is_some()
+        || dry_run
+        || explicit_mode.is_some()
+        || has_ipc
+      {
         return Err(
-          "--execute-signed-package cannot be combined with --fix-file, --dry-run, --daemon, --service, --helper-service, or --ipc"
+          "--execute-signed-package cannot be combined with --fix-file, --trusted-key, --dry-run, --daemon, --mcp-stdio, --service, --helper-service, or --ipc"
             .into(),
         );
       }
       let steps = match steps_csv {
-        Some(ref raw) => {
+        Some(raw) => {
           Some(justfixit_agent::fix::privilege::PrivilegeEscalation::parse_steps_csv(raw)?)
         }
         None => None,
       };
       let backup_scope = match backup_scope_raw {
-        Some(ref raw) => Some(agent::snapshot::BackupScope::parse_strict(raw)?),
+        Some(raw) => Some(agent::snapshot::BackupScope::parse_strict(raw)?),
         None => None,
       };
-      CliMode::ExecuteSignedPackage {
+      Ok(CliMode::ExecuteSignedPackage {
         pkg_path,
         expected_content_hash: expected_hash,
         result_out: out_path,
         steps,
         backup_scope,
-      }
+      })
     }
     (None, None, None) => {
       if steps_csv.is_some() {
@@ -255,24 +342,54 @@ fn parse_args_from(args: &[String]) -> Result<CliArgs, String> {
         return Err("--backup-scope requires --execute-signed-package".into());
       }
       match fix_file {
-        Some(path) => CliMode::FixFile { path, dry_run },
+        Some(path) => {
+          if let Some(ref mode) = explicit_mode
+            && *mode != CliMode::Daemon
+          {
+            return Err(
+              "--fix-file cannot be combined with --mcp-stdio, --service, --helper-service, --install-service, or --uninstall-service"
+                .into(),
+            );
+          }
+          if dry_run && has_ipc {
+            return Err("--fix-file --dry-run cannot be combined with --ipc".into());
+          }
+          if trusted_key.is_some() && !dry_run {
+            return Err("--trusted-key requires --fix-file with --dry-run".into());
+          }
+          #[cfg(not(any(debug_assertions, test, feature = "dev")))]
+          if !dry_run {
+            return Err(
+              "--fix-file without --dry-run is disabled in release builds (pass --dry-run to preview, or use --execute-signed-package)"
+                .into(),
+            );
+          }
+          Ok(CliMode::FixFile {
+            path,
+            dry_run,
+            trusted_key,
+          })
+        }
         None => {
           if dry_run {
             return Err("--dry-run requires --fix-file".into());
           }
-          explicit_mode.unwrap_or(CliMode::Daemon)
+          if trusted_key.is_some() {
+            return Err("--trusted-key requires --fix-file".into());
+          }
+          let resolved = explicit_mode.unwrap_or(CliMode::Daemon);
+          if resolved == CliMode::McpStdio && has_ipc {
+            return Err("--mcp-stdio cannot be combined with --ipc".into());
+          }
+          Ok(resolved)
         }
       }
     }
-    _ => {
-      return Err(
-        "--execute-signed-package, --expected-content-hash, and --result-out must be supplied together"
-          .into(),
-      );
-    }
-  };
-
-  Ok(CliArgs { mode, debug, ipc })
+    _ => Err(
+      "--execute-signed-package, --expected-content-hash, and --result-out must be supplied together"
+        .into(),
+    ),
+  }
 }
 
 fn parse_args() -> Result<CliArgs, String> {
@@ -286,19 +403,42 @@ async fn main() -> ExitCode {
     Ok(a) => a,
     Err(e) => {
       eprintln!("error: {}", e);
-      eprintln!(
-        "usage: justfixit-agent [--daemon] [--service] [--helper-service] [--install-service] [--uninstall-service] [--debug] [--ipc [socket_path]] [--fix-file <path> [--dry-run]] [--execute-signed-package <path> --expected-content-hash <sha256:hex> --result-out <path> [--steps <csv>] [--backup-scope <scope>]]"
-      );
+      eprintln!("{USAGE_TEXT}");
       return ExitCode::from(2);
     }
   };
 
-  // Phase 1A/1B privileged modes: bypass user-home file logging so elevated
-  // root/admin processes never create root-owned `~/.justfixit/logs` inside a
-  // standard user's home directory, and intentionally stay pinned to the
-  // compiled-in JFX trust anchor rather than reading unprivileged
-  // `~/.justfixit/trust-key-rotation.json`. Log to stderr only.
+  // Pure informational / stdout-protocol / privileged modes: bypass user-home
+  // file logging so `--help`/`--version`/`--fix-file --dry-run`/`--mcp-stdio`
+  // and elevated root/admin processes never create `~/.justfixit/logs` or
+  // corrupt stdout JSON-RPC frames. Log to stderr only where applicable.
   match cli.mode {
+    CliMode::Help => {
+      println!("{USAGE_TEXT}");
+      return ExitCode::SUCCESS;
+    }
+    CliMode::Version => {
+      println!("justfixit-agent {}", env!("CARGO_PKG_VERSION"));
+      return ExitCode::SUCCESS;
+    }
+    CliMode::McpStdio => {
+      let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .try_init();
+      return run_mcp_stdio_mode().await;
+    }
+    CliMode::FixFile {
+      ref path,
+      dry_run: true,
+      ref trusted_key,
+    } => {
+      let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .try_init();
+      return run_fix_file_dry_run(path, trusted_key.as_deref());
+    }
     CliMode::ExecuteSignedPackage {
       ref pkg_path,
       ref expected_content_hash,
@@ -414,12 +554,23 @@ async fn main() -> ExitCode {
   };
 
   let exit_code = match cli.mode {
+    CliMode::Help | CliMode::Version => ExitCode::SUCCESS,
     CliMode::Daemon => run_daemon().await,
+    CliMode::McpStdio => run_mcp_stdio_mode().await,
     CliMode::Service => run_service_mode().await,
     CliMode::HelperService => run_helper_service_mode().await,
     CliMode::InstallService => run_install_service_mode(),
     CliMode::UninstallService => run_uninstall_service_mode(),
-    CliMode::FixFile { path, dry_run } => run_fix_file(&path, dry_run).await,
+    CliMode::FixFile {
+      path,
+      dry_run: true,
+      trusted_key,
+    } => run_fix_file_dry_run(&path, trusted_key.as_deref()),
+    CliMode::FixFile {
+      path,
+      dry_run: false,
+      trusted_key: _,
+    } => run_fix_file(&path, false).await,
     CliMode::ExecuteSignedPackage {
       pkg_path,
       expected_content_hash,
@@ -501,6 +652,57 @@ async fn run_service_mode() -> ExitCode {
   {
     tracing::warn!("--service is Windows-only; running as daemon instead");
     run_daemon().await
+  }
+}
+
+/// Run the native MCP server over stdio (`--mcp-stdio`).
+///
+/// Logs strictly to stderr so stdout carries only MCP JSON-RPC frames.
+/// Fails closed when `JUSTFIXIT_API_URL` is unset or `JUSTFIXIT_LOCAL_ONLY=1`
+/// (enforced inside `McpState::from_env`).
+async fn run_mcp_stdio_mode() -> ExitCode {
+  let state = justfixit_agent::mcp::server::McpState::from_env();
+  match justfixit_agent::mcp::server::start_stdio(state).await {
+    Ok(()) => ExitCode::SUCCESS,
+    Err(e) => {
+      error!(error = %e, "MCP stdio server exited with error");
+      eprintln!("error: {e}");
+      ExitCode::FAILURE
+    }
+  }
+}
+
+/// Read-only dry-run preview of a local JFX package file (`--fix-file <path> --dry-run`).
+///
+/// Works on standard debug and release builds without mutating the system.
+fn run_fix_file_dry_run(path: &std::path::Path, trusted_key: Option<&str>) -> ExitCode {
+  info!(
+    path = %path.display(),
+    has_trusted_key = trusted_key.is_some(),
+    "previewing JFX package (dry-run)"
+  );
+
+  let report = match agent::dry_run_fix_file(path, trusted_key) {
+    Ok(report) => report,
+    Err(e) => {
+      error!(error = %e, "dry-run failed");
+      eprintln!("error: {e}");
+      return ExitCode::FAILURE;
+    }
+  };
+
+  match serde_json::to_string_pretty(&report) {
+    Ok(json) => println!("{json}"),
+    Err(e) => {
+      error!(error = %e, "failed to serialize dry-run report");
+      return ExitCode::FAILURE;
+    }
+  }
+
+  if report.valid {
+    ExitCode::SUCCESS
+  } else {
+    ExitCode::FAILURE
   }
 }
 
@@ -867,5 +1069,104 @@ mod tests {
       ])
       .is_err()
     );
+  }
+
+  #[test]
+  fn help_and_version_flags_yield_expected_modes() {
+    assert_eq!(
+      parse_args_from(&[sv("--help")]).expect("--help").mode,
+      CliMode::Help
+    );
+    assert_eq!(
+      parse_args_from(&[sv("-h")]).expect("-h").mode,
+      CliMode::Help
+    );
+    assert_eq!(
+      parse_args_from(&[sv("--version")]).expect("--version").mode,
+      CliMode::Version
+    );
+    assert_eq!(
+      parse_args_from(&[sv("-V")]).expect("-V").mode,
+      CliMode::Version
+    );
+  }
+
+  #[test]
+  fn mcp_stdio_flag_parses_and_rejects_conflicting_flags() {
+    assert_eq!(
+      parse_args_from(&[sv("--mcp-stdio")])
+        .expect("--mcp-stdio")
+        .mode,
+      CliMode::McpStdio
+    );
+    assert!(
+      parse_args_from(&[sv("--mcp-stdio"), sv("--ipc"), sv("/tmp/a.sock")]).is_err(),
+      "--mcp-stdio must reject --ipc"
+    );
+    assert!(
+      parse_args_from(&[sv("--mcp-stdio"), sv("--fix-file"), sv("/tmp/a.json")]).is_err(),
+      "--mcp-stdio must reject --fix-file"
+    );
+  }
+
+  #[test]
+  fn fix_file_dry_run_and_trusted_key_parse_cleanly() {
+    let cli = parse_args_from(&[
+      sv("--fix-file"),
+      sv("/tmp/pkg.json"),
+      sv("--dry-run"),
+      sv("--trusted-key"),
+      sv("/tmp/dev.hex"),
+    ])
+    .expect("valid --fix-file --dry-run --trusted-key");
+    assert_eq!(
+      cli.mode,
+      CliMode::FixFile {
+        path: PathBuf::from("/tmp/pkg.json"),
+        dry_run: true,
+        trusted_key: Some("/tmp/dev.hex".into()),
+      }
+    );
+    assert!(
+      parse_args_from(&[sv("--trusted-key"), sv("/tmp/dev.hex")]).is_err(),
+      "--trusted-key without --fix-file must fail"
+    );
+    let err = parse_args_from(&[
+      sv("--fix-file"),
+      sv("/tmp/pkg.json"),
+      sv("--trusted-key"),
+      sv("/tmp/dev.hex"),
+    ])
+    .expect_err("--trusted-key without --dry-run must fail closed");
+    assert!(
+      err.contains("--trusted-key requires --fix-file with --dry-run"),
+      "got: {err}"
+    );
+    for conflicting in [
+      vec![
+        sv("--fix-file"),
+        sv("/tmp/pkg.json"),
+        sv("--dry-run"),
+        sv("--service"),
+      ],
+      vec![
+        sv("--fix-file"),
+        sv("/tmp/pkg.json"),
+        sv("--dry-run"),
+        sv("--helper-service"),
+      ],
+      vec![
+        sv("--fix-file"),
+        sv("/tmp/pkg.json"),
+        sv("--dry-run"),
+        sv("--ipc"),
+        sv("/tmp/agent.sock"),
+      ],
+    ] {
+      assert!(
+        parse_args_from(&conflicting).is_err(),
+        "expected conflict error for {conflicting:?}"
+      );
+    }
   }
 }

@@ -7,10 +7,9 @@ import pkg from "../package.json";
 import "./app.css";
 
 // Mirrors the Rust side's own resolution (src-tauri/src/main.rs
-// resolve_sentry_dsn): a DSN baked in at build time via VITE_SENTRY_DSN
-// (build-desktop.sh exports it from the same GCP-provisioned
-// sentry-dsn-local-agent secret before `vite build` runs), no-op if unset —
-// no throwing/logging for anyone building the frontend without the secret.
+// resolve_sentry_dsn): an optional DSN injected at build time via
+// VITE_SENTRY_DSN; no-op if unset so builds without telemetry configured
+// never throw or log errors.
 const dsn = import.meta.env.VITE_SENTRY_DSN;
 if (dsn) {
   // Same opt-out as the Rust side (src-tauri/src/telemetry.rs). Asked

@@ -808,6 +808,27 @@ pub async fn execute_approved_fix_with_scope(
   dry_run: bool,
   backup_scope: crate::agent::snapshot::BackupScope,
 ) -> Result<FixOutcome, AiFixError> {
+  execute_approved_fix_with_scope_and_home(
+    proposed,
+    consent_token,
+    base_dir,
+    None,
+    dry_run,
+    backup_scope,
+  )
+  .await
+}
+
+/// Internal variant allowing tests to inject an isolated `backup_home` so
+/// `.justfixit-backups` and `undo/` records never touch the user's real `$HOME`.
+async fn execute_approved_fix_with_scope_and_home(
+  proposed: &ProposedFix,
+  consent_token: &str,
+  base_dir: Option<&std::path::Path>,
+  backup_home: Option<&std::path::Path>,
+  dry_run: bool,
+  backup_scope: crate::agent::snapshot::BackupScope,
+) -> Result<FixOutcome, AiFixError> {
   if consent_token.is_empty() {
     return Err(AiFixError::InvalidConsent);
   }
@@ -968,11 +989,17 @@ pub async fn execute_approved_fix_with_scope(
   // emergency halt refuses the AI path too (FIX-F / W1: kill switch was dead
   // on every exec path). Consent was already validated at the IPC boundary
   // (constant-time) plus the non-empty check above.
-  let gates = crate::agent::executor::ExecutionGates::new(
+  let mut gates = crate::agent::executor::ExecutionGates::new(
     kill_switch,
     crate::agent::executor::ConsentGate::NotRequired,
   )
   .with_backup_scope(backup_scope);
+  if let Some(home) = backup_home {
+    gates = gates.with_backup_home(home.to_path_buf());
+  }
+  if let Some(dir) = base_dir {
+    gates = gates.with_undo_base_dir(dir.to_path_buf());
+  }
   let outcome = crate::agent::executor::execute_steps_gated(
     &fix_steps,
     &crate::FailurePolicy::Rollback,
@@ -2185,11 +2212,10 @@ mod tests {
 
   #[tokio::test]
   async fn execute_approved_fix_runs_native_delete_in_sandbox() {
-    // Use a sandbox under `$HOME` so non-root FileBackup (macOS/Windows) can
-    // back up the target cleanly before deleting it.
-    let tmp = dirs::home_dir()
-      .and_then(|h| tempfile::TempDir::new_in(h).ok())
-      .unwrap_or_else(|| tempfile::TempDir::new().unwrap());
+    // Use an isolated temporary home directory so FileBackup (`.justfixit-backups`)
+    // and manual undo records (`.justfixit/undo`) never touch the real `$HOME`.
+    let fake_home = tempfile::TempDir::new().unwrap();
+    let tmp = tempfile::TempDir::new_in(fake_home.path()).unwrap();
     let target = tmp.path().join("stale-cache-file");
     std::fs::write(&target, b"stale").unwrap();
     assert!(target.exists());
@@ -2212,7 +2238,16 @@ mod tests {
       execute_as_wire_jfx: false,
     };
 
-    let result = execute_approved_fix(&proposal, "consent-token-errors").await;
+    let isolated_base = fake_home.path().join(".justfixit");
+    let result = execute_approved_fix_with_scope_and_home(
+      &proposal,
+      "consent-token-errors",
+      Some(&isolated_base),
+      Some(fake_home.path()),
+      false,
+      crate::agent::snapshot::BackupScope::FullMachine,
+    )
+    .await;
     if skip_for_unavailable_snapshot(
       &result,
       "execute_approved_fix_runs_native_delete_in_sandbox",
@@ -2220,13 +2255,6 @@ mod tests {
       return;
     }
     let outcome = result.expect("must return an outcome, not an error");
-    if let Some(ref handle) = outcome.snapshot_name
-      && let Some(home) = dirs::home_dir()
-    {
-      let dir = home.join(".justfixit").join("backups").join(handle);
-      let _ = std::fs::remove_dir_all(&dir);
-      let _ = std::fs::remove_file(format!("{}.session.json", dir.display()));
-    }
     assert!(
       outcome.success,
       "a native delete_paths step must not be refused: {:?}",

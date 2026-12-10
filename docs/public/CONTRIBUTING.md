@@ -1,19 +1,26 @@
 # Contribute to the community source
 
-Thank you for contributing to the open-source components of justfixit.AI!
+Thank you for contributing to the open-source components of JustFixIt.AI!
 Contributors never need a maintainer credential, signing key, or private QA
 infrastructure to open an issue or submit a pull request.
+
+## Code of Conduct & Security Reporting
+
+- **Code of Conduct:** Participation in all JustFixIt.AI repositories and
+  community spaces is governed by our
+  [Code of Conduct](../../CODE_OF_CONDUCT.md) (Contributor Covenant 2.1).
+- **Security vulnerabilities:** Do **not** open a public issue or pull request
+  for unpatched security issues. Follow [SECURITY.md](../../SECURITY.md) to use
+  GitHub Private Vulnerability Reporting or email `security@justfixit.ai`.
 
 ## Start with an issue
 
 Before implementation, find the GitHub Issue covering the problem or open one
 with reproduction steps, impact, intended scope, and acceptance criteria. Keep
 proposals and unresolved architectural choices separate from implemented fixes.
-Every merge requires an approving review from a human maintainer at the exact
-head commit being merged. Automated agents run a dual review (best-practice
-review plus an independent challenge review) at that head commit as required
-input, but agent and bot reviews are advisory only and never count as the
-approval. Agents never approve or merge pull requests.
+Every merge on public repositories requires an approving review from a human
+maintainer at the exact head commit being merged. Automated agent reviews are
+advisory only and never count as the approval.
 
 ## Per-File Human-Contributor Quality Bar
 
@@ -42,7 +49,7 @@ contributors:
 | Contribution | Include in the patch |
 | --- | --- |
 | Bug fix | Minimal reproducer, regression test that fails without the fix, relevant tests/build/lint, the affected `CHANGELOG.md` (where present), and affected docs |
-| JFX package | [Authoring workflow](DEVELOP_JFX.md), 52-op typed vocabulary (zero shell/`RUN_COMMAND`), explicit `metadata.license` ([CATALOG_LICENSE_POLICY.md](CATALOG_LICENSE_POLICY.md)), applicability/risk/recovery design, `--dry-run` preview, and provenance; signing remains a maintainer gate |
+| JFX package | [Authoring workflow](DEVELOP_JFX.md), 52-op typed vocabulary (zero shell/`RUN_COMMAND`), explicit `metadata.license` ([CATALOG_LICENSE_POLICY.md](CATALOG_LICENSE_POLICY.md)), applicability/risk/recovery design, dry-run preview, and provenance; signing remains a maintainer gate |
 | Agent/MCP/SDK adapter | Versioned request/response contract, auth/origin/error handling, signature/consent/restore invariants, and deterministic unit/protocol tests |
 | AI provider | Explicit endpoint/model/credential ownership, streaming/timeouts/cancellation/usage behavior, payer/egress policy, and no-paid-account tests |
 | Documentation | Commands checked against a clean source revision/toolchain, links/examples that run, and explicit implemented/unverified labels |
@@ -50,13 +57,20 @@ contributors:
 
 ## Work and submit
 
-1. Follow [source setup](SETUP.md). Use an isolated branch or worktree.
+1. Follow [source setup](SETUP.md) (Node 22–26 with standalone `pnpm@10`, or
+   current Rust stable for `justfixit-agent`). Use an isolated branch or
+   worktree.
 2. Make one coherent change. Never commit real credentials, tokens, private
    data, or a development private key. Use deterministic test fixtures with
    clear provenance/redistribution rights.
 3. Run local checks (see [source setup](SETUP.md)):
-   - Rust: `cargo fmt --all -- --check`, crate-scoped `cargo clippy -p <crate> --all-targets -- -D warnings` (use `--no-default-features` for `justfixit-agent` when `local-ml` prerequisites are not installed), and `cargo test -p <crate>`.
-   - TypeScript/Node: strict typecheck, linter, and Vitest (`--pool=forks`) or `node --test`, cleaning up any spawned test servers/processes. No paid AI account is required for contribution tests.
+   - Rust (`justfixit-agent`): `cargo fmt --all -- --check`, crate-scoped
+     `cargo clippy -p <crate> --all-targets -- -D warnings` (use
+     `--no-default-features` for `justfixit-agent` when `local-ml` prerequisites
+     are not installed), and `cargo test -p <crate> --locked`.
+   - TypeScript/Node (`justfixit-jfx`, `justfixit-mcp`, `justfixit-cloud-ce`):
+     `pnpm install --frozen-lockfile`, `pnpm build`, and `pnpm test` (no paid AI
+     account is required for contribution tests).
 4. Update the affected `CHANGELOG.md` (where present) and affected docs. Record
    exact commands, observed pass/fail counts, limitations, and any untested
    platforms/behaviors.
@@ -92,11 +106,9 @@ Signed-off-by: Your Name <you@example.com>
 ```
 
 Keep existing contributors' sign-offs when submitting their work and add your
-own. Maintainers verify every commit for this certification during review, and
-automated pull-request CI enforces valid `Signed-off-by:` trailers on
-repositories where PR CI is enabled (public OSS-repo PR CI and `CODEOWNERS`
-remain planned — see [RELEASE_STATUS.md](RELEASE_STATUS.md)). Never add someone
-else's certification without their authorization.
+own. Fork-safe public pull-request CI checks for valid `Signed-off-by:` trailers
+and runs the repository's build/test suites (see [RELEASE_STATUS.md](RELEASE_STATUS.md)).
+Never add someone else's certification without their authorization.
 
 ## Keep review reproducible
 

@@ -179,6 +179,352 @@ pub async fn execute_fix_from_file_dev(
   ))
 }
 
+/// Maximum byte size accepted for a package file in `--fix-file --dry-run` (4 MiB).
+const MAX_CLI_PACKAGE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum byte size accepted for a `--trusted-key` file (1 KiB).
+const MAX_CLI_KEY_FILE_BYTES: usize = 1024;
+
+/// Structured JSON report emitted by `justfixit-agent --fix-file <path> --dry-run`.
+///
+/// Read-only preview: performs zero OS mutations, snapshots, or backups, and
+/// reports both structural/preflight validation and signature verification status.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DryRunFixFileReport {
+  pub mode: &'static str,
+  pub format: &'static str,
+  pub package_id: String,
+  pub version: String,
+  pub signature_verified: bool,
+  pub signature_error: Option<String>,
+  pub valid: bool,
+  pub validation_errors: Vec<String>,
+  pub preflight_warnings: Vec<String>,
+  pub steps_total: usize,
+  pub plan: Vec<serde_json::Value>,
+}
+
+fn is_hex_64(s: &str) -> bool {
+  s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Read a regular, non-symlink file with a strict `max_bytes` cap.
+fn read_bounded_regular_file(
+  path: &std::path::Path,
+  max_bytes: usize,
+) -> Result<Vec<u8>, executor::ExecutorError> {
+  use std::io::Read as _;
+
+  let meta = std::fs::symlink_metadata(path).map_err(|e| {
+    executor::ExecutorError::PrerequisiteNotMet(format!("failed to stat '{}': {e}", path.display()))
+  })?;
+  if meta.file_type().is_symlink() {
+    return Err(executor::ExecutorError::PrerequisiteNotMet(format!(
+      "refusing to follow symlink '{}'",
+      path.display()
+    )));
+  }
+  if !meta.is_file() {
+    return Err(executor::ExecutorError::PrerequisiteNotMet(format!(
+      "refusing to read non-regular file '{}'",
+      path.display()
+    )));
+  }
+
+  let mut opts = std::fs::OpenOptions::new();
+  opts.read(true);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+  }
+  let file = opts.open(path).map_err(|e| {
+    executor::ExecutorError::PrerequisiteNotMet(format!("failed to open '{}': {e}", path.display()))
+  })?;
+  let opened_meta = file.metadata().map_err(|e| {
+    executor::ExecutorError::PrerequisiteNotMet(format!(
+      "failed to inspect opened file '{}': {e}",
+      path.display()
+    ))
+  })?;
+  if !opened_meta.is_file() {
+    return Err(executor::ExecutorError::PrerequisiteNotMet(format!(
+      "refusing to read non-regular file '{}'",
+      path.display()
+    )));
+  }
+  if opened_meta.len() > max_bytes as u64 {
+    return Err(executor::ExecutorError::PrerequisiteNotMet(format!(
+      "file '{}' exceeds maximum allowed size of {max_bytes} bytes",
+      path.display()
+    )));
+  }
+
+  let mut buf = Vec::new();
+  file
+    .take((max_bytes as u64).saturating_add(1))
+    .read_to_end(&mut buf)
+    .map_err(|e| {
+      executor::ExecutorError::PrerequisiteNotMet(format!(
+        "failed to read '{}': {e}",
+        path.display()
+      ))
+    })?;
+  if buf.len() > max_bytes {
+    return Err(executor::ExecutorError::PrerequisiteNotMet(format!(
+      "file '{}' exceeds maximum allowed size of {max_bytes} bytes",
+      path.display()
+    )));
+  }
+  Ok(buf)
+}
+
+/// Resolve a CLI `--trusted-key <hex|path>` argument to a 64-char lowercase hex
+/// Ed25519 public key. Fails closed if neither a valid 64-hex string nor a
+/// readable regular key file.
+pub fn resolve_cli_trusted_key(raw: &str) -> Result<String, executor::ExecutorError> {
+  let trimmed = raw.trim();
+  if is_hex_64(trimmed) {
+    return Ok(trimmed.to_ascii_lowercase());
+  }
+  let key_path = std::path::Path::new(trimmed);
+  let bytes = read_bounded_regular_file(key_path, MAX_CLI_KEY_FILE_BYTES).map_err(|e| {
+    executor::ExecutorError::SignatureInvalid(format!(
+      "--trusted-key '{}' is neither a 64-char hex Ed25519 key nor a readable regular key file: {e}",
+      key_path.display()
+    ))
+  })?;
+  let text = String::from_utf8(bytes).map_err(|e| {
+    executor::ExecutorError::SignatureInvalid(format!(
+      "trusted key file '{}' is not valid UTF-8: {e}",
+      key_path.display()
+    ))
+  })?;
+  let key = text.trim();
+  if !is_hex_64(key) {
+    return Err(executor::ExecutorError::SignatureInvalid(format!(
+      "trusted key file '{}' does not contain a valid 64-char hex Ed25519 key",
+      key_path.display()
+    )));
+  }
+  Ok(key.to_ascii_lowercase())
+}
+
+fn decode_ed25519_pubkey_hex(hex_str: &str) -> Result<[u8; 32], executor::ExecutorError> {
+  if !is_hex_64(hex_str) {
+    return Err(executor::ExecutorError::SignatureInvalid(
+      "trusted public key must be 64 hex characters (32 bytes)".into(),
+    ));
+  }
+  let mut out = [0u8; 32];
+  for (idx, chunk) in hex_str.as_bytes().chunks_exact(2).enumerate() {
+    let pair = std::str::from_utf8(chunk)
+      .map_err(|_| executor::ExecutorError::SignatureInvalid("non-UTF-8 hex key".into()))?;
+    out[idx] = u8::from_str_radix(pair, 16)
+      .map_err(|_| executor::ExecutorError::SignatureInvalid("invalid hex key".into()))?;
+  }
+  Ok(out)
+}
+
+fn select_dry_run_translator(
+  raw: &serde_json::Value,
+) -> Box<dyn justfixit_jfx::platform::PlatformTranslator> {
+  let declared: Vec<String> = raw
+    .pointer("/metadata/platform")
+    .and_then(serde_json::Value::as_array)
+    .map(|arr| {
+      arr
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_ascii_lowercase))
+        .collect()
+    })
+    .unwrap_or_default();
+
+  let host_os = std::env::consts::OS;
+  if declared.is_empty() || declared.iter().any(|p| p == host_os) {
+    return justfixit_jfx::platform::detect_platform();
+  }
+  match declared[0].as_str() {
+    "windows" => Box::new(justfixit_jfx::platform::windows::WindowsTranslator),
+    "macos" => Box::new(justfixit_jfx::platform::macos::MacosTranslator),
+    "linux" => Box::new(justfixit_jfx::platform::linux::LinuxTranslator),
+    _ => justfixit_jfx::platform::detect_platform(),
+  }
+}
+
+/// Preview and validate a local JFX package file without executing any actions.
+///
+/// Works in both debug and release builds with zero side effects (no snapshots,
+/// no backups, no OS changes). Supports both JFX 1.0 wire packages (containing
+/// `jfx_version`) and legacy internal `justfixit_types::JfxPackage` JSON files.
+///
+/// Trust behavior:
+/// - When `trusted_key` (`--trusted-key <hex|path>`) is explicitly supplied,
+///   cryptographic signature verification is **enforced fail-closed**.
+/// - When `trusted_key` is omitted, verification is attempted against the
+///   compiled-in trust anchor; if that fails, the read-only dry-run preview
+///   still renders with `signature_verified: false` and the exact reason in
+///   `signature_error`.
+pub fn dry_run_fix_file(
+  path: &std::path::Path,
+  trusted_key: Option<&str>,
+) -> Result<DryRunFixFileReport, executor::ExecutorError> {
+  let bytes = read_bounded_regular_file(path, MAX_CLI_PACKAGE_BYTES)?;
+  let explicit_key_hex = match trusted_key {
+    Some(raw) => Some(resolve_cli_trusted_key(raw)?),
+    None => None,
+  };
+
+  let raw_json: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
+    executor::ExecutorError::PrerequisiteNotMet(format!(
+      "invalid JSON in '{}': {e}",
+      path.display()
+    ))
+  })?;
+
+  if raw_json.get("jfx_version").is_some() {
+    let (loaded, signature_verified, signature_error) =
+      if let Some(key_hex) = explicit_key_hex.as_deref() {
+        let pkg = justfixit_jfx::load_verified(&bytes, key_hex)
+          .map_err(|e| executor::ExecutorError::SignatureInvalid(e.to_string()))?;
+        (pkg, true, None)
+      } else {
+        match justfixit_jfx::resolve_trusted_key() {
+          Some(default_key) => match justfixit_jfx::load_verified(&bytes, &default_key) {
+            Ok(pkg) => (pkg, true, None),
+            Err(sig_err) => {
+              warn!(
+                path = %path.display(),
+                error = %sig_err,
+                "dry-run preview: package did not verify under compiled-in trust anchor"
+              );
+              let pkg = justfixit_jfx::load_from_bytes(&bytes)
+                .map_err(|e| executor::ExecutorError::PrerequisiteNotMet(e.to_string()))?;
+              (pkg, false, Some(sig_err.to_string()))
+            }
+          },
+          None => {
+            let pkg = justfixit_jfx::load_from_bytes(&bytes)
+              .map_err(|e| executor::ExecutorError::PrerequisiteNotMet(e.to_string()))?;
+            (
+              pkg,
+              false,
+              Some("no compiled-in trusted public key configured".to_string()),
+            )
+          }
+        }
+      };
+
+    let mut validation_errors = Vec::new();
+    match justfixit_jfx::validator::validate_package(&loaded.raw) {
+      Ok(res) if !res.is_valid => {
+        for err in res.errors {
+          validation_errors.push(format!("validate_package: {err}"));
+        }
+      }
+      Err(e) => validation_errors.push(format!("validate_package error: {e}")),
+      Ok(_) => {}
+    }
+
+    let translator = select_dry_run_translator(&loaded.raw);
+    let preflight_report = justfixit_jfx::preflight::preflight(&loaded, translator.as_ref());
+    for err in &preflight_report.errors {
+      validation_errors.push(format!("preflight {}: {}", err.code, err.message));
+    }
+    let preflight_warnings: Vec<String> = preflight_report
+      .warnings
+      .iter()
+      .map(|w| format!("{}: {}", w.code, w.message))
+      .collect();
+
+    let dry = justfixit_jfx::dry_run::dry_run_with_translator(&loaded, translator.as_ref());
+    for err in dry.validation_errors {
+      validation_errors.push(format!("dry_run: {err}"));
+    }
+
+    let plan: Vec<serde_json::Value> = dry
+      .plan
+      .iter()
+      .filter_map(|step| serde_json::to_value(step).ok())
+      .collect();
+    let steps_total = plan.len();
+    let valid = dry.valid && validation_errors.is_empty();
+
+    return Ok(DryRunFixFileReport {
+      mode: "dry_run",
+      format: "jfx-1.0",
+      package_id: loaded.package_id,
+      version: loaded.version,
+      signature_verified,
+      signature_error,
+      valid,
+      validation_errors,
+      preflight_warnings,
+      steps_total,
+      plan,
+    });
+  }
+
+  // Legacy internal `justfixit_types::JfxPackage` JSON format.
+  let pkg: crate::JfxPackage = serde_json::from_value(raw_json).map_err(|e| {
+    executor::ExecutorError::PrerequisiteNotMet(format!(
+      "file '{}' is neither a JFX 1.0 package nor a legacy JfxPackage: {e}",
+      path.display()
+    ))
+  })?;
+
+  let (signature_verified, signature_error) = if let Some(key_hex) = explicit_key_hex.as_deref() {
+    let pubkey_bytes = decode_ed25519_pubkey_hex(key_hex)?;
+    executor::verify_package(&pkg, &pubkey_bytes)?;
+    (true, None)
+  } else if let Some(default_key) = justfixit_jfx::resolve_trusted_key() {
+    match decode_ed25519_pubkey_hex(&default_key).and_then(|pk| executor::verify_package(&pkg, &pk))
+    {
+      Ok(()) => (true, None),
+      Err(e) => (false, Some(e.to_string())),
+    }
+  } else {
+    (
+      false,
+      Some("no compiled-in trusted public key configured".to_string()),
+    )
+  };
+
+  let mut validation_errors = Vec::new();
+  if let Err(e) = executor::check_prerequisites(&pkg.prerequisites) {
+    validation_errors.push(e.to_string());
+  }
+  let plan: Vec<serde_json::Value> = pkg
+    .steps
+    .iter()
+    .map(|step| {
+      serde_json::json!({
+        "step_number": step.order,
+        "description": step.description,
+        "action": format!("{:?}", step.action),
+        "timeout_seconds": step.timeout_seconds,
+        "on_fail": format!("{:?}", step.on_fail),
+      })
+    })
+    .collect();
+  let steps_total = plan.len();
+  let valid = validation_errors.is_empty();
+
+  Ok(DryRunFixFileReport {
+    mode: "dry_run",
+    format: "legacy-jfx-package",
+    package_id: pkg.id.to_string(),
+    version: pkg.version,
+    signature_verified,
+    signature_error,
+    valid,
+    validation_errors,
+    preflight_warnings: Vec::new(),
+    steps_total,
+    plan,
+  })
+}
+
 /// Load and activate any persisted Phase 3 signed JFX trust-key rotation
 /// written by the desktop shell (`<base_dir>/trust-key-rotation.json`, `BUG-031`).
 ///
@@ -1961,5 +2307,106 @@ mod background_auto_fix_opt_in_tests {
       Some("0"),
       Some(&home_settings)
     ));
+  }
+
+  #[test]
+  fn dry_run_fix_file_previews_jfx10_and_enforces_explicit_trusted_key() {
+    use ed25519_dalek::{Signer, SigningKey};
+    use std::fmt::Write as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let signing_key = SigningKey::from_bytes(&[0x42u8; 32]);
+    let mut pub_hex = String::with_capacity(64);
+    for b in signing_key.verifying_key().to_bytes() {
+      let _ = write!(pub_hex, "{b:02x}");
+    }
+    let key_file = dir.path().join("trusted.hex");
+    std::fs::write(&key_file, format!("{pub_hex}\n")).unwrap();
+
+    let mut raw = serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": "com.test.dryrun.dns",
+      "version": "1.0.0",
+      "metadata": {
+        "name": "Flush DNS Test",
+        "description": "Flushes DNS cache cleanly",
+        "author": "test-author",
+        "platform": ["macos", "windows", "linux"],
+        "category": "network",
+        "risk_level": "low",
+        "estimated_time_minutes": 1,
+        "requires_reboot": false,
+        "tags": ["dns"]
+      },
+      "diagnostics": {
+        "detection_rules": ["CHECK_DNS 'example.com'"],
+        "applies_when": "ANY"
+      },
+      "prerequisites": {},
+      "execution": {
+        "steps": [
+          { "step": 1, "action": "FLUSH_DNS", "on_fail": "ABORT" }
+        ]
+      },
+      "rollback": {
+        "steps": [
+          { "step": 1, "action": "LOG 'DNS cache flush needs no rollback'", "on_fail": "CONTINUE" }
+        ]
+      },
+      "verification": {
+        "success_criteria": ["CHECK_DNS 'example.com'"]
+      }
+    });
+    let content_hash = justfixit_jfx::recompute_content_hash(&raw).unwrap();
+    let mut sig_hex = String::with_capacity(128);
+    for b in signing_key.sign(content_hash.as_bytes()).to_bytes() {
+      let _ = write!(sig_hex, "{b:02x}");
+    }
+    raw["signatures"] = serde_json::json!({
+      "signature_format": "ed25519",
+      "content_hash": content_hash,
+      "platform": {
+        "signer": "test-signer",
+        "signature": sig_hex
+      }
+    });
+
+    let pkg_path = dir.path().join("dns.json");
+    std::fs::write(&pkg_path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+
+    // 1. Explicit --trusted-key file verifies and previews cleanly
+    let report_file =
+      super::dry_run_fix_file(&pkg_path, Some(key_file.to_str().unwrap())).expect("dry-run ok");
+    assert_eq!(report_file.mode, "dry_run");
+    assert_eq!(report_file.format, "jfx-1.0");
+    assert_eq!(report_file.package_id, "com.test.dryrun.dns");
+    assert!(report_file.signature_verified);
+    assert!(report_file.signature_error.is_none());
+    assert!(
+      report_file.valid,
+      "errors: {:?}",
+      report_file.validation_errors
+    );
+    assert_eq!(report_file.steps_total, 1);
+
+    // 2. Explicit inline hex key also verifies cleanly
+    let report_hex = super::dry_run_fix_file(&pkg_path, Some(&pub_hex)).expect("dry-run hex ok");
+    assert!(report_hex.signature_verified);
+
+    // 3. Explicit wrong --trusted-key fails closed
+    let wrong_key = "0".repeat(64);
+    assert!(
+      super::dry_run_fix_file(&pkg_path, Some(&wrong_key)).is_err(),
+      "wrong explicit --trusted-key must fail closed"
+    );
+
+    // 4. Without --trusted-key, read-only preview still works and reports unverified status
+    let report_default = super::dry_run_fix_file(&pkg_path, None).expect("default dry-run ok");
+    assert!(report_default.valid);
+    assert!(!report_default.signature_verified);
+    assert!(report_default.signature_error.is_some());
+
+    // 5. Invalid --trusted-key argument fails closed
+    assert!(super::resolve_cli_trusted_key("not-hex-and-missing-file").is_err());
   }
 }

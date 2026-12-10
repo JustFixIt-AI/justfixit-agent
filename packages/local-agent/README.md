@@ -3,11 +3,10 @@
 Rust agent engine plus a Tauri 2 desktop shell with Svelte 5 and Tailwind 4.
 This is the source-development entry point, not a verified public installer.
 
-**Reviewed:** November 18, 2026 · source `e27a57f1` · maintainer: local-agent
-contributors · tracked on the maintainers' tracker.
-The [original proposal](../../docs/architecture/archive/REFERENCE_LOCAL_AGENT_PROPOSAL.md)
-is retained as history. Its size, platform, mTLS, snapshot and dual-signature
-claims are not release guarantees.
+**Reviewed:** December 9, 2026 · maintainer: local-agent contributors.
+The historical `REFERENCE_LOCAL_AGENT_PROPOSAL.md` in the maintainer archive is
+not a release specification; size, platform, mTLS, snapshot, and dual-signature
+claims are governed by the current code and `docs/public/RELEASE_STATUS.md`.
 
 ## Current source map
 
@@ -23,6 +22,7 @@ Paths below are relative to `packages/local-agent/`.
 | [`crates/justfixit-jfx/src/`](crates/justfixit-jfx/src/) | Native package loading, trust, validation and execution |
 | [`crates/justfixit-types/`](crates/justfixit-types/) | Shared Rust types |
 | [`crates/justfixit-rag/`](crates/justfixit-rag/) | Local retrieval/embedding implementation |
+| [`crates/justfixit-privacy-cleaner/`](crates/justfixit-privacy-cleaner/) | Local privacy cleanup scanner, vault backup, and restore crate |
 | [`crates/justfixit-minecraft-core/`](crates/justfixit-minecraft-core/) | Minecraft domain logic |
 | [`crates/justfixit-minecraft-native/`](crates/justfixit-minecraft-native/) | Native Minecraft operations |
 | [`crates/justfixit-minecraft/`](crates/justfixit-minecraft/) | Minecraft integration crate |
@@ -41,16 +41,14 @@ builds and repair/restore behavior were **not rerun** for this documentation MR.
 | Target | Requirements and current limits |
 | --- | --- |
 | macOS | Rust supporting edition 2024; Xcode Command Line Tools; CMake for the llama.cpp dependency; Node/pnpm for the frontend. Tauri configuration declares macOS 10.15 minimum; that declaration alone does not establish the engine/dependency minimum or successful OS testing. |
-| Windows | Native Windows Rust/MSVC build environment and desktop webview/build tooling. The [Windows build script](../../scripts/build-windows.ps1) is an official signing/staging workflow tied to operator infrastructure, not a portable contributor installer. Signing and native QA are separate release gates. |
+| Windows | Native Windows Rust/MSVC build environment and desktop webview/build tooling. Official signing/staging release wrappers (`scripts/build-windows.ps1` in the maintainer monorepo) are tied to operator infrastructure, not a portable contributor installer. Signing and native QA are separate release gates. |
 | Linux | Rust/native compiler tooling and the system webview/development dependencies required by Tauri and the selected distribution. Platform code exists, but a reproducible Linux dependency list, installer and end-to-end repair/restore proof remain unverified here. |
-| All | Root [`package.json`](../../package.json) declares Node >=20, pnpm >=9 and pins pnpm 10.34.5. Use a maintained Node version compatible with native dependencies. Desktop has a separate [`package.json`](crates/justfixit-desktop/package.json); a root workspace install alone must not be assumed to install it. Rust dependencies include llama.cpp, fastembed and LanceDB; plan for native compilation, disk space and possible build-time downloads. |
+| All | Desktop frontend supports Node 22–26 (Node 24 LTS recommended) with standalone `pnpm` (`10.34.5`; Node 25+ no longer ships Corepack). Desktop has its own [`package.json`](crates/justfixit-desktop/package.json) and `pnpm-lock.yaml`. Rust dependencies include `llama-cpp-2`, `fastembed`, and `lancedb`; plan for native compilation, disk space, and build-time downloads (or use `--no-default-features` for fast unit-test iteration). |
 
-The [requirements manifest](../../requirements/Brewfile) and
-[setup script](../../requirements/setup.sh) document a maintainer macOS workstation,
-including cloud/release tools. Review them rather than treating the entire
-bootstrap as a minimal community prerequisite. Maintainer credentials and private
-worker-farm access are not contributor requirements. The farm is private and is
-not included for open-source users.
+Maintainer workstation bootstrap files (`requirements/Brewfile` and
+`requirements/setup.sh` in the private monorepo) include cloud/release tools
+and are not minimal community prerequisites. Maintainer credentials and private
+build infrastructure are never required to build or test the open-source crates.
 
 ## Development checks
 
@@ -80,44 +78,43 @@ These are declared package commands, **not commands executed in this documentati
 change**. Installation/build can download dependencies; they do not establish
 native signing, an installer, or repair correctness.
 
-The repository's [desktop build wrapper](../../scripts/build-desktop.sh) embeds
-the frontend and performs signing/install-related work. Its default can replace
-the installed engine; it can retrieve cloud secrets and upload release symbols.
-It also invokes disk cleanup. Do not use it as a harmless fresh-clone quick start.
-A portable build-only path is still tracked by
-the maintainers' tracker.
+The maintainer desktop release script (`scripts/build-desktop.sh` in the
+private monorepo) performs official signing and release-symbol upload and is
+not a contributor quick start. Contributors should build an unsigned desktop
+binary directly from `packages/local-agent/crates/justfixit-desktop/` via
+`pnpm tauri build --debug --no-bundle`.
 To build with your own trust anchor, see
 [source setup](../../docs/public/SETUP.md).
 
 ## Running and safety boundaries
 
-Starting the engine without arguments starts the daemon. `--service` selects
-Windows service mode (falls back to daemon on other platforms); `--ipc` enables
-the local IPC path. `--fix-file` selects package execution and is **real execution
-unless `--dry-run` is also supplied**. `--dry-run` alone is rejected. Do not start
-the daemon or apply a package merely to check a build.
+Use `--help` or `--version` on `justfixit-agent` and `jfx-validate` to inspect
+CLI flags without starting any daemon. Starting `justfixit-agent` without
+arguments starts the daemon. `--service` selects Windows service mode (falls
+back to daemon on other platforms); `--ipc` enables the local JSON-RPC IPC
+server; `--mcp-stdio` starts the native MCP server over stdin/stdout (logs to
+stderr, fail-closed without `JUSTFIXIT_API_URL` or explicit
+`JUSTFIXIT_USE_HOSTED_API=1`). `--fix-file <path> --dry-run [--trusted-key <hex|file>]`
+performs a read-only dry-run preview in both debug and release builds; without
+`--dry-run`, `--fix-file` is gated behind `--features dev` (release builds
+require `--execute-signed-package`).
 
-Native package trust follows the normative
-[Ed25519 signature contract](../../docs/architecture/SIGNATURE_CONTRACT.md): the
+Native package trust follows the Ed25519 signature contract implemented in
+`crates/justfixit-jfx` (and documented in `docs/public/DEVELOP_JFX.md`): the
 current trusted-key model is not independent vendor-plus-platform approval.
 Consent, applicability and operation-specific undo/restore gates must be checked
 on the execution path under test. This README does not certify universal VSS,
 APFS or LVM rollback, encrypted offline queues, mTLS or certificate pinning.
 
-Desktop bootstrap, catalog, API, identity, telemetry, model and update paths still
-have hosted assumptions. A manifest override does not configure all of them or
-prevent all network/AI spending. Building source does not provide access to
-the maintainers' API credits or make the whole application an independent community
-runtime. See the maintainers' tracker.
+Desktop bootstrap, catalog, API, identity, telemetry, model and update paths
+support zero-egress `JUSTFIXIT_LOCAL_ONLY=1` mode (honored in both debug and
+release builds) and custom endpoints in self-hosted/fork builds. Building
+source does not grant access to hosted API credits.
 
-## Documentation verification and handoff
+## Workspace summary
 
-For this review, paths, workspace/crate manifests, CLI argument parsing, frontend scripts,
-build-wrapper side effects and Tauri configuration were checked against source
-`e27a57f1`. Offline locked `cargo metadata --no-deps --format-version 1` passed and resolved
-10 workspace members. Relative links and whitespace passed; the archived proposal
-was checked against the original byte-for-byte. A fresh-context source review
-found no documentation blockers. No native build,
-OS support certification, daemon/service start, model download, repair, secret
-retrieval, deployment or paid inference is claimed. Review this README whenever
-those source entry points change. Pending review.
+The Cargo workspace resolves **11** member crates (excluding
+`justfixit-minecraft-wasm` and `justfixit-jfx/fuzz`). Unit tests under
+`cargo test -p justfixit-agent --no-default-features --lib --locked` isolate
+temporary files and do not write into the invoking user's `~/.justfixit` or
+`~/.justfixit-backups` directories.

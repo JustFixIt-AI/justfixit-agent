@@ -24,9 +24,10 @@ payer consequences.
 
 The documented source path builds selected components and previews a read-only
 plan. Some OS/component combinations remain unverified. There is no validated
-public installer linked here yet. Keep `--dry-run` present; without it, the legacy
-JFX CLI selects real execution. A preview or local signature is not certification,
-consent or proof that repair/restore succeeds.
+public installer linked here yet. The JFX CLI defaults to dry-run preview; real
+execution requires explicit `--execute`, a valid signature, and interactive
+confirmation. A preview or local signature is not certification, consent or
+proof that repair/restore succeeds.
 
 The public client/JFX/signing components are an open core. Hosted repair intelligence,
 curation and platform services are separate proprietary components today. Having

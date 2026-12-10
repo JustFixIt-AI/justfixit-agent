@@ -6,7 +6,7 @@ fix, checks the result and rolls back if needed — plus the Tauri 2 desktop
 app (Svelte 5 UI) that people actually click.
 
 > **Status: source preview.** This repository is a curated snapshot of the
-> JustFixIt source, exported from source commit `0d4e2443a22d`. Repository
+> JustFixIt source, exported from source commit `51af2333898d`. Repository
 > history is not published. There is no public installer built from this
 > repository yet, and the hosted JustFixIt API is not open to community users
 > yet. See [docs/public/RELEASE_STATUS.md](docs/public/RELEASE_STATUS.md).
@@ -136,18 +136,19 @@ cargo test -p justfixit-jfx --locked
 
 ## What this repository is
 
-A Cargo workspace in `packages/local-agent` with ten member crates, the
+A Cargo workspace in `packages/local-agent` with eleven member crates, the
 desktop frontend, the JFX grammar the agent embeds, test fixtures, and the
 public trust anchor:
 
 | Crate | Kind | Purpose |
 | --- | --- | --- |
-| `justfixit-agent` | bin + lib, v0.1.5 | The engine: scanner, 3-stage diagnostic routing, safety pipeline, consent, snapshots/backups, JFX execution, rollback, catalog cache and sync, local models, privacy egress filter, JSON-RPC IPC server, native MCP server, logging/telemetry. |
+| `justfixit-agent` | bin + lib, v0.1.5 | The engine: scanner, 3-stage diagnostic routing, safety pipeline, consent, snapshots/backups, JFX execution, rollback, catalog cache and sync, local models, privacy egress filter, JSON-RPC IPC server, native MCP server (`--mcp-stdio`), logging/telemetry. |
 | `justfixit-desktop/src-tauri` | bin, Tauri 2 | Desktop shell: bootstrap (downloads and verifies the agent and catalog), starts the agent, IPC bridge, sign-in, settings, tray, updater, remote config. |
 | `justfixit-desktop` (frontend) | Svelte 5 + Tailwind 4 + Vite | UI pages: onboarding, dashboard, diagnosis, discover-fix, Minecraft, settings, sign-in, licenses, parent dashboard, age gate. |
-| `justfixit-jfx` | lib | Native JFX runtime: parse, validate, canonical hash, trust-anchor resolution, signature gate, preflight, dry-run, platform translation, interpreter, denied paths. |
+| `justfixit-jfx` | lib + bin (`jfx-validate`) | Native JFX runtime & CLI validator: parse, validate, canonical hash, trust-anchor resolution, signature gate, preflight, dry-run, platform translation, interpreter, denied paths. |
 | `justfixit-types` | lib | Shared Rust domain types. |
 | `justfixit-rag` | lib | Local retrieval: SQLite FTS5 corpus, embeddings, hybrid search, JFX index. |
+| `justfixit-privacy-cleaner` | lib | Local browser/system privacy cleanup scanner, vault backup, and restore engine. |
 | `justfixit-minecraft-core` | lib | Minecraft diagnosis logic (crash/log parsing, dependency rules, JFX Minecraft operations), I/O through traits so it can compile to WASM. |
 | `justfixit-minecraft-native` | lib | Native file-system/network implementations for the core (Modrinth API, dependency resolver, repair). |
 | `justfixit-minecraft` | bin | Stand-alone `justfixit-minecraft` CLI: `list`, `scan`, `fix` (`--dry-run`), `update`, `watch`. |
@@ -182,16 +183,15 @@ From the code and [RELEASE_STATUS](docs/public/RELEASE_STATUS.md):
 - The workspace mixes editions: engine crates are Rust 2024, the Tauri shell
   (`src-tauri`) is Rust 2021. Edition support alone does not establish the
   dependency minimum; see [Requirements per OS](#requirements-per-os).
-- **TODO:** two package models coexist: JFX 1.0 documents (handled by
-  `crates/justfixit-jfx`) and the agent's internal `justfixit_types::JfxPackage`
-  used by `agent/executor.rs` and `--fix-file`. Document the mapping or retire
-  the internal format.
+- **Dual package models:** JFX 1.0 wire documents (handled by
+  `crates/justfixit-jfx` and `justfixit-agent --fix-file <pkg> --dry-run`) and
+  the agent's legacy internal `justfixit_types::JfxPackage` coexist in the
+  codebase. New packages and public tooling target JFX 1.0 exclusively.
 - **CI workflows:** per-repository GitHub Actions workflows (Linux, macOS, and
   Windows builds and tests) are maintained on GitHub outside this source
   snapshot export.
-- **TODO:** some source comments and test data still name internal design
-  documents or tracker items that are not public. They carry no content from
-  those documents; clean-up is planned.
+- **Historical references:** some source comments and test data reference
+  historical issue or design-doc identifiers; they carry no private content.
 - The binary files of the export (brand icons, tiny stub Minecraft mod jars,
   test `level.dat` worlds, fuzz seeds) are part of the source tree; if a
   staging copy lacks them, the Minecraft fixture tests and the desktop bundle
@@ -222,16 +222,16 @@ No keys, accounts or paid services are needed to build or test.
 ## Requirements per OS
 
 Toolchain versions come from the manifests: crates use **edition 2024**
-(language edition floor 1.85; no `rust-toolchain.toml`), Tauri **2.11** (`tauri.conf.json`
-macOS minimum 10.15), desktop frontend Node ≥ 20 (Node 24 LTS recommended)
-with pnpm 10.34.5.
+(language edition floor 1.85; no `rust-toolchain.toml`), Tauri **2.13** (`tauri.conf.json`
+macOS minimum 10.15), desktop frontend Node 22–26 (Node 24 LTS recommended)
+with standalone pnpm 10.34.5.
 
 Use current Rust stable. The full workspace's minimum supported Rust version
 (MSRV) is **unknown**. Historical checks recorded Rust 1.98.1 on macOS and
-1.99.1 on Debian; see [RELEASE_STATUS.md](docs/public/RELEASE_STATUS.md#what-the-build-guide-was-verified-on).
+1.99.1 on Debian; see [RELEASE_STATUS.md](docs/public/RELEASE_STATUS.md).
 Those are past observations, not fresh checks of this snapshot. The lockfile's
-`time 0.3.47` requires at least Rust 1.88, and optional `wasmtime 44.0.2`
-(`--features wasm`) requires at least 1.92. These are dependency lower bounds,
+`time 0.3.47` requires at least Rust 1.88, and optional `wasmtime 48.0.11`
+(`--features wasm`) requires at least 1.95. These are dependency lower bounds,
 not proof that either version builds the complete selected target.
 
 | | macOS | Linux (Debian/Ubuntu) | Windows |
@@ -241,7 +241,7 @@ not proof that either version builds the complete selected target.
 | Build tools | `cmake`, `protobuf` (protoc) | `cmake`, `protobuf-compiler`, `pkg-config`, **`lld`** (the workspace `.cargo/config.toml` links Linux targets with `-fuse-ld=lld`) | CMake, protoc |
 | Libraries | `openssl@3` (set `OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"`; OpenSSL 4 headers break llama.cpp) | `libssl-dev`, `libdbus-1-dev` | – |
 | Desktop webview | system WebKit | `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev` (Debian 12+/Ubuntu 22.04+) | WebView2 runtime |
-| Node (desktop UI) | Node 24 + Corepack | same | same |
+| Node (desktop UI) | Node 22–26 (Node 24 LTS recommended) + standalone `pnpm` (`npm i -g pnpm@10.34.5` or https://pnpm.io/installation; Node 25+ no longer ships Corepack) | same | same |
 | RAM / disk | 8 GB min, 16 GB recommended; ~30 GB free (the Cargo `target/` reached ~20 GB) | same | same |
 | Network | first build downloads crates, npm packages and the ONNX Runtime (`ort` build script) | same | same |
 | Status | verified (agent build + lib tests, desktop debug build) | jfx tests verified; agent/desktop unverified | unverified |
@@ -308,7 +308,7 @@ justfixit-agent/
 │           │   └── tests/                 integration tests (read before running)
 │           ├── justfixit-desktop/         Svelte UI (src/), Tauri shell (src-tauri/)
 │           ├── justfixit-jfx/             JFX runtime (+ fuzz/, excluded)
-│           ├── justfixit-types/, justfixit-rag/
+│           ├── justfixit-types/, justfixit-rag/, justfixit-privacy-cleaner/
 │           ├── justfixit-minecraft-core/, -native/, justfixit-minecraft/ (CLI), justfixit-minecraft-wasm/ (excluded)
 │           └── justfixit-wit/, justfixit-wasm-host/
 ```
@@ -322,12 +322,34 @@ before running anything that executes fixes.
 ```sh
 cargo metadata --no-deps --format-version 1   # inspect the workspace
 cargo fmt --all -- --check
-cargo test  -p justfixit-jfx --locked         # 683 tests at last verification
-cargo build -p justfixit-agent --locked
-cargo test  -p justfixit-agent --locked --lib # unit tests only (1475 passed at last verification on macOS)
+cargo test  -p justfixit-jfx --locked         # JFX runtime + jfx-validate CLI
+cargo build -p justfixit-agent --locked       # full engine (default local-ml feature)
+cargo test  -p justfixit-agent --no-default-features --locked --lib  # fast unit tests (no local-ml native build)
 cargo build -p justfixit-minecraft --locked   # stand-alone Minecraft CLI
-cargo deny check                               # if cargo-deny is installed
-cargo vet                                      # if cargo-vet is installed
+cargo deny check                              # if cargo-deny is installed
+cargo vet                                     # if cargo-vet is installed
+```
+
+### Validating shipped test fixtures (`jfx-validate`)
+
+`fixtures/packages/` contains **35** dev-signed JFX 1.0 test packages signed
+with the test-only key in `fixtures/dev-trusted-pubkey.hex` (they intentionally
+do **not** verify under the compiled-in production trust anchor):
+
+```sh
+cargo run -p justfixit-jfx --bin jfx-validate --locked -- \
+  ../../fixtures/packages --public-key ../../fixtures/dev-trusted-pubkey.hex
+```
+
+`fixtures/structured/` is a catalog-shaped directory containing `catalog.json`
+(an index manifest skipped automatically by `jfx-validate` directory walks),
+122 standard-vocabulary JFX packages, and 187 Minecraft-vocabulary packages
+(handled by `justfixit-minecraft-core` rather than the generic OS `jfx-validate`
+schema). To preview a single package with the agent binary:
+
+```sh
+./target/debug/justfixit-agent --fix-file ../../fixtures/packages/com.generic.dns-cache.flush.json \
+  --dry-run --trusted-key ../../fixtures/dev-trusted-pubkey.hex
 ```
 
 Integration tests in `crates/*/tests/` can touch real files, services and
@@ -355,20 +377,31 @@ updater endpoint and key.
 ### The agent on its own
 
 ```sh
+./target/debug/justfixit-agent --help                   # print CLI usage and exit 0
+./target/debug/justfixit-agent --version                # print version and exit 0
 ./target/debug/justfixit-agent                          # daemon: health monitor, catalog sync, model manager
 ./target/debug/justfixit-agent --ipc [socket-path]      # daemon + JSON-RPC IPC server (what the desktop uses)
+./target/debug/justfixit-agent --mcp-stdio              # native MCP server over stdio (JSON-RPC; logs to stderr)
 ./target/debug/justfixit-agent --debug                  # verbose JSON logs to ~/.justfixit/logs/agent-<date>.jsonl
-./target/debug/justfixit-agent --fix-file pkg.json --dry-run   # developer path, see the warning below
+./target/debug/justfixit-agent --fix-file pkg.json --dry-run [--trusted-key <hex|file>]  # read-only dry-run preview
 ```
 
-`--fix-file` is a **developer-only** path. It reads the agent's internal
-package format (`justfixit_types::JfxPackage`: `id`, `name`, `steps`, …), not
-a JFX 1.0 document. In debug builds it **re-signs the file with a throw-away
-key**, so it performs no real trust check; in release builds it refuses to
-run. Without `--dry-run` it executes. Use it only with `--dry-run`, on a
-disposable machine. The trusted path for JFX 1.0 packages is the catalog →
-`load_verified` → gated executor flow described in
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+`--fix-file <path> --dry-run` works on standard debug and release builds with
+zero system mutations. It supports both JFX 1.0 wire packages (such as
+`fixtures/packages/*.json`) and legacy internal `justfixit_types::JfxPackage`
+files, validates structure/preflight/dry-run translation, and checks signatures
+against `--trusted-key <hex|file>` (fail-closed when explicitly provided) or
+the compiled-in trust anchor (reporting signature status in the JSON output).
+Without `--dry-run`, `--fix-file` is a developer-only path gated behind
+`--features dev` (release builds refuse live execution and require
+`--execute-signed-package` or the catalog → `load_verified` → gated executor
+flow described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
+
+`--mcp-stdio` runs the native Rust MCP server (`src/mcp/`) over stdin/stdout
+with logs sent strictly to stderr. Like the TypeScript `justfixit-mcp` server,
+it fails closed without an explicit `JUSTFIXIT_API_URL` (or explicit
+`JUSTFIXIT_USE_HOSTED_API=1`) and disables cloud API calls when
+`JUSTFIXIT_LOCAL_ONLY=1`.
 
 `--service` and `--daemon` are service-manager modes (a macOS launchd
 template is in `resources/`). Automatic repair is **off** by default
@@ -477,24 +510,30 @@ reporting (`/api/v1/outcome`). A few routes the code calls are **not served yet*
 (`/api/v1/scan-reports`), the desktop remote config
 (`/config/desktop.json`; the app falls back to bundled defaults) and the
 retrieval corpus sync default (`/v1/corpus`). Do not rely on them, and expect
-them to change. **TODO:** maintainers decide for each route whether to
-implement it, point the client at an existing route, or remove the call.
+them to change as route parity evolves.
 
 ## Files it creates
 
-Everything lives under `~/.justfixit/` (`platform::justfixit_dir`):
+Agent state lives under `~/.justfixit/` (and file-level backups under
+`~/.justfixit-backups/`):
 
 | Path | Content |
 | --- | --- |
-| `bin/justfixit-agent[.exe]` | agent installed by the desktop bootstrap |
-| `cache/catalog.json`, package cache | verified catalog and packages |
-| `agent.sock` / `agent.secret` | IPC socket (named pipe on Windows) and the shared secret local clients must present |
-| `logs/` | agent and desktop logs (`agent-<date>.jsonl` in debug mode) |
-| `settings.json` | user settings, including telemetry opt-out |
-| `auth_config.json` | optional sign-in configuration |
+| `~/.justfixit/bin/justfixit-agent[.exe]` | agent installed by the desktop bootstrap |
+| `~/.justfixit/cache/catalog.json`, package cache | verified catalog, signature packs, and cached packages |
+| `~/.justfixit/generations/slot-{a,b}/` | atomic A/B catalog and index generations |
+| `~/.justfixit/jfx-index.db` | SQLite FTS5 package index |
+| `~/.justfixit/agent.sock` / `agent.secret` | IPC socket (named pipe on Windows) and the shared secret local clients must present |
+| `~/.justfixit/audit/{consent,outcomes}.jsonl` | append-only local consent and fix-outcome audit logs |
+| `~/.justfixit/undo/<handle>.json` | manual undo handles linking file backups and OS snapshots |
+| `~/.justfixit/logs/` | agent and desktop logs (`agent-<date>.jsonl` in debug mode) |
+| `~/.justfixit/settings.json` | user settings, including telemetry opt-out and `local_only` mode |
+| `~/.justfixit/auth_config.json` | optional sign-in configuration |
+| `~/.justfixit-backups/<session>/` | pre-fix file backups (and `<minecraft-instance>/.justfixit-backups/` for Minecraft repairs) |
 
-**TODO:** document where snapshots, audit logs and Minecraft pre-fix copies
-are stored per OS.
+OS-level snapshots (VSS on Windows, APFS local snapshots on macOS, LVM/Btrfs
+snapshots on Linux) are managed by the host OS snapshot subsystem when running
+with elevation.
 
 ## How it talks to the rest of JustFixIt
 
@@ -508,7 +547,7 @@ Desktop UI (Svelte) ──Tauri commands──▶ Desktop shell (Rust) ──JSO
 
 | Connection | Needed? | Offline / not configured |
 | --- | --- | --- |
-| Bootstrap manifest + agent download | First run of the desktop | **TODO:** confirm behaviour when offline with an agent already installed. |
+| Bootstrap manifest + agent download | First run of the desktop | When `JUSTFIXIT_LOCAL_ONLY=1` (or `local_only: true` in `settings.json`), bootstrap skips remote manifest fetches and uses local state. Otherwise, a manifest fetch failure reports an error rather than bypassing verification. |
 | Catalog sync (`cache/sync_service.rs`) | Optional | Uses the cached catalog; fixes already cached still work. |
 | Remote config (`remote_config.rs`, `api.justfixit.ai/config/desktop.json`) | Optional; **not served by the hosted API yet** | Falls back to bundled defaults (this is what happens today). |
 | Shell updater (Tauri, `updates.justfixit.ai/latest.json`; debug-only override `JUSTFIXIT_UPDATER_ENDPOINT`) | Optional (skipped when `JUSTFIXIT_LOCAL_ONLY=1` or `local_only: true`) | No update. Installed 0.1.x apps have this URL built in, so if official updates move to GitHub Releases, `updates.justfixit.ai` must keep answering (as a redirect) or those installs stop updating. |
@@ -572,13 +611,13 @@ example, is in the `justfixit-jfx` README and
 
 1. Write and preview the package with `justfixit-jfx`
    ([DEVELOP_JFX.md](docs/public/DEVELOP_JFX.md)); always `--dry-run`.
-2. To exercise this runtime on a JFX 1.0 package, build the agent with your
-   own trust key (see [Signing and trust model](#signing-and-trust-model)),
+2. To exercise this runtime on a JFX 1.0 package without mutating your machine,
+   run `./target/debug/justfixit-agent --fix-file <pkg.json> --dry-run --trusted-key <hex|file>`
+   or `./target/debug/jfx-validate <pkg.json> --public-key <hex|file> --dry-run`.
+   To test end-to-end execution on a disposable machine, build the agent with
+   your own trust key (see [Signing and trust model](#signing-and-trust-model)),
    sign the package with the matching private key (`signContentHash` in
-   `justfixit-jfx`), and load it through the catalog/IPC path on a disposable
-   machine. (`--fix-file` uses a different, internal format and is not a trust
-   test.) **TODO (maintainers):** add a `--dry-run` command that runs
-   `load_verified` + preflight + dry-run on a JFX 1.0 file.
+   `justfixit-jfx`), and load it through the catalog/IPC path.
 3. Submit it unsigned (only `content_hash`) in a pull request to
    `justfixit-jfx`, with the problem, platforms, rollback design and preview
    output. Do not claim certification.

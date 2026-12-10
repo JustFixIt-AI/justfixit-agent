@@ -85,8 +85,6 @@ fn read_zip_entry_bounded(
 ///   non-blocking implementations that trap immediately on `subscribe-*` /
 ///   `poll` / `block` (preventing permanent thread hangs and Tokio-worker panics).
 pub fn register_sandboxed_wasi(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
-  let options = sync::LinkOptions::default();
-
   clocks::wall_clock::add_to_linker::<HostState, WasiClocks>(linker, HostState::clocks)?;
   clocks::monotonic_clock::add_to_linker::<HostState, HasSelf<HostState>>(linker, |s| s)?;
 
@@ -100,7 +98,7 @@ pub fn register_sandboxed_wasi(linker: &mut Linker<HostState>) -> wasmtime::Resu
   random::insecure::add_to_linker::<HostState, WasiRandom>(linker, HostState::random)?;
   random::insecure_seed::add_to_linker::<HostState, WasiRandom>(linker, HostState::random)?;
 
-  cli::exit::add_to_linker::<HostState, WasiCli>(linker, &(&options).into(), HostState::cli)?;
+  cli::exit::add_to_linker::<HostState, WasiCli>(linker, HostState::cli)?;
   cli::environment::add_to_linker::<HostState, WasiCli>(linker, HostState::cli)?;
   cli::stdin::add_to_linker::<HostState, WasiCli>(linker, HostState::cli)?;
   cli::stdout::add_to_linker::<HostState, WasiCli>(linker, HostState::cli)?;
@@ -309,7 +307,12 @@ fn register_host_archive(linker: &mut Linker<HostState>) -> wasmtime::Result<()>
         .map_or_else(Vec::new, |archive| {
           let count = archive.len().min(MAX_ARCHIVE_ENTRIES);
           (0..count)
-            .filter_map(|i| archive.name_for_index(i).map(str::to_string))
+            .filter_map(|i| {
+              archive
+                .name_for_index(i)
+                .and_then(Result::ok)
+                .map(std::borrow::Cow::into_owned)
+            })
             .collect()
         });
       Ok((entries,))

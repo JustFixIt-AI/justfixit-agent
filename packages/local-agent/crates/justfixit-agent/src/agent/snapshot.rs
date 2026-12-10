@@ -588,8 +588,20 @@ impl RollbackPoint {
     targets: Vec<String>,
     scope: BackupScope,
   ) -> Result<Self, String> {
+    Self::create_for_scope_in_home(description, targets, scope, None).await
+  }
+
+  /// Like [`Self::create_for_scope`], with an optional `home_override` so tests
+  /// isolate `.justfixit-backups` under a temporary directory rather than the
+  /// invoking user's real home directory.
+  pub async fn create_for_scope_in_home(
+    description: &str,
+    targets: Vec<String>,
+    scope: BackupScope,
+    home_override: Option<std::path::PathBuf>,
+  ) -> Result<Self, String> {
     let disabled = crate::fix::file_undo::system_snapshots_disabled();
-    let home = dirs::home_dir();
+    let home = home_override.or_else(dirs::home_dir);
     if scope == BackupScope::FullMachine
       && !disabled
       && let Some(reason) = system_snapshot_unusable_for_current_user()
@@ -1149,17 +1161,22 @@ mod tests {
     if is_root {
       return;
     }
-    let home = dirs::home_dir().expect("home dir");
+    let fake_home = tempfile::TempDir::new().unwrap();
     let tmp = tempfile::Builder::new()
       .prefix(".justfixit-snapshot-test-")
-      .tempdir_in(&home)
+      .tempdir_in(fake_home.path())
       .unwrap();
     let cfg = tmp.path().join("pref.cfg");
     std::fs::write(&cfg, b"v1").unwrap();
 
-    let point = RollbackPoint::create("macos undo test", vec![cfg.display().to_string()])
-      .await
-      .expect("non-root macOS should fall back to FileBackup");
+    let point = RollbackPoint::create_for_scope_in_home(
+      "macos undo test",
+      vec![cfg.display().to_string()],
+      BackupScope::FullMachine,
+      Some(fake_home.path().to_path_buf()),
+    )
+    .await
+    .expect("non-root macOS should fall back to FileBackup");
     let backup_dir = match &point {
       RollbackPoint::Files { backup, .. } => std::path::PathBuf::from(backup.backup_dir()),
       other => panic!(
@@ -1167,26 +1184,26 @@ mod tests {
         other.describe()
       ),
     };
+    assert!(
+      backup_dir.starts_with(fake_home.path().join(".justfixit-backups")),
+      "backup must be isolated inside fake_home, got {}",
+      backup_dir.display()
+    );
 
     std::fs::write(&cfg, b"v2").unwrap();
+    let undo_base = fake_home.path().join(".justfixit");
     let handle = point
-      .finish_success()
+      .finish_success_with_metadata(vec![], vec![], vec![], Some(undo_base.clone()), None)
       .await
       .expect("non-root macOS FileBackup must register a manual Undo handle");
     assert!(handle.starts_with(crate::fix::file_undo::FILE_BACKUP_HANDLE_PREFIX));
+    assert!(
+      crate::fix::file_undo::lookup(&undo_base, &handle).is_some(),
+      "undo record must be persisted inside isolated undo_base"
+    );
 
     point.rollback(&[]).await.expect("file backup rollback");
     assert_eq!(std::fs::read(&cfg).unwrap(), b"v1");
-
-    // Clean up test backup session and undo record under $HOME.
-    let _ = std::fs::remove_dir_all(&backup_dir);
-    let session_json = backup_dir.with_extension("session.json");
-    let _ = std::fs::remove_file(&session_json);
-    let undo_record = home
-      .join(".justfixit")
-      .join("undo")
-      .join(format!("{handle}.json"));
-    let _ = std::fs::remove_file(&undo_record);
   }
 
   // ── BackupScope Policy & Malware-Safe Snapshots (FEAT-011) ──────────

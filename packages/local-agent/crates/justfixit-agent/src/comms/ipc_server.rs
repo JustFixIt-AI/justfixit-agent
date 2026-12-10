@@ -2724,6 +2724,18 @@ fn append_audit_record_in(base_dir: &std::path::Path, file_name: &str, record: &
   }
 }
 
+fn append_audit_record_for_ctx(
+  base_dir: Option<&std::path::Path>,
+  file_name: &str,
+  record: &serde_json::Value,
+) {
+  if let Some(dir) = base_dir {
+    append_audit_record_in(dir, file_name, record);
+  } else {
+    append_audit_record(file_name, record);
+  }
+}
+
 fn append_audit_record(file_name: &str, record: &serde_json::Value) {
   let Some(home) = dirs::home_dir() else {
     return;
@@ -2970,7 +2982,8 @@ async fn approve_and_execute_fix_with_plan(
   let run = match run_fix_plan(&plan, consent_token, backup_scope, ctx).await {
     Ok(run) => run,
     Err(message) => {
-      append_audit_record(
+      append_audit_record_for_ctx(
+        ctx.base_dir,
         "outcomes.jsonl",
         &serde_json::json!({
             "timestamp": chrono::Utc::now().to_rfc3339(),
@@ -3009,7 +3022,8 @@ async fn approve_and_execute_fix_with_plan(
       "fix execution completed"
   );
 
-  append_audit_record(
+  append_audit_record_for_ctx(
+    ctx.base_dir,
     "outcomes.jsonl",
     &serde_json::json!({
         "timestamp": chrono::Utc::now().to_rfc3339(),
@@ -3399,6 +3413,14 @@ async fn handle_discover_and_fix(
   params: Option<&serde_json::Value>,
   id: serde_json::Value,
 ) -> JsonRpcResponse {
+  handle_discover_and_fix_in(params, id, None).await
+}
+
+async fn handle_discover_and_fix_in(
+  params: Option<&serde_json::Value>,
+  id: serde_json::Value,
+  audit_base_dir: Option<&std::path::Path>,
+) -> JsonRpcResponse {
   let problem_id = match params
     .and_then(|p| p.get("problem_id"))
     .and_then(|v| v.as_str())
@@ -3511,7 +3533,7 @@ async fn handle_discover_and_fix(
         "user_action": if dry_run { "preview" } else { "approved" },
         "command": "discover_and_fix",
     });
-    append_audit_record("consent.jsonl", &record);
+    append_audit_record_for_ctx(audit_base_dir, "consent.jsonl", &record);
   }
 
   // Resolve all trusted Ed25519 keys (primary trust anchor + validated system
@@ -7461,12 +7483,18 @@ mod tests {
     // compiled-in default guarantees resolution even with no env var), and
     // then fail at the symptoms requirement — the first check downstream of
     // both gates. This keeps the test deterministic (no routing/cache).
+    let isolated_audit = tempfile::TempDir::new().unwrap();
     let fix_params = serde_json::json!({
       "problem_id": problem_id,
       "consent_token": token,
       "dry_run": true,
     });
-    let fix_resp = handle_discover_and_fix(Some(&fix_params), serde_json::json!(21)).await;
+    let fix_resp = handle_discover_and_fix_in(
+      Some(&fix_params),
+      serde_json::json!(21),
+      Some(isolated_audit.path()),
+    )
+    .await;
     assert!(
       fix_resp.is_error(),
       "discover_and_fix should error (no symptoms given)"
@@ -7492,7 +7520,12 @@ mod tests {
       "symptoms": ["test symptom"],
       "dry_run": true,
     });
-    let replay_resp = handle_discover_and_fix(Some(&replay_params), serde_json::json!(22)).await;
+    let replay_resp = handle_discover_and_fix_in(
+      Some(&replay_params),
+      serde_json::json!(22),
+      Some(isolated_audit.path()),
+    )
+    .await;
     assert!(replay_resp.is_error(), "replayed token must be refused");
     let replay_msg = replay_resp.error.unwrap().message;
     assert!(
@@ -8092,7 +8125,14 @@ mod backup_scope_ipc_tests {
 
   #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
   async fn propose_fix_attaches_malware_safe_backup_recommendation_for_security_issues() {
-    let router = shared_diagnostic_router();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let router = crate::routing::DiagnosticRouter::with_rag(
+      crate::routing::RoutingConfig::default(),
+      Box::new(NoMatchTestMatcher),
+      Box::new(StubTestLlm),
+      None,
+      None,
+    );
     let problem = ProblemParams {
       problem_id: "sec-popup-test".into(),
       title: "Browser pop-up hijack and adware".into(),
@@ -8106,7 +8146,7 @@ mod backup_scope_ipc_tests {
       cache: None,
       trusted_key_hex: None,
       rotation_keys: &[],
-      base_dir: None,
+      base_dir: Some(tmp.path()),
       dry_run: true,
       rescan: None,
       minecraft_instance: None,
@@ -8197,14 +8237,21 @@ mod backup_scope_ipc_tests {
       evidence: vec![],
       fix_package_id: None,
     };
-    let router = shared_diagnostic_router();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let router = crate::routing::DiagnosticRouter::with_rag(
+      crate::routing::RoutingConfig::default(),
+      Box::new(NoMatchTestMatcher),
+      Box::new(StubTestLlm),
+      None,
+      None,
+    );
     let rescan = |_cat: &str| Vec::<String>::new();
     let ctx = FixContext {
       router: &router,
       cache: None,
       trusted_key_hex: None,
       rotation_keys: &[],
-      base_dir: None,
+      base_dir: Some(tmp.path()),
       dry_run: true,
       rescan: Some(&rescan),
       minecraft_instance: None,
@@ -8283,7 +8330,13 @@ mod backup_scope_ipc_tests {
       .save_package(pkg_id, "1.0.0", 1, &[], &[], &bytes)
       .unwrap();
 
-    let router = shared_diagnostic_router();
+    let router = crate::routing::DiagnosticRouter::with_rag(
+      crate::routing::RoutingConfig::default(),
+      Box::new(NoMatchTestMatcher),
+      Box::new(StubTestLlm),
+      None,
+      None,
+    );
     // Caller spoofs category="other" and title="Slow PC" to try to evade malware-safe policy.
     let problem = ProblemParams {
       problem_id: format!("bug036-bypass2-{}", uuid::Uuid::new_v4()),

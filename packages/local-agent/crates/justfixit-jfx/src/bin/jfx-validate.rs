@@ -45,7 +45,7 @@ enum OutputFormat {
   Json,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 struct CliOptions {
   paths: Vec<PathBuf>,
   strict: bool,
@@ -77,22 +77,40 @@ struct ValidationSummary {
   results: Vec<FileValidationResult>,
 }
 
-fn print_usage() {
-  eprintln!(
-    "Usage: jfx-validate <file-or-dir>... [OPTIONS]\n\n\
-     Options:\n  \
-       --strict                  Fail on preflight warnings as well as errors\n  \
-       --format <text|json>      Output format (default: text)\n  \
-       --public-key <hex|file>   Ed25519 public key hex or path to .hex file\n  \
-       --unsigned                Validate unsigned draft packages (skips signature check)\n  \
-       --platform <os>           Restrict preflight/dry-run to windows, macos, or linux\n  \
-       --dry-run                 Also run platform dry-run translation checks\n  \
-       -h, --help                Show this help text"
-  );
+const USAGE_TEXT: &str = "Usage: jfx-validate <file-or-dir>... [OPTIONS]\n\n\
+Options:\n  \
+  --strict                  Fail on preflight warnings as well as errors\n  \
+  --format <text|json>      Output format (default: text)\n  \
+  --public-key <hex|file>   Ed25519 public key hex or path to .hex file\n  \
+  --unsigned                Validate unsigned draft packages (skips signature check)\n  \
+  --platform <os>           Restrict preflight/dry-run to windows, macos, or linux\n  \
+  --dry-run                 Also run platform dry-run translation checks\n  \
+  -V, --version             Show version and exit\n  \
+  -h, --help                Show this help text\n\n\
+Note: When walking directories, catalog index files named `catalog.json` are skipped.";
+
+#[derive(Debug, PartialEq, Eq)]
+enum ParsedCli {
+  Run(CliOptions),
+  Help,
+  Version,
 }
 
-fn parse_args() -> Result<Option<CliOptions>, String> {
-  let mut args = std::env::args().skip(1);
+fn print_usage_stdout() {
+  println!("{USAGE_TEXT}");
+}
+
+fn print_usage_stderr() {
+  eprintln!("{USAGE_TEXT}");
+}
+
+fn parse_args() -> Result<ParsedCli, String> {
+  let args: Vec<String> = std::env::args().skip(1).collect();
+  parse_args_from(&args)
+}
+
+fn parse_args_from(raw_args: &[String]) -> Result<ParsedCli, String> {
+  let mut args = raw_args.iter();
   let mut paths = Vec::new();
   let mut strict = false;
   let mut unsigned = false;
@@ -104,8 +122,10 @@ fn parse_args() -> Result<Option<CliOptions>, String> {
   while let Some(arg) = args.next() {
     match arg.as_str() {
       "-h" | "--help" => {
-        print_usage();
-        return Ok(None);
+        return Ok(ParsedCli::Help);
+      }
+      "-V" | "--version" => {
+        return Ok(ParsedCli::Version);
       }
       "--strict" => strict = true,
       "--unsigned" => unsigned = true,
@@ -128,7 +148,7 @@ fn parse_args() -> Result<Option<CliOptions>, String> {
         let val = args
           .next()
           .ok_or_else(|| "--public-key requires a 64-hex string or file path".to_string())?;
-        public_key = Some(val);
+        public_key = Some(val.clone());
       }
       "--platform" => {
         let val = args
@@ -157,7 +177,7 @@ fn parse_args() -> Result<Option<CliOptions>, String> {
     return Err("--unsigned and --public-key cannot be combined".to_string());
   }
 
-  Ok(Some(CliOptions {
+  Ok(ParsedCli::Run(CliOptions {
     paths,
     strict,
     unsigned,
@@ -324,7 +344,15 @@ fn collect_files_inner(input: &Path, out: &mut Vec<PathBuf>, depth: usize) -> Re
       && let Some(ext) = path.extension().and_then(|e| e.to_str())
       && (ext.eq_ignore_ascii_case("jfx") || ext.eq_ignore_ascii_case("json"))
     {
-      out.push(path);
+      // Skip catalog index manifests (`catalog.json`) when walking package trees
+      // (e.g., `fixtures/structured/catalog.json` is an index, not a JFX package).
+      let is_catalog_index = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("catalog.json"));
+      if !is_catalog_index {
+        out.push(path);
+      }
     }
   }
   Ok(())
@@ -500,11 +528,18 @@ fn validate_single_file(
 
 fn main() -> ExitCode {
   let opts = match parse_args() {
-    Ok(Some(o)) => o,
-    Ok(None) => return ExitCode::SUCCESS,
+    Ok(ParsedCli::Run(o)) => o,
+    Ok(ParsedCli::Help) => {
+      print_usage_stdout();
+      return ExitCode::SUCCESS;
+    }
+    Ok(ParsedCli::Version) => {
+      println!("jfx-validate {}", env!("CARGO_PKG_VERSION"));
+      return ExitCode::SUCCESS;
+    }
     Err(msg) => {
       eprintln!("error: {msg}");
-      print_usage();
+      print_usage_stderr();
       return ExitCode::from(2);
     }
   };
@@ -602,5 +637,54 @@ fn main() -> ExitCode {
     ExitCode::from(1)
   } else {
     ExitCode::SUCCESS
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn sv(s: &str) -> String {
+    s.to_owned()
+  }
+
+  #[test]
+  fn parse_args_supports_help_and_version_flags() {
+    assert_eq!(
+      parse_args_from(&[sv("--help")]).expect("parse --help"),
+      ParsedCli::Help
+    );
+    assert_eq!(
+      parse_args_from(&[sv("-h")]).expect("parse -h"),
+      ParsedCli::Help
+    );
+    assert_eq!(
+      parse_args_from(&[sv("--version")]).expect("parse --version"),
+      ParsedCli::Version
+    );
+    assert_eq!(
+      parse_args_from(&[sv("-V")]).expect("parse -V"),
+      ParsedCli::Version
+    );
+  }
+
+  #[test]
+  fn collect_files_skips_catalog_json_in_directory_walks() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let catalog = dir.path().join("catalog.json");
+    let pkg = dir.path().join("sample.json");
+    let nested_dir = dir.path().join("sub");
+    fs::create_dir_all(&nested_dir).expect("create nested dir");
+    let nested_catalog = nested_dir.join("CATALOG.JSON");
+    let nested_pkg = nested_dir.join("nested.jfx");
+
+    fs::write(&catalog, b"{}").expect("write catalog.json");
+    fs::write(&pkg, b"{}").expect("write sample.json");
+    fs::write(&nested_catalog, b"{}").expect("write nested CATALOG.JSON");
+    fs::write(&nested_pkg, b"{}").expect("write nested.jfx");
+
+    let mut collected = Vec::new();
+    collect_files(dir.path(), &mut collected).expect("collect files");
+    assert_eq!(collected, vec![pkg, nested_pkg]);
   }
 }

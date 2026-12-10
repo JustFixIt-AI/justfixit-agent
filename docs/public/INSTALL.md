@@ -6,7 +6,7 @@
 | --- | --- |
 | **Use a prebuilt desktop installer** *(Wave 2 — pending GA)* | Signed/notarized macOS (`.dmg`/`.pkg`) and Windows (`.msi`/`.exe`) installers will be published on [JustFixIt-AI/justfixit-agent Releases](https://github.com/JustFixIt-AI/justfixit-agent/releases) in Wave 2 (see [Prebuilt installer verification](#1-prebuilt-desktop-installer-once-published)). Wave 1 Public Preview `v0.1.0` releases are live on `justfixit-jfx`, `justfixit-mcp`, and `justfixit-cloud-ce`. |
 | **Build & run the Rust agent and desktop app from source today** | Follow [Path 2: Build the client from source](#2-build-the-client-and-rust-agent-from-source-today) and [SETUP.md](SETUP.md). |
-| **Run the 5-minute local full stack (Cloud CE + Ollama + MCP)** | Follow [Path 3: Local self-hosted stack](#3-run-the-5-minute-local-stack-cloud-ce--ollama--mcp) and [SELF_HOSTING.md](SELF_HOSTING.md). |
+| **Run the 5-minute local full stack (Cloud CE + Ollama + MCP)** | Follow [Path 3: Local self-hosted stack](#3-run-the-5-minute-local-stack-cloud-ce-ollama-and-mcp) and [SELF_HOSTING.md](SELF_HOSTING.md). |
 | **Author, generate, and `--dry-run` preview JFX packages** | Follow [DEVELOP_JFX.md](DEVELOP_JFX.md) and [USER_GUIDE.md](USER_GUIDE.md) (100% offline, zero machine changes). |
 
 A GitHub source ZIP, private staging build, or globally installed npm name is
@@ -68,8 +68,8 @@ cargo test -p justfixit-jfx --locked
 ### Windows 10 / 11
 
 Install Visual Studio 2022 Build Tools ("Desktop development with C++"), LLVM
-(set `LIBCLANG_PATH`), CMake, `protoc`, Rust (`x86_64-pc-windows-msvc`), Node 24,
-and pnpm, then run:
+(set `LIBCLANG_PATH`), CMake, `protoc`, Rust (`x86_64-pc-windows-msvc`), Node 22–26,
+and standalone `pnpm@10` (`npm install -g pnpm@10`), then run:
 
 ```powershell
 git clone https://github.com/JustFixIt-AI/justfixit-agent.git
@@ -79,7 +79,7 @@ cargo test -p justfixit-jfx --locked
 
 See [SETUP.md](SETUP.md) for detailed troubleshooting and per-OS notes.
 
-## 3. Run the 5-minute local stack (Cloud CE + Ollama + MCP)
+## 3. Run the 5-minute local stack (Cloud CE, Ollama, and MCP)
 
 To test the complete self-hosted API, BYO signed catalog, and AI assistant MCP
 integration on your own machine today:
@@ -89,13 +89,15 @@ integration on your own machine today:
 git clone https://github.com/JustFixIt-AI/justfixit-cloud-ce.git
 cd justfixit-cloud-ce/packages/cloud-ce
 export CLOUD_CE_API_KEY="jfx_local_ce_key"
+export CLOUD_CE_CONFIRMATION_SECRET="$(openssl rand -hex 32)"
 docker compose --profile ollama up -d
 curl -s http://127.0.0.1:8080/health
 
 # 2. Build the MCP server and connect Claude Desktop / Claude Code / Cursor
 git clone https://github.com/JustFixIt-AI/justfixit-mcp.git
 cd justfixit-mcp
-# On Node 20–24 run `corepack enable` once; on Node 25+ install standalone `pnpm`.
+# Requires Node 22-26 and standalone pnpm (install once: npm install -g pnpm@10).
+# Corepack was removed in Node 25+; standalone pnpm honors packageManager automatically.
 pnpm install --frozen-lockfile && pnpm build && pnpm test
 ```
 

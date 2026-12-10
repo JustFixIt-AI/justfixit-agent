@@ -14,6 +14,7 @@ A self-hosted deployment has three independent pieces:
 
 ```bash
 export CLOUD_CE_API_KEY="$(openssl rand -hex 32)"
+export CLOUD_CE_CONFIRMATION_SECRET="$(openssl rand -hex 32)"
 cd packages/cloud-ce
 docker compose --profile ollama up -d
 ```
@@ -29,12 +30,15 @@ curl -s http://127.0.0.1:8080/health
 Deploy `justfixit-cloud-ce` into **your own** Google Cloud project with `min_instance_count = 0` (`$0` at idle) and `max_instances = 1` (single instance preserves in-memory single-use confirmation tokens):
 
 ```bash
-# Store your CLOUD_CE_API_KEY in a secret inside YOUR project first, then deploy:
+# Store your API key and >= 32-byte confirmation secret in YOUR project first, then deploy:
 cd packages/cloud-ce/infra/gcp-ce
-GCP_PROJECT="your-gcp-project-id" CLOUD_CE_API_KEY_SECRET="justfixit-cloud-ce-api-key" ./deploy-gcp-ce.sh
+GCP_PROJECT="your-gcp-project-id" \
+  CLOUD_CE_API_KEY_SECRET="cloud-ce-api-key" \
+  CLOUD_CE_CONFIRMATION_SECRET_NAME="cloud-ce-confirmation-secret" \
+  ./deploy-gcp-ce.sh
 ```
 
-Or use the included Terraform module (`packages/cloud-ce/infra/gcp-ce/main.tf`) with `api_key_secret_id` to provision Cloud Run and a private GCS bucket for your signed catalog.
+Or use the included Terraform module (`packages/cloud-ce/infra/gcp-ce/main.tf`) with `api_key_secret_id` and `confirmation_secret_id` to provision Cloud Run and a private GCS bucket for your signed catalog.
 
 ## Signing & Building Your Own `.jfx` Catalog
 
@@ -48,7 +52,7 @@ const keypair = generateSigningKeypair();
 // Embed keypair.publicKeyHex into your self-built agent trust list.
 
 const result = buildSignedCatalog("./my-fixes", "./out/catalog", keypair.privateKeyPem);
-console.log(`Built ${result.packageCount} packages, sha256=${result.sha256}`);
+console.log(`Built ${result.packageCount} packages, sha384=${result.sha384}`);
 ```
 
 ## Connecting SDK Clients to Your Self-Hosted Server

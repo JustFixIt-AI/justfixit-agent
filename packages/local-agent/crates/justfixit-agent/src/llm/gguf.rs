@@ -21,9 +21,9 @@ use llama_cpp_2::llama_backend::LlamaBackend;
 #[cfg(feature = "local-ml")]
 use llama_cpp_2::llama_batch::LlamaBatch;
 #[cfg(feature = "local-ml")]
-use llama_cpp_2::model::params::LlamaModelParams;
+use llama_cpp_2::model::LlamaModel;
 #[cfg(feature = "local-ml")]
-use llama_cpp_2::model::{AddBos, LlamaModel};
+use llama_cpp_2::model::params::LlamaModelParams;
 #[cfg(feature = "local-ml")]
 use llama_cpp_2::sampling::LlamaSampler;
 #[cfg(feature = "local-ml")]
@@ -542,9 +542,8 @@ impl LlmProvider for GgufProvider {
               .map_err(|e| LlmError::InferenceFailed(format!("context creation failed: {}", e)))?;
 
             // Tokenize prompt
-            let tokens = model
-              .str_to_token(&prompt, AddBos::Always)
-              .map_err(|e| LlmError::InferenceFailed(format!("tokenization failed: {}", e)))?;
+            let vocab = model.vocab();
+            let tokens = vocab.tokenize(prompt.as_bytes(), true, true);
 
             let prompt_tokens = tokens.len() as u32;
 
@@ -587,7 +586,7 @@ impl LlmProvider for GgufProvider {
               let token = sampler.sample(&ctx, -1);
 
               // Check for EOS
-              if model.is_eog_token(token) {
+              if vocab.is_eog(token) {
                 break;
               }
 
@@ -607,11 +606,7 @@ impl LlmProvider for GgufProvider {
             // Detokenize output
             let mut output_bytes: Vec<u8> = Vec::with_capacity(output_tokens.len() * 4);
             for token in &output_tokens {
-              let piece = model
-                .token_to_piece_bytes(*token, 32, false, None)
-                .or_else(|_| model.token_to_piece_bytes(*token, 256, false, None))
-                .map_err(|e| LlmError::InferenceFailed(format!("detokenize failed: {}", e)))?;
-              output_bytes.extend_from_slice(&piece);
+              vocab.token_to_piece_into(*token, &mut output_bytes, false, None);
             }
             let output = String::from_utf8_lossy(&output_bytes).to_string();
 

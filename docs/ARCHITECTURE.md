@@ -2,9 +2,8 @@
 
 How the agent, the desktop shell and the JFX runtime fit together, how a
 problem becomes an applied (and reversible) fix, and where every trust
-decision is made. Grounded in the code at export commit `0d4e2443a22d`;
-anything the code cannot confirm is marked **TODO**. Paths are relative to
-`packages/local-agent/crates/` unless they start with `/`.
+decision is made. Grounded in the code at export commit `51af2333898d`.
+Paths are relative to `packages/local-agent/crates/` unless they start with `/`.
 
 ## 1. Component diagram
 
@@ -82,6 +81,7 @@ local execution; their safety gates must not be attributed to native MCP.
 | `justfixit-types` | serde | Domain types including the executor's internal `JfxPackage` (`id`, `name`, `tier`, `steps`, `on_fail`, `signature`, `sha256`). |
 | `justfixit-jfx` | serde_json, ed25519 | JFX 1.0 runtime. `build.rs` resolves the compiled-in trust anchor and blocks release builds with the demo anchor. Fuzz crate excluded from the workspace. |
 | `justfixit-rag` | SQLite FTS5, embeddings | Local corpus, hybrid search, `jfx_index`. |
+| `justfixit-privacy-cleaner` | rusqlite, serde | Local browser/system privacy cleanup scanner, vault backup, and restore. |
 | `justfixit-minecraft-core` | types, jfx | Minecraft diagnosis (crash/log parsers, dependency rules, orchestrator) and Minecraft JFX operations (`DETECT_MC_DIR`, `DETECT_MC_VERSION`, `DETECT_LOADER`, `DETECT_CORRUPT_WORLD`), I/O behind traits. |
 | `justfixit-minecraft-native` | core | Native I/O, Modrinth API client, dependency resolver, repair. |
 | `justfixit-minecraft` | core, native | `justfixit-minecraft` CLI (`list`, `scan`, `fix`, `update`, `watch`). |
@@ -131,8 +131,9 @@ IPC methods exposed by `comms/ipc_server.rs`: `health`, `info`, `scan`,
    key. Unsigned candidates wait in `/fixtures/pending-signature/`.
 3. The signed package is published in the catalog; the catalog file and the
    agent binary are listed in the bootstrap manifest with SHA-256 and a
-   signature by the distribution key. **TODO:** the catalog build and
-   re-signing scripts are maintainer tooling and are not in this snapshot.
+   signature by the distribution key. Catalog publishing and official
+   re-signing scripts are maintainer-only release tooling and are not part of
+   this public source snapshot.
 
 ### 4.2 Getting packages onto the machine
 
@@ -288,9 +289,10 @@ not a claim that every network sender shares one enforcement gate.
 
 Hostnames, paths and personal information in free text can therefore leave
 through enabled cloud paths. Review and sanitize inputs before use. Turning
-off optional reporters is not an application-wide no-egress guarantee.
-**TODO:** unify and verify egress enforcement across diagnostic, provider and
-MCP senders before promising anonymized company/private diagnostics.
+off optional reporters is not an application-wide no-egress guarantee; use
+`JUSTFIXIT_LOCAL_ONLY=1` to disable cloud egress completely. Unifying egress
+filtering across diagnostic, provider, and MCP senders remains an open
+architecture item.
 
 ## 6. Update and release flow
 
@@ -307,10 +309,11 @@ flowchart LR
   LJ --> SH2[Installed shells: self-update]
 ```
 
-- **Planned**, per [RELEASE_STATUS](public/RELEASE_STATUS.md#how-changes-are-checked):
-  pull-request CI on GitHub-hosted runners without secrets; releases from a
-  protected job with maintainer-only secrets. **TODO:** no workflow is in
-  this snapshot yet.
+- Per [RELEASE_STATUS](public/RELEASE_STATUS.md#how-changes-are-checked):
+  pull-request CI runs on GitHub-hosted runners without secrets; signed
+  releases are built by maintainer release pipelines with isolated secrets.
+  Per-repository GitHub Actions workflows live on GitHub outside this exported
+  source tree.
 - Shell self-update: Tauri updater (`updates.justfixit.ai/latest.json`,
   debug-only override `JUSTFIXIT_UPDATER_ENDPOINT` — ignored in release builds;
   skipped completely when `JUSTFIXIT_LOCAL_ONLY=1` or `local_only: true`;

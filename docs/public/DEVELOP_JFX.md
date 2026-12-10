@@ -8,16 +8,19 @@ repair or a production installation.
 
 ## 1. Prepare the source workspace
 
-Follow [source setup](SETUP.md) first. The commands below run from the repository
-root using the supported source-development environment. They use the package's
-existing `cli` script; there is no assumption that a published `jfx` command or
-package installer exists.
+Follow [source setup](SETUP.md) first (using `https://github.com/JustFixIt-AI/justfixit-jfx.git`
+for JFX authoring). The commands below run from the `justfixit-jfx` repository
+root using the package's `cli` script; no published global npm package is
+required.
 
-**Keep `--dry-run` in every CLI invocation.** The current TypeScript CLI defaults
-to real execution when that flag is absent. `--no-sudo` only skips elevated
-commands; it is not a preview or a safe replacement for `--dry-run`. The CLI's
-validation success is not evidence of signature trust, certification, consent,
-snapshot creation, or a working repair. Use this CLI here only for previews.
+**The TypeScript CLI defaults to dry-run preview.** Passing `--dry-run` is
+optional (and explicitly recommended in scripts for clarity). Real execution is
+gated behind explicit `--execute`, full JFX schema and zero-shell validation,
+cryptographic signature verification against a configured trusted key
+(`--trusted-key <hex|path>`, `JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX`, or the bundled
+production key), and interactive human confirmation on a TTY. `--no-sudo` only
+skips elevated commands; it is never a preview mode. Use this CLI in dry-run
+mode here for authoring previews.
 
 ## 2. Read the complete example
 
@@ -45,7 +48,7 @@ The rest of the file establishes the package boundary:
 | Section | What to put there |
 | --- | --- |
 | `jfx_version`, `package_id`, `version` | Language version, stable package identifier, and package version. This example uses `1.0`, a generic `org.example` identifier, and `0.1.0`. |
-| `metadata` | Human-readable purpose, author, supported platforms, category, declared risk, time estimate, reboot flag, and tags. Current platform values are `windows`, `macos`, and `linux`. |
+| `metadata` | Human-readable purpose, author, supported platforms, category, declared risk, time estimate, reboot flag, `license` (`CC-BY-SA-4.0` for community catalog packages or `Apache-2.0` for synthetic test fixtures; see [CATALOG_LICENSE_POLICY.md](CATALOG_LICENSE_POLICY.md)), and tags. Current platform values are `windows`, `macos`, and `linux`. |
 | `signatures` | For this unsigned draft, only the computed `content_hash`. Do not invent a vendor signature, certificate, or platform approval. |
 | `diagnostics` | Operations that detect applicability, combined with `ALL` or `ANY`. Empty here because this is a syntax demonstration, not automatic diagnosis. |
 | `prerequisites` | Operations that check conditions needed before a real repair. Empty in this preview. |
@@ -58,7 +61,7 @@ to this read-only demonstration. They are not a template for approving a repair.
 
 ## 3. Validate and preview without executing
 
-Run the bundled checker from the repository root:
+Run the bundled checker from the `justfixit-jfx` repository root:
 
 ```bash
 pnpm --filter @justfixit/jfx-lang exec node --import tsx/esm ../../docs/public/examples/check-jfx-example.mjs --dry-run
@@ -101,13 +104,16 @@ zero by itself is not a full workflow test.
 
 ## 4. Understand the signing boundary
 
-The [signature contract](../architecture/SIGNATURE_CONTRACT.md) defines Ed25519,
-128-character hex signatures, and a `sha256:` content hash over RFC 8785 canonical
+The JFX signature contract (implemented in
+[`signature-contract.ts`](https://github.com/JustFixIt-AI/justfixit-jfx/blob/main/packages/jfx-lang/src/signature-contract.ts))
+defines Ed25519 (RFC 8032), 128-character lowercase hex signatures, 64-character
+hex public/private keys, and a `sha256:` content hash over RFC 8785 canonical
 JSON with the entire `signatures` block removed. The signed bytes are the UTF-8
-bytes of that hash string, including its prefix. Whitespace changes do not alter
-the canonical hash; changes to body fields require recomputing it and re-signing.
-The validator checks structure and operation semantics; the verification helper
-recomputes the hash and checks it against a supplied public key.
+bytes of that hash string, including its `sha256:` prefix. Whitespace changes do
+not alter the canonical hash; changes to body fields require recomputing it and
+re-signing. The validator checks structure and operation semantics; the
+verification helper recomputes the hash and checks it against a supplied public
+key.
 
 The checker demonstrates this distinction safely. It creates random test seeds
 only in memory, derives public keys, signs the example's hash, and checks that:
@@ -139,22 +145,20 @@ with `>= 384-bit` `SHA-384` digests in `signatures.content_hash_sha384` and
 
 ### Signed package structural validation
 
-Per the normative [signature contract](../architecture/SIGNATURE_CONTRACT.md) §1.7,
-the `certificate` field is optional and reserved: both the JSON schema and
-TypeScript validator accept a signed package when `certificate` is absent or empty
-(`""`), while still requiring non-empty `signer` and valid hex `signature` fields
-and rejecting non-string `certificate` values. The checker leaves `certificate`
-absent in its in-memory signed object and confirms both cryptographic verification
-and structural validation pass.
+The `certificate` field in a signature block is optional and reserved: both the
+JSON schema and TypeScript validator accept a signed package when `certificate`
+is absent or empty (`""`), while still requiring non-empty `signer` and valid
+hex `signature` fields and rejecting non-string `certificate` values. The
+checker leaves `certificate` absent in its in-memory signed object and confirms
+both cryptographic verification and structural validation pass.
 
 Passing this local walkthrough still does **not** certify a package or authorize
 execution on a deployed agent. Do not put a made-up certificate into a package,
 disable validation, change an agent trust key, or remove signature checks.
 
-Do not use `sign:fixtures` or `scripts/gen-dev-keypair.mjs` for this walkthrough.
-Those maintainer workflows can rewrite shared fixtures or key files. Ordinary
-authors do not need maintainer or production signing keys to write and preview a
-package.
+Ordinary authors do not need maintainer or production signing keys to write and
+preview a package. For generating your own developer Ed25519 keypair to test
+self-signing on macOS, Linux, or Windows, see [SETUP.md](SETUP.md).
 
 ## 5. Generate a JFX draft with an AI assistant (Ollama, Claude, or ChatGPT)
 
@@ -162,7 +166,7 @@ You do not need to write JFX JSON from scratch. You can use any local model
 (Ollama) or cloud assistant (Claude, ChatGPT) to draft a JFX 1.0 package, and
 then validate every field and operation deterministically with `@justfixit/jfx-lang`.
 
-1. **Prompt your model** with the target symptom, OS, and `packages/jfx-lang/src/schema/jfx-package.schema.json`:
+1. **Prompt your model** with the target symptom, OS, and [`jfx-package.schema.json`](https://github.com/JustFixIt-AI/justfixit-jfx/blob/main/packages/jfx-lang/src/schema/jfx-package.schema.json):
 
    ```text
    Generate a valid JustFixIt JFX 1.0 JSON package for: <SYMPTOM AND OS>.
@@ -174,7 +178,7 @@ then validate every field and operation deterministically with `@justfixit/jfx-l
    - Use ONLY operations from the 52-operation JFX vocabulary. Never emit raw
      bash, PowerShell, cmd.exe, or piped shell commands.
    - Pair every mutating step with rollback.steps and verification.success_criteria.
-   - Set "provenance": { "generated_by": "human", "model": "<model-name>" }.
+   - Set "metadata.license": "CC-BY-SA-4.0" and "provenance": { "generated_by": "human", "model": "<model-name>" }.
    - Leave "signatures" with only a placeholder "content_hash" (do not invent
      vendor or platform signatures).
    ```
@@ -189,7 +193,7 @@ then validate every field and operation deterministically with `@justfixit/jfx-l
 
    Paste the printed `sha256:...` digest into `signatures.content_hash`.
 
-3. **Validate and preview safely (`--dry-run`):**
+3. **Validate and preview safely (dry-run default):**
 
    ```bash
    pnpm --filter @justfixit/jfx-lang cli --dry-run "$PWD/my-fix.jfx.json"
@@ -206,7 +210,7 @@ then validate every field and operation deterministically with `@justfixit/jfx-l
    - **Community catalog contribution:** Keep the package **unsigned**
      (`content_hash` only) and open a DCO-signed pull request (`git commit -s`)
      to `JustFixIt-AI/justfixit-jfx`. Maintainers review, test on target OSes,
-     and co-sign accepted fixes with the official Ed25519 key.
+     and co-sign accepted fixes with the official Ed25519 / Hybrid PQC v2 keys.
 
 ## 6. Develop a real repair proposal
 
@@ -217,12 +221,15 @@ local machine names, private infrastructure, credentials, and logs containing
 user content out of examples and proposed packages.
 
 For every operation, inspect the current definition in
-[`operations/`](../../packages/jfx-lang/src/operations/index.ts), parse behavior in
-[`parser.ts`](../../packages/jfx-lang/src/parser.ts), and translations in
-[`platform/`](../../packages/jfx-lang/src/platform/). Confirm actual argument
-handling and platform behavior: acceptance by the lightweight validator alone
-does not establish that every argument or execution behavior is supported.
-Use the [current schema](../../packages/jfx-lang/src/schema/jfx-package.schema.json)
+[`operations/index.ts`](https://github.com/JustFixIt-AI/justfixit-jfx/blob/main/packages/jfx-lang/src/operations/index.ts),
+parse behavior in
+[`parser.ts`](https://github.com/JustFixIt-AI/justfixit-jfx/blob/main/packages/jfx-lang/src/parser.ts),
+and translations in
+[`platform/`](https://github.com/JustFixIt-AI/justfixit-jfx/tree/main/packages/jfx-lang/src/platform).
+Confirm actual argument handling and platform behavior: acceptance by the
+lightweight validator alone does not establish that every argument or execution
+behavior is supported. Use the
+[current schema](https://github.com/JustFixIt-AI/justfixit-jfx/blob/main/packages/jfx-lang/src/schema/jfx-package.schema.json)
 for field names, types, enum values, and permitted additional fields. Do not
 extend the vocabulary by placing shell or PowerShell text into `op`.
 
@@ -249,7 +256,7 @@ preview, or local cryptographic test passed.
 
 ## Source references
 
-- [Package validator](../../packages/jfx-lang/src/validator.ts)
-- [Preview CLI](../../packages/jfx-lang/src/cli.ts) and [dry-run implementation](../../packages/jfx-lang/src/dry-run.ts)
-- [Shared signature helpers](../../packages/jfx-lang/src/signature-contract.ts)
-- [Normative signature and trust contract](../architecture/SIGNATURE_CONTRACT.md)
+- [Package validator (`validator.ts`)](https://github.com/JustFixIt-AI/justfixit-jfx/blob/main/packages/jfx-lang/src/validator.ts)
+- [Preview CLI (`cli.ts`)](https://github.com/JustFixIt-AI/justfixit-jfx/blob/main/packages/jfx-lang/src/cli.ts) and [dry-run implementation (`dry-run.ts`)](https://github.com/JustFixIt-AI/justfixit-jfx/blob/main/packages/jfx-lang/src/dry-run.ts)
+- [Shared signature helpers (`signature-contract.ts`)](https://github.com/JustFixIt-AI/justfixit-jfx/blob/main/packages/jfx-lang/src/signature-contract.ts)
+- [Catalog license policy (`CATALOG_LICENSE_POLICY.md`)](CATALOG_LICENSE_POLICY.md)

@@ -150,7 +150,7 @@ chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 
 # AI / LLM
-llama-cpp-2 = { version = "=0.1.146", features = ["sampler"] }
+llama-cpp-2 = { version = "=0.1.161", features = ["sampler"] }
 fastembed = "4"
 
 # MCP (Model Context Protocol)
@@ -176,13 +176,13 @@ notify = { version = "7", default-features = false, features = ["macos_fsevent"]
 tempfile = "3"
 
 # Compression & encoding
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 flate2 = "1"
 urlencoding = "2"
 
 # WASM runtime
-wasmtime = { version = "44.0.2", default-features = false, features = ["cranelift", "component-model", "runtime", "std"] }
-wasmtime-wasi = { version = "44.0.2" }
+wasmtime = { version = "48.0.11", default-features = false, features = ["cranelift", "component-model", "runtime", "std"] }
+wasmtime-wasi = { version = "48.0.11" }
 
 # Windows-only
 wmi = "0.14"

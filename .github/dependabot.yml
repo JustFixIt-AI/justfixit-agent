@@ -1,9 +1,8 @@
 version: 2
 # This public repository is a curated snapshot mirror exported from the upstream
 # monorepo. GitHub Actions workflows live here and receive weekly grouped PRs;
-# Cargo and npm version bumps are managed upstream to prevent export drift
-# (open-pull-requests-limit: 0 disables routine version PRs while Dependabot
-# security alerts remain active).
+# Cargo and npm lockfiles and security updates are managed upstream to avoid
+# mirror drift while GitHub Dependency Graph + Dependabot Security Alerts remain enabled.
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -12,13 +11,3 @@ updates:
     groups:
       actions:
         patterns: ["*"]
-  - package-ecosystem: "cargo"
-    directory: "/packages/local-agent"
-    open-pull-requests-limit: 0
-    schedule:
-      interval: "weekly"
-  - package-ecosystem: "npm"
-    directory: "/packages/local-agent/crates/justfixit-desktop"
-    open-pull-requests-limit: 0
-    schedule:
-      interval: "weekly"

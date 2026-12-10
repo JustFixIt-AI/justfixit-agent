@@ -131,6 +131,12 @@ pub struct ExecutionGates {
   /// callers such as `fix_flow` can derive the safest scope after routing and
   /// Ed25519 verification; direct low-level callers fall back to `FullMachine`).
   backup_scope: Option<snapshot::BackupScope>,
+  /// Optional home directory override for file-level backup sessions (`.justfixit-backups`).
+  /// `None` uses the invoking user's real home directory.
+  backup_home_override: Option<std::path::PathBuf>,
+  /// Optional base directory override for manual undo records (`<dir>/undo/`).
+  /// `None` uses `~/.justfixit`.
+  undo_base_dir_override: Option<std::path::PathBuf>,
 }
 
 impl ExecutionGates {
@@ -144,6 +150,8 @@ impl ExecutionGates {
       enforce_auto_fix_halt: false,
       consent,
       backup_scope: None,
+      backup_home_override: None,
+      undo_base_dir_override: None,
     }
   }
 
@@ -157,7 +165,23 @@ impl ExecutionGates {
       enforce_auto_fix_halt: false,
       consent: ConsentGate::NotRequired,
       backup_scope: None,
+      backup_home_override: None,
+      undo_base_dir_override: None,
     }
+  }
+
+  /// Override the home directory used for `.justfixit-backups` sessions (used
+  /// by isolated unit tests so they never write into the user's real `$HOME`).
+  pub fn with_backup_home(mut self, home: std::path::PathBuf) -> Self {
+    self.backup_home_override = Some(home);
+    self
+  }
+
+  /// Override the base directory used for `undo/` records (used by isolated
+  /// unit tests so they never write into the user's real `~/.justfixit`).
+  pub fn with_undo_base_dir(mut self, dir: std::path::PathBuf) -> Self {
+    self.undo_base_dir_override = Some(dir);
+    self
   }
 
   /// Attach a kill switch to an existing gate set.
@@ -501,10 +525,11 @@ pub async fn execute_package_gated(
   let health_before = collect_current_health().await;
 
   // 4. Rollback point honoring the caller/policy BackupScope.
-  let snapshot_handle = snapshot::RollbackPoint::create_for_scope(
+  let snapshot_handle = snapshot::RollbackPoint::create_for_scope_in_home(
     &format!("pre-fix-{}-{}", package.name, package.version),
     backup_targets(&package.steps),
     gates.backup_scope(),
+    gates.backup_home_override.clone(),
   )
   .await
   .map_err(ExecutorError::SnapshotFailed)?;
@@ -651,7 +676,15 @@ pub async fn execute_package_gated(
   // Success: drop the system snapshot (as before), or keep the file backup
   // and register it for manual Undo.
   let undo_handle = if status == ExecutionStatus::Success {
-    snapshot_handle.finish_success().await
+    snapshot_handle
+      .finish_success_with_metadata(
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        gates.undo_base_dir_override.clone(),
+        None,
+      )
+      .await
   } else {
     None
   };
@@ -728,10 +761,11 @@ pub async fn execute_steps_gated(
   let health_before = collect_current_health().await;
 
   // Rollback point honoring the caller/policy BackupScope.
-  let snapshot_handle = snapshot::RollbackPoint::create_for_scope(
+  let snapshot_handle = snapshot::RollbackPoint::create_for_scope_in_home(
     "pre-fix-ai",
     backup_targets(steps),
     gates.backup_scope(),
+    gates.backup_home_override.clone(),
   )
   .await
   .map_err(ExecutorError::SnapshotFailed)?;
@@ -774,7 +808,15 @@ pub async fn execute_steps_gated(
   // Everything succeeded: drop the system snapshot, or keep the file backup
   // and register it for manual Undo.
   let undo_handle = if !rolled_back && steps_completed == steps_total && last_error.is_none() {
-    snapshot_handle.finish_success().await
+    snapshot_handle
+      .finish_success_with_metadata(
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        gates.undo_base_dir_override.clone(),
+        None,
+      )
+      .await
   } else {
     None
   };
@@ -905,7 +947,10 @@ fn action_type_name(action: &StepAction) -> &'static str {
 
 /// Verify the package signature against the provided public key.
 #[instrument(skip_all, fields(package_id = %package.id))]
-fn verify_package(package: &JfxPackage, public_key_bytes: &[u8; 32]) -> Result<(), ExecutorError> {
+pub(crate) fn verify_package(
+  package: &JfxPackage,
+  public_key_bytes: &[u8; 32],
+) -> Result<(), ExecutorError> {
   debug!(
     signature_len = package.signature.len(),
     "verifying package signature"
@@ -1024,7 +1069,9 @@ fn build_full_command_string(cmd: &str, args: &[String]) -> String {
 }
 
 /// Check that all prerequisites are satisfied on this machine.
-fn check_prerequisites(prerequisites: &[crate::Prerequisite]) -> Result<(), ExecutorError> {
+pub(crate) fn check_prerequisites(
+  prerequisites: &[crate::Prerequisite],
+) -> Result<(), ExecutorError> {
   for prereq in prerequisites {
     match &prereq.check {
       PrerequisiteCheck::OsType(expected) => {

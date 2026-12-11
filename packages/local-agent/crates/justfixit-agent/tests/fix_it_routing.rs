@@ -866,12 +866,14 @@ async fn propose_fix_matches_pure_wire_jfx_package_via_index_without_calling_llm
   // Notice `fix_package_id: None` — scanner didn't hardcode a package ID;
   // resolve_fix_plan MUST discover the certified Wire JFX 1.0 package from
   // the local JFX index BEFORE invoking externalized AI.
-  let card = problem(
-    "t-wire-dns-idx",
-    "network",
-    "DNS not resolving websites fail to load flush dns cache resolver stale entries",
-    None,
-  );
+  // Use Linux-appropriate DNS symptoms on Linux (`com.generic.linux-dns.fix`)
+  // and DNS-cache-flush symptoms on Windows/macOS (`com.generic.*dns*flush`).
+  let evidence = if cfg!(target_os = "linux") {
+    "Linux DNS resolution systemd-resolved resolv.conf websites fail to load DNS queries time out"
+  } else {
+    "DNS not resolving websites fail to load flush dns cache resolver stale entries"
+  };
+  let card = problem("t-wire-dns-idx", "network", evidence, None);
   let ctx = context(&r, &fx, None);
   let prop_resp = ipc_server::propose_fix_dispatch(&card, &ctx, json!(1)).await;
   let prop = result(&prop_resp);
@@ -896,6 +898,39 @@ async fn propose_fix_matches_pure_wire_jfx_package_via_index_without_calling_llm
   let exec = result(&exec_resp);
   assert_eq!(exec["success"], true);
   assert_eq!(exec["steps_completed"], 2);
+}
+
+/// Cross-platform regression guard: verifies on every host OS that the Linux
+/// DNS symptom query hits `com.generic.linux-dns.fix` via `SqliteRagProvider`
+/// above the Stage-0 routing threshold (`>= 0.50`) so Linux CI never falls
+/// through to externalized AI.
+#[tokio::test]
+async fn linux_dns_fixture_matches_via_sqlite_rag_above_stage0_threshold() {
+  use justfixit_agent::routing::{RagProvider, SqliteRagProvider};
+  use justfixit_rag::{CorpusBuilder, index_jfx_packages};
+
+  let fixtures_dir =
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../fixtures/packages");
+  let corpus = CorpusBuilder::open_in_memory().unwrap();
+  index_jfx_packages(&corpus, &fixtures_dir).unwrap();
+
+  let rag = SqliteRagProvider::new(corpus);
+  let symptoms = vec![
+    "Linux DNS resolution systemd-resolved resolv.conf websites fail to load DNS queries time out"
+      .to_string(),
+  ];
+  let ctx = rag.retrieve_context(&symptoms, "linux", 5).await.unwrap();
+  assert!(
+    ctx.rag_confidence >= 0.50,
+    "expected Linux DNS Stage-0 confidence >= 0.50, got {}",
+    ctx.rag_confidence
+  );
+  let top_pkg = ctx
+    .results
+    .first()
+    .and_then(|r| r.metadata.get("fix_package_id"))
+    .and_then(|v| v.as_str());
+  assert_eq!(top_pkg, Some("com.generic.linux-dns.fix"));
 }
 
 /// Cloud escalation returning a validated Wire JFX 1.0 candidate plan proposes

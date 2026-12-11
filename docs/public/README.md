@@ -1,10 +1,10 @@
 # JustFixIt community guide hub
 
-Status: **Wave 1 Public Preview is live** on [github.com/JustFixIt-AI](https://github.com/JustFixIt-AI)
+Status: **Public Preview is live** on [github.com/JustFixIt-AI](https://github.com/JustFixIt-AI)
 (`justfixit-agent`, `justfixit-jfx`, `justfixit-mcp`, `justfixit-cloud-ce`, and `.github`),
 with `v0.1.0` Public Preview releases published on `justfixit-jfx`, `justfixit-mcp`,
 and `justfixit-cloud-ce`, plus fork-safe public CI active.
-Wave 2 signed/notarized desktop installers (`justfixit-agent` `.dmg`/`.pkg`/`.msi`/`.exe`),
+Signed/notarized desktop installers (`justfixit-agent` `.dmg`/`.pkg`/`.msi`/`.exe`),
 hosted local GGUF weights, and live Windows Chaos/Apply-Undo hardware QA remain pending
 before General Availability. See [Source setup](SETUP.md#supported-build-machines) and
 [Release status](RELEASE_STATUS.md#what-the-build-guide-was-verified-on).
@@ -24,12 +24,12 @@ before General Availability. See [Source setup](SETUP.md#supported-build-machine
 
 ## Release status
 
-Wave 1 Public Preview repositories are live under `github.com/JustFixIt-AI` with
+Public Preview repositories are live under `github.com/JustFixIt-AI` with
 source builds, unit/integration tests, and read-only JFX `--dry-run` previews.
 Validation, local signatures, and preview output are not certification or
 permission to repair.
 
-Remaining Wave 2 General Availability gates are signed/notarized desktop
+Remaining General Availability gates are signed/notarized desktop
 installers (`.dmg`/`.pkg` and Windows `.msi`/`.exe`), hosted verified local GGUF
 model artifacts, and live Windows 11 Chaos VM / Apply-Undo hardware QA.
 

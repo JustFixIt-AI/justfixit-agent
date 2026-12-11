@@ -118,7 +118,7 @@ impl ConsentGate {
 ///    - On package execution (`check_package`), refuses any package/version listed
 ///      in `revoked_packages` OR if `kill_switch.json` is unreadable (fail-closed).
 /// 3. Constant-time consent token verification (`ConsentGate`).
-/// 4. Optional explicit [`snapshot::BackupScope`] policy (`FEAT-011`, `BUG-036`).
+/// 4. Optional explicit [`snapshot::BackupScope`] policy.
 #[derive(Clone)]
 pub struct ExecutionGates {
   kill_switch: Option<crate::safety::kill_switch::KillSwitch>,
@@ -171,17 +171,27 @@ impl ExecutionGates {
   }
 
   /// Override the home directory used for `.justfixit-backups` sessions (used
-  /// by isolated unit tests so they never write into the user's real `$HOME`).
+  /// by isolated tests so they never write into the user's real `$HOME`).
   pub fn with_backup_home(mut self, home: std::path::PathBuf) -> Self {
     self.backup_home_override = Some(home);
     self
   }
 
+  /// Return the optional backup home directory override, if configured.
+  pub fn backup_home_override(&self) -> Option<&std::path::Path> {
+    self.backup_home_override.as_deref()
+  }
+
   /// Override the base directory used for `undo/` records (used by isolated
-  /// unit tests so they never write into the user's real `~/.justfixit`).
+  /// tests so they never write into the user's real `~/.justfixit`).
   pub fn with_undo_base_dir(mut self, dir: std::path::PathBuf) -> Self {
     self.undo_base_dir_override = Some(dir);
     self
+  }
+
+  /// Return the optional undo base directory override, if configured.
+  pub fn undo_base_dir_override(&self) -> Option<&std::path::Path> {
+    self.undo_base_dir_override.as_deref()
   }
 
   /// Attach a kill switch to an existing gate set.
@@ -451,7 +461,34 @@ pub async fn execute_package_gated(
   info!("prerequisites satisfied");
 
   // 2b. Pre-flight validation
-  let raw_value = serde_json::to_value(package).map_err(|_| ExecutorError::PreflightFailed(0))?;
+  let mut raw_value =
+    serde_json::to_value(package).map_err(|_| ExecutorError::PreflightFailed(0))?;
+  // Domain `JfxPackage` values rely on this executor's mandatory pre-execution
+  // snapshot + rollback engine rather than an embedded DSL `rollback.steps`
+  // array. Expose that snapshot rollback contract to `justfixit_jfx::preflight`
+  // only when the package or at least one step opts into `FailurePolicy::Rollback`,
+  // keeping destructive non-rollback packages fail-closed.
+  let has_snapshot_rollback = package.on_fail == FailurePolicy::Rollback
+    || package
+      .steps
+      .iter()
+      .any(|s| s.on_fail == FailurePolicy::Rollback);
+  if has_snapshot_rollback
+    && let Some(obj) = raw_value.as_object_mut()
+    && !obj.contains_key("rollback")
+    && !obj.contains_key("rollback_steps")
+  {
+    obj.insert(
+      "rollback".into(),
+      serde_json::json!({
+        "steps": [{
+          "step": 1,
+          "op": "RESTORE_FILE 'snapshot' 'backup'",
+          "on_fail": "ABORT"
+        }]
+      }),
+    );
+  }
   let loaded = justfixit_jfx::LoadedPackage {
     package_id: package.id.to_string(),
     version: package.version.clone(),

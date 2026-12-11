@@ -44,6 +44,11 @@
       },
       {
         "step": 2,
+        "op": "CHECK_SERVICE status 'WlanSvc'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'Network will be temporarily disconnected during this repair'",
         "on_fail": "CONTINUE"
       }
@@ -136,6 +141,11 @@
       },
       {
         "step": 3,
+        "op": "VERIFY CHECK_SERVICE status 'WlanSvc' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
         "op": "LOG 'WiFi has been reset. A reboot is recommended for full effect.'",
         "on_fail": "CONTINUE"
       }
@@ -176,15 +186,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "fa4dadd7db8e2059d7f2ad577fdcad347ef5a7ebb8512297d21853f8f91588db911c04b8b8d30aa3e687d64517231f0ce5320c017bbb23ef0c7224bc49bec70b",
+      "signature": "cac38e27421e47afed49f303a074ee7c403a084a6db4fbf4fd0638bbece47cbd8c18779098086fd9eae38d358594a5f34db89d8500e4d9d4f7bafb32475d6606",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "fa4dadd7db8e2059d7f2ad577fdcad347ef5a7ebb8512297d21853f8f91588db911c04b8b8d30aa3e687d64517231f0ce5320c017bbb23ef0c7224bc49bec70b",
+      "signature": "cac38e27421e47afed49f303a074ee7c403a084a6db4fbf4fd0638bbece47cbd8c18779098086fd9eae38d358594a5f34db89d8500e4d9d4f7bafb32475d6606",
       "certificate": ""
     },
-    "content_hash": "sha256:ad6e7b461fbf85f7f274a28b24b80e80a1d0c75698b5c978bd2ef055fe3b96d9",
+    "content_hash": "sha256:87c7e1ffaa15f278d1fb8f8daf849bcc2329ffe9435188ca95fe9c3c39e89157",
     "signature_format": "ed25519"
   }
 }

@@ -533,23 +533,13 @@ fn live_cached_packages_loadable_by_the_package_path() {
 // neither, so a Minecraft problem whose instance has fixable issues is
 // proposed from it before any model is asked.
 
-/// A minimal instance the native engine diagnoses as out of memory.
-/// Placed inside `dirs::home_dir()` because `validate_minecraft_instance_path`
-/// confines Minecraft repair targets strictly inside the user's home directory (#193).
-fn broken_minecraft_instance() -> tempfile::TempDir {
-  let home = dirs::home_dir().expect("home_dir must resolve for integration test");
-  let dir = tempfile::Builder::new()
-    .prefix(".jfx-test-mc-")
-    .tempdir_in(home)
-    .unwrap();
-  std::fs::create_dir_all(dir.path().join("mods")).unwrap();
-  std::fs::create_dir_all(dir.path().join("logs")).unwrap();
-  std::fs::write(
-    dir.path().join("logs").join("latest.log"),
-    "[main/INFO]: hello\n",
-  )
-  .unwrap();
-  let crash_dir = dir.path().join("crash-reports");
+/// Populate a minimal Minecraft instance directory that the native engine
+/// diagnoses as out of memory.
+fn populate_broken_minecraft_instance(dir: &std::path::Path) {
+  std::fs::create_dir_all(dir.join("mods")).unwrap();
+  std::fs::create_dir_all(dir.join("logs")).unwrap();
+  std::fs::write(dir.join("logs").join("latest.log"), "[main/INFO]: hello\n").unwrap();
+  let crash_dir = dir.join("crash-reports");
   std::fs::create_dir_all(&crash_dir).unwrap();
   let oom = std::fs::read_to_string(
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -557,6 +547,15 @@ fn broken_minecraft_instance() -> tempfile::TempDir {
   )
   .unwrap();
   std::fs::write(crash_dir.join("crash-2026-10-05_10.00.00-client.txt"), oom).unwrap();
+}
+
+/// A minimal instance in an isolated system temp directory (never touching `$HOME`).
+fn broken_minecraft_instance() -> tempfile::TempDir {
+  let dir = tempfile::Builder::new()
+    .prefix("jfx-test-mc-")
+    .tempdir()
+    .unwrap();
+  populate_broken_minecraft_instance(dir.path());
   dir
 }
 
@@ -599,8 +598,16 @@ fn minecraft_problems_are_recognised() {
 
 #[test]
 fn instance_is_taken_from_the_log_evidence_only_when_it_looks_like_one() {
-  let inst = broken_minecraft_instance();
-  let expected_inst = std::fs::canonicalize(inst.path())
+  // Isolate the synthetic home root inside system temp so this test never
+  // creates entries in the invoking user's real `$HOME`.
+  let fake_home = tempfile::Builder::new()
+    .prefix("jfx-test-mc-home-")
+    .tempdir()
+    .unwrap();
+  let inst_dir = fake_home.path().join("minecraft-instance");
+  std::fs::create_dir_all(&inst_dir).unwrap();
+  populate_broken_minecraft_instance(&inst_dir);
+  let expected_inst = std::fs::canonicalize(&inst_dir)
     .unwrap()
     .display()
     .to_string();
@@ -609,17 +616,31 @@ fn instance_is_taken_from_the_log_evidence_only_when_it_looks_like_one() {
     .strip_prefix(r"\\?\")
     .unwrap_or(&expected_inst)
     .to_string();
-  let log = inst
-    .path()
+  let log = inst_dir
     .join("logs")
     .join("latest.log")
     .display()
     .to_string();
   assert_eq!(
-    ipc_server::minecraft_instance_from_evidence(&["ERROR".to_string(), log]),
+    ipc_server::minecraft_instance_from_evidence_in(&["ERROR".to_string(), log], fake_home.path(),),
     Some(expected_inst)
   );
-  // Out-of-home temp directory with logs/mods must be rejected (#193)
+
+  // Protected subdirectory inside the home root must be rejected (#193).
+  let protected_dir = fake_home.path().join(".ssh");
+  std::fs::create_dir_all(protected_dir.join("mods")).unwrap();
+  std::fs::create_dir_all(protected_dir.join("logs")).unwrap();
+  let protected_log = protected_dir
+    .join("logs")
+    .join("latest.log")
+    .display()
+    .to_string();
+  assert_eq!(
+    ipc_server::minecraft_instance_from_evidence_in(&[protected_log], fake_home.path()),
+    None
+  );
+
+  // Out-of-home temp directory with logs/mods must be rejected (#193).
   let out_of_home = tempfile::tempdir().unwrap();
   std::fs::create_dir_all(out_of_home.path().join("mods")).unwrap();
   std::fs::create_dir_all(out_of_home.path().join("logs")).unwrap();
@@ -629,9 +650,17 @@ fn instance_is_taken_from_the_log_evidence_only_when_it_looks_like_one() {
     .join("x.log")
     .display()
     .to_string();
-  if !std::fs::canonicalize(out_of_home.path())
-    .unwrap()
-    .starts_with(std::fs::canonicalize(dirs::home_dir().unwrap()).unwrap())
+  assert_eq!(
+    ipc_server::minecraft_instance_from_evidence_in(
+      std::slice::from_ref(&stray_out),
+      fake_home.path(),
+    ),
+    None
+  );
+  if let Some(real_home) = dirs::home_dir().and_then(|h| std::fs::canonicalize(h).ok())
+    && !std::fs::canonicalize(out_of_home.path())
+      .unwrap()
+      .starts_with(&real_home)
   {
     assert_eq!(
       ipc_server::minecraft_instance_from_evidence(&[stray_out]),
@@ -641,9 +670,15 @@ fn instance_is_taken_from_the_log_evidence_only_when_it_looks_like_one() {
   let bare = tempfile::tempdir().unwrap();
   std::fs::create_dir_all(bare.path().join("logs")).unwrap();
   let stray = bare.path().join("logs").join("x.log").display().to_string();
-  assert_eq!(ipc_server::minecraft_instance_from_evidence(&[stray]), None);
   assert_eq!(
-    ipc_server::minecraft_instance_from_evidence(&["logs/latest.log".to_string()]),
+    ipc_server::minecraft_instance_from_evidence_in(&[stray], fake_home.path()),
+    None
+  );
+  assert_eq!(
+    ipc_server::minecraft_instance_from_evidence_in(
+      &["logs/latest.log".to_string()],
+      fake_home.path(),
+    ),
     None
   );
 }
@@ -1056,7 +1091,7 @@ async fn cloud_matching_certified_package_uses_signed_cache_first() {
   assert_eq!(proposed["fix_package_id"], PACKAGE_ID);
 }
 
-/// FEAT-015: A verified `.jfxsig.gz` signature-pack match surfaced by the live
+/// A verified `.jfxsig.gz` signature-pack match surfaced by the live
 /// scan IPC path maps its `recommended_package_id` directly to a verified
 /// catalog package in `propose_fix`, while domain collisions (`notevil.com`)
 /// produce zero false positives.

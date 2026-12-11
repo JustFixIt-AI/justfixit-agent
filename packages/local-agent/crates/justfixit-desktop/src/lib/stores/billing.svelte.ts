@@ -31,8 +31,8 @@ export class BillingStore {
   /**
    * Reset all billing state to its signed-out baseline and invalidate any
    * in-flight `load()` so a previous user's subscription tier or portal action
-   * can never flash or persist after sign-out or permanent refresh failure
-   * (`BUG-043`).
+   * can never flash or persist after sign-out or permanent refresh failure.
+   *
    */
   clear() {
     this.loadGeneration += 1;
@@ -68,7 +68,7 @@ export class BillingStore {
     } catch {
       if (generation !== this.loadGeneration) return;
       // Not signed in, offline, or the billing service is unreachable —
-      // fail closed to "Unavailable" rather than mislabeling a paid user as Free (BUG-022).
+      // fail closed to "Unavailable" rather than mislabeling a paid user as Free.
       this.info = null;
       this.error = true;
     }

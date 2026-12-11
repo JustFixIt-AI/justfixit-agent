@@ -41,6 +41,11 @@
       },
       {
         "step": 2,
+        "op": "CHECK_PROCESS running 'kernel_task'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'This will reset all power management settings to defaults and requires a restart'",
         "on_fail": "CONTINUE"
       }
@@ -136,15 +141,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "e72ed3906b8ae83f5011dff90ff7921ce50a7e73fc9ed44aa127111672664f3e958726175aed74a412f3e62e75d522c79d74596ae9ee5ec8f0bbcc1ee2c9b10c",
+      "signature": "af7533455fa12c52f372da975ce74bb9a127bc682d43fcc7b680974caab9ee6506e999d05cc2e20c29af31f0d9e73fee4a6f7359d77e7d562a34636f1af72500",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "e72ed3906b8ae83f5011dff90ff7921ce50a7e73fc9ed44aa127111672664f3e958726175aed74a412f3e62e75d522c79d74596ae9ee5ec8f0bbcc1ee2c9b10c",
+      "signature": "af7533455fa12c52f372da975ce74bb9a127bc682d43fcc7b680974caab9ee6506e999d05cc2e20c29af31f0d9e73fee4a6f7359d77e7d562a34636f1af72500",
       "certificate": ""
     },
-    "content_hash": "sha256:772c098ad5bf34b271894f0e1f7201c7ec5a89c166d5c62d32a847cbba92e17c",
+    "content_hash": "sha256:c82bc57e649bed12adf38ae1fbb96c04879c536f5b97e0835793b3d483ab7571",
     "signature_format": "ed25519"
   }
 }

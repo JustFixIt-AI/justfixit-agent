@@ -306,10 +306,13 @@ pub(crate) async fn execute_wire_package_plan_with_undo_context(
 
   let health_before = collect_current_health().await;
   let targets = extract_wire_backup_targets_from_plan(plan);
-  let snapshot_handle = snapshot::RollbackPoint::create_for_scope(
+  let snapshot_handle = snapshot::RollbackPoint::create_for_scope_in_home(
     &format!("pre-fix-{}-{}", loaded.package_id, loaded.version),
     targets,
     gates.backup_scope(),
+    gates
+      .backup_home_override()
+      .map(std::path::Path::to_path_buf),
   )
   .await
   .map_err(ExecutorError::SnapshotFailed)?;
@@ -692,7 +695,11 @@ pub(crate) async fn execute_wire_package_plan_with_undo_context(
         persisted_reg,
         rollback_ops,
         changed_paths.clone(),
-        undo_ctx.base_dir,
+        undo_ctx.base_dir.or_else(|| {
+          gates
+            .undo_base_dir_override()
+            .map(std::path::Path::to_path_buf)
+        }),
         undo_ctx.caller_id,
       )
       .await
@@ -736,7 +743,7 @@ async fn attempt_rollback(
   denied_cfg: &DeniedPathsConfig,
 ) -> bool {
   if snapshot_handle.is_malware_safe_skipped() {
-    // Malware-safe mode (FEAT-011): intentionally skip ALL rollback actions
+    // Malware-safe mode: intentionally skip ALL rollback actions
     // (file restore, Windows registry undo, and package rollback_steps) so
     // partially removed malware files or persistence keys are never re-created,
     // and report `false` so callers never falsely claim `RolledBack`.
@@ -2957,7 +2964,7 @@ fn read_regular_file_bounded(path: &Path) -> Result<(String, std::fs::Metadata),
 }
 
 /// Atomically copy a regular file without following symlinks on either source
-/// or destination (BUG-027).
+/// or destination.
 ///
 /// Opens `src` with `O_NOFOLLOW` on Unix (plus symlink/reparse checks), streams
 /// into a freshly created sibling temp file (`create_new(true)` + `O_NOFOLLOW`
@@ -4541,7 +4548,7 @@ Aktiviert      Verbunden        Dediziert        WLAN\r\n";
     }
   }
 
-  /// FEAT-002: exact `READ_REGISTRY` value assertions (including space-containing
+  /// exact `READ_REGISTRY` value assertions (including space-containing
   /// Windows paths such as `Session Manager\Power\HiberbootEnabled`) pass
   /// `validate_plan_steps`, while sensitive hives (`HKLM\SAM\...`) fail closed.
   #[test]

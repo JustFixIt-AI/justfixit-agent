@@ -42,6 +42,11 @@
       },
       {
         "step": 2,
+        "op": "CHECK_FILE exists '/Library/Preferences/com.apple.alf.plist'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'Your current firewall settings will be backed up before any changes are made.'",
         "on_fail": "CONTINUE"
       }
@@ -99,7 +104,7 @@
     "post_flight": [
       {
         "step": 1,
-        "op": "CHECK_NETWORK connectivity '8.8.8.8'",
+        "op": "VERIFY CHECK_NETWORK connectivity '8.8.8.8' == true ON_FAIL LOG_WARNING",
         "on_fail": "CONTINUE"
       },
       {
@@ -138,15 +143,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "cfd80b142d709b89ec82ec041001943e7c0e8c5284b64a47d82c2829c5475edb9a8f4793f5a8fa8d1049e18509f3da867dad0625e636ee1547dd839d4c0da50b",
+      "signature": "39a78ab2a135c855d00364f463c609e5f52333d5a4f0933fa5d62fc8144ebcc58bed7de846ec88c777a21496f54f62b60830f75dc703b44afc0a7e3e57e55c05",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "cfd80b142d709b89ec82ec041001943e7c0e8c5284b64a47d82c2829c5475edb9a8f4793f5a8fa8d1049e18509f3da867dad0625e636ee1547dd839d4c0da50b",
+      "signature": "39a78ab2a135c855d00364f463c609e5f52333d5a4f0933fa5d62fc8144ebcc58bed7de846ec88c777a21496f54f62b60830f75dc703b44afc0a7e3e57e55c05",
       "certificate": ""
     },
-    "content_hash": "sha256:46f4b43e6c6e921099bcbca9769021a8645d64a06b9c4d095f347965ee8b0fbd",
+    "content_hash": "sha256:86b113faddb8516fb02c0ceef993ed59d57bb86549917a5fcc7df0f45858c280",
     "signature_format": "ed25519"
   }
 }

@@ -1,6 +1,6 @@
 /**
  * Typed Tauri IPC, Event, and App mock harness for deterministic desktop UI
- * tests (`FEAT-017`).
+ * tests.
  *
  * Records every `invoke(cmd, args)` call, supports per-command programmable
  * handlers, simulates Tauri event listeners (`listen`), and stubs

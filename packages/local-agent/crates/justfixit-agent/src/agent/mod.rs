@@ -526,7 +526,7 @@ pub fn dry_run_fix_file(
 }
 
 /// Load and activate any persisted Phase 3 signed JFX trust-key rotation
-/// written by the desktop shell (`<base_dir>/trust-key-rotation.json`, `BUG-031`).
+/// written by the desktop shell (`<base_dir>/trust-key-rotation.json`).
 ///
 /// Missing files are ignored (`Ok(None)`). Invalid, expired, symlinked, or
 /// rolled-back rotation payloads are logged at warning level without crashing
@@ -596,7 +596,7 @@ fn load_catalog_policy_fail_closed() -> CatalogPolicyConfig {
 /// without ever double-incrementing `pending_boot_count` (`P1-7`).
 ///
 /// Stores `(policy, Some(booted_sequence))` on success, or `(policy, None)` if
-/// the generation store was unreadable/tampered (`BUG-041`).
+/// the generation store was unreadable/tampered.
 static STARTUP_WATCHDOG_ONCE: std::sync::OnceLock<(CatalogPolicyConfig, Option<u64>)> =
   std::sync::OnceLock::new();
 
@@ -627,7 +627,7 @@ pub fn initialize_startup_watchdog() -> (CatalogPolicyConfig, Option<u64>) {
     .clone()
 }
 
-/// ADR-018 Phase 2 (`FEAT-013`): run the startup crash-loop watchdog BEFORE
+/// ADR-018 Phase 2: run the startup crash-loop watchdog BEFORE
 /// loading cached catalog/index state.
 pub fn run_startup_watchdog(
   base_dir: &std::path::Path,
@@ -674,7 +674,7 @@ pub fn run_startup_watchdog_with_max_failures(
   Ok(decision)
 }
 
-/// ADR-018 Phase 2 (`FEAT-013`, `BUG-041`): verify active cache + read-only FTS5
+/// ADR-018 Phase 2: verify active cache + read-only FTS5
 /// index integrity after daemon initialization succeeds, then confirm the active
 /// A/B generation as Last-Known-Good (LKG) **only** if `active_sequence` still
 /// matches `expected_sequence` (the exact generation that booted).
@@ -708,7 +708,7 @@ pub fn confirm_startup_healthy_for_sequence(
 /// Convenience wrapper confirming the currently active generation sequence
 /// (delegates to [`confirm_startup_healthy_for_sequence`]). Prefer
 /// [`confirm_startup_healthy_for_sequence`] whenever the booted sequence is
-/// known so background sync can never race startup confirmation (`BUG-041`).
+/// known so background sync can never race startup confirmation.
 pub fn confirm_startup_healthy(base_dir: &std::path::Path) -> Result<(), ResilienceError> {
   let gen_store = GenerationStore::open(base_dir)?;
   let active_sequence = gen_store.state().active_sequence;
@@ -734,7 +734,7 @@ pub async fn run_with_shutdown(
   // ── 0. Activate any verified Phase 3 rotated JFX trust anchor ──────
   init_trust_key_rotation(&base_dir);
 
-  // ── 0b. Startup crash-loop watchdog (ADR-018 Phase 2 / FEAT-013) ───
+  // ── 0b. Startup crash-loop watchdog (ADR-018 Phase 2) ───
   // Ensures the watchdog has already executed once before any router/sync/loop
   // initialization (already run synchronously before IPC bind in `main.rs` and
   // `platform/windows/service.rs`) and records the exact `booted_sequence`.
@@ -879,7 +879,7 @@ pub async fn run_with_shutdown(
     //   Tier-2 (Notify) and above surface as ConsentRequired; the background
     //   daemon never executes them without explicit user approval.
     //
-    // ISSUE-006: fixing the cache path above makes background fixes resolve for
+    // fixing the cache path above makes background fixes resolve for
     // the first time, which would turn on silent Tier-1 execution for every
     // install. Background execution defaults OFF everywhere, requires explicit
     // per-user local consent (in `~/.justfixit/settings.json`) or dev/CI env
@@ -943,7 +943,7 @@ pub async fn run_with_shutdown(
     (loop_shutdown_tx, handle)
   };
 
-  // ── 5c. Confirm healthy boot BEFORE spawning catalog sync (BUG-041) ──
+  // ── 5c. Confirm healthy boot BEFORE spawning catalog sync ──
   // Reached only after diagnostics, diagnostic router/index, and repair loop
   // initialized without crashing. Runs strictly BEFORE `spawn_catalog_sync_loop_with_policy`
   // AND pins confirmation to `booted_sequence` so a newly-promoted untested
@@ -1088,7 +1088,7 @@ fn spawn_catalog_sync_loop_with_policy_inner(
 
   // Trusted Ed25519 public key (64-hex), resolved via the single trust
   // resolver (env override > verified Phase 3 rotation > compiled-in channel default)
-  // plus machine policy rotation keys (BUG-041). Without any trusted key, sync
+  // plus machine policy rotation keys. Without any trusted key, sync
   // verification is fail-closed — packages download but are never cached/indexed.
   let trusted_pubkey_hex = justfixit_jfx::resolve_trusted_key();
 
@@ -1706,7 +1706,7 @@ mod daemon_loop_tests {
     );
   }
 
-  /// ADR-018 Phase 2 (`FEAT-013`): `confirm_startup_healthy` refuses to mark an
+  /// ADR-018 Phase 2: `confirm_startup_healthy` refuses to mark an
   /// active A/B generation healthy when its FTS5 index is corrupt.
   #[test]
   fn startup_watchdog_refuses_confirm_healthy_when_active_slot_index_is_corrupt() {
@@ -1744,7 +1744,7 @@ mod daemon_loop_tests {
     assert!(confirm_startup_healthy(dir.path()).is_err());
   }
 
-  /// BUG-041: `confirm_startup_healthy_for_sequence` MUST refuse to confirm
+  /// `confirm_startup_healthy_for_sequence` MUST refuse to confirm
   /// when `active_sequence` advanced to a newer untested generation after the
   /// startup watchdog ran.
   #[test]
@@ -1828,7 +1828,7 @@ mod daemon_loop_tests {
     assert!(gates.check_package("com.test.other", "1.0.0").is_ok());
   }
 
-  /// ADR-018 Phase 2 (`FEAT-013`): `RepairLoop` and `ExecutionGates` fail closed
+  /// ADR-018 Phase 2: `RepairLoop` and `ExecutionGates` fail closed
   /// when remote signed `kill_switch.json` sets `halt_all_auto_fixes: true`,
   /// when `kill_switch.json` is corrupt, or when the target package is revoked.
   #[tokio::test]
@@ -1940,13 +1940,13 @@ mod daemon_loop_tests {
   }
 }
 
-/// Environment opt-in for silent background Tier-1 execution (ISSUE-006).
+/// Environment opt-in for silent background Tier-1 execution.
 const BACKGROUND_AUTO_FIX_ENV: &str = "JUSTFIXIT_BACKGROUND_AUTO_FIX";
 /// Maximum local `settings.json` size read by the daemon when checking opt-in.
 const MAX_LOCAL_SETTINGS_BYTES: u64 = 64 * 1024;
 
 /// Subset of `~/.justfixit/settings.json` inspected by the daemon for explicit
-/// per-user local background auto-fix opt-in (`ISSUE-006`).
+/// per-user local background auto-fix opt-in.
 #[derive(Debug, Default, serde::Deserialize)]
 struct LocalAutoFixSettings {
   #[serde(default, rename = "background_auto_fix_enabled")]
@@ -1958,7 +1958,7 @@ struct LocalAutoFixSettings {
 }
 
 /// Inputs governing whether the autonomous repair loop may execute Tier-1 fixes
-/// in the background (`ISSUE-006`).
+/// in the background.
 ///
 /// Security invariants:
 /// - **Default OFF everywhere:** `BackgroundAutoFixInputs::default()` evaluates to `false`.
@@ -1979,7 +1979,7 @@ pub struct BackgroundAutoFixInputs<'a> {
   pub remote_kill_switch_halted: bool,
 }
 
-/// Determine whether silent background Tier-1 auto-fix is enabled (`ISSUE-006`).
+/// Determine whether silent background Tier-1 auto-fix is enabled.
 ///
 /// Fail-closed rules:
 /// 1. Defaults OFF everywhere unless explicitly opted in locally.
@@ -1991,13 +1991,13 @@ pub fn resolve_background_auto_fix_enabled(inputs: BackgroundAutoFixInputs<'_>) 
     return false;
   }
   // Never honor `inputs.remote_auto_fix_enabled == Some(true)`: remote inputs
-  // can only turn auto-fix OFF, never ON (ISSUE-006).
+  // can only turn auto-fix OFF, never ON.
   inputs.local_user_opt_in || parse_background_auto_fix_opt_in(inputs.env_opt_in)
 }
 
 /// Read the local user's explicit background auto-fix opt-in from
 /// `<base_dir>/settings.json`, failing closed (`false`) on missing, symlinked,
-/// oversized, malformed, or unconsented files (`ISSUE-006`).
+/// oversized, malformed, or unconsented files.
 ///
 /// On Unix, opens with `O_NOFOLLOW | O_NONBLOCK` and verifies `fstat` metadata
 /// (`file.metadata().is_file()`) on the open handle to eliminate symlink/FIFO
@@ -2143,7 +2143,7 @@ mod background_auto_fix_opt_in_tests {
         remote_auto_fix_enabled: Some(true),
         remote_kill_switch_halted: false,
       }),
-      "ISSUE-006 violation: remote auto_fix_enabled=true must never turn background auto-fix ON"
+      "Invariant violation: remote auto_fix_enabled=true must never turn background auto-fix ON"
     );
 
     // Remote kill switch (`halt_all_auto_fixes: true`) overrides local opt-in to OFF.

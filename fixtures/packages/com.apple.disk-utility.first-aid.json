@@ -44,6 +44,16 @@
       },
       {
         "step": 2,
+        "op": "CHECK_FILE exists '/usr/sbin/diskutil'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_DISK space / 1",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
         "op": "LOG 'This may take 10-15 minutes. Do not power off the computer.'",
         "on_fail": "CONTINUE"
       }
@@ -124,15 +134,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "8709b9ba3206500aed9d594b4ed3c25a648b6be1b793153c329cd2b740360a91d3391ebf327f89be0591634c09a4eb839b409be0bf33048286306cfaf7c22b01",
+      "signature": "87c67d7675c1b7581d9fae37c0e62d0877342ad658a4d64427cff87cdb4e2f6f5de4b685138ce11c17bf0071d476d8f8ad0cb8a677c99ce36d3e755cb9f9b600",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "8709b9ba3206500aed9d594b4ed3c25a648b6be1b793153c329cd2b740360a91d3391ebf327f89be0591634c09a4eb839b409be0bf33048286306cfaf7c22b01",
+      "signature": "87c67d7675c1b7581d9fae37c0e62d0877342ad658a4d64427cff87cdb4e2f6f5de4b685138ce11c17bf0071d476d8f8ad0cb8a677c99ce36d3e755cb9f9b600",
       "certificate": ""
     },
-    "content_hash": "sha256:a56055cb757f8d4cfda2b1be43d5e8565d7110f79a4971b05cf18fd0142c87ec",
+    "content_hash": "sha256:95737df586b4906f4e46e3d47607daca96f360e2ba67de8a69ad6425b8c1bff5",
     "signature_format": "ed25519"
   }
 }

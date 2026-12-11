@@ -1,17 +1,16 @@
 {
   "jfx_version": "1.0",
-  "package_id": "com.test.provenance-worker-farm.fix",
+  "package_id": "com.test.provenance-pipeline.fix",
   "version": "1.0.0",
   "provenance": {
-    "generated_by": "worker-farm",
+    "generated_by": "pipeline",
     "model": "claude-opus-4",
-    "worker_host": "worker-01.justfixit.ai",
     "task_id": "task-abc123def456",
     "generated_at": "2026-06-13T12:00:00Z"
   },
   "metadata": {
-    "name": "Test Worker-Farm Provenance Package",
-    "description": "Minimal test fixture for verifying that a pipeline-generated package with a full provenance block validates correctly. Used by the PIPE-05 acceptance harness (scripts/verify-pipeline-package.mjs).",
+    "name": "Test Pipeline Provenance Package",
+    "description": "Minimal test fixture for verifying that a pipeline-generated package with a canonical provenance block validates cleanly.",
     "author": "justfixit.ai (test)",
     "platform": ["windows", "macos", "linux"],
     "category": "software-repair",

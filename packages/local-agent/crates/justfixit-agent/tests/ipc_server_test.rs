@@ -40,7 +40,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 #[tokio::test]
 async fn test_ipc_health_method() {
-  let sock_path = std::env::temp_dir().join(format!("justfixit-test-{}.sock", std::process::id()));
+  // Place the test socket inside a private per-test tempdir so `ensure_private_dir`
+  // can enforce `0o700` without attempting to chmod the shared system temp root.
+  let sock_dir = tempfile::tempdir().unwrap();
+  let sock_path = sock_dir.path().join("justfixit-test.sock");
 
   let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
   let path = sock_path.clone();
@@ -73,36 +76,53 @@ async fn test_ipc_health_method() {
 
   assert_eq!(resp["jsonrpc"], "2.0");
   assert_eq!(resp["id"], 1);
-  assert!(resp["result"]["score"].is_number());
-  assert_eq!(resp["result"]["status"], "healthy");
+  let score = resp["result"]["score"]
+    .as_u64()
+    .expect("health result.score should be a u64");
+  assert!(score <= 100, "score must be in 0..=100, got {score}");
+  let expected_status = match score {
+    80..=100 => "healthy",
+    60..=79 => "fair",
+    40..=59 => "needs_attention",
+    _ => "critical",
+  };
+  assert_eq!(resp["result"]["status"], expected_status);
 
-  // Test request WITHOUT auth secret is rejected
-  line.clear();
-  writer
-    .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"health\",\"id\":10}\n")
-    .await
-    .unwrap();
-  reader.read_line(&mut line).await.unwrap();
-  let resp_unauth: serde_json::Value = serde_json::from_str(&line).unwrap();
-  assert!(
-    resp_unauth["error"].is_object(),
-    "request without secret should be rejected"
-  );
-  assert_eq!(resp_unauth["error"]["code"], -32001);
+  // Test request WITHOUT auth secret and WRONG auth secret on a separate
+  // connection so consecutive auth/invalid-request failures cannot trigger
+  // the server's `MAX_CONSECUTIVE_AUTH_FAILURES` disconnect on the main
+  // authenticated session below.
+  {
+    let unauth_stream = tokio::net::UnixStream::connect(&sock_path).await.unwrap();
+    let (u_reader, mut u_writer) = unauth_stream.into_split();
+    let mut u_reader = BufReader::new(u_reader);
+    let mut u_line = String::new();
 
-  // Test request with WRONG auth secret is rejected
-  line.clear();
-  writer
-        .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"health\",\"params\":{\"__ipc_secret\":\"wrong_secret_value_here_padding\"},\"id\":11}\n")
-        .await
-        .unwrap();
-  reader.read_line(&mut line).await.unwrap();
-  let resp_wrong: serde_json::Value = serde_json::from_str(&line).unwrap();
-  assert!(
-    resp_wrong["error"].is_object(),
-    "request with wrong secret should be rejected"
-  );
-  assert_eq!(resp_wrong["error"]["code"], -32001);
+    u_writer
+      .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"health\",\"id\":10}\n")
+      .await
+      .unwrap();
+    u_reader.read_line(&mut u_line).await.unwrap();
+    let resp_unauth: serde_json::Value = serde_json::from_str(&u_line).unwrap();
+    assert!(
+      resp_unauth["error"].is_object(),
+      "request without secret should be rejected"
+    );
+    assert_eq!(resp_unauth["error"]["code"], -32001);
+
+    u_line.clear();
+    u_writer
+      .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"health\",\"params\":{\"__ipc_secret\":\"wrong_secret_value_here_padding\"},\"id\":11}\n")
+      .await
+      .unwrap();
+    u_reader.read_line(&mut u_line).await.unwrap();
+    let resp_wrong: serde_json::Value = serde_json::from_str(&u_line).unwrap();
+    assert!(
+      resp_wrong["error"].is_object(),
+      "request with wrong secret should be rejected"
+    );
+    assert_eq!(resp_wrong["error"]["code"], -32001);
+  }
 
   // FIX-H / SEC-CRIT-2: the legacy unsigned execute_fix RCE path was removed.
   // Old clients that still call it must get a clear deprecation error

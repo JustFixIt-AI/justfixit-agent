@@ -51,7 +51,7 @@ pub struct PreflightReport {
 /// Pre-flight validate a JFX package without executing anything.
 pub fn preflight(package: &LoadedPackage, translator: &dyn PlatformTranslator) -> PreflightReport {
   let start = std::time::Instant::now();
-  let mut warnings = Vec::new();
+  let warnings = Vec::new();
   let mut errors = Vec::new();
 
   let steps = package
@@ -69,14 +69,14 @@ pub fn preflight(package: &LoadedPackage, translator: &dyn PlatformTranslator) -
   check_placeholders(&steps, &mut errors);
   check_platform_match(package, translator, &mut errors);
   check_platform_commands(package, &steps, &mut errors);
-  check_rollback_coverage(package, &steps, &mut warnings);
+  check_rollback_coverage(package, &steps, &mut errors);
 
   // Derive privilege requirements directly from translated operations across
   // `execution.{pre_flight,steps,post_flight}` and `rollback.steps` (handling
   // both raw string ops and `{ op | action }` objects, stripping trailing
   // `-> $var` / `→ $var` captures, checking system-owned file paths, and
   // failing closed on unparseable steps) so a package cannot hide admin
-  // requirements by omitting metadata flags (BUG-019 / BUG-027).
+  // requirements by omitting metadata flags.
   let mut admin_step_count = 0usize;
   let mut inspect_steps: Vec<&serde_json::Value> = ["pre_flight", "steps", "post_flight"]
     .iter()
@@ -97,6 +97,7 @@ pub fn preflight(package: &LoadedPackage, translator: &dyn PlatformTranslator) -
     .raw
     .pointer("/rollback/steps")
     .or_else(|| package.raw.get("rollback_steps"))
+    .or_else(|| package.raw.get("rollback").filter(|v| v.is_array()))
     .and_then(|v| v.as_array())
   {
     inspect_steps.extend(rb_steps.iter());
@@ -146,16 +147,6 @@ pub fn preflight(package: &LoadedPackage, translator: &dyn PlatformTranslator) -
 
 /// Placeholder patterns that indicate unfinished package content.
 const PLACEHOLDER_PATTERNS: &[&str] = &["TODO", "FIXME", "CHANGEME", "PLACEHOLDER", "XXX"];
-
-/// Destructive operations that should have rollback coverage.
-const DESTRUCTIVE_OPS: &[&str] = &[
-  "DELETE_FILE",
-  "WRITE_FILE",
-  "SET_REGISTRY",
-  "DELETE_REGISTRY",
-  "KILL_PROCESS",
-  "REBOOT",
-];
 
 /// Strip a trailing variable-capture suffix (`-> $var` or Unicode `→ $var`)
 /// from a JFX operation string.
@@ -279,11 +270,15 @@ fn is_system_owned_path(path: &str) -> bool {
 
 /// Extract the action string from a step.
 ///
-/// Supports three formats:
-/// 1. JFX raw: `"action": "LOG hello"` or `"op": "LOG hello"` (string)
-/// 2. Typed: `"action": {"Command": {"cmd": "echo", "args": ["hello"]}}` (object)
-/// 3. Typed with args: `"op": "BACKUP_DIR"` + `"args": {...}` (object)
+/// Supports four formats:
+/// 1. Bare string step: `"LOG hello"`
+/// 2. JFX raw object: `"action": "LOG hello"` or `"op": "LOG hello"` (string)
+/// 3. Typed: `"action": {"Command": {"cmd": "echo", "args": ["hello"]}}` (object)
+/// 4. Typed with args: `"op": "BACKUP_DIR"` + `"args": {...}` (object)
 fn step_action_string(step: &serde_json::Value) -> String {
+  if let Some(s) = step.as_str() {
+    return s.to_string();
+  }
   let action_val = step.get("action").or_else(|| step.get("op"));
 
   match action_val {
@@ -598,44 +593,91 @@ fn check_platform_commands(
   }
 }
 
-/// Warn when destructive steps exist but rollback_steps is empty.
+/// Determine whether an execution step represents a destructive operation
+/// using the canonical [`crate::operations::is_destructive`] classifier.
+fn step_is_destructive(step: &serde_json::Value) -> Option<String> {
+  let action = step_action_string(step);
+  let cleaned = strip_capture_suffix(&action);
+  if cleaned.is_empty() {
+    return None;
+  }
+  if let Ok(parsed) = crate::parser::parse_operation(cleaned) {
+    if crate::operations::is_destructive(&parsed.operation) {
+      return Some(parsed.operation.operation_name().to_string());
+    }
+    return None;
+  }
+  // Legacy typed StepAction fallback (e.g., `WriteFile` or partial `DeletePath`/`RegistrySet`
+  // objects whose synthetic action string does not carry all JFX positional args).
+  let head = cleaned
+    .split_whitespace()
+    .next()
+    .unwrap_or("")
+    .to_ascii_uppercase();
+  if matches!(
+    head.as_str(),
+    "WRITE_FILE" | "DELETE_FILE" | "SET_REGISTRY" | "DELETE_REGISTRY" | "REBOOT"
+  ) {
+    return Some(head);
+  }
+  None
+}
+
+/// Fail closed when destructive steps exist in `execution.{pre_flight,steps,post_flight}`
+/// (or top-level `steps`) without restorative rollback coverage (matching `validator.rs`).
 fn check_rollback_coverage(
   pkg: &LoadedPackage,
   steps: &[serde_json::Value],
-  warnings: &mut Vec<PreflightWarning>,
+  errors: &mut Vec<PreflightError>,
 ) {
-  // Check rollback steps from rollback.steps or top-level rollback_steps
+  // Check rollback steps from rollback.steps, top-level rollback_steps, or direct-array rollback
   let rollback_steps = pkg
     .raw
     .pointer("/rollback/steps")
     .or_else(|| pkg.raw.get("rollback_steps"))
+    .or_else(|| pkg.raw.get("rollback").filter(|v| v.is_array()))
     .and_then(|v| v.as_array());
 
   let has_rollback = rollback_steps.is_some_and(|arr| {
-    !arr.is_empty()
-      && arr.iter().any(|s| {
-        let action = step_action_string(s);
-        let upper = action.to_uppercase();
-        // A LOG-only rollback is not a real rollback for destructive ops
-        !upper.starts_with("LOG")
-      })
+    arr.iter().any(|s| {
+      let action = step_action_string(s);
+      let cleaned = strip_capture_suffix(&action);
+      if cleaned.is_empty() {
+        return false;
+      }
+      crate::parser::parse_operation(cleaned)
+        .is_ok_and(|p| crate::operations::is_restorative(&p.operation))
+    })
   });
 
-  for (i, step) in steps.iter().enumerate() {
-    let action = step_action_string(step);
-    let op = action
-      .split_whitespace()
-      .next()
-      .unwrap_or("")
-      .to_uppercase();
+  if has_rollback {
+    return;
+  }
 
-    if DESTRUCTIVE_OPS.contains(&op.as_str()) && !has_rollback {
-      warnings.push(PreflightWarning {
+  let mut inspect_steps: Vec<(usize, &serde_json::Value)> = Vec::new();
+  if let Some(exec_obj) = pkg.raw.get("execution").and_then(|v| v.as_object()) {
+    for key in ["pre_flight", "steps", "post_flight"] {
+      if let Some(arr) = exec_obj.get(key).and_then(|v| v.as_array()) {
+        for (i, step) in arr.iter().enumerate() {
+          inspect_steps.push((i, step));
+        }
+      }
+    }
+  } else {
+    for (i, step) in steps.iter().enumerate() {
+      inspect_steps.push((i, step));
+    }
+  }
+
+  for (i, step) in inspect_steps {
+    if let Some(op) = step_is_destructive(step) {
+      errors.push(PreflightError {
         step_index: i,
         code: "MISSING_ROLLBACK".into(),
         message: format!(
-          "step {i} uses destructive operation '{op}' but no rollback steps are defined"
+          "step {i} uses destructive operation '{op}' but no restorative rollback steps are defined"
         ),
+        severity: ErrorSeverity::Safety,
       });
     }
   }

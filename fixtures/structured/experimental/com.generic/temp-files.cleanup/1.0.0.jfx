@@ -25,15 +25,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "fca9cd2dacbcf4580a0db4d546ab3de40e9e8e60f550c808e72657b71e0b7385be065ad394d042f8ad742e667634f310b2d14bd4554444614bca886f0911c40f",
-      "certificate": "test-certificate-vendor-temp-cleanup"
+      "signature": "45b0ce1a74d2dab725d7a5f71409a6866c6093194798fc505ae8a531ed57093c79330fb3297bebfd755779c4c6e962b2e22fdde718942ad3e51d75bfa6950702",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "fca9cd2dacbcf4580a0db4d546ab3de40e9e8e60f550c808e72657b71e0b7385be065ad394d042f8ad742e667634f310b2d14bd4554444614bca886f0911c40f",
-      "certificate": "test-certificate-platform-temp-cleanup"
+      "signature": "45b0ce1a74d2dab725d7a5f71409a6866c6093194798fc505ae8a531ed57093c79330fb3297bebfd755779c4c6e962b2e22fdde718942ad3e51d75bfa6950702",
+      "certificate": ""
     },
-    "content_hash": "sha256:3ebb7c720162fbda36d82df590866723507f559fae9c5e82fd0d3135740fb3d3"
+    "content_hash": "sha256:7fec5bf37f05f809b5bef7742fef22fb7d61114336eba87595f1470657196b2a"
   },
   "diagnostics": {
     "detection_rules": [
@@ -49,38 +49,54 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting temporary files cleanup'",
-      "LOG 'This will clear temp files, thumbnail cache, and browser caches'"
+      {
+        "step": 1,
+        "op": "LOG 'Starting temporary files cleanup'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'This will clear temp files, thumbnail cache, and browser caches'",
+        "on_fail": "CONTINUE"
+      }
     ],
     "steps": [
       {
         "step": 1,
-        "action": "CLEAR_TEMP_FILES",
+        "op": "CLEAR_TEMP_FILES",
         "on_fail": "CONTINUE",
         "timeout_seconds": 120
       },
       {
         "step": 2,
-        "action": "CLEAR_THUMBNAIL_CACHE",
+        "op": "CLEAR_THUMBNAIL_CACHE",
         "on_fail": "CONTINUE",
         "timeout_seconds": 30
       },
       {
         "step": 3,
-        "action": "LOG 'Temporary files cleanup completed'",
+        "op": "LOG 'Temporary files cleanup completed'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "CHECK_DISK space C: 1",
-      "LOG 'Cleanup complete. Disk space has been freed.'"
+      {
+        "step": 1,
+        "op": "CHECK_DISK space C: 1",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Cleanup complete. Disk space has been freed.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Rollback not applicable - deleted temp files cannot be restored but are safe to remove'",
+        "op": "LOG 'Rollback not applicable - deleted temp files cannot be restored but are safe to remove'",
         "on_fail": "CONTINUE"
       }
     ]

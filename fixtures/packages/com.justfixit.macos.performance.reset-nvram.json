@@ -39,6 +39,11 @@
         "step": 1,
         "op": "LOG 'Starting read-only NVRAM configuration inspection'",
         "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE exists '/usr/sbin/nvram'",
+        "on_fail": "CONTINUE"
       }
     ],
     "steps": [
@@ -95,15 +100,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "503feaf291ecde5ea8546b97d00a8eb40597eef1d4dabe6c3b1a1302c66b5f586a9b83ec0fcffc780b1d2444095f619f012f33ad92eae9f5d8a2fa6e42854108",
+      "signature": "c46b07b358b8c682dd6cc77755e503fb86145ae6b4117f2c3820440ec9fcb7cc6fb0f9135a5749b244763968ec36f46c46840591a22d441a04e452296b751b02",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "503feaf291ecde5ea8546b97d00a8eb40597eef1d4dabe6c3b1a1302c66b5f586a9b83ec0fcffc780b1d2444095f619f012f33ad92eae9f5d8a2fa6e42854108",
+      "signature": "c46b07b358b8c682dd6cc77755e503fb86145ae6b4117f2c3820440ec9fcb7cc6fb0f9135a5749b244763968ec36f46c46840591a22d441a04e452296b751b02",
       "certificate": ""
     },
-    "content_hash": "sha256:23c606bb5b7a743bf5cb35d7c1030289cc8cfe242a7b4c48ec9dcdfb9e55dfc8",
+    "content_hash": "sha256:e975f903523a9e25d1314756ef8ed502c3a64581dbe378464baf4849cb0b23ea",
     "signature_format": "ed25519"
   }
 }

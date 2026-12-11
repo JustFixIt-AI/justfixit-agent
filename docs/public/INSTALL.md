@@ -4,7 +4,7 @@
 
 | Goal | Recommended path |
 | --- | --- |
-| **Use a prebuilt desktop installer** *(Wave 2 — pending GA)* | Signed/notarized macOS (`.dmg`/`.pkg`) and Windows (`.msi`/`.exe`) installers will be published on [JustFixIt-AI/justfixit-agent Releases](https://github.com/JustFixIt-AI/justfixit-agent/releases) in Wave 2 (see [Prebuilt installer verification](#1-prebuilt-desktop-installer-once-published)). Wave 1 Public Preview `v0.1.0` releases are live on `justfixit-jfx`, `justfixit-mcp`, and `justfixit-cloud-ce`. |
+| **Use a prebuilt desktop installer** *(pending GA)* | Signed/notarized macOS (`.dmg`/`.pkg`) and Windows (`.msi`/`.exe`) installers will be published on [JustFixIt-AI/justfixit-agent Releases](https://github.com/JustFixIt-AI/justfixit-agent/releases) at General Availability (see [Prebuilt installer verification](#1-prebuilt-desktop-installer-once-published)). Public Preview `v0.1.0` releases are live on `justfixit-jfx`, `justfixit-mcp`, and `justfixit-cloud-ce`. |
 | **Build & run the Rust agent and desktop app from source today** | Follow [Path 2: Build the client from source](#2-build-the-client-and-rust-agent-from-source-today) and [SETUP.md](SETUP.md). |
 | **Run the 5-minute local full stack (Cloud CE + Ollama + MCP)** | Follow [Path 3: Local self-hosted stack](#3-run-the-5-minute-local-stack-cloud-ce-ollama-and-mcp) and [SELF_HOSTING.md](SELF_HOSTING.md). |
 | **Author, generate, and `--dry-run` preview JFX packages** | Follow [DEVELOP_JFX.md](DEVELOP_JFX.md) and [USER_GUIDE.md](USER_GUIDE.md) (100% offline, zero machine changes). |

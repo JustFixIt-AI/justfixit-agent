@@ -800,7 +800,7 @@ pub async fn execute_approved_fix_with_options(
 }
 
 /// Execute an approved AI fix with explicit `base_dir`, `dry_run`, and
-/// [`crate::agent::snapshot::BackupScope`] (`FEAT-011`).
+/// [`crate::agent::snapshot::BackupScope`].
 pub async fn execute_approved_fix_with_scope(
   proposed: &ProposedFix,
   consent_token: &str,
@@ -1844,7 +1844,7 @@ mod tests {
 
   fn test_issue() -> Issue {
     Issue {
-      id: "ISSUE-001".to_string(),
+      id: "DIAG-001".to_string(),
       title: "Print service not responding".to_string(),
       description: "CUPS print service has stopped".to_string(),
       severity: 1,
@@ -1884,7 +1884,7 @@ mod tests {
       .await
       .unwrap();
 
-    assert_eq!(proposal.issue_id, "ISSUE-001");
+    assert_eq!(proposal.issue_id, "DIAG-001");
     assert!(!proposal.steps.is_empty());
     assert!(proposal.summary.contains("Print service"));
     assert!(proposal.confidence >= 0.80);
@@ -2502,7 +2502,7 @@ mod tests {
   #[tokio::test]
   async fn execute_rejects_empty_consent() {
     let proposal = ProposedFix {
-      issue_id: "ISSUE-001".to_string(),
+      issue_id: "DIAG-001".to_string(),
       summary: "test".to_string(),
       steps: vec![],
       risk_level: RiskLevel::Low,
@@ -2529,7 +2529,7 @@ mod tests {
     const BENIGN_COMMAND: &str = "echo fix_applied";
 
     let proposal = ProposedFix {
-      issue_id: "ISSUE-001".to_string(),
+      issue_id: "DIAG-001".to_string(),
       summary: "test fix".to_string(),
       steps: vec![ProposedStep {
         description: "Run benign test command".to_string(),
@@ -2564,7 +2564,7 @@ mod tests {
     // is REFUSED at conversion time (no shell, no partial execution), so no
     // step runs. (Previously the second step was shelled and "failed".)
     let proposal = ProposedFix {
-      issue_id: "ISSUE-001".to_string(),
+      issue_id: "DIAG-001".to_string(),
       summary: "test fix".to_string(),
       steps: vec![
         ProposedStep {
@@ -2609,7 +2609,7 @@ mod tests {
     // A step with no command is informational — it is dropped, so a proposal
     // with only such steps runs zero commands and succeeds vacuously.
     let proposal = ProposedFix {
-      issue_id: "ISSUE-001".to_string(),
+      issue_id: "DIAG-001".to_string(),
       summary: "test fix".to_string(),
       steps: vec![ProposedStep {
         description: "Manual step".to_string(),

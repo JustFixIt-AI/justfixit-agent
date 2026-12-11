@@ -507,7 +507,7 @@ pub async fn request_minecraft_consent(
 // ---------------------------------------------------------------------------
 
 /// Build the JSON-RPC parameters payload for `discover_and_fix`, forwarding
-/// optional `backup_scope` (`FEAT-011`) and `fix_package_id` (`BUG-046`) only
+/// optional `backup_scope` and `fix_package_id` only
 /// when provided.
 fn build_discover_and_fix_params(
   problem_id: &str,
@@ -605,7 +605,7 @@ pub async fn discover_and_fix(
 }
 
 /// Format an `updater::UpdateOutcome` into a plain-English status string for
-/// the Settings UI (`BUG-046`).
+/// the Settings UI.
 pub(crate) fn format_update_outcome(outcome: &crate::updater::UpdateOutcome) -> String {
   match outcome {
     crate::updater::UpdateOutcome::UpToDate(v) => {
@@ -653,7 +653,7 @@ pub async fn check_for_updates(app: tauri::AppHandle) -> Result<String, String> 
 }
 
 /// Format a `catalog::CatalogInfo` refresh outcome into a user-facing status
-/// string for the Settings UI (`BUG-046`).
+/// string for the Settings UI.
 pub(crate) fn format_catalog_refresh(info: &crate::catalog::CatalogInfo) -> String {
   if info.updated {
     format!(

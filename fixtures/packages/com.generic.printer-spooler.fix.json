@@ -43,6 +43,11 @@
       },
       {
         "step": 2,
+        "op": "CHECK_FILE exists 'C:\\Windows\\System32\\spool\\PRINTERS'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'Pending print jobs will be cleared'",
         "on_fail": "CONTINUE"
       }
@@ -129,15 +134,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "f9b6e1c45c3a120b94a209dd9c0cba3851e628ca67cbe4b199e10b6c11260edb1933e9cb1cdc6bfb1e276c832a065029f1c601e7b32c6034a9048182202af102",
+      "signature": "7717ba4ef6aaf56463617ac8f5deae639fedbde2ba75088c8811b4f5cee3aa562ed917df2016ebfc0ab256ea59fc858b0ad86f4fe6068ee2219e54b093407c0c",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "f9b6e1c45c3a120b94a209dd9c0cba3851e628ca67cbe4b199e10b6c11260edb1933e9cb1cdc6bfb1e276c832a065029f1c601e7b32c6034a9048182202af102",
+      "signature": "7717ba4ef6aaf56463617ac8f5deae639fedbde2ba75088c8811b4f5cee3aa562ed917df2016ebfc0ab256ea59fc858b0ad86f4fe6068ee2219e54b093407c0c",
       "certificate": ""
     },
-    "content_hash": "sha256:2e0d98ae6ae087add2d5b175be43f224ddaa8ffcc4b3e935c44038b612dbad9a",
+    "content_hash": "sha256:9f5497bd6dedf9783c80f09decf2f23b2900e0482be1a705b3e98b720722bd51",
     "signature_format": "ed25519"
   }
 }

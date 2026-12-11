@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "3de066f42571e906fa429cb69a71656c42caaffd58729d9ffd8aecfb46909237d3fc382875e66802b1033b7daf46e3efc5b8c20b4ba398ea2984287641537404",
-      "certificate": "production-ed25519-vendor-windows-audio-fix"
+      "signature": "1183fce514717b5d62b26360aa7371aa7e0fe3ea4edf7a336239de1ea197e8928e16f940dfac6c7a028989efcf174d9baeec55a9c34f88b8c1ef530b534d6407",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "3de066f42571e906fa429cb69a71656c42caaffd58729d9ffd8aecfb46909237d3fc382875e66802b1033b7daf46e3efc5b8c20b4ba398ea2984287641537404",
-      "certificate": "production-ed25519-platform-windows-audio-fix"
+      "signature": "1183fce514717b5d62b26360aa7371aa7e0fe3ea4edf7a336239de1ea197e8928e16f940dfac6c7a028989efcf174d9baeec55a9c34f88b8c1ef530b534d6407",
+      "certificate": ""
     },
-    "content_hash": "sha256:693322a74cb6d12af107fa2b64beeeac44d9dd0139883a8019ac65714c67f746"
+    "content_hash": "sha256:bc01f6e3fffdd271fb13986b0e52ad26de700f6fc3a3db511b2e5b08b1f97821"
   },
   "diagnostics": {
     "detection_rules": [
@@ -49,84 +49,104 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting Windows Audio service reset'",
-      "LOG 'Active audio playback will briefly pause while audio services restart'"
+      {
+        "step": 1,
+        "op": "LOG 'Starting Windows Audio service reset'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Active audio playback will briefly pause while audio services restart'",
+        "on_fail": "CONTINUE"
+      }
     ],
     "steps": [
       {
         "step": 1,
-        "action": "STOP_SERVICE 'Audiosrv'",
+        "op": "STOP_SERVICE 'Audiosrv'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 30
       },
       {
         "step": 2,
-        "action": "WAIT 2",
+        "op": "WAIT 2",
         "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "ENABLE_SERVICE 'AudioEndpointBuilder'",
+        "op": "ENABLE_SERVICE 'AudioEndpointBuilder'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 4,
-        "action": "RESTART_SERVICE 'AudioEndpointBuilder'",
+        "op": "RESTART_SERVICE 'AudioEndpointBuilder'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 5,
-        "action": "WAIT 2",
+        "op": "WAIT 2",
         "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "ENABLE_SERVICE 'Audiosrv'",
+        "op": "ENABLE_SERVICE 'Audiosrv'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 7,
-        "action": "START_SERVICE 'Audiosrv'",
+        "op": "START_SERVICE 'Audiosrv'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 30
       },
       {
         "step": 8,
-        "action": "VERIFY CHECK_SERVICE status 'Audiosrv' == 'running' ON_FAIL ROLLBACK",
+        "op": "VERIFY CHECK_SERVICE status 'Audiosrv' == 'running' ON_FAIL ROLLBACK",
         "on_fail": "ROLLBACK"
       },
       {
         "step": 9,
-        "action": "LOG 'Windows Audio services restarted successfully'",
+        "op": "LOG 'Windows Audio services restarted successfully'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "VERIFY CHECK_SERVICE status 'AudioEndpointBuilder' == 'running' ON_FAIL LOG_WARNING",
-      "VERIFY CHECK_SERVICE status 'Audiosrv' == 'running' ON_FAIL LOG_WARNING",
-      "LOG 'Windows Audio has been reset. Test your speakers or headphones now.'"
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'AudioEndpointBuilder' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_SERVICE status 'Audiosrv' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Windows Audio has been reset. Test your speakers or headphones now.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "START_SERVICE 'AudioEndpointBuilder'",
+        "op": "START_SERVICE 'AudioEndpointBuilder'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 2,
-        "action": "START_SERVICE 'Audiosrv'",
+        "op": "START_SERVICE 'Audiosrv'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 3,
-        "action": "LOG 'Rollback complete - Windows Audio services started'",
+        "op": "LOG 'Rollback complete - Windows Audio services started'",
         "on_fail": "CONTINUE"
       }
     ]

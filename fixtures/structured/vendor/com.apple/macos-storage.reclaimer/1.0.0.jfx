@@ -24,15 +24,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "2bc48439da10484108cfb73b715209ce89cff32f5af94898490a9916671895485053a6b166a9608bb987cd90951a0955984eb08e43c366e7cca2c6ec48f8fe0d",
-      "certificate": "test-certificate-vendor-macos-storage-reclaimer"
+      "signature": "1d618f56b6e2bd06ae44bd5549f9a304982650de549dda5fa8cd178a29dfc7860536d2d524937d77f9e1fb4716c9fadf9c51ff916ffe4c3b050f0d6108313b00",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "2bc48439da10484108cfb73b715209ce89cff32f5af94898490a9916671895485053a6b166a9608bb987cd90951a0955984eb08e43c366e7cca2c6ec48f8fe0d",
-      "certificate": "test-certificate-platform-macos-storage-reclaimer"
+      "signature": "1d618f56b6e2bd06ae44bd5549f9a304982650de549dda5fa8cd178a29dfc7860536d2d524937d77f9e1fb4716c9fadf9c51ff916ffe4c3b050f0d6108313b00",
+      "certificate": ""
     },
-    "content_hash": "sha256:849833dd100ac1467bd71c49c3ece284164866a927ed471d21c6806d9ec1fbf7"
+    "content_hash": "sha256:dd6876c20336e9568045ea0e7ea8161b8999e6dcf0cc611fc2777b040fb8c350"
   },
   "diagnostics": {
     "detection_rules": [
@@ -46,56 +46,72 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting macOS Storage Reclaimer'",
-      "CHECK_DISK space / 1"
+      {
+        "step": 1,
+        "op": "LOG 'Starting macOS Storage Reclaimer'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_DISK space / 1",
+        "on_fail": "CONTINUE"
+      }
     ],
     "steps": [
       {
         "step": 1,
-        "action": "CLEAR_TEMP_FILES",
+        "op": "CLEAR_TEMP_FILES",
         "on_fail": "CONTINUE",
         "timeout_seconds": 120
       },
       {
         "step": 2,
-        "action": "CLEAR_THUMBNAIL_CACHE",
+        "op": "CLEAR_THUMBNAIL_CACHE",
         "on_fail": "CONTINUE",
         "timeout_seconds": 60
       },
       {
         "step": 3,
-        "action": "CLEAR_BROWSER_CACHE 'safari'",
+        "op": "CLEAR_BROWSER_CACHE 'safari'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 60
       },
       {
         "step": 4,
-        "action": "CLEAR_BROWSER_CACHE 'chrome'",
+        "op": "CLEAR_BROWSER_CACHE 'chrome'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 60
       },
       {
         "step": 5,
-        "action": "CLEAR_BROWSER_CACHE 'firefox'",
+        "op": "CLEAR_BROWSER_CACHE 'firefox'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 60
       },
       {
         "step": 6,
-        "action": "LOG 'Storage reclamation complete'",
+        "op": "LOG 'Storage reclamation complete'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "CHECK_DISK space / 1",
-      "LOG 'Storage reclaimer finished. Regenerable caches have been cleared.'"
+      {
+        "step": 1,
+        "op": "CHECK_DISK space / 1",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Storage reclaimer finished. Regenerable caches have been cleared.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Caches are regenerated automatically by applications on next use.'",
+        "op": "LOG 'Caches are regenerated automatically by applications on next use.'",
         "on_fail": "CONTINUE"
       }
     ]

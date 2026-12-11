@@ -1,5 +1,5 @@
 //! Local-only Tauri IPC commands wiring `justfixit-privacy-cleaner` into the
-//! desktop application (`FEAT-006`).
+//! desktop application.
 //!
 //! Security & privacy invariants:
 //! - Only desktop UI invokes these commands — constructs `Trigger::LocalUserUi`
@@ -249,7 +249,7 @@ fn open_local_stores() -> Result<(InventoryEngine, QuarantineVault, AuditLog), S
 }
 
 /// Resolve the `compliance_sku` gate fail-closed from a verified signed remote
-/// config (`BUG-031`).
+/// config.
 ///
 /// If neither a fresh signed HTTPS config nor a non-expired verified disk cache
 /// is available (i.e. only unverified `RemoteConfig::default()`), this fails
@@ -431,7 +431,7 @@ mod tests {
     use justfixit_privacy_cleaner::BlockedReason;
 
     // 1. Offline manager with no verified signed cache MUST fail closed rather
-    //    than falling back to unverified RemoteConfig::default() (BUG-031).
+    // than falling back to unverified RemoteConfig::default().
     let dir = tempfile::tempdir().unwrap();
     let manager =
       RemoteConfigManager::offline_for_test(Some(dir.path().join("missing-cache.json")));

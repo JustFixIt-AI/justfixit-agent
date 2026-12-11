@@ -41,6 +41,16 @@
         "step": 1,
         "op": "LOG 'Starting macOS Gatekeeper and /Applications security audit'",
         "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE exists '/Applications'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_PERMISSION '/Applications' readable",
+        "on_fail": "CONTINUE"
       }
     ],
     "steps": [
@@ -98,15 +108,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "8a6539a14e3992492d0092293cf755ec84096c4f20342b753baf084011a2d4a7e61fefdd13fd8690aceab31ef4b7fc3368e71421b43d303c648f0ec4c3956008",
+      "signature": "790bdbe2d4524fca34a5cf0b1f5daf2ac7ea756993b2c7e7e301587c0b83e88c55bd44d8513007ce2bf5b81d55351b05da4f4b60acec8408359f80506743e807",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "8a6539a14e3992492d0092293cf755ec84096c4f20342b753baf084011a2d4a7e61fefdd13fd8690aceab31ef4b7fc3368e71421b43d303c648f0ec4c3956008",
+      "signature": "790bdbe2d4524fca34a5cf0b1f5daf2ac7ea756993b2c7e7e301587c0b83e88c55bd44d8513007ce2bf5b81d55351b05da4f4b60acec8408359f80506743e807",
       "certificate": ""
     },
-    "content_hash": "sha256:4e3a19af9c43ccfe1cc88522934e4a050d5e8cbbde6975768501c7ff88c37ce4",
+    "content_hash": "sha256:0ec85bd1937f8859cf9d68681093c34eb3732ff4623a475d86ecd0ebcf2085cd",
     "signature_format": "ed25519"
   }
 }

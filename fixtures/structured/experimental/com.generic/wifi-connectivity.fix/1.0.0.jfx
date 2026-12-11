@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "766c951d77bcaa177e5feec271d65230667e24826df082a380aebfe4e5cae1e0f98e672968afbfca0bfdbff492d377118696a39d6b4f97dee732dc2fa62dc80b",
-      "certificate": "test-certificate-vendor-wifi-fix"
+      "signature": "384f5ba8ad65888d962b93f05e2eeb0e996856743848c4b4c54df36316af097e9beadc6f48c8f2a59c24627a5effb2d48607db4d8e4cbbf8e24f4294692edf01",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "766c951d77bcaa177e5feec271d65230667e24826df082a380aebfe4e5cae1e0f98e672968afbfca0bfdbff492d377118696a39d6b4f97dee732dc2fa62dc80b",
-      "certificate": "test-certificate-platform-wifi-fix"
+      "signature": "384f5ba8ad65888d962b93f05e2eeb0e996856743848c4b4c54df36316af097e9beadc6f48c8f2a59c24627a5effb2d48607db4d8e4cbbf8e24f4294692edf01",
+      "certificate": ""
     },
-    "content_hash": "sha256:f4a8ac14f6dff8cbb55378cef066ebd316591680b5cd34830d490b7b2bc5c0dd"
+    "content_hash": "sha256:7d0d4681cfec474bdf51df55e06d1f3a3e001d9661250a1ef95556f9ab485578"
   },
   "diagnostics": {
     "detection_rules": [
@@ -50,99 +50,119 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting WiFi connectivity fix'",
-      "LOG 'Network will be temporarily disconnected during this repair'"
+      {
+        "step": 1,
+        "op": "LOG 'Starting WiFi connectivity fix'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Network will be temporarily disconnected during this repair'",
+        "on_fail": "CONTINUE"
+      }
     ],
     "steps": [
       {
         "step": 1,
-        "action": "RESET_NETWORK_ADAPTER 'auto'",
+        "op": "RESET_NETWORK_ADAPTER 'auto'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 30
       },
       {
         "step": 2,
-        "action": "WAIT 5",
+        "op": "WAIT 5",
         "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "FLUSH_DNS",
+        "op": "FLUSH_DNS",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 4,
-        "action": "RUN_SYSTEM_TOOL 'netsh' 'winsock reset'",
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'winsock reset'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 5,
-        "action": "RUN_SYSTEM_TOOL 'netsh' 'int ip reset'",
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'int ip reset'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 6,
-        "action": "RUN_SYSTEM_TOOL 'ipconfig' '/release'",
+        "op": "RUN_SYSTEM_TOOL 'ipconfig' '/release'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 7,
-        "action": "WAIT 3",
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 8,
-        "action": "RUN_SYSTEM_TOOL 'ipconfig' '/renew'",
+        "op": "RUN_SYSTEM_TOOL 'ipconfig' '/renew'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 60
       },
       {
         "step": 9,
-        "action": "RESTART_SERVICE 'WlanSvc'",
+        "op": "RESTART_SERVICE 'WlanSvc'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 30
       },
       {
         "step": 10,
-        "action": "WAIT 10",
+        "op": "WAIT 10",
         "on_fail": "CONTINUE"
       },
       {
         "step": 11,
-        "action": "VERIFY CHECK_NETWORK connectivity '8.8.8.8' == true ON_FAIL LOG_WARNING",
+        "op": "VERIFY CHECK_NETWORK connectivity '8.8.8.8' == true ON_FAIL LOG_WARNING",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 12,
-        "action": "LOG 'WiFi connectivity fix completed'",
+        "op": "LOG 'WiFi connectivity fix completed'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "VERIFY CHECK_NETWORK connectivity '8.8.8.8' == true ON_FAIL LOG_WARNING",
-      "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
-      "LOG 'WiFi has been reset. A reboot is recommended for full effect.'"
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_NETWORK connectivity '8.8.8.8' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'WiFi has been reset. A reboot is recommended for full effect.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "START_SERVICE 'WlanSvc'",
+        "op": "START_SERVICE 'WlanSvc'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "action": "RESET_NETWORK_ADAPTER 'auto'",
+        "op": "RESET_NETWORK_ADAPTER 'auto'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 3,
-        "action": "LOG 'Rollback complete - WiFi adapter and services restarted'",
+        "op": "LOG 'Rollback complete - WiFi adapter and services restarted'",
         "on_fail": "CONTINUE"
       }
     ]

@@ -27,12 +27,12 @@
     "vendor": {
       "signer": "justfixit.ai",
       "signature": "b286773d5ca5979361c3e09246f35fecc4e4d9bc18fe4d26803189e250395c56992d69a118192ca681a0910d7850297607dd45e4fd45c09b9d03a3d8bb4f160b",
-      "certificate": "test-certificate-vendor-handoff-fix"
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
       "signature": "b286773d5ca5979361c3e09246f35fecc4e4d9bc18fe4d26803189e250395c56992d69a118192ca681a0910d7850297607dd45e4fd45c09b9d03a3d8bb4f160b",
-      "certificate": "test-certificate-platform-handoff-fix"
+      "certificate": ""
     },
     "content_hash": "sha256:4ddf79cb9c73d8ad0f47d349684c8cbb92990c3981ec2e0806d2298379944b37"
   },

@@ -5,7 +5,7 @@ This is the public release status for **`JustFixIt-AI/justfixit-agent`**
 `justfixit-desktop` Tauri 2 UI). Public Terms of Service, Privacy Policy, and
 Legal FAQ are published at [legal.justfixit.ai](https://legal.justfixit.ai).
 
-## Wave 1 Public Preview (live) & Wave 2 GA roadmap
+## Public Preview (live) & GA roadmap
 
 - **Source preview live:** `JustFixIt-AI/justfixit-agent` is published as an
   Apache-2.0 curated snapshot with fork-safe public CI, automated secret
@@ -14,7 +14,7 @@ Legal FAQ are published at [legal.justfixit.ai](https://legal.justfixit.ai).
   mutating repairs require explicit local user consent and pre-fix snapshots,
   and `JUSTFIXIT_LOCAL_ONLY=1` enforces zero outbound network egress in both
   debug and release builds.
-- **Wave 2 General Availability gates (pending):**
+- **General Availability gates (pending):**
   - Signed & notarized macOS (`.dmg`/`.pkg`) and Windows (`.msi`/`.exe`)
     desktop installers
   - Hosted verified local `Phi-4` / `Phi-4-mini` GGUF model artifacts
@@ -29,7 +29,7 @@ Legal FAQ are published at [legal.justfixit.ai](https://legal.justfixit.ai).
   Clippy (`-D warnings`), and desktop frontend typecheck/test/build. See
   [justfixit-agent Actions](https://github.com/JustFixIt-AI/justfixit-agent/actions)
   for live run status and current test counts.
-- **Official signed releases (Wave 2, pending):** maintainer-pushed release
+- **Official signed releases (GA, pending):** maintainer-pushed release
   tags run in protected environments; forks build unsigned or sign with their
   own keys.
 - **Not in public CI:** real destructive repair-effect and game-server tests
@@ -52,4 +52,4 @@ also verify configured Rust suites):
 | `justfixit-agent` (Rust daemon) | `cargo test -p justfixit-agent --locked --lib --no-default-features` & Clippy `-D warnings` clean (scanners, snapshots, signed remote policy, Hybrid v2 wiring, `local_only` parity) | macOS arm64, Linux x86_64 CI, Windows x64 CI |
 | `justfixit-desktop` (Tauri 2 UI) | `pnpm typecheck`, `pnpm test`, `pnpm build`, and unsigned `pnpm tauri build --debug --no-bundle` | macOS arm64 (Linux & Windows desktop unverified locally) |
 
-Signed/notarized end-user installers remain pending for Wave 2 GA.
+Signed/notarized end-user installers remain pending for General Availability.

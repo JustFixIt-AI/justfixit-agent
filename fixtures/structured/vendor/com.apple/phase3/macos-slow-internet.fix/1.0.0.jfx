@@ -27,19 +27,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "1d7ed6539dfcd29afd2cf27909fbe2f92844e975dab45f9d13bba73a1e6c8722b877128b5d62499605c715024ea71a19ad4e31295dd4200bd8b5d08281e9ee02",
-      "certificate": "test-certificate-vendor-slow-internet"
+      "signature": "349aca41db1df9e0d65b58e1112d1db166c8afb08363a1ac8c810b8456d8967e872c8f9602df3eeefb6af5c561021437ddf9e7b75b4c6dc0411500dc1cd2190d",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "1d7ed6539dfcd29afd2cf27909fbe2f92844e975dab45f9d13bba73a1e6c8722b877128b5d62499605c715024ea71a19ad4e31295dd4200bd8b5d08281e9ee02",
-      "certificate": "test-certificate-platform-slow-internet"
+      "signature": "349aca41db1df9e0d65b58e1112d1db166c8afb08363a1ac8c810b8456d8967e872c8f9602df3eeefb6af5c561021437ddf9e7b75b4c6dc0411500dc1cd2190d",
+      "certificate": ""
     },
-    "content_hash": "sha256:cb29d62a4a19c8b2ae430c6944c7f18a188b8099d5f8191682098d2c60a119f8"
+    "content_hash": "sha256:e29de3f337ea4148abb98b3174c3408dac3af8fa259381d8e657b2b1b6bab7bf"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_NETWORK == true"
+      "CHECK_NETWORK connectivity '1.1.1.1' == true"
     ],
     "applies_when": "ANY"
   },
@@ -55,7 +55,7 @@
       },
       {
         "step": 2,
-        "op": "CHECK_NETWORK",
+        "op": "CHECK_NETWORK connectivity '1.1.1.1'",
         "on_fail": "CONTINUE"
       },
       {

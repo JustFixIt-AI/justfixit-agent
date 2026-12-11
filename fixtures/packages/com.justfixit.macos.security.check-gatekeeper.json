@@ -38,6 +38,11 @@
         "step": 1,
         "op": "LOG 'Checking Gatekeeper status'",
         "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_PROCESS running 'syspolicyd'",
+        "on_fail": "CONTINUE"
       }
     ],
     "steps": [
@@ -93,6 +98,11 @@
       },
       {
         "step": 2,
+        "op": "VERIFY CHECK_PROCESS running 'syspolicyd' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'Gatekeeper is enabled. Your Mac will verify apps before allowing them to run.'",
         "on_fail": "CONTINUE"
       }
@@ -121,15 +131,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "6f0b1d350eaeca80724dcd58dd6c3d467199b611f544f3736fe3af442ea59ebb53efe9e7c066903cbb022aece5432bc02523dead0e9ca6e12f9bf146b4079d0f",
+      "signature": "0cd8474ab452baea3e1947613f67243937e6c2a94ad447b371da9eff9a7058d3e200241c13c61f9d2b3b808286d0b4f9f7e4b71871631fafe6705a002e1da402",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "6f0b1d350eaeca80724dcd58dd6c3d467199b611f544f3736fe3af442ea59ebb53efe9e7c066903cbb022aece5432bc02523dead0e9ca6e12f9bf146b4079d0f",
+      "signature": "0cd8474ab452baea3e1947613f67243937e6c2a94ad447b371da9eff9a7058d3e200241c13c61f9d2b3b808286d0b4f9f7e4b71871631fafe6705a002e1da402",
       "certificate": ""
     },
-    "content_hash": "sha256:49ced0250eacd6a7a4981e13cef41a902f4b6f973adcc57203ec29b68e8571b5",
+    "content_hash": "sha256:c07f85155f9aed6c03d5a1d9cdd0ea270f177f6379a6511a32a9397d12d78e6b",
     "signature_format": "ed25519"
   }
 }

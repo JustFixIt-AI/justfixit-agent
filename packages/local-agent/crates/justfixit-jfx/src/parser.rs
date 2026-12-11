@@ -6,6 +6,12 @@
 
 use crate::operations::{JfxOperation, is_known_operation};
 
+/// Minimum allowed duration in seconds for `WAIT`.
+pub const MIN_WAIT_SECONDS: u32 = 1;
+
+/// Maximum allowed duration in seconds for `WAIT` (1 hour).
+pub const MAX_WAIT_SECONDS: u32 = 3600;
+
 /// What to do when an operation fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OnFailPolicy {
@@ -651,6 +657,14 @@ fn build_operation(name: &str, args: &[String]) -> Result<JfxOperation, ParseErr
         operation: name.into(),
         reason: format!("invalid seconds: {}", args[0]),
       })?;
+      if !(MIN_WAIT_SECONDS..=MAX_WAIT_SECONDS).contains(&seconds) {
+        return Err(ParseError::MalformedArgs {
+          operation: name.into(),
+          reason: format!(
+            "WAIT duration {seconds}s out of allowed range ({MIN_WAIT_SECONDS}..={MAX_WAIT_SECONDS}s)"
+          ),
+        });
+      }
       Ok(JfxOperation::Wait { seconds })
     }
     "LOG" => {
@@ -1615,5 +1629,29 @@ mod tests {
     let err = join_condition_tokens("VERIFY", &["CHECK_FILE".into(), "a'b\"c".into()])
       .expect_err("multi-token arg with both quote kinds must fail closed");
     assert!(matches!(err, ParseError::MalformedArgs { .. }));
+  }
+
+  #[test]
+  fn wait_enforces_min_and_max_seconds_bounds() {
+    assert_eq!(
+      parse_operation("WAIT 1").unwrap().operation,
+      JfxOperation::Wait { seconds: 1 }
+    );
+    assert_eq!(
+      parse_operation("WAIT 3600").unwrap().operation,
+      JfxOperation::Wait { seconds: 3600 }
+    );
+    assert!(matches!(
+      parse_operation("WAIT 0"),
+      Err(ParseError::MalformedArgs { .. })
+    ));
+    assert!(matches!(
+      parse_operation("WAIT 3601"),
+      Err(ParseError::MalformedArgs { .. })
+    ));
+    assert!(matches!(
+      parse_operation("WAIT 99999999"),
+      Err(ParseError::MalformedArgs { .. })
+    ));
   }
 }

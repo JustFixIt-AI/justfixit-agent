@@ -1,5 +1,5 @@
 //! Hardened TLS and mutual TLS (mTLS) transport setup for outbound agent HTTP
-//! communication (`ADR-019` / `FEAT-016`).
+//! communication (`ADR-019`).
 //!
 //! Responsibilities & security invariants:
 //! - Constructs an explicit `rustls 0.23` `CryptoProvider` backed by `ring`

@@ -1456,7 +1456,7 @@ async fn handle_diagnose(id: serde_json::Value) -> JsonRpcResponse {
     }
   }
 
-  // --- Active verified signature pack evaluation (ADR-018 Phase 4 / FEAT-015) ---
+  // --- Active verified signature pack evaluation (ADR-018 Phase 4) ---
   // Pass cloned problem indicators rather than moving `problems` so native
   // diagnostic findings survive intact even if `spawn_blocking` returns JoinError.
   let (sig_eval, signature_matches) =
@@ -1564,7 +1564,7 @@ fn build_diagnose_response(
 }
 
 /// Context for evaluating active verified `.jfxsig.gz` signature packs in
-/// `scan` / `diagnose` IPC response builders (`FEAT-015`).
+/// `scan` / `diagnose` IPC response builders.
 #[derive(Debug, Clone, Copy)]
 pub struct SignatureEvalContext<'a> {
   pub base_dir: Option<&'a std::path::Path>,
@@ -1598,7 +1598,7 @@ fn build_scan_response(
 }
 
 /// Evaluate active verified `.jfxsig.gz` signature packs against a [`ScanResult`]
-/// and construct the canonical `scan` JSON-RPC response (`FEAT-015`).
+/// and construct the canonical `scan` JSON-RPC response.
 ///
 /// Exposed for deterministic integration testing with explicit [`SignatureEvalContext`].
 pub fn build_scan_response_with_signature_packs(
@@ -1625,7 +1625,7 @@ pub fn build_scan_response_with_signature_packs(
 }
 
 /// Evaluate active verified `.jfxsig.gz` signature packs against a `diagnose`
-/// snapshot and construct the canonical `diagnose` JSON-RPC response (`FEAT-015`).
+/// snapshot and construct the canonical `diagnose` JSON-RPC response.
 ///
 /// Exposed for deterministic integration testing with explicit [`SignatureEvalContext`].
 pub fn build_diagnose_response_with_signature_packs(
@@ -1807,7 +1807,7 @@ pub struct FixContext<'a> {
   /// Primary trusted Ed25519 public key (64-char hex) for catalog packages.
   pub trusted_key_hex: Option<&'a str>,
   /// Optional additional Ed25519 rotation public keys (64-char hex) loaded from
-  /// the admin-owned system `CatalogPolicyConfig` (`BUG-041`).
+  /// the admin-owned system `CatalogPolicyConfig`.
   pub rotation_keys: &'a [String],
   /// Agent data dir holding the kill switch (`~/.justfixit`).
   pub base_dir: Option<&'a std::path::Path>,
@@ -1826,7 +1826,7 @@ pub struct FixContext<'a> {
 
 impl FixContext<'_> {
   /// Effective deduplicated list of trusted Ed25519 public keys (primary +
-  /// rotation keys) for JFX package verification (`BUG-041`).
+  /// rotation keys) for JFX package verification.
   pub fn effective_trusted_keys(&self) -> Vec<String> {
     crate::cache::collect_trusted_jfx_keys(self.trusted_key_hex, self.rotation_keys)
   }
@@ -1834,7 +1834,7 @@ impl FixContext<'_> {
 
 /// A proposed fix plan cached between `propose_fix` and `approve_and_execute_fix`,
 /// tagged with its canonical SHA-256 digest, server-computed backup recommendation,
-/// and issuance time (#193, FEAT-011).
+/// and issuance time (#193).
 #[derive(Debug, Clone)]
 struct PendingFixPlan {
   plan: FixPlan,
@@ -2113,6 +2113,14 @@ pub fn is_minecraft_problem(problem: &ProblemParams) -> bool {
 /// inside the current user's home directory (excluding `$HOME` itself and
 /// sensitive home dot-directories like `.ssh` / `.justfixit`) (#193).
 fn validate_minecraft_instance_path(raw: &str) -> Result<String, String> {
+  validate_minecraft_instance_path_in(raw, dirs::home_dir().as_deref(), cfg!(test))
+}
+
+fn validate_minecraft_instance_path_in(
+  raw: &str,
+  home_root: Option<&std::path::Path>,
+  allow_temp_root: bool,
+) -> Result<String, String> {
   const DENIED_HOME_SUBDIRS: &[&str] = &[
     ".ssh",
     ".gnupg",
@@ -2162,12 +2170,11 @@ fn validate_minecraft_instance_path(raw: &str) -> Result<String, String> {
     .map_err(|_| "instance_path could not be canonicalized".to_string())?;
 
   let mut allowed_roots: Vec<PathBuf> = Vec::new();
-  let home_canon = dirs::home_dir().and_then(|h| std::fs::canonicalize(h).ok());
+  let home_canon = home_root.and_then(|h| std::fs::canonicalize(h).ok());
   if let Some(ref c) = home_canon {
     allowed_roots.push(c.clone());
   }
-  #[cfg(test)]
-  if let Ok(c) = std::fs::canonicalize(std::env::temp_dir()) {
+  if allow_temp_root && let Ok(c) = std::fs::canonicalize(std::env::temp_dir()) {
     allowed_roots.push(c);
   }
   let matched_root = allowed_roots
@@ -2212,6 +2219,26 @@ fn validate_minecraft_instance_path(raw: &str) -> Result<String, String> {
 /// like an instance (has `mods`, `saves`, `versions` or `options.txt`) and
 /// passes [`validate_minecraft_instance_path`].
 pub fn minecraft_instance_from_evidence(evidence: &[String]) -> Option<String> {
+  minecraft_instance_from_evidence_with_root(evidence, dirs::home_dir().as_deref(), cfg!(test))
+}
+
+/// Like [`minecraft_instance_from_evidence`], validating home confinement
+/// against an explicit `home_root` instead of `dirs::home_dir()`.
+///
+/// Allows integration tests to exercise strict home-confinement validation
+/// inside an isolated temporary directory without touching the real `$HOME`.
+pub fn minecraft_instance_from_evidence_in(
+  evidence: &[String],
+  home_root: &std::path::Path,
+) -> Option<String> {
+  minecraft_instance_from_evidence_with_root(evidence, Some(home_root), false)
+}
+
+fn minecraft_instance_from_evidence_with_root(
+  evidence: &[String],
+  home_root: Option<&std::path::Path>,
+  allow_temp_root: bool,
+) -> Option<String> {
   evidence.iter().find_map(|line| {
     let path = std::path::Path::new(line.trim());
     if !path.is_absolute() {
@@ -2229,7 +2256,8 @@ pub fn minecraft_instance_from_evidence(evidence: &[String]) -> Option<String> {
     if !looks_like_instance {
       return None;
     }
-    validate_minecraft_instance_path(&instance.display().to_string()).ok()
+    validate_minecraft_instance_path_in(&instance.display().to_string(), home_root, allow_temp_root)
+      .ok()
   })
 }
 
@@ -2370,7 +2398,7 @@ fn parse_optional_backup_scope(
 /// Compute the deterministic [`crate::agent::snapshot::BackupRecommendation`]
 /// for a resolved [`FixPlan`].
 ///
-/// Security invariant (`BUG-036`): When the plan carries a signature-verified
+/// Security invariant: When the plan carries a signature-verified
 /// `LoadedPackage` (`proposal.jfx_package`), its own signed `metadata`
 /// (`category`, `package_id`, `name`/`title`, `description`, `tags`,
 /// `requires_admin`, `risk_level`) is ALWAYS unioned with the caller-supplied
@@ -2461,7 +2489,7 @@ fn recommend_backup_for_plan(
 
 /// Like [`recommend_backup_for_plan`], additionally inspecting the verified
 /// cached package from `ctx` when a `FixPlan::Package` (or `problem.fix_package_id`)
-/// lacks an in-memory `LoadedPackage` (e.g., legacy packages) (`BUG-036`).
+/// lacks an in-memory `LoadedPackage` (e.g., legacy packages).
 fn recommend_backup_for_plan_with_ctx(
   problem: &ProblemParams,
   plan: &FixPlan,
@@ -3151,7 +3179,7 @@ async fn handle_approve_and_execute_fix(
       }
       // Bind backup_recommendation strictly to the server-side PendingFixPlan
       // computed during `propose_fix` so caller-omitted or mutated approval
-      // params can never downgrade a malware-safe default (#193, FEAT-011).
+      // params can never downgrade a malware-safe default (#193).
       (entry.plan, entry.backup_recommendation)
     }
     None => {
@@ -3305,7 +3333,7 @@ fn map_discover_and_fix_result(
 
 /// Like [`discover_and_fix_dispatch`], passing optional caller problem/symptom
 /// context so `fix_flow` derives the post-routing [`BackupScope`] from the
-/// verified signed package metadata unioned with caller context (`BUG-036`).
+/// verified signed package metadata unioned with caller context.
 #[allow(clippy::too_many_arguments)]
 pub async fn discover_and_fix_dispatch_with_context(
   router: &crate::routing::DiagnosticRouter,
@@ -3326,7 +3354,7 @@ pub async fn discover_and_fix_dispatch_with_context(
 }
 
 /// Multi-key `discover_and_fix` core verifying packages against primary +
-/// validated rotation keys (`BUG-041`) with post-routing backup-scope resolution (`BUG-036`).
+/// validated rotation keys with post-routing backup-scope resolution.
 #[allow(clippy::too_many_arguments)]
 pub async fn discover_and_fix_dispatch_with_keys_and_context(
   router: &crate::routing::DiagnosticRouter,
@@ -3354,7 +3382,7 @@ pub async fn discover_and_fix_dispatch_with_keys_and_context(
 }
 
 /// Multi-key `discover_and_fix` core verifying packages against primary +
-/// validated rotation keys (`BUG-041`).
+/// validated rotation keys.
 #[allow(clippy::too_many_arguments)]
 pub async fn discover_and_fix_dispatch_with_keys(
   router: &crate::routing::DiagnosticRouter,
@@ -3498,8 +3526,8 @@ async fn handle_discover_and_fix_in(
   // Preliminary symptom-only risk hint for consent audit logging. When
   // `requested_backup_scope` is `None`, the authoritative `BackupScope` is NOT
   // pre-frozen here — `fix_flow` derives it AFTER routing and Ed25519
-  // verification from the signed package metadata unioned with caller context
-  // (`BUG-036`).
+  // verification from the signed package metadata unioned with caller context.
+  //
   let pre_route_hint = crate::agent::snapshot::recommend_backup_scope(
     discover_category,
     None,
@@ -3537,7 +3565,7 @@ async fn handle_discover_and_fix_in(
   }
 
   // Resolve all trusted Ed25519 keys (primary trust anchor + validated system
-  // CatalogPolicyConfig rotation keys, fail-closed if empty or malformed — BUG-041).
+  // CatalogPolicyConfig rotation keys, fail-closed if empty or malformed).
   let trusted_keys = crate::cache::resolve_all_trusted_jfx_keys();
   if trusted_keys.is_empty() {
     // The resolver always falls back to a compiled-in default key (see
@@ -3587,7 +3615,7 @@ async fn handle_discover_and_fix_in(
   // Gates: local kill switch + remote catalog revocation check + validated
   // consent token. Leave backup_scope `None` when caller omitted it so
   // `fix_flow` derives it AFTER routing from verified signed package metadata
-  // unioned with caller context (`BUG-036`).
+  // unioned with caller context.
   let gates = crate::agent::executor::ExecutionGates::new(
     Some(crate::safety::kill_switch::KillSwitch::new(&base_dir)),
     crate::agent::executor::ConsentGate::token(consent_token.clone(), consent_token),
@@ -8532,7 +8560,7 @@ mod backup_scope_ipc_tests {
     );
   }
 
-  /// FEAT-015: IPC `scan` and `diagnose` responses expose matched active
+  /// IPC `scan` and `diagnose` responses expose matched active
   /// signature-pack findings with verified `fix_package_id`, enforce
   /// domain-boundary matching, mint zero consent tokens, and fail closed on
   /// tampered packs without crashing.

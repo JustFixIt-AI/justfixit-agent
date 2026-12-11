@@ -42,17 +42,17 @@ pub struct RepairLoopConfig {
   /// Agent base directory (e.g. `~/.justfixit`) used to evaluate BOTH the local
   /// `KILL_SWITCH` file and the remote signed catalog kill switch
   /// (`<base_dir>/cache/kill_switch.json`, ADR-018 Phase 2), as well as active
-  /// verified `.jfxsig.gz` signature packs (`ADR-018 Phase 4` / `FEAT-015`).
+  /// verified `.jfxsig.gz` signature packs (`ADR-018 Phase 4`).
   ///
   /// When `None`, defaults to `dirs::home_dir().map(|h| h.join(".justfixit"))`
   /// for kill-switch execution gates and disables automatic signature-pack
   /// loading in unit tests that do not supply a base directory.
   pub kill_switch_base_dir: Option<std::path::PathBuf>,
   /// Rollout ring used when loading active `.jfxsig.gz` signature packs under
-  /// `kill_switch_base_dir` (`FEAT-015`). Defaults to [`crate::cache::RolloutRing::Production`].
+  /// `kill_switch_base_dir`. Defaults to [`crate::cache::RolloutRing::Production`].
   pub signature_pack_ring: crate::cache::RolloutRing,
   /// Optional explicit trusted Ed25519 public keys (64-char hex) for verifying
-  /// active `.jfxsig.gz` signature packs (`FEAT-015`). When `None`, resolves
+  /// active `.jfxsig.gz` signature packs. When `None`, resolves
   /// keys from [`crate::cache::resolve_all_trusted_jfx_keys`].
   pub signature_pack_trusted_keys: Option<Vec<String>>,
 }
@@ -146,7 +146,7 @@ pub enum RepairAction {
   /// Circuit breaker is open — too many consecutive failures.
   CircuitBreakerOpen,
   /// Dry-run proposal: fix passed verification and safety gates, but no
-  /// snapshot or system modification occurred (`ISSUE-006`).
+  /// snapshot or system modification occurred.
   ///
   /// Distinct from [`RepairAction::FixApplied`] so neither the UI, durable
   /// state store, nor RAG/telemetry pipelines mistake a dry-run for a real fix.

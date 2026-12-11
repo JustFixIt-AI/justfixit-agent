@@ -47,6 +47,11 @@
       },
       {
         "step": 2,
+        "op": "CHECK_SERVICE status 'ClickToRunSvc'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'Creating system restore point before repair'",
         "on_fail": "CONTINUE"
       }
@@ -159,15 +164,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "007f27eae512ddcbcdcc1fa51dc0f55b362c808d0183cd99facb694fe63aac920215ff60c0c7fb865230fdec96f8a5a3a7a216559250bb9b9523699e5b6fc901",
+      "signature": "24ad027eb8fea0bf8acc492b429d7db06077bf3f138603382e85cabe3653d4e8ec4e01d51f9a691f7d60dc66b360414692e58f5c2819d3ca5a30ba5bf36b950b",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "007f27eae512ddcbcdcc1fa51dc0f55b362c808d0183cd99facb694fe63aac920215ff60c0c7fb865230fdec96f8a5a3a7a216559250bb9b9523699e5b6fc901",
+      "signature": "24ad027eb8fea0bf8acc492b429d7db06077bf3f138603382e85cabe3653d4e8ec4e01d51f9a691f7d60dc66b360414692e58f5c2819d3ca5a30ba5bf36b950b",
       "certificate": ""
     },
-    "content_hash": "sha256:fdebfb32708a80d66d17277bf0abc4d03cfe45bc9fe77c0209dd5059812c5295",
+    "content_hash": "sha256:bc79726ce8266be2f2956656aa8bdc6919f2d2ab771a4e448d13488e4df87926",
     "signature_format": "ed25519"
   }
 }

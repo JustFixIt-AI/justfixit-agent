@@ -27,7 +27,8 @@ pub mod trust;
 pub mod validator;
 
 pub use canonical::{
-  CanonicalError, canonical_package_bytes, recompute_content_hash, recompute_content_hash_sha384,
+  CanonicalError, MAX_CANONICAL_DEPTH, MAX_SAFE_INTEGER, canonical_package_bytes,
+  canonicalize_value, recompute_content_hash, recompute_content_hash_sha384,
 };
 pub use hybrid_v2::{
   HYBRID_V2_ALG, HYBRID_V2_DIGEST_ALG, HYBRID_V2_SIG_VERSION, HybridDomain, HybridKeyPairV2,
@@ -47,7 +48,9 @@ pub use operations::{
   ALL_OPERATION_NAMES, JfxOperation, WHITELISTED_SYSTEM_TOOLS, is_destructive, is_known_operation,
   is_read_only, is_restorative, operation_category,
 };
-pub use parser::{OnFailPolicy, ParseError, ParsedOperation, parse_operation};
+pub use parser::{
+  MAX_WAIT_SECONDS, MIN_WAIT_SECONDS, OnFailPolicy, ParseError, ParsedOperation, parse_operation,
+};
 pub use platform::{
   PlatformCommand, PlatformTranslator, TranslateError, detect_platform, is_denied_path,
 };

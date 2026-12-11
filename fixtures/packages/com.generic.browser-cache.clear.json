@@ -47,6 +47,16 @@
       },
       {
         "step": 2,
+        "op": "CHECK_NETWORK connectivity '1.1.1.1'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_PROCESS running 'chrome'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
         "op": "LOG 'Open browser tabs will not be affected, but cached content will be re-downloaded'",
         "on_fail": "CONTINUE"
       }
@@ -125,11 +135,16 @@
     "post_flight": [
       {
         "step": 1,
-        "op": "LOG 'All detected browser caches have been cleared.'",
+        "op": "VERIFY CHECK_NETWORK connectivity '1.1.1.1' == true ON_FAIL LOG_WARNING",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
+        "op": "LOG 'All detected browser caches have been cleared.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'Websites may load slightly slower on first visit as caches are rebuilt.'",
         "on_fail": "CONTINUE"
       }
@@ -153,15 +168,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "07af845f41bef7ee6071c2ac31f2e09740e939e960b1cbaed53b4aff325ace894b98f23c4d53003630f00c06fe1bdab6a91a2363354fa80f078e6cca3ce88e03",
+      "signature": "5eb00917274926ed5db79e60853d46379e40f529b9ca54343e460c7980c9ed70c9548e8c3757d0b223fba22c65e99ca037496e6c7920cc965ee62fa2a7f62a07",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "07af845f41bef7ee6071c2ac31f2e09740e939e960b1cbaed53b4aff325ace894b98f23c4d53003630f00c06fe1bdab6a91a2363354fa80f078e6cca3ce88e03",
+      "signature": "5eb00917274926ed5db79e60853d46379e40f529b9ca54343e460c7980c9ed70c9548e8c3757d0b223fba22c65e99ca037496e6c7920cc965ee62fa2a7f62a07",
       "certificate": ""
     },
-    "content_hash": "sha256:329b2d5037fe9bcda83a904115278cb248634d55bca672929c3e66729b7432ae",
+    "content_hash": "sha256:26d06a83d21fc64ce62d619a0ca103a9f87c343bfeed1e28d52f0fe1b29dc9fc",
     "signature_format": "ed25519"
   }
 }

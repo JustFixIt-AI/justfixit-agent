@@ -25,15 +25,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "bf74a4ab3f4dc806b0067d8530a8b51d7b5e4dead16ec3ebba2b91637d7e017cfca59d9ccf639cf6a9113d51c6ddc851cbeb5810049ed4a7871ad9be3d90dd0c",
-      "certificate": "production-ed25519-vendor-windows-search-fix"
+      "signature": "a2212812d61ce889e93de52bc1adee9b2f7f85d1691dfb8055e5cb37476f8c6c27dffbe56122dcbd2a3d276e05136c06473aa4bee18081bd568f6ca3fa895608",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "bf74a4ab3f4dc806b0067d8530a8b51d7b5e4dead16ec3ebba2b91637d7e017cfca59d9ccf639cf6a9113d51c6ddc851cbeb5810049ed4a7871ad9be3d90dd0c",
-      "certificate": "production-ed25519-platform-windows-search-fix"
+      "signature": "a2212812d61ce889e93de52bc1adee9b2f7f85d1691dfb8055e5cb37476f8c6c27dffbe56122dcbd2a3d276e05136c06473aa4bee18081bd568f6ca3fa895608",
+      "certificate": ""
     },
-    "content_hash": "sha256:c2ca81567e83184fc5c3709d68598de81ab1365f2e7b55bb0c9eeac2ef973a2a"
+    "content_hash": "sha256:2403224ae35be006d4556ed90fb5dfb6c0664f74adce82b46375a618891b8e20"
   },
   "diagnostics": {
     "detection_rules": [
@@ -47,64 +47,76 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting Windows Search indexing service reset'"
+      {
+        "step": 1,
+        "op": "LOG 'Starting Windows Search indexing service reset'",
+        "on_fail": "CONTINUE"
+      }
     ],
     "steps": [
       {
         "step": 1,
-        "action": "ENABLE_SERVICE 'WSearch'",
+        "op": "ENABLE_SERVICE 'WSearch'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 2,
-        "action": "STOP_SERVICE 'WSearch'",
+        "op": "STOP_SERVICE 'WSearch'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 30
       },
       {
         "step": 3,
-        "action": "WAIT 2",
+        "op": "WAIT 2",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "START_SERVICE 'WSearch'",
+        "op": "START_SERVICE 'WSearch'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 30
       },
       {
         "step": 5,
-        "action": "WAIT 3",
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "VERIFY CHECK_SERVICE status 'WSearch' == 'running' ON_FAIL ROLLBACK",
+        "op": "VERIFY CHECK_SERVICE status 'WSearch' == 'running' ON_FAIL ROLLBACK",
         "on_fail": "ROLLBACK"
       },
       {
         "step": 7,
-        "action": "LOG 'Windows Search service restarted successfully'",
+        "op": "LOG 'Windows Search service restarted successfully'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "VERIFY CHECK_SERVICE status 'WSearch' == 'running' ON_FAIL LOG_WARNING",
-      "LOG 'Windows Search has been reset. Try searching from the Start Menu now.'"
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'WSearch' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Windows Search has been reset. Try searching from the Start Menu now.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "START_SERVICE 'WSearch'",
+        "op": "START_SERVICE 'WSearch'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 2,
-        "action": "LOG 'Rollback complete - Windows Search service started'",
+        "op": "LOG 'Rollback complete - Windows Search service started'",
         "on_fail": "CONTINUE"
       }
     ]

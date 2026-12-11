@@ -42,6 +42,11 @@
       },
       {
         "step": 2,
+        "op": "CHECK_FILE exists '~/Library/Mail'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'Mail will be closed during this fix. No emails will be lost.'",
         "on_fail": "CONTINUE"
       }
@@ -148,15 +153,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "bf347aa6093743b0d47c0c1578e49560b854a59f308260c241104f9c37fecebcd5a2617b2fd52870580cdfecedd366c4643342c72f4a83203002e2355b8ffa0a",
+      "signature": "82e82539ffa257550e31c3804f9f541ca95f40fedc127f03b2c4fa0920a7ac3173a0287249ad7ba2c981d08e39ae31913c258ac530bcba3efc2974aa0ea3f608",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "bf347aa6093743b0d47c0c1578e49560b854a59f308260c241104f9c37fecebcd5a2617b2fd52870580cdfecedd366c4643342c72f4a83203002e2355b8ffa0a",
+      "signature": "82e82539ffa257550e31c3804f9f541ca95f40fedc127f03b2c4fa0920a7ac3173a0287249ad7ba2c981d08e39ae31913c258ac530bcba3efc2974aa0ea3f608",
       "certificate": ""
     },
-    "content_hash": "sha256:05f45702f2511221eda896507645c38bc7e3712ff9f39b69fa4ffadbf2d1984d",
+    "content_hash": "sha256:f1ecf31a6e23a4e475543a6caaa0bcd1ae94a7c542cfd4dd5ecf86562ebae2f5",
     "signature_format": "ed25519"
   }
 }

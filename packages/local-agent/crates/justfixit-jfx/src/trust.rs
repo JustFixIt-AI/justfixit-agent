@@ -189,7 +189,7 @@ pub fn install_signed_key_rotation(
 /// anchor and wall-clock timestamp.
 ///
 /// Enforces monotonic `issued_at_unix` so an older unexpired rotation can never
-/// downgrade or overwrite a newer active rotation (`BUG-031`).
+/// downgrade or overwrite a newer active rotation.
 pub fn install_signed_key_rotation_at(
   rotation: &SignedKeyRotation,
   outgoing_anchor_hex: &str,
@@ -235,7 +235,7 @@ pub fn load_and_install_rotation_file(
 ///
 /// Opens directly with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` on Unix and reads
 /// via bounded `.take(MAX_ROTATION_FILE_BYTES + 1)` to eliminate symlink/size
-/// TOCTOU races (`BUG-031`). Only `ErrorKind::NotFound` maps to `Ok(None)`;
+/// TOCTOU races. Only `ErrorKind::NotFound` maps to `Ok(None)`;
 /// all other I/O or JSON parse errors fail closed with [`KeyRotationError::Io`]
 /// or [`KeyRotationError::InvalidPayload`].
 pub fn load_and_install_rotation_file_at(
@@ -345,6 +345,8 @@ const RETIRED_DEV_FIXTURE_PUBLIC_KEYS: &[&str] = &[
   "72f8a0433dbc8c6603d87b3bc85fcc38fb1fba1dc76d9ab944ca77dc3a30dc00",
   "e15313af7da27bdb32b05cc11fb125c0c4380878541bacb942509b7e6791bfa5",
   "b3d3c0a91c008ea2ade8bd81844e89b58df69ba5e64c656d803c51b1eb1170a7",
+  "23515ed0e6361dc8f30259d50ae6818534a6f1166f92fdb91b7d7db7b1a50c85",
+  "68cdbbbb03cbfa106280766b1be667b65ba845d01c8a42b9901a34d00048f9f4",
 ];
 
 /// Return `true` for keys that must never verify anything in a release build.
@@ -759,7 +761,7 @@ mod tests {
       key_v2_hex
     );
 
-    // Older unexpired rotation MUST be rejected (monotonic issued_at_unix, BUG-031)
+    // Older unexpired rotation MUST be rejected (monotonic issued_at_unix)
     assert_eq!(
       install_signed_key_rotation_at(&older, &outgoing_hex, now),
       Err(KeyRotationError::RollbackRejected)

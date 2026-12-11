@@ -209,7 +209,7 @@ pub struct PersistenceDiff {
 /// Snapshot a persistence directory into a set of content SHA-256 hashes.
 ///
 /// Rejects symlinks on `dir`, its ancestors, and any child entries, and reads
-/// each regular file via `O_NOFOLLOW` with a 16 MiB cap (`BUG-030`).
+/// each regular file via `O_NOFOLLOW` with a 16 MiB cap.
 pub fn snapshot_persistence_hashes(dir: &Path) -> BTreeSet<String> {
   let mut hashes = BTreeSet::new();
   if verify_no_symlinks_on_existing_ancestors(dir).is_err() || !is_real_dir(dir) {

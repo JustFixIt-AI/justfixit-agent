@@ -27,19 +27,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "a76a67e9edece4a7c43d277bf4b51f3883c97bb5cdc177f7a96867d30546a072fa70ba2cd906752eb48bd33f1ec0d745d0c81e6cb3d80eb21276a2930bc47d01",
-      "certificate": "test-certificate-vendor-windowserver-fix"
+      "signature": "ec50e6de62f8e3f82bdee8c084d1fde6cf5805e204425bd75e19304ddde40a75716ad7cb20cea5ad7fb3bea71f5075f16fafcd39526117b419eaf0fc82bf6809",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "a76a67e9edece4a7c43d277bf4b51f3883c97bb5cdc177f7a96867d30546a072fa70ba2cd906752eb48bd33f1ec0d745d0c81e6cb3d80eb21276a2930bc47d01",
-      "certificate": "test-certificate-platform-windowserver-fix"
+      "signature": "ec50e6de62f8e3f82bdee8c084d1fde6cf5805e204425bd75e19304ddde40a75716ad7cb20cea5ad7fb3bea71f5075f16fafcd39526117b419eaf0fc82bf6809",
+      "certificate": ""
     },
-    "content_hash": "sha256:f27da24659500b85d46d6676e2a879eaeeeaa5fa52cc3be7a3d0b0ec392f5161"
+    "content_hash": "sha256:fec073a77e0b977e0e2a6a0fbe3906b7fe4f78013b7da4c9eee3bacc8fd4a12d"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_DISK '/' 1 == true"
+      "CHECK_DISK space '/' 1 == true"
     ],
     "applies_when": "ANY"
   },

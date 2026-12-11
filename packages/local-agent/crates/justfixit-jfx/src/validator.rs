@@ -133,19 +133,39 @@ pub fn validate_package(json: &Value) -> Result<ValidationResult, ValidatorError
 
   // ─── Phase 2: Semantic validation ────────────────────────────
 
+  // Optional provenance block validation (fail-closed when present).
+  if let Some(provenance) = obj.get("provenance") {
+    validate_provenance(provenance, &mut errors);
+  }
+
   let security = DeniedPathsConfig::default();
+
+  // Pre-compute whether every `STOP_SERVICE 'cryptsvc'` in execution appears
+  // strictly before an unconditional (`if_depth == 0`) `START_SERVICE` /
+  // `RESTART_SERVICE 'cryptsvc'`, AND `rollback` has at least one unconditional
+  // `START_SERVICE` / `RESTART_SERVICE 'cryptsvc'`. Rollback itself is NEVER
+  // permitted to stop `cryptsvc` (`has_cryptsvc_restore = false`).
+  let has_cryptsvc_restore =
+    execution.is_some_and(|exec| cryptsvc_stop_pairing_is_valid(exec, obj.get("rollback")));
 
   // Validate all operation strings in execution steps
   if let Some(exec) = execution {
-    validate_operations_in_execution(exec, &security, &mut errors, &mut warnings);
+    validate_operations_in_execution(
+      exec,
+      &security,
+      has_cryptsvc_restore,
+      &mut errors,
+      &mut warnings,
+    );
   }
 
-  // Validate rollback operations
+  // Validate rollback operations (rollback must never stop `cryptsvc`).
   if let Some(rollback) = obj.get("rollback") {
     validate_operations_in_section(
       rollback,
       "$.rollback",
       &security,
+      false,
       &mut errors,
       &mut warnings,
     );
@@ -407,6 +427,163 @@ fn validate_rollback(rollback: &Value, errors: &mut Vec<ValidationError>) {
   }
 }
 
+/// Allowed `provenance.source` and `provenance.generated_by` enum values.
+const VALID_PROVENANCE_SOURCES: &[&str] = &["pipeline", "human"];
+
+/// Validate an optional top-level `provenance` block fail-closed.
+///
+/// Absence or `null` is valid. When present, `provenance` must be an object,
+/// must not carry internal host metadata (`worker_host`), and must declare a
+/// strictly allowlisted `source` or `generated_by` (`"pipeline"` or `"human"`).
+fn validate_provenance(provenance: &Value, errors: &mut Vec<ValidationError>) {
+  if provenance.is_null() {
+    return;
+  }
+  let Some(obj) = provenance.as_object() else {
+    errors.push(ValidationError {
+      path: "$.provenance".into(),
+      message: "provenance must be an object".into(),
+    });
+    return;
+  };
+
+  if obj.contains_key("worker_host") {
+    errors.push(ValidationError {
+      path: "$.provenance.worker_host".into(),
+      message: "provenance.worker_host is forbidden (internal host metadata)".into(),
+    });
+  }
+
+  let mut has_origin_field = false;
+  for field in ["source", "generated_by"] {
+    if let Some(val) = obj.get(field) {
+      has_origin_field = true;
+      match val.as_str() {
+        Some(s) if VALID_PROVENANCE_SOURCES.contains(&s) => {}
+        Some(other) => {
+          errors.push(ValidationError {
+            path: format!("$.provenance.{field}"),
+            message: format!(
+              "invalid provenance.{field} '{other}', must be one of: {}",
+              VALID_PROVENANCE_SOURCES.join(", ")
+            ),
+          });
+        }
+        None => {
+          errors.push(ValidationError {
+            path: format!("$.provenance.{field}"),
+            message: format!("provenance.{field} must be a string"),
+          });
+        }
+      }
+    }
+  }
+
+  if !has_origin_field {
+    errors.push(ValidationError {
+      path: "$.provenance".into(),
+      message: format!(
+        "provenance must specify 'source' or 'generated_by' (one of: {})",
+        VALID_PROVENANCE_SOURCES.join(", ")
+      ),
+    });
+  }
+
+  if let Some(generated_at) = obj.get("generated_at") {
+    if generated_at.as_str().is_none_or(|s| s.trim().is_empty()) {
+      errors.push(ValidationError {
+        path: "$.provenance.generated_at".into(),
+        message: "provenance.generated_at must be a non-empty string".into(),
+      });
+    }
+  }
+}
+
+/// Verify ordered, unconditional `cryptsvc` restoration across `execution` and
+/// `rollback`:
+/// 1. `rollback` MUST contain at least one unconditional (`if_depth == 0`)
+///    `START_SERVICE 'cryptsvc'` or `RESTART_SERVICE 'cryptsvc'`.
+/// 2. In `execution` (`pre_flight` -> `steps` -> `post_flight`), EVERY
+///    `STOP_SERVICE 'cryptsvc'` MUST be followed by a subsequent unconditional
+///    (`if_depth == 0`) `START_SERVICE 'cryptsvc'` or `RESTART_SERVICE 'cryptsvc'`.
+fn cryptsvc_stop_pairing_is_valid(exec: &Value, rollback: Option<&Value>) -> bool {
+  let Some(rb) = rollback else {
+    return false;
+  };
+
+  let mut rb_if_depth = 0usize;
+  let mut rb_restores_unconditionally = false;
+  for raw_op in collect_operation_strings(rb) {
+    let Ok(parsed) = parse_operation(&raw_op) else {
+      continue;
+    };
+    match &parsed.operation {
+      crate::operations::JfxOperation::If { .. } => rb_if_depth += 1,
+      crate::operations::JfxOperation::EndIf => rb_if_depth = rb_if_depth.saturating_sub(1),
+      crate::operations::JfxOperation::StartService { name }
+      | crate::operations::JfxOperation::RestartService { name }
+        if rb_if_depth == 0 && crate::platform::is_transient_stop_exempt_service(name) =>
+      {
+        rb_restores_unconditionally = true;
+      }
+      _ => {}
+    }
+  }
+  if !rb_restores_unconditionally {
+    return false;
+  }
+
+  let mut exec_if_depth = 0usize;
+  let mut unrestored_stop = false;
+  for raw_op in collect_operation_strings(exec) {
+    let Ok(parsed) = parse_operation(&raw_op) else {
+      continue;
+    };
+    match &parsed.operation {
+      crate::operations::JfxOperation::If { .. } => exec_if_depth += 1,
+      crate::operations::JfxOperation::EndIf => exec_if_depth = exec_if_depth.saturating_sub(1),
+      crate::operations::JfxOperation::StopService { name }
+        if crate::platform::is_transient_stop_exempt_service(name) =>
+      {
+        unrestored_stop = true;
+      }
+      crate::operations::JfxOperation::StartService { name }
+      | crate::operations::JfxOperation::RestartService { name }
+        if exec_if_depth == 0 && crate::platform::is_transient_stop_exempt_service(name) =>
+      {
+        unrestored_stop = false;
+      }
+      _ => {}
+    }
+  }
+
+  !unrestored_stop
+}
+
+/// Validate a step object's optional `on_fail` field as a hard error when invalid.
+fn validate_step_on_fail(step: &Value, step_path: &str, errors: &mut Vec<ValidationError>) {
+  if let Some(on_fail_val) = step.get("on_fail") {
+    match on_fail_val.as_str() {
+      Some(on_fail) if VALID_ON_FAIL.contains(&on_fail) => {}
+      Some(other) => {
+        errors.push(ValidationError {
+          path: format!("{step_path}.on_fail"),
+          message: format!(
+            "unrecognized on_fail '{other}', must be one of: {}",
+            VALID_ON_FAIL.join(", ")
+          ),
+        });
+      }
+      None => {
+        errors.push(ValidationError {
+          path: format!("{step_path}.on_fail"),
+          message: "on_fail must be a string".into(),
+        });
+      }
+    }
+  }
+}
+
 fn extract_operation_string(step: &Value) -> Option<&str> {
   step
     .get("op")
@@ -417,25 +594,25 @@ fn extract_operation_string(step: &Value) -> Option<&str> {
 fn validate_operations_in_execution(
   exec: &Value,
   security: &DeniedPathsConfig,
+  has_cryptsvc_restore: bool,
   errors: &mut Vec<ValidationError>,
-  warnings: &mut Vec<String>,
+  _warnings: &mut Vec<String>,
 ) {
   if let Some(obj) = exec.as_object() {
     // Validate pre_flight
     if let Some(pre) = obj.get("pre_flight") {
       if let Some(arr) = pre.as_array() {
         for (i, step) in arr.iter().enumerate() {
+          let step_path = format!("$.execution.pre_flight[{i}]");
           if let Some(s) = step.as_str() {
-            validate_single_operation(s, &format!("$.execution.pre_flight[{i}]"), security, errors);
-            check_wildcard_delete(s, &format!("$.execution.pre_flight[{i}]"), errors);
+            validate_single_operation(s, &step_path, security, has_cryptsvc_restore, errors);
+            check_wildcard_delete(s, &step_path, errors);
           } else if let Some(op) = extract_operation_string(step) {
-            validate_single_operation(
-              op,
-              &format!("$.execution.pre_flight[{i}]"),
-              security,
-              errors,
-            );
-            check_wildcard_delete(op, &format!("$.execution.pre_flight[{i}]"), errors);
+            validate_single_operation(op, &step_path, security, has_cryptsvc_restore, errors);
+            check_wildcard_delete(op, &step_path, errors);
+          }
+          if step.is_object() {
+            validate_step_on_fail(step, &step_path, errors);
           }
         }
       }
@@ -444,31 +621,27 @@ fn validate_operations_in_execution(
     // Validate steps
     if let Some(steps) = obj.get("steps").and_then(|v| v.as_array()) {
       for (i, step) in steps.iter().enumerate() {
+        let step_path = format!("$.execution.steps[{i}]");
         if let Some(s) = step.as_str() {
-          validate_single_operation(s, &format!("$.execution.steps[{i}]"), security, errors);
-          check_wildcard_delete(s, &format!("$.execution.steps[{i}]"), errors);
+          validate_single_operation(s, &step_path, security, has_cryptsvc_restore, errors);
+          check_wildcard_delete(s, &step_path, errors);
         } else if let Some(op) = extract_operation_string(step) {
-          validate_single_operation(op, &format!("$.execution.steps[{i}]"), security, errors);
-          check_wildcard_delete(op, &format!("$.execution.steps[{i}]"), errors);
+          validate_single_operation(op, &step_path, security, has_cryptsvc_restore, errors);
+          check_wildcard_delete(op, &step_path, errors);
         }
 
         // Validate step.verify if present (must be a $var expression or read-only operation)
         if let Some(verify_str) = step.get("verify").and_then(|v| v.as_str()) {
           validate_condition_expression(
             verify_str,
-            &format!("$.execution.steps[{i}].verify"),
+            &format!("{step_path}.verify"),
             security,
             errors,
           );
         }
 
-        // Validate on_fail if present
-        if let Some(on_fail) = step.get("on_fail").and_then(|v| v.as_str()) {
-          if !VALID_ON_FAIL.contains(&on_fail) {
-            warnings.push(format!(
-              "unrecognized on_fail '{on_fail}' at $.execution.steps[{i}]"
-            ));
-          }
+        if step.is_object() {
+          validate_step_on_fail(step, &step_path, errors);
         }
       }
     }
@@ -477,42 +650,35 @@ fn validate_operations_in_execution(
     if let Some(post) = obj.get("post_flight") {
       if let Some(arr) = post.as_array() {
         for (i, step) in arr.iter().enumerate() {
+          let step_path = format!("$.execution.post_flight[{i}]");
           if let Some(s) = step.as_str() {
-            validate_single_operation(
-              s,
-              &format!("$.execution.post_flight[{i}]"),
-              security,
-              errors,
-            );
-            check_wildcard_delete(s, &format!("$.execution.post_flight[{i}]"), errors);
+            validate_single_operation(s, &step_path, security, has_cryptsvc_restore, errors);
+            check_wildcard_delete(s, &step_path, errors);
           } else if let Some(op) = extract_operation_string(step) {
-            validate_single_operation(
-              op,
-              &format!("$.execution.post_flight[{i}]"),
-              security,
-              errors,
-            );
-            check_wildcard_delete(op, &format!("$.execution.post_flight[{i}]"), errors);
+            validate_single_operation(op, &step_path, security, has_cryptsvc_restore, errors);
+            check_wildcard_delete(op, &step_path, errors);
+          }
+          if step.is_object() {
+            validate_step_on_fail(step, &step_path, errors);
           }
         }
       }
     }
   } else if let Some(arr) = exec.as_array() {
     for (i, step) in arr.iter().enumerate() {
+      let step_path = format!("$.steps[{i}]");
       if let Some(s) = step.as_str() {
-        validate_single_operation(s, &format!("$.steps[{i}]"), security, errors);
-        check_wildcard_delete(s, &format!("$.steps[{i}]"), errors);
+        validate_single_operation(s, &step_path, security, has_cryptsvc_restore, errors);
+        check_wildcard_delete(s, &step_path, errors);
       } else if let Some(op) = extract_operation_string(step) {
-        validate_single_operation(op, &format!("$.steps[{i}]"), security, errors);
-        check_wildcard_delete(op, &format!("$.steps[{i}]"), errors);
+        validate_single_operation(op, &step_path, security, has_cryptsvc_restore, errors);
+        check_wildcard_delete(op, &step_path, errors);
       }
       if let Some(verify_str) = step.get("verify").and_then(|v| v.as_str()) {
-        validate_condition_expression(
-          verify_str,
-          &format!("$.steps[{i}].verify"),
-          security,
-          errors,
-        );
+        validate_condition_expression(verify_str, &format!("{step_path}.verify"), security, errors);
+      }
+      if step.is_object() {
+        validate_step_on_fail(step, &step_path, errors);
       }
     }
   }
@@ -522,29 +688,38 @@ fn validate_operations_in_section(
   section: &Value,
   path_prefix: &str,
   security: &DeniedPathsConfig,
+  has_cryptsvc_restore: bool,
   errors: &mut Vec<ValidationError>,
   _warnings: &mut Vec<String>,
 ) {
   if let Some(obj) = section.as_object() {
     if let Some(steps) = obj.get("steps").and_then(|v| v.as_array()) {
       for (i, step) in steps.iter().enumerate() {
+        let step_path = format!("{path_prefix}.steps[{i}]");
         if let Some(s) = step.as_str() {
-          validate_single_operation(s, &format!("{path_prefix}.steps[{i}]"), security, errors);
-          check_wildcard_delete(s, &format!("{path_prefix}.steps[{i}]"), errors);
+          validate_single_operation(s, &step_path, security, has_cryptsvc_restore, errors);
+          check_wildcard_delete(s, &step_path, errors);
         } else if let Some(op) = extract_operation_string(step) {
-          validate_single_operation(op, &format!("{path_prefix}.steps[{i}]"), security, errors);
-          check_wildcard_delete(op, &format!("{path_prefix}.steps[{i}]"), errors);
+          validate_single_operation(op, &step_path, security, has_cryptsvc_restore, errors);
+          check_wildcard_delete(op, &step_path, errors);
+        }
+        if step.is_object() {
+          validate_step_on_fail(step, &step_path, errors);
         }
       }
     }
   } else if let Some(arr) = section.as_array() {
     for (i, step) in arr.iter().enumerate() {
+      let step_path = format!("{path_prefix}[{i}]");
       if let Some(s) = step.as_str() {
-        validate_single_operation(s, &format!("{path_prefix}[{i}]"), security, errors);
-        check_wildcard_delete(s, &format!("{path_prefix}[{i}]"), errors);
+        validate_single_operation(s, &step_path, security, has_cryptsvc_restore, errors);
+        check_wildcard_delete(s, &step_path, errors);
       } else if let Some(op) = extract_operation_string(step) {
-        validate_single_operation(op, &format!("{path_prefix}[{i}]"), security, errors);
-        check_wildcard_delete(op, &format!("{path_prefix}[{i}]"), errors);
+        validate_single_operation(op, &step_path, security, has_cryptsvc_restore, errors);
+        check_wildcard_delete(op, &step_path, errors);
+      }
+      if step.is_object() {
+        validate_step_on_fail(step, &step_path, errors);
       }
     }
   }
@@ -694,6 +869,7 @@ fn validate_single_operation(
   op_str: &str,
   path: &str,
   security: &DeniedPathsConfig,
+  has_cryptsvc_restore: bool,
   errors: &mut Vec<ValidationError>,
 ) {
   // Check operation string length
@@ -743,20 +919,128 @@ fn validate_single_operation(
     }
   }
 
-  // Enforce WHITELISTED_SYSTEM_TOOLS on RUN_SYSTEM_TOOL (#187)
-  if let crate::operations::JfxOperation::RunSystemTool { tool, args } = &parsed.operation {
-    if let Err(e) = crate::platform::validate_system_tool(tool) {
+  // Enforce per-tool allowlists and critical OS service/process/registry denylists.
+  match &parsed.operation {
+    crate::operations::JfxOperation::RunSystemTool { tool, args } => {
+      match crate::platform::validate_system_tool(tool) {
+        Ok(canonical) => {
+          if let Err(e) = crate::platform::validate_system_tool_invocation(canonical, args) {
+            errors.push(ValidationError {
+              path: path.to_string(),
+              message: format!("{e}"),
+            });
+          }
+        }
+        Err(e) => {
+          errors.push(ValidationError {
+            path: path.to_string(),
+            message: format!("{e}"),
+          });
+          if let Err(arg_err) = crate::platform::validate_system_tool_args(args) {
+            errors.push(ValidationError {
+              path: path.to_string(),
+              message: format!("{arg_err}"),
+            });
+          }
+        }
+      }
+    }
+    crate::operations::JfxOperation::DeleteFile { path: target } => {
+      if target.contains('*') || target.contains('?') {
+        errors.push(ValidationError {
+          path: path.to_string(),
+          message: format!("DELETE_FILE wildcard characters ('*' or '?') are forbidden: {target}"),
+        });
+      }
+    }
+    crate::operations::JfxOperation::StartService { name }
+    | crate::operations::JfxOperation::RestartService { name }
+    | crate::operations::JfxOperation::EnableService { name } => {
+      if crate::platform::is_forbidden_systemd_target(name) {
+        errors.push(ValidationError {
+          path: path.to_string(),
+          message: format!(
+            "{} on forbidden systemd target '{name}' is forbidden",
+            parsed.operation.operation_name()
+          ),
+        });
+      }
+    }
+    crate::operations::JfxOperation::StopService { name } => {
+      if crate::platform::is_forbidden_systemd_target(name) {
+        errors.push(ValidationError {
+          path: path.to_string(),
+          message: format!("STOP_SERVICE on forbidden systemd target '{name}' is forbidden"),
+        });
+      } else if crate::platform::is_protected_systemd_unit(name) {
+        let allowed_transient =
+          crate::platform::is_transient_stop_exempt_service(name) && has_cryptsvc_restore;
+        if !allowed_transient {
+          errors.push(ValidationError {
+            path: path.to_string(),
+            message: format!("STOP_SERVICE on critical service '{name}' is forbidden"),
+          });
+        }
+      }
+    }
+    crate::operations::JfxOperation::DisableService { name } => {
+      if crate::platform::is_forbidden_systemd_target(name) {
+        errors.push(ValidationError {
+          path: path.to_string(),
+          message: format!("DISABLE_SERVICE on forbidden systemd target '{name}' is forbidden"),
+        });
+      } else if crate::platform::is_protected_systemd_unit(name) {
+        errors.push(ValidationError {
+          path: path.to_string(),
+          message: format!("DISABLE_SERVICE on critical service '{name}' is forbidden"),
+        });
+      }
+    }
+    crate::operations::JfxOperation::KillProcess { name }
+    | crate::operations::JfxOperation::StopProcess { name } => {
+      if crate::platform::is_critical_process(name) {
+        errors.push(ValidationError {
+          path: path.to_string(),
+          message: format!(
+            "{} on critical process '{name}' is forbidden",
+            parsed.operation.operation_name()
+          ),
+        });
+      }
+    }
+    crate::operations::JfxOperation::SetRegistry {
+      path: reg_path,
+      key,
+      ..
+    } => {
+      if let Err(e) = crate::platform::validate_set_registry_target(reg_path, key) {
+        errors.push(ValidationError {
+          path: path.to_string(),
+          message: format!("{e}"),
+        });
+      }
+    }
+    crate::operations::JfxOperation::DeleteRegistry { path: reg_path } => {
+      if let Err(e) = crate::platform::validate_delete_registry_target(reg_path) {
+        errors.push(ValidationError {
+          path: path.to_string(),
+          message: format!("{e}"),
+        });
+      }
+    }
+    crate::operations::JfxOperation::Wait { seconds }
+      if !(crate::parser::MIN_WAIT_SECONDS..=crate::parser::MAX_WAIT_SECONDS).contains(seconds) =>
+    {
       errors.push(ValidationError {
         path: path.to_string(),
-        message: format!("{e}"),
+        message: format!(
+          "WAIT duration {seconds}s out of allowed range ({}..={}s)",
+          crate::parser::MIN_WAIT_SECONDS,
+          crate::parser::MAX_WAIT_SECONDS
+        ),
       });
     }
-    if let Err(e) = crate::platform::validate_system_tool_args(args) {
-      errors.push(ValidationError {
-        path: path.to_string(),
-        message: format!("{e}"),
-      });
-    }
+    _ => {}
   }
 
   // Enforce read-only condition/criteria in IF and VERIFY (#188)
@@ -967,12 +1251,21 @@ fn check_wildcard_delete(op_str: &str, path: &str, errors: &mut Vec<ValidationEr
     return;
   }
 
-  // Catch DELETE_FILE targeting root (`/` or `/*` or `\*`)
+  // Catch DELETE_FILE targeting root (`/` or `/*` or `\*`) or ANY wildcard (`*` / `?`)
   if upper.contains("DELETE_FILE") {
     let tokens = crate::security::denied_paths::extract_path_tokens(op_str);
     for token in &tokens {
+      if token.contains('*') || token.contains('?') {
+        errors.push(ValidationError {
+          path: path.to_string(),
+          message: format!(
+            "wildcard delete detected: DELETE_FILE path must not contain '*' or '?': {token}"
+          ),
+        });
+        return;
+      }
       let t = token.trim_matches(|c: char| c == '/' || c == '\\' || c.is_whitespace());
-      if t.is_empty() || t == "*" {
+      if t.is_empty() {
         errors.push(ValidationError {
           path: path.to_string(),
           message: "wildcard delete detected: operation targets root path".into(),
@@ -1961,6 +2254,365 @@ mod tests {
     assert!(
       !validate_package(&pkg7).unwrap().is_valid,
       "root wildcard delete in rollback must be rejected"
+    );
+  }
+
+  #[test]
+  fn validator_rejects_all_delete_file_wildcards() {
+    for op in [
+      r"DELETE_FILE 'C:\Users\*\Documents'",
+      "DELETE_FILE '/tmp/a?b'",
+      "DELETE_FILE '/tmp/*.log'",
+      "DELETE_FILE '/var/tmp/cache-??.db'",
+    ] {
+      let mut pkg = valid_package();
+      pkg["execution"]["steps"] = json!([
+        { "step": 1, "op": op, "on_fail": "ABORT" }
+      ]);
+      pkg["rollback"]["steps"] = json!([
+        { "step": 1, "op": "RESTORE_FILE '/tmp/backup.db'", "on_fail": "CONTINUE" }
+      ]);
+      let res = validate_package(&pkg).unwrap();
+      assert!(!res.is_valid, "expected wildcard delete '{op}' to fail");
+    }
+  }
+
+  #[test]
+  fn validator_enforces_per_tool_system_tool_argv_allowlists() {
+    let blocked_ops = [
+      "RUN_SYSTEM_TOOL 'diskutil' 'eraseDisk APFS Untitled disk0'",
+      "RUN_SYSTEM_TOOL 'diskutil' 'apfs deleteVolume disk1s1'",
+      "RUN_SYSTEM_TOOL 'diskutil' 'unmountDisk force disk1'",
+      "RUN_SYSTEM_TOOL 'spctl' '--master-disable'",
+      "RUN_SYSTEM_TOOL 'spctl' '--add /tmp/evil.app'",
+      "RUN_SYSTEM_TOOL 'nvram' '-c'",
+      "RUN_SYSTEM_TOOL 'nvram' '-d boot-args'",
+      "RUN_SYSTEM_TOOL 'netsh' 'advfirewall set allprofiles state off'",
+      "RUN_SYSTEM_TOOL 'netsh' 'firewall set opmode disable'",
+      "RUN_SYSTEM_TOOL 'systemctl' 'mask sshd'",
+      "RUN_SYSTEM_TOOL 'systemctl' 'disable firewalld'",
+      "RUN_SYSTEM_TOOL 'systemctl' 'poweroff'",
+      "RUN_SYSTEM_TOOL 'tmutil' 'deletelocalsnapshots 2026-01-01'",
+      "RUN_SYSTEM_TOOL 'tmutil' 'disable'",
+      "RUN_SYSTEM_TOOL 'dism' '/Online /Disable-Feature /FeatureName:Defender'",
+      "RUN_SYSTEM_TOOL 'dism' '/Apply-Image /ImageFile:evil.wim'",
+      "RUN_SYSTEM_TOOL 'journalctl' '--vacuum-size=1M'",
+      "RUN_SYSTEM_TOOL 'journalctl' '--vacuum-time=1s'",
+      "RUN_SYSTEM_TOOL 'journalctl' '--vacuum-files=1'",
+      "RUN_SYSTEM_TOOL 'journalctl' '--rotate'",
+      "RUN_SYSTEM_TOOL 'journalctl' '--flush'",
+      "RUN_SYSTEM_TOOL 'journalctl' '--relinquish-var'",
+    ];
+
+    for op in blocked_ops {
+      let mut pkg = valid_package();
+      pkg["execution"]["steps"] = json!([
+        { "step": 1, "op": op, "on_fail": "ABORT" }
+      ]);
+      pkg["rollback"]["steps"] = json!([
+        { "step": 1, "op": "RESTART_SERVICE 'cups'", "on_fail": "CONTINUE" }
+      ]);
+      let res = validate_package(&pkg).unwrap();
+      assert!(
+        !res.is_valid,
+        "expected dangerous RUN_SYSTEM_TOOL '{op}' to be rejected"
+      );
+    }
+  }
+
+  #[test]
+  fn validator_blocks_critical_services_processes_and_registry_keys() {
+    // Critical STOP_SERVICE / DISABLE_SERVICE
+    for op in [
+      "STOP_SERVICE 'WinDefend'",
+      "STOP_SERVICE 'mpssvc'",
+      "STOP_SERVICE 'sshd'",
+      "STOP_SERVICE 'com.apple.endpointsecurity'",
+      "STOP_SERVICE 'cryptsvc'", // standalone without paired START_SERVICE
+      "DISABLE_SERVICE 'WinDefend'",
+      "DISABLE_SERVICE 'cryptsvc'",
+      "DISABLE_SERVICE 'firewalld'",
+      "DISABLE_SERVICE 'auditd'",
+    ] {
+      let mut pkg = valid_package();
+      pkg["execution"]["steps"] = json!([{ "step": 1, "op": op, "on_fail": "ABORT" }]);
+      pkg["rollback"]["steps"] =
+        json!([{ "step": 1, "op": "START_SERVICE 'Spooler'", "on_fail": "CONTINUE" }]);
+      assert!(
+        !validate_package(&pkg).unwrap().is_valid,
+        "expected critical service op '{op}' to be rejected"
+      );
+    }
+
+    // Transient STOP_SERVICE 'cryptsvc' paired with START_SERVICE 'cryptsvc' in exec + rollback passes
+    let mut wu_pkg = valid_package();
+    wu_pkg["execution"]["steps"] = json!([
+      { "step": 1, "op": "STOP_SERVICE 'cryptsvc'", "on_fail": "CONTINUE" },
+      { "step": 2, "op": "START_SERVICE 'cryptsvc'", "on_fail": "ROLLBACK" }
+    ]);
+    wu_pkg["rollback"]["steps"] = json!([
+      { "step": 1, "op": "START_SERVICE 'cryptsvc'", "on_fail": "CONTINUE" }
+    ]);
+    let wu_res = validate_package(&wu_pkg).unwrap();
+    assert!(
+      wu_res.is_valid,
+      "paired transient cryptsvc reset should pass: {:?}",
+      wu_res.errors
+    );
+
+    // Even with START_SERVICE in rollback, DISABLE_SERVICE 'cryptsvc' is ALWAYS rejected
+    wu_pkg["execution"]["steps"] = json!([
+      { "step": 1, "op": "DISABLE_SERVICE 'cryptsvc'", "on_fail": "ABORT" },
+      { "step": 2, "op": "START_SERVICE 'cryptsvc'", "on_fail": "ROLLBACK" }
+    ]);
+    assert!(
+      !validate_package(&wu_pkg).unwrap().is_valid,
+      "DISABLE_SERVICE 'cryptsvc' must always be rejected"
+    );
+
+    // Critical KILL_PROCESS (with and without .exe)
+    for op in [
+      "KILL_PROCESS 'lsass.exe'",
+      "KILL_PROCESS 'LSASS'",
+      "KILL_PROCESS 'MsMpEng.exe'",
+      "KILL_PROCESS 'launchd'",
+      "KILL_PROCESS 'systemd'",
+      "KILL_PROCESS 'sshd'",
+    ] {
+      let mut pkg = valid_package();
+      pkg["execution"]["steps"] = json!([{ "step": 1, "op": op, "on_fail": "ABORT" }]);
+      assert!(
+        !validate_package(&pkg).unwrap().is_valid,
+        "expected critical KILL_PROCESS '{op}' to be rejected"
+      );
+    }
+
+    // Critical SET_REGISTRY and DELETE_REGISTRY + shallow DELETE_REGISTRY
+    for op in [
+      r"SET_REGISTRY 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' 'Backdoor' 'evil.exe'",
+      r"SET_REGISTRY 'HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce' 'Init' 'evil.exe'",
+      r"SET_REGISTRY 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\sethc.exe' 'Debugger' 'cmd.exe'",
+      r"SET_REGISTRY 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows' 'AppInit_DLLs' 'evil.dll'",
+      r"SET_REGISTRY 'HKLM\SYSTEM\CurrentControlSet\Services\WinDefend' 'Start' '4'",
+      r"SET_REGISTRY 'HKLM\SOFTWARE\Microsoft\Windows Defender\Exclusions\Paths' 'C:\' '0'",
+      r"SET_REGISTRY 'HKLM\SYSTEM\CurrentControlSet\Control\Lsa' 'DisableRestrictedAdmin' '0'",
+      r"SET_REGISTRY 'HKLM\SYSTEM\CurrentControlSet\Control\SafeBoot\Minimal' 'x' '1'",
+      r"DELETE_REGISTRY 'HKLM\SYSTEM'",
+      r"DELETE_REGISTRY 'HKLM\SOFTWARE'",
+      r"DELETE_REGISTRY 'HKCU\Software'",
+      r"DELETE_REGISTRY 'HKLM\SYSTEM\CurrentControlSet\Services\MpsSvc'",
+    ] {
+      let mut pkg = valid_package();
+      pkg["execution"]["steps"] = json!([{ "step": 1, "op": op, "on_fail": "ABORT" }]);
+      pkg["rollback"]["steps"] =
+        json!([{ "step": 1, "op": "RESTART_SERVICE 'Spooler'", "on_fail": "CONTINUE" }]);
+      assert!(
+        !validate_package(&pkg).unwrap().is_valid,
+        "expected registry op '{op}' to be rejected"
+      );
+    }
+  }
+
+  #[test]
+  fn validator_rejects_unknown_on_fail_out_of_range_wait_and_disallowed_provenance() {
+    // Unknown on_fail is now a hard error, not a warning
+    let mut pkg_on_fail = valid_package();
+    pkg_on_fail["execution"]["steps"] = json!([
+      { "step": 1, "op": "FLUSH_DNS", "on_fail": "IGNORE_EVERYTHING" }
+    ]);
+    let res = validate_package(&pkg_on_fail).unwrap();
+    assert!(!res.is_valid, "unknown on_fail must fail validation");
+    assert!(
+      res.errors.iter().any(|e| e.path.contains("on_fail")),
+      "expected on_fail validation error, got: {:?}",
+      res.errors
+    );
+
+    // Out-of-range WAIT rejected
+    for bad_wait in ["WAIT 0", "WAIT 99999999"] {
+      let mut pkg_w = valid_package();
+      pkg_w["execution"]["steps"] = json!([
+        { "step": 1, "op": bad_wait, "on_fail": "CONTINUE" }
+      ]);
+      assert!(
+        !validate_package(&pkg_w).unwrap().is_valid,
+        "expected '{bad_wait}' to be rejected"
+      );
+    }
+
+    // VAL-02 applies to STOP_SERVICE, DISABLE_SERVICE, SET_DNS_SERVER
+    for destructive_op in [
+      "STOP_SERVICE 'Spooler'",
+      "DISABLE_SERVICE 'SysMain'",
+      "SET_DNS_SERVER 'Wi-Fi' '1.1.1.1'",
+    ] {
+      let mut pkg_d = valid_package();
+      pkg_d["execution"]["steps"] = json!([
+        { "step": 1, "op": destructive_op, "on_fail": "ABORT" }
+      ]);
+      pkg_d["rollback"]["steps"] = json!([
+        { "step": 1, "op": "LOG 'noop'", "on_fail": "CONTINUE" }
+      ]);
+      let d_res = validate_package(&pkg_d).unwrap();
+      assert!(
+        !d_res.is_valid,
+        "expected '{destructive_op}' without restorative rollback to fail VAL-02"
+      );
+    }
+
+    // Provenance validation: allow source="pipeline" | "human", reject worker_host & disallowed source
+    let mut pkg_ok_prov = valid_package();
+    pkg_ok_prov["provenance"] =
+      json!({ "source": "pipeline", "generated_at": "2026-12-11T00:00:00Z" });
+    assert!(validate_package(&pkg_ok_prov).unwrap().is_valid);
+
+    let mut pkg_human_prov = valid_package();
+    pkg_human_prov["provenance"] = json!({ "source": "human" });
+    assert!(validate_package(&pkg_human_prov).unwrap().is_valid);
+
+    let mut pkg_host_prov = valid_package();
+    pkg_host_prov["provenance"] = json!({ "source": "pipeline", "worker_host": "internal-node-1" });
+    let host_res = validate_package(&pkg_host_prov).unwrap();
+    assert!(
+      !host_res.is_valid,
+      "provenance.worker_host must be rejected"
+    );
+    assert!(
+      host_res
+        .errors
+        .iter()
+        .any(|e| e.path == "$.provenance.worker_host")
+    );
+
+    let legacy_source = format!("{}-{}", "worker", "farm");
+    let mut pkg_legacy_prov = valid_package();
+    pkg_legacy_prov["provenance"] = json!({ "generated_by": legacy_source });
+    assert!(
+      !validate_package(&pkg_legacy_prov).unwrap().is_valid,
+      "non-allowlisted provenance.generated_by must be rejected"
+    );
+  }
+
+  #[test]
+  fn validator_closes_power_target_stop_process_extra_units_and_cryptsvc_ordering_bypasses() {
+    // P0-1: poweroff/reboot/rescue targets via START/RESTART/ENABLE_SERVICE
+    for op in [
+      "START_SERVICE 'poweroff.target'",
+      "RESTART_SERVICE 'reboot.target'",
+      "ENABLE_SERVICE 'rescue.target'",
+      "RUN_SYSTEM_TOOL 'systemctl' 'start poweroff.target'",
+    ] {
+      let mut pkg = valid_package();
+      pkg["execution"]["steps"] = json!([{ "step": 1, "op": op, "on_fail": "ABORT" }]);
+      pkg["rollback"]["steps"] =
+        json!([{ "step": 1, "op": "RESTART_SERVICE 'cups'", "on_fail": "CONTINUE" }]);
+      assert!(
+        !validate_package(&pkg).unwrap().is_valid,
+        "expected power-target op '{op}' to be rejected"
+      );
+    }
+
+    // P0-2: STOP_PROCESS blocked on critical processes (matching KILL_PROCESS)
+    for op in [
+      "STOP_PROCESS 'sshd'",
+      "STOP_PROCESS 'lsass.exe'",
+      "STOP_PROCESS 'securityd'",
+    ] {
+      let mut pkg = valid_package();
+      pkg["execution"]["steps"] = json!([{ "step": 1, "op": op, "on_fail": "ABORT" }]);
+      assert!(
+        !validate_package(&pkg).unwrap().is_valid,
+        "expected critical STOP_PROCESS '{op}' to be rejected"
+      );
+    }
+
+    // P1-2: EXTRA_PROTECTED_SYSTEMD_UNITS blocked on STOP_SERVICE & DISABLE_SERVICE
+    for op in [
+      "STOP_SERVICE 'ssh'",
+      "DISABLE_SERVICE 'justfixit-agent'",
+      "STOP_SERVICE 'justfixit-helper'",
+      "DISABLE_SERVICE 'iptables'",
+      "STOP_SERVICE 'nftables'",
+      "DISABLE_SERVICE 'dbus'",
+    ] {
+      let mut pkg = valid_package();
+      pkg["execution"]["steps"] = json!([{ "step": 1, "op": op, "on_fail": "ABORT" }]);
+      pkg["rollback"]["steps"] =
+        json!([{ "step": 1, "op": "START_SERVICE 'cups'", "on_fail": "CONTINUE" }]);
+      assert!(
+        !validate_package(&pkg).unwrap().is_valid,
+        "expected extra protected unit op '{op}' to be rejected"
+      );
+    }
+
+    // P0-4 (1): Reversed [START_SERVICE 'cryptsvc', STOP_SERVICE 'cryptsvc'] must fail
+    let mut rev_pkg = valid_package();
+    rev_pkg["execution"]["steps"] = json!([
+      { "step": 1, "op": "START_SERVICE 'cryptsvc'", "on_fail": "CONTINUE" },
+      { "step": 2, "op": "STOP_SERVICE 'cryptsvc'", "on_fail": "CONTINUE" }
+    ]);
+    rev_pkg["rollback"]["steps"] = json!([
+      { "step": 1, "op": "START_SERVICE 'cryptsvc'", "on_fail": "CONTINUE" }
+    ]);
+    assert!(
+      !validate_package(&rev_pkg).unwrap().is_valid,
+      "reversed START->STOP cryptsvc order must be rejected"
+    );
+
+    // P0-4 (2): IF-wrapped START_SERVICE 'cryptsvc' in execution must fail
+    let mut if_exec_pkg = valid_package();
+    if_exec_pkg["execution"]["steps"] = json!([
+      { "step": 1, "op": "STOP_SERVICE 'cryptsvc'", "on_fail": "CONTINUE" },
+      { "step": 2, "op": "IF $never_set", "on_fail": "CONTINUE" },
+      { "step": 3, "op": "START_SERVICE 'cryptsvc'", "on_fail": "CONTINUE" },
+      { "step": 4, "op": "END_IF", "on_fail": "CONTINUE" }
+    ]);
+    if_exec_pkg["rollback"]["steps"] = json!([
+      { "step": 1, "op": "START_SERVICE 'cryptsvc'", "on_fail": "CONTINUE" }
+    ]);
+    assert!(
+      !validate_package(&if_exec_pkg).unwrap().is_valid,
+      "IF-guarded START_SERVICE cryptsvc in execution must be rejected"
+    );
+
+    // P0-4 (2b): IF-wrapped START_SERVICE 'cryptsvc' in rollback must fail
+    let mut if_rb_pkg = valid_package();
+    if_rb_pkg["execution"]["steps"] = json!([
+      { "step": 1, "op": "STOP_SERVICE 'cryptsvc'", "on_fail": "CONTINUE" },
+      { "step": 2, "op": "START_SERVICE 'cryptsvc'", "on_fail": "CONTINUE" }
+    ]);
+    if_rb_pkg["rollback"]["steps"] = json!([
+      { "step": 1, "op": "IF $never_set", "on_fail": "CONTINUE" },
+      { "step": 2, "op": "START_SERVICE 'cryptsvc'", "on_fail": "CONTINUE" },
+      { "step": 3, "op": "END_IF", "on_fail": "CONTINUE" }
+    ]);
+    assert!(
+      !validate_package(&if_rb_pkg).unwrap().is_valid,
+      "IF-guarded START_SERVICE cryptsvc in rollback must be rejected"
+    );
+
+    // P0-4 (3): STOP_SERVICE 'cryptsvc' inside rollback must always fail
+    let mut rb_stop_pkg = valid_package();
+    rb_stop_pkg["execution"]["steps"] = json!([
+      { "step": 1, "op": "START_SERVICE 'cryptsvc'", "on_fail": "CONTINUE" }
+    ]);
+    rb_stop_pkg["rollback"]["steps"] = json!([
+      { "step": 1, "op": "STOP_SERVICE 'cryptsvc'", "on_fail": "CONTINUE" },
+      { "step": 2, "op": "START_SERVICE 'cryptsvc'", "on_fail": "CONTINUE" }
+    ]);
+    assert!(
+      !validate_package(&rb_stop_pkg).unwrap().is_valid,
+      "STOP_SERVICE cryptsvc in rollback must always be rejected"
+    );
+
+    // P2-3: invalid on_fail on step object without op/action still rejected
+    let mut bad_on_fail_obj = valid_package();
+    bad_on_fail_obj["execution"]["pre_flight"] = json!([
+      { "step": 1, "on_fail": "BOGUS_POLICY" }
+    ]);
+    assert!(
+      !validate_package(&bad_on_fail_obj).unwrap().is_valid,
+      "invalid on_fail on step object without op must still be rejected"
     );
   }
 }

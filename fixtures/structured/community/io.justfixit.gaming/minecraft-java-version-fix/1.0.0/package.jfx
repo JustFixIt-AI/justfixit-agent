@@ -26,17 +26,17 @@
     "tier": "community"
   },
   "signatures": {
-    "content_hash": "sha256:e376733171d66e474c96fa98432fc895b22f509078d664629cd08bc47aab3f3d",
-    "platform": {
-      "signer": "platform.justfixit.ai",
-      "signature": "86726ed1530409d7e88706e500fca3249fdf6622c3cb04163d72480fbd27e273c2a1aae2c762e1733c5ee402e1f10e06cf631d60bbbdce5fa94a29199ed1d209",
-      "certificate": ""
-    },
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "86726ed1530409d7e88706e500fca3249fdf6622c3cb04163d72480fbd27e273c2a1aae2c762e1733c5ee402e1f10e06cf631d60bbbdce5fa94a29199ed1d209",
+      "signature": "d7cae5f63b71936122fc3edad6b1c739bdb1f46d5ab222488dcc548870d38f7a3d7645dc89b533da1cc3b036dd3ac1da9e71e00c6481ca9769b7293208a02a06",
       "certificate": ""
-    }
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "d7cae5f63b71936122fc3edad6b1c739bdb1f46d5ab222488dcc548870d38f7a3d7645dc89b533da1cc3b036dd3ac1da9e71e00c6481ca9769b7293208a02a06",
+      "certificate": ""
+    },
+    "content_hash": "sha256:1e8d1a37dcc2fc28b40595c17d8f41e2221a2eea2e2f93e1b2d0c40305b29a20"
   },
   "diagnostics": {
     "detection_rules": [
@@ -78,9 +78,9 @@
       },
       {
         "step": 4,
-        "op": "RUN_COMMAND",
+        "op": "CHECK_JAVA_VERSION",
         "args": {
-          "command": "java -version"
+          "mc_version": "$mc_version"
         },
         "capture": "current_java_version",
         "on_fail": "LOG_WARNING"
@@ -89,18 +89,20 @@
     "steps": [
       {
         "step": 1,
-        "op": "RUN_COMMAND",
+        "op": "SET_VARIABLE",
         "args": {
-          "command": "echo $JAVA_HOME"
+          "name": "original_java_home",
+          "value": "$JAVA_HOME"
         },
         "capture": "original_java_home",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "op": "RUN_COMMAND",
+        "op": "SET_VARIABLE",
         "args": {
-          "command": "echo $PATH"
+          "name": "original_path",
+          "value": "$PATH"
         },
         "capture": "original_path",
         "on_fail": "CONTINUE"
@@ -202,9 +204,9 @@
     "verification_steps": [
       {
         "step": 1,
-        "op": "RUN_COMMAND",
+        "op": "CHECK_JAVA_VERSION",
         "args": {
-          "command": "java -version"
+          "mc_version": "$mc_version"
         },
         "capture": "verified_java_version",
         "on_fail": "ABORT"
@@ -219,11 +221,10 @@
       },
       {
         "step": 3,
-        "op": "RUN_COMMAND",
+        "op": "CHECK_FILE",
         "args": {
-          "command": "echo $JAVA_HOME"
+          "path": "$java_path"
         },
-        "capture": "verified_java_home",
         "on_fail": "LOG_WARNING"
       }
     ],

@@ -1,7 +1,7 @@
 //! Tracks the last time the local `justfixit-agent` daemon was confirmed
 //! alive (diagnostics only). It is NOT used to extend the offline sign-in
 //! grace: that window is measured from the last server-confirmed auth in
-//! `auth.rs` (BUG-017).
+//! `auth.rs`.
 //!
 //! Reuses the existing liveness signal: the desktop UI already polls the
 //! agent's `health` IPC method every 5s while the Dashboard is mounted
@@ -39,7 +39,7 @@ pub fn record_agent_liveness() {
   let _ = crate::logging::write_private_atomic(&path, now_secs().to_string().as_bytes());
 }
 
-// NOTE (BUG-017): `agent_last_seen` is no longer an auth signal. It is
+// NOTE: `agent_last_seen` is no longer an auth signal. It is
 // rewritten on every local health ping and is user-writable, so it must never
 // extend the offline sign-in grace. `auth.rs` measures grace from the token's
 // `last_auth_confirmed_at` instead.

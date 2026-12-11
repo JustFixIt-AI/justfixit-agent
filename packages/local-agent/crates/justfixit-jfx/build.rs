@@ -26,6 +26,8 @@ const RETIRED_DEV_FIXTURE_KEY_HEXES: &[&str] = &[
   "72f8a0433dbc8c6603d87b3bc85fcc38fb1fba1dc76d9ab944ca77dc3a30dc00",
   "e15313af7da27bdb32b05cc11fb125c0c4380878541bacb942509b7e6791bfa5",
   "b3d3c0a91c008ea2ade8bd81844e89b58df69ba5e64c656d803c51b1eb1170a7",
+  "23515ed0e6361dc8f30259d50ae6818534a6f1166f92fdb91b7d7db7b1a50c85",
+  "68cdbbbb03cbfa106280766b1be667b65ba845d01c8a42b9901a34d00048f9f4",
 ];
 const COMMITTED_PROD_KEY_REL: &str = "../../../../config/trust/jfx-production-public-key.hex";
 

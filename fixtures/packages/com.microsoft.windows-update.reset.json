@@ -46,6 +46,16 @@
       },
       {
         "step": 2,
+        "op": "CHECK_SERVICE status 'wuauserv'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'bits'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
         "op": "LOG 'Creating system restore point'",
         "on_fail": "CONTINUE"
       }
@@ -141,6 +151,16 @@
       },
       {
         "step": 3,
+        "op": "VERIFY CHECK_SERVICE status 'cryptsvc' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "VERIFY CHECK_SERVICE status 'msiserver' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
         "op": "LOG 'Windows Update reset complete. Please reboot and try updating again.'",
         "on_fail": "CONTINUE"
       }
@@ -187,15 +207,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "bcc9221092c80e408e810634cc6c3e5e473d2a4c560185420925878b04c0236595c3a2bdac6dac7c219b08397e80d5dcf69dbd7468eace18e09718991fdbe606",
+      "signature": "aeb3145e557acb595f074a3e66f0615152aa43fffd5b8b8462f3931f7f36f8e90f189a92fdbc55ce82599d0693b6421126c79e8619a68d52ce23d871efa80601",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "bcc9221092c80e408e810634cc6c3e5e473d2a4c560185420925878b04c0236595c3a2bdac6dac7c219b08397e80d5dcf69dbd7468eace18e09718991fdbe606",
+      "signature": "aeb3145e557acb595f074a3e66f0615152aa43fffd5b8b8462f3931f7f36f8e90f189a92fdbc55ce82599d0693b6421126c79e8619a68d52ce23d871efa80601",
       "certificate": ""
     },
-    "content_hash": "sha256:77f7044ac252ddd488bee9c25dcf33f47ae682f02c738b5f2acf20c12b5a4603",
+    "content_hash": "sha256:c7160d10bdda71072b21101087652c11d1359b1b60a53756f5982cad49fbdefc",
     "signature_format": "ed25519"
   }
 }

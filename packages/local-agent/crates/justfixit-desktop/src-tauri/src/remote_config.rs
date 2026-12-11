@@ -4,7 +4,7 @@
 //! feature flags, minimum version (force-update), announcement banners,
 //! AI model preferences, and optional Phase 3 signed JFX trust-key rotation.
 //!
-//! Security invariants (fail-closed detached signing & anti-replay, `BUG-031`):
+//! Security invariants (fail-closed detached signing & anti-replay):
 //! - Every remote response MUST carry a valid `X-Config-Signature` header
 //!   containing a 64-byte hex-encoded Ed25519 signature over the domain-separated
 //!   bytes `justfixit-remote-config-v1\n` || raw response body, verified against
@@ -213,7 +213,7 @@ pub fn verify_signed_config_bytes(
 /// Deterministic, testable verifier enforcing detached Ed25519 signature,
 /// strict schema (`deny_unknown_fields`), freshness (`expires_at_unix`,
 /// `issued_at_unix <= now + 300`), and monotonic non-rollback against
-/// `min_issued_at_unix` (`BUG-031`).
+/// `min_issued_at_unix`.
 pub fn verify_signed_config_bytes_at(
   raw_body: &[u8],
   signature_header: Option<&str>,
@@ -405,9 +405,9 @@ impl RemoteConfigManager {
     });
   }
 
-  /// Sanitize untrusted remote config fields before exposing them to the UI (#194, ISSUE-006).
+  /// Sanitize untrusted remote config fields before exposing them to the UI (#194).
   ///
-  /// Enforces the `never_remote_enabled` invariant (`ISSUE-006`): remote config
+  /// Enforces the `never_remote_enabled` invariant: remote config
   /// feature flags (`auto_fix_enabled`, `background_auto_fix_enabled`) may NEVER
   /// enable background auto-fix — `true` values are stripped (`remove`) so
   /// `is_feature_enabled` returns `false` without forging a fake `Some(&false)`
@@ -428,7 +428,7 @@ impl RemoteConfigManager {
     for flag in ["auto_fix_enabled", "background_auto_fix_enabled"] {
       if config.feature_flags.get(flag) == Some(&true) {
         log::warn!(
-          "[remote-config] stripped remote feature flag '{flag}=true' (never-remote-enabled invariant, ISSUE-006)"
+          "[remote-config] stripped remote feature flag '{flag}=true' (never-remote-enabled invariant)"
         );
         config.feature_flags.remove(flag);
       }
@@ -438,8 +438,8 @@ impl RemoteConfigManager {
 
   /// Return a cryptographically verified, non-expired remote config (from fresh
   /// in-memory verified cache, signed HTTPS fetch, or verified signed disk
-  /// cache). Fails closed with `Err` if only unverified defaults are available
-  /// (`BUG-031`).
+  /// cache). Fails closed with `Err` if only unverified defaults are available.
+  ///
   pub async fn get_verified_config(&self) -> Result<RemoteConfig, String> {
     let now_unix = current_unix_secs();
     let mut prev_issued_at: Option<i64> = None;
@@ -462,7 +462,7 @@ impl RemoteConfigManager {
 
     // Consult verified disk cache anti-rollback floor even if the cached config
     // has expired, so an expired signed cache at T2 still blocks replay of an
-    // untimestamped or older T1 < T2 config (BUG-031).
+    // untimestamped or older T1 < T2 config.
     if let Some(disk_issued) = self.load_disk_cache_issued_at_floor() {
       prev_issued_at = Some(prev_issued_at.map_or(disk_issued, |p| p.max(disk_issued)));
     }
@@ -612,7 +612,7 @@ impl RemoteConfigManager {
     }
   }
 
-  /// Cryptographically verify and persist (or safely clear) `trust-key-rotation.json` (`BUG-031`).
+  /// Cryptographically verify and persist (or safely clear) `trust-key-rotation.json`.
   ///
   /// - When `config.trust_key_rotation` is `Some(rot)`: verifies `rot` against
   ///   `outgoing_anchor_hex` via `justfixit-jfx::trust::verify_key_rotation_with_anchor`
@@ -715,7 +715,7 @@ impl RemoteConfigManager {
 
   /// Verify the disk cache's detached Ed25519 signature, strict schema, and
   /// future-skew check WITHOUT rejecting an expired `expires_at_unix`, returning
-  /// ONLY its `issued_at_unix` timestamp as an anti-rollback floor (`BUG-031`).
+  /// ONLY its `issued_at_unix` timestamp as an anti-rollback floor.
   ///
   /// Never returns an expired config as an active `RemoteConfig`.
   fn load_disk_cache_issued_at_floor(&self) -> Option<i64> {

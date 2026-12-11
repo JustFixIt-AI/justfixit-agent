@@ -901,7 +901,7 @@
     cursor: pointer;
   }
 
-  /* Backup scope selector (FEAT-011) */
+  /* Backup scope selector */
   .backup-scope-box {
     margin: 0 0 12px 0;
     padding: 10px 12px;

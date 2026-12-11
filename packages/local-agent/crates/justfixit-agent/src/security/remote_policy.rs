@@ -1,5 +1,5 @@
 //! Signed remote `security_policy.toml` loader and atomic disk cache
-//! (`docs/architecture/THIN_SHELL_ARCHITECTURE.md` Phase 3 / `FEAT-022`).
+//! (`docs/architecture/THIN_SHELL_ARCHITECTURE.md` Phase 3).
 //!
 //! Responsibilities & security invariants:
 //! - **Hardened HTTPS transport:** Uses `crate::security::tls::hardened_http_client_builder()`
@@ -435,7 +435,7 @@ fn validate_metadata_freshness(
 
 /// Cryptographically verify raw `security_policy.toml` bytes and metadata headers
 /// BEFORE calling `toml::from_str`, then parse and merge with the strictly
-/// monotonic compiled-in safety floor (`FEAT-022`).
+/// monotonic compiled-in safety floor.
 ///
 /// Security invariants (fail-closed):
 /// - Rejects empty, oversized (`> 256 KiB`), non-UTF-8, or NUL-containing payloads.
@@ -826,7 +826,7 @@ fn write_cache_file_atomic(
 // RemoteSecurityPolicyLoader
 // ---------------------------------------------------------------------------
 
-/// Verified loader for signed remote `security_policy.toml` updates (`FEAT-022`).
+/// Verified loader for signed remote `security_policy.toml` updates.
 #[derive(Debug, Clone)]
 pub struct RemoteSecurityPolicyLoader {
   config: RemotePolicyConfig,

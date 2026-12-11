@@ -1,5 +1,5 @@
 /**
- * Exhaustive Desktop App Button-by-Button & Flow UI Test Harness (`FEAT-017`, `BUG-046`).
+ * Exhaustive Desktop App Button-by-Button & Flow UI Test Harness.
  *
  * Renders and exercises every interactive button, toggle, radio, link, and
  * state transition across all 13 Svelte views plus `ProblemCard`,
@@ -164,7 +164,7 @@ describe("Bootstrap view", () => {
 
     render(Bootstrap);
 
-    // Retryable error state + support link aligned to /contact (BUG-046)
+    // Retryable error state + support link aligned to /contact
     const retryBtn = await screen.findByTestId("bootstrap-try-again");
     const helpLink = screen.getByTestId("bootstrap-get-help");
     expect(helpLink).toHaveAttribute("href", "https://justfixit.ai/contact");
@@ -266,7 +266,7 @@ describe("Onboarding view", () => {
     expect(getInvokeCalls("update_settings").length).toBe(1);
   });
 
-  it("does NOT clobber existing saved user settings on ToS re-consent (BUG-046)", async () => {
+  it("does NOT clobber existing saved user settings on ToS re-consent", async () => {
     consent.accepted = true;
     consent.version = "2025.1"; // triggers consent.needsReConsent === true
     setInvokeHandler("get_settings", () => ({
@@ -313,7 +313,7 @@ describe("AgeGate & ParentDashboard views", () => {
     second.unmount();
   });
 
-  it("activates Kid Mode when parent saves email or skips (BUG-046)", async () => {
+  it("activates Kid Mode when parent saves email or skips", async () => {
     const onComplete = vi.fn();
     const r1 = render(AgeGate, { props: { onComplete } });
     await fireEvent.click(screen.getByTestId("age-gate-i-m-a-parent"));
@@ -620,7 +620,7 @@ describe("Diagnosis & ProblemCard views", () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
-  it("resets diagnosis on all-clear Done and uses humanizeFixError in error state (BUG-046)", async () => {
+  it("resets diagnosis on all-clear Done and uses humanizeFixError in error state", async () => {
     const onBack = vi.fn();
 
     // All-clear state
@@ -648,7 +648,7 @@ describe("Diagnosis & ProblemCard views", () => {
 // 8. DiscoverFix.svelte
 // ---------------------------------------------------------------------------
 describe("DiscoverFix view", () => {
-  it("supports Certified Fix preview with Backup Scope radios, apply, undo, and Done (BUG-046)", async () => {
+  it("supports Certified Fix preview with Backup Scope radios, apply, undo, and Done", async () => {
     setInvokeHandlers({
       discover_and_fix: (args) => {
         if (args?.dryRun) {
@@ -762,7 +762,7 @@ describe("DiscoverFix view", () => {
 // 9. PrivacyCleaner.svelte
 // ---------------------------------------------------------------------------
 describe("PrivacyCleaner view", () => {
-  it("loads vault on mount, shows honest copy, and exercises every button & control (BUG-046)", async () => {
+  it("loads vault on mount, shows honest copy, and exercises every button & control", async () => {
     setInvokeHandlers({
       privacy_cleaner_vault_summary: () => ({
         total_items: 2,
@@ -894,7 +894,7 @@ describe("Minecraft view", () => {
 // 11. Settings.svelte, ActivityFeed.svelte, & Licenses.svelte
 // ---------------------------------------------------------------------------
 describe("Settings, ActivityFeed, & Licenses views", () => {
-  it("shows device/version/permissions/plan even when signed out, wires telemetry opt-in, updates, catalog, history, and about/licenses (BUG-046)", async () => {
+  it("shows device/version/permissions/plan even when signed out, wires telemetry opt-in, updates, catalog, history, and about/licenses", async () => {
     setInvokeHandlers({
       get_current_user: () => null,
       get_device_name: () => "Studio-M4",
@@ -1003,7 +1003,7 @@ describe("Settings, ActivityFeed, & Licenses views", () => {
     });
   });
 
-  it("hides hosted billing controls and issues zero billing requests in local_only mode while persisting the toggle (ISSUE-009)", async () => {
+  it("hides hosted billing controls and issues zero billing requests in local_only mode while persisting the toggle", async () => {
     setInvokeHandlers({
       get_current_user: () => ({
         email: "pro@example.com",
@@ -1059,7 +1059,7 @@ describe("Settings, ActivityFeed, & Licenses views", () => {
     });
   });
 
-  it("hides hosted billing controls and issues zero billing requests in community builds (VITE_JUSTFIXIT_COMMUNITY_BUILD) (ISSUE-009)", async () => {
+  it("hides hosted billing controls and issues zero billing requests in community builds (VITE_JUSTFIXIT_COMMUNITY_BUILD)", async () => {
     vi.stubEnv("VITE_JUSTFIXIT_COMMUNITY_BUILD", "1");
     try {
       setInvokeHandlers({
@@ -1100,7 +1100,7 @@ describe("Settings, ActivityFeed, & Licenses views", () => {
     }
   });
 
-  it("blocks window focus billing refresh before settings.load() resolves in local_only mode (ISSUE-009)", async () => {
+  it("blocks window focus billing refresh before settings.load() resolves in local_only mode", async () => {
     let resolveSettings!: (value: Record<string, unknown>) => void;
     const pendingSettings = new Promise<Record<string, unknown>>((resolve) => {
       resolveSettings = resolve;
@@ -1151,7 +1151,7 @@ describe("Settings, ActivityFeed, & Licenses views", () => {
     expect(screen.queryByTestId("settings-upgrade-to-pro")).not.toBeInTheDocument();
   });
 
-  it("hides hosted billing controls and issues zero billing requests when runtime egress flags disable billing or VITE_JUSTFIXIT_COMMUNITY_BUILD is yes/on (ISSUE-009)", async () => {
+  it("hides hosted billing controls and issues zero billing requests when runtime egress flags disable billing or VITE_JUSTFIXIT_COMMUNITY_BUILD is yes/on", async () => {
     // 1. Runtime env flag (JUSTFIXIT_LOCAL_ONLY=1 or JUSTFIXIT_COMMUNITY_BUILD=1) with persisted local_only: false.
     setInvokeHandlers({
       get_current_user: () => ({
@@ -1210,7 +1210,7 @@ describe("Settings, ActivityFeed, & Licenses views", () => {
     }
   });
 
-  it("enforces local opt-in consent dialog for Background Auto-Fix (default OFF, cancel stays OFF, confirm enables with timestamp+policy, toggle OFF disables immediately) (ISSUE-006)", async () => {
+  it("enforces local opt-in consent dialog for Background Auto-Fix (default OFF, cancel stays OFF, confirm enables with timestamp+policy, toggle OFF disables immediately)", async () => {
     setInvokeHandlers({
       get_settings: () => ({
         auto_start: true,
@@ -1296,7 +1296,7 @@ describe("Settings, ActivityFeed, & Licenses views", () => {
     });
   });
 
-  it("clamps unconsented background_auto_fix_enabled on load and restores UI state if disable persistence fails (ISSUE-006)", async () => {
+  it("clamps unconsented background_auto_fix_enabled on load and restores UI state if disable persistence fails", async () => {
     setInvokeHandlers({
       get_settings: () => ({
         auto_start: true,

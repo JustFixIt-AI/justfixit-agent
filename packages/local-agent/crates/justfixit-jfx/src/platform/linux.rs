@@ -4,9 +4,11 @@
 
 use super::{
   JfxOperation, PlatformCommand, PlatformTranslator, TranslateError, escape_regex_key,
-  escape_sed_replacement, validate_adapter_name, validate_browser_name, validate_config_key,
+  escape_sed_replacement, is_critical_process, is_forbidden_systemd_target,
+  is_protected_systemd_unit, validate_adapter_name, validate_browser_name, validate_config_key,
   validate_config_value, validate_dns_server, validate_hostname_or_ip, validate_identifier,
-  validate_path_arg, validate_readonly_path_arg, validate_system_tool, validate_system_tool_args,
+  validate_path_arg, validate_readonly_path_arg, validate_system_tool,
+  validate_system_tool_invocation,
 };
 
 /// Linux platform translator.
@@ -24,6 +26,11 @@ impl PlatformTranslator for LinuxTranslator {
       // ── Services ──
       JfxOperation::RestartService { name } => {
         let name = validate_identifier(name, "service name")?;
+        if is_forbidden_systemd_target(name) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "RESTART_SERVICE on forbidden systemd target '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "systemctl".into(),
           args: vec!["restart".into(), "--".into(), name.into()],
@@ -33,6 +40,11 @@ impl PlatformTranslator for LinuxTranslator {
       }
       JfxOperation::StartService { name } => {
         let name = validate_identifier(name, "service name")?;
+        if is_forbidden_systemd_target(name) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "START_SERVICE on forbidden systemd target '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "systemctl".into(),
           args: vec!["start".into(), "--".into(), name.into()],
@@ -42,6 +54,11 @@ impl PlatformTranslator for LinuxTranslator {
       }
       JfxOperation::StopService { name } => {
         let name = validate_identifier(name, "service name")?;
+        if is_forbidden_systemd_target(name) || is_protected_systemd_unit(name) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "STOP_SERVICE on protected service/target '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "systemctl".into(),
           args: vec!["stop".into(), "--".into(), name.into()],
@@ -51,6 +68,11 @@ impl PlatformTranslator for LinuxTranslator {
       }
       JfxOperation::EnableService { name } => {
         let name = validate_identifier(name, "service name")?;
+        if is_forbidden_systemd_target(name) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "ENABLE_SERVICE on forbidden systemd target '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "systemctl".into(),
           args: vec!["enable".into(), "--".into(), name.into()],
@@ -60,6 +82,11 @@ impl PlatformTranslator for LinuxTranslator {
       }
       JfxOperation::DisableService { name } => {
         let name = validate_identifier(name, "service name")?;
+        if is_forbidden_systemd_target(name) || is_protected_systemd_unit(name) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "DISABLE_SERVICE on protected service/target '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "systemctl".into(),
           args: vec!["disable".into(), "--".into(), name.into()],
@@ -71,6 +98,11 @@ impl PlatformTranslator for LinuxTranslator {
       // ── Process ──
       JfxOperation::KillProcess { name } => {
         let name = validate_identifier(name, "process name")?;
+        if is_critical_process(name) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "KILL_PROCESS on critical process '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "killall".into(),
           args: vec!["--".into(), name.into()],
@@ -90,6 +122,11 @@ impl PlatformTranslator for LinuxTranslator {
       }
       JfxOperation::StopProcess { name } => {
         let name = validate_identifier(name, "process name")?;
+        if is_critical_process(name) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "STOP_PROCESS on critical process '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "pkill".into(),
           args: vec!["-TERM".into(), "-x".into(), "--".into(), name.into()],
@@ -100,6 +137,11 @@ impl PlatformTranslator for LinuxTranslator {
 
       // ── Files ──
       JfxOperation::DeleteFile { path } => {
+        if path.contains('*') || path.contains('?') {
+          return Err(TranslateError::InvalidArgument(format!(
+            "wildcard characters ('*' or '?') are forbidden in DELETE_FILE path: {path}"
+          )));
+        }
         let path = validate_path_arg(path)?;
         Ok(PlatformCommand {
           executable: "rm".into(),
@@ -335,7 +377,7 @@ impl PlatformTranslator for LinuxTranslator {
       }),
       JfxOperation::RunSystemTool { tool, args } => {
         let canonical = validate_system_tool(tool)?;
-        validate_system_tool_args(args)?;
+        validate_system_tool_invocation(canonical, args)?;
         Ok(PlatformCommand {
           executable: canonical.into(),
           args: args.clone(),
@@ -1056,5 +1098,43 @@ mod tests {
       }),
       Err(TranslateError::DisallowedTool(_))
     ));
+  }
+
+  #[test]
+  fn linux_translator_blocks_power_targets_protected_units_and_critical_processes() {
+    for op in [
+      JfxOperation::StartService {
+        name: "poweroff.target".into(),
+      },
+      JfxOperation::RestartService {
+        name: "reboot.target".into(),
+      },
+      JfxOperation::EnableService {
+        name: "rescue.target".into(),
+      },
+      JfxOperation::StartService {
+        name: "poweroff".into(),
+      },
+      JfxOperation::StopService {
+        name: "sshd".into(),
+      },
+      JfxOperation::StopService {
+        name: "justfixit-agent".into(),
+      },
+      JfxOperation::DisableService {
+        name: "iptables".into(),
+      },
+      JfxOperation::KillProcess {
+        name: "sshd".into(),
+      },
+      JfxOperation::StopProcess {
+        name: "sshd".into(),
+      },
+    ] {
+      assert!(
+        t().translate(&op).is_err(),
+        "expected LinuxTranslator to reject {op:?}"
+      );
+    }
   }
 }

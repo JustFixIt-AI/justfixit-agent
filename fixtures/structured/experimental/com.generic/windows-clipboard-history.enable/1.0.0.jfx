@@ -24,15 +24,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "8fd13a2275675c8b7da49418d5e0eb5bb7e887db1ceffe1c067e0e78a773bbc6ddfad368dc12647850383fe432eefd35b13c81fa75682f56f99bee2a47d9f405",
-      "certificate": "production-ed25519-vendor-windows-clipboard-history"
+      "signature": "0663f3366dc06cde45e82478a4ff94736978191e0c6f39dd26ae4d76571bdff614613bf31189da7cecc7653ec4f6cf44ab85be249d08ba4a75416d16990ebd0d",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "8fd13a2275675c8b7da49418d5e0eb5bb7e887db1ceffe1c067e0e78a773bbc6ddfad368dc12647850383fe432eefd35b13c81fa75682f56f99bee2a47d9f405",
-      "certificate": "production-ed25519-platform-windows-clipboard-history"
+      "signature": "0663f3366dc06cde45e82478a4ff94736978191e0c6f39dd26ae4d76571bdff614613bf31189da7cecc7653ec4f6cf44ab85be249d08ba4a75416d16990ebd0d",
+      "certificate": ""
     },
-    "content_hash": "sha256:6592e37114d25f4d9b315f2a1ddf97171ebc58d3cf269d2220ff0d79eedca2bf"
+    "content_hash": "sha256:da24f10ec692864c31dcd369b7bc024757a434ab5684468c29d5a148edf85ee8"
   },
   "diagnostics": {
     "detection_rules": [
@@ -45,42 +45,54 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Enabling Windows Clipboard History (Win+V)'"
+      {
+        "step": 1,
+        "op": "LOG 'Enabling Windows Clipboard History (Win+V)'",
+        "on_fail": "CONTINUE"
+      }
     ],
     "steps": [
       {
         "step": 1,
-        "action": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Clipboard\\EnableClipboardHistory' 'REG_DWORD' '1'",
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Clipboard\\EnableClipboardHistory' 'REG_DWORD' '1'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 15
       },
       {
         "step": 2,
-        "action": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Clipboard\\EnableClipboardHistory' == '1' ON_FAIL ROLLBACK",
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Clipboard\\EnableClipboardHistory' == '1' ON_FAIL ROLLBACK",
         "on_fail": "ROLLBACK"
       },
       {
         "step": 3,
-        "action": "LOG 'Clipboard History enabled successfully'",
+        "op": "LOG 'Clipboard History enabled successfully'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Clipboard\\EnableClipboardHistory' == '1' ON_FAIL LOG_WARNING",
-      "LOG 'Press Win+V anytime to access your Clipboard History.'"
+      {
+        "step": 1,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Clipboard\\EnableClipboardHistory' == '1' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Press Win+V anytime to access your Clipboard History.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Clipboard\\EnableClipboardHistory' 'REG_DWORD' '0'",
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Clipboard\\EnableClipboardHistory' 'REG_DWORD' '0'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 2,
-        "action": "LOG 'Rollback complete - restored default disabled Clipboard History setting'",
+        "op": "LOG 'Rollback complete - restored default disabled Clipboard History setting'",
         "on_fail": "CONTINUE"
       }
     ]

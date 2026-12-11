@@ -85,11 +85,10 @@ fn write_step(order: u32, path: &str, content: &str, on_fail: FailurePolicy) -> 
 /// paths. Proves snapshot taken AND rollback fired AND changed paths tracked.
 #[tokio::test]
 async fn real_fix_failure_triggers_snapshot_and_rollback() {
-  // Place target under `$HOME` so non-root FileBackup (macOS/Windows/Linux)
-  // backs it up cleanly instead of refusing out-of-home temp paths.
-  let sandbox = dirs::home_dir()
-    .and_then(|h| tempfile::TempDir::new_in(h).ok())
-    .unwrap_or_else(|| tempfile::TempDir::new().unwrap());
+  // Isolate both the target directory and `.justfixit-backups` / `undo/`
+  // inside a temporary fake home so this test never touches the real `$HOME`.
+  let fake_home = tempfile::TempDir::new().unwrap();
+  let sandbox = tempfile::TempDir::new_in(fake_home.path()).unwrap();
   let tmp = sandbox
     .path()
     .join(format!("jfx_consol_rollback_{}.txt", std::process::id()));
@@ -114,8 +113,11 @@ async fn real_fix_failure_triggers_snapshot_and_rollback() {
     ],
   );
   let (signed, key) = sign_package_for_test(pkg);
+  let gates = ExecutionGates::none()
+    .with_backup_home(fake_home.path().to_path_buf())
+    .with_undo_base_dir(fake_home.path().join(".justfixit"));
 
-  let outcome = match executor::execute_package(&signed, &key, false).await {
+  let outcome = match executor::execute_package_gated(&signed, &key, false, &gates).await {
     Ok(o) => o,
     Err(ExecutorError::SnapshotFailed(e)) if cfg!(any(windows, target_os = "linux")) => {
       eprintln!(
@@ -125,14 +127,6 @@ async fn real_fix_failure_triggers_snapshot_and_rollback() {
     }
     Err(e) => panic!("execution should return an outcome (not error): {e}"),
   };
-
-  if let Some(ref handle) = outcome.undo_handle
-    && let Some(home) = dirs::home_dir()
-  {
-    let dir = home.join(".justfixit").join("backups").join(handle);
-    let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_file(format!("{}.session.json", dir.display()));
-  }
 
   // Snapshot must have been created (we got past snapshot stage into steps).
   assert_eq!(outcome.steps_completed, 1, "step 1 (write) should complete");
@@ -392,4 +386,32 @@ async fn ai_path_empty_consent_refused() {
   };
   let result = fix::ai_fix::execute_approved_fix(&proposed, "").await;
   assert!(result.is_err(), "empty consent must error");
+}
+
+#[tokio::test]
+async fn destructive_domain_package_without_rollback_policy_fails_preflight() {
+  let fake_home = tempfile::TempDir::new().unwrap();
+  let sandbox = tempfile::TempDir::new_in(fake_home.path()).unwrap();
+  let tmp = sandbox
+    .path()
+    .join(format!("jfx_no_rollback_{}.txt", std::process::id()));
+  let tmp_str = tmp.to_string_lossy().to_string();
+
+  let mut pkg = pkg_with_steps(
+    "no-rollback-abort-only",
+    vec![write_step(1, &tmp_str, "data", FailurePolicy::Abort)],
+  );
+  pkg.on_fail = FailurePolicy::Abort;
+  let (signed, key) = sign_package_for_test(pkg);
+  let gates = ExecutionGates::none()
+    .with_backup_home(fake_home.path().to_path_buf())
+    .with_undo_base_dir(fake_home.path().join(".justfixit"));
+
+  let err = executor::execute_package_gated(&signed, &key, true, &gates)
+    .await
+    .expect_err("destructive domain package with Abort-only policy must fail closed at preflight");
+  assert!(
+    matches!(err, ExecutorError::PreflightFailed(_)),
+    "expected PreflightFailed, got {err:?}"
+  );
 }

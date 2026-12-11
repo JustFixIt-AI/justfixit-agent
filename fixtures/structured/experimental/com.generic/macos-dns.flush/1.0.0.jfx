@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "f0bbb9a220afb1a18f442619a34a16468b81d98267d0a293110074fef369901900a0d369c324137ccfb9b45322faabac89bb39806c41f9e0dcc026500623bb0b",
-      "certificate": "test-certificate-vendor-macos-dns"
+      "signature": "d09a530f62583aa7e2dbcc135ddeaa3dc9f8b99a5d5f133e6d0e57bf0d2b0a24a560ed91056cf7755efd1a67e37d48c681fe0ecbfa10fe27eb37a0b2cb721a08",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "f0bbb9a220afb1a18f442619a34a16468b81d98267d0a293110074fef369901900a0d369c324137ccfb9b45322faabac89bb39806c41f9e0dcc026500623bb0b",
-      "certificate": "test-certificate-platform-macos-dns"
+      "signature": "d09a530f62583aa7e2dbcc135ddeaa3dc9f8b99a5d5f133e6d0e57bf0d2b0a24a560ed91056cf7755efd1a67e37d48c681fe0ecbfa10fe27eb37a0b2cb721a08",
+      "certificate": ""
     },
-    "content_hash": "sha256:86d9d952a8d03427b4d3f0d6f5d38e3cb37a3bc4ffc9e4e0f87c7a6fd3343e5f"
+    "content_hash": "sha256:54d51afdb946aab06a08451a4bd6ee9d51821f4126caca19c5e2381a1413ac33"
   },
   "diagnostics": {
     "detection_rules": [
@@ -49,64 +49,80 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting macOS DNS cache flush'",
-      "CHECK_PROCESS running 'mDNSResponder'"
+      {
+        "step": 1,
+        "op": "LOG 'Starting macOS DNS cache flush'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_PROCESS running 'mDNSResponder'",
+        "on_fail": "CONTINUE"
+      }
     ],
     "steps": [
       {
         "step": 1,
-        "action": "FLUSH_DNS",
+        "op": "FLUSH_DNS",
         "on_fail": "CONTINUE",
         "timeout_seconds": 15
       },
       {
         "step": 2,
-        "action": "RUN_SYSTEM_TOOL 'dscacheutil' '-flushcache'",
+        "op": "RUN_SYSTEM_TOOL 'dscacheutil' '-flushcache'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 3,
-        "action": "KILL_PROCESS 'mDNSResponder'",
+        "op": "KILL_PROCESS 'mDNSResponder'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 10
       },
       {
         "step": 4,
-        "action": "WAIT 3",
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "VERIFY CHECK_PROCESS running 'mDNSResponder' == true ON_FAIL LOG_WARNING",
+        "op": "VERIFY CHECK_PROCESS running 'mDNSResponder' == true ON_FAIL LOG_WARNING",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 6,
-        "action": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
+        "op": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 7,
-        "action": "LOG 'macOS DNS cache flushed successfully'",
+        "op": "LOG 'macOS DNS cache flushed successfully'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
-      "LOG 'DNS cache flushed. Websites should resolve correctly now.'"
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'DNS cache flushed. Websites should resolve correctly now.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "FLUSH_DNS",
+        "op": "FLUSH_DNS",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "LOG 'DNS flush is non-destructive; cache repopulates automatically.'",
+        "op": "LOG 'DNS flush is non-destructive; cache repopulates automatically.'",
         "on_fail": "CONTINUE"
       }
     ]

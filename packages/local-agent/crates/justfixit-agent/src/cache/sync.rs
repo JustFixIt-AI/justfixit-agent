@@ -306,7 +306,7 @@ impl CatalogSync {
   }
 
   /// Download the detached hybrid v2 (`ML-DSA-87 + ECDSA P-384`) signature
-  /// sidecar (`catalog.json.sig.v2`) for the catalog (`ADR-019` / `BUG-055`).
+  /// sidecar (`catalog.json.sig.v2`) for the catalog (`ADR-019`).
   ///
   /// Returns `Ok(None)` when the server responds `404 Not Found`; callers
   /// enforcing `HybridV2Required` treat `Ok(None)` as fail-closed rejection.
@@ -374,7 +374,7 @@ impl CatalogSync {
 
   /// Download a compressed `.jfxsig.gz` signature pack from CDN bounded to
   /// `MAX_COMPRESSED_PACK_BYTES` (4 MiB) and verify its SHA-256 hash before
-  /// returning (ADR-018 Phase 3 / FEAT-014).
+  /// returning (ADR-018 Phase 3).
   pub async fn download_signature_pack(
     &self,
     pack_id: &str,
@@ -485,7 +485,7 @@ impl CatalogSync {
   }
 
   /// Download the detached hybrid v2 (`ML-DSA-87 + ECDSA P-384`) signature
-  /// (`<version>.jfxsig.gz.sig.v2`) for a signature pack (`ADR-019` / `BUG-055`).
+  /// (`<version>.jfxsig.gz.sig.v2`) for a signature pack (`ADR-019`).
   ///
   /// Returns `Ok(None)` on `404 Not Found`; callers enforcing `HybridV2Required`
   /// reject missing `.sig.v2` fail-closed.

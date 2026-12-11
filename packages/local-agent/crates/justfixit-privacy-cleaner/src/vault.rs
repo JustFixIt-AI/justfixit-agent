@@ -10,7 +10,7 @@
 //! - `counts_only_summary()` exposes ONLY per-category counts and expiry
 //!   metadata — never raw file names or paths.
 //!
-//! Security invariants (`BUG-030`):
+//! Security invariants:
 //! - `QuarantineVault::open` rejects symlinks on `dir`/ancestors, verifies
 //!   effective-UID ownership on Unix, and propagates `0o700` permission errors.
 //! - `quarantine_file` and `quarantine_file_within` reject symlinks anywhere on

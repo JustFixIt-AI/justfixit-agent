@@ -25,15 +25,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "deedd73e765e1a832a446cb4ac78b642388f78ff00e06609abd649b1e2d74d07810c3fdb7809214ee8fc7e4b54a16fa892a4260f95f45502db24011f708e580f",
-      "certificate": "production-ed25519-vendor-thumbnail-cache-reset"
+      "signature": "3777af28f0f4408422d75973694b852ceebf0787c0dfece91e4e3ac54d87dcafd0e3ffe2dda71d605655392f8b4ac31eef0e5e9a517bb8772bad4ad6fe3d1300",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "deedd73e765e1a832a446cb4ac78b642388f78ff00e06609abd649b1e2d74d07810c3fdb7809214ee8fc7e4b54a16fa892a4260f95f45502db24011f708e580f",
-      "certificate": "production-ed25519-platform-thumbnail-cache-reset"
+      "signature": "3777af28f0f4408422d75973694b852ceebf0787c0dfece91e4e3ac54d87dcafd0e3ffe2dda71d605655392f8b4ac31eef0e5e9a517bb8772bad4ad6fe3d1300",
+      "certificate": ""
     },
-    "content_hash": "sha256:17378f562845aba1078749fc8fedc0072e015b44c2d03cc89231bdfc0c6e16e0"
+    "content_hash": "sha256:27519c0e1a6db3e1fba8c88362ed45a1a063dc4b218c43bbcc4822a2a0d057c8"
   },
   "diagnostics": {
     "detection_rules": [
@@ -46,36 +46,48 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Clearing Windows File Explorer thumbnail cache'"
+      {
+        "step": 1,
+        "op": "LOG 'Clearing Windows File Explorer thumbnail cache'",
+        "on_fail": "CONTINUE"
+      }
     ],
     "steps": [
       {
         "step": 1,
-        "action": "CLEAR_THUMBNAIL_CACHE",
+        "op": "CLEAR_THUMBNAIL_CACHE",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 60
       },
       {
         "step": 2,
-        "action": "WAIT 1",
+        "op": "WAIT 1",
         "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "LOG 'Thumbnail cache cleared successfully'",
+        "op": "LOG 'Thumbnail cache cleared successfully'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "VERIFY CHECK_FILE exists '~\\AppData\\Local\\Microsoft\\Windows\\Explorer' == true ON_FAIL LOG_WARNING",
-      "LOG 'Windows will automatically rebuild fresh thumbnails as you browse folders.'"
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_FILE exists '~\\AppData\\Local\\Microsoft\\Windows\\Explorer' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Windows will automatically rebuild fresh thumbnails as you browse folders.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Rollback complete - Windows rebuilds thumbnail cache files automatically on demand'",
+        "op": "LOG 'Rollback complete - Windows rebuilds thumbnail cache files automatically on demand'",
         "on_fail": "CONTINUE"
       }
     ]

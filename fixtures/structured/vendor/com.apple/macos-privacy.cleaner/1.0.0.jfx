@@ -26,19 +26,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "aca9a5c400e02a1230b4a82f872fc20252a9d3fae994fcb9638cbf9bd716f351c944311de289ad1d343255b1b499a9a7992c8cdcef5838f2d8a9ba883dfbb808",
-      "certificate": "test-certificate-vendor-macos-privacy-cleaner"
+      "signature": "673ebe19aca80c682b95c49177dfe7e3544c0983574d7487c24cad9db3e2565f6b194efa650f096d5887a6bdedfadd9609776698fed2cfa82772917571283008",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "aca9a5c400e02a1230b4a82f872fc20252a9d3fae994fcb9638cbf9bd716f351c944311de289ad1d343255b1b499a9a7992c8cdcef5838f2d8a9ba883dfbb808",
-      "certificate": "test-certificate-platform-macos-privacy-cleaner"
+      "signature": "673ebe19aca80c682b95c49177dfe7e3544c0983574d7487c24cad9db3e2565f6b194efa650f096d5887a6bdedfadd9609776698fed2cfa82772917571283008",
+      "certificate": ""
     },
-    "content_hash": "sha256:138702b78fe5a48ac90fd5f3b88677e906b88d151c3b5f34ee7fa2fb5ad0a641"
+    "content_hash": "sha256:002c0efefc35015cac9514dcff3921b9ac771b49f282cd87653847be5d422c17"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_DISK '/' 1 == true"
+      "CHECK_DISK space '/' 1 == true"
     ],
     "applies_when": "ANY"
   },
@@ -80,7 +80,7 @@
   },
   "verification": {
     "success_criteria": [
-      "CHECK_DISK '/' 1 == true"
+      "CHECK_DISK space '/' 1 == true"
     ]
   }
 }

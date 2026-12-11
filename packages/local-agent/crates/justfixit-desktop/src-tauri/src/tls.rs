@@ -1,4 +1,4 @@
-//! Hardened outbound TLS transport for `justfixit-desktop` (`ADR-019` / `FEAT-016`).
+//! Hardened outbound TLS transport for `justfixit-desktop` (`ADR-019`).
 //!
 //! Responsibilities & security invariants:
 //! - Constructs an explicit `rustls 0.23` `CryptoProvider` backed by `ring`

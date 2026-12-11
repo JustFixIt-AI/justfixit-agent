@@ -25,19 +25,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "fd766d593f17edd11b755dde7e99d335890009c92b09631845fbca6b03814cdf7607b44ad7e46f9d9a16d0f08b804797d8adc7cbcdffdf0be0d9488ddbb8850a",
-      "certificate": "test-certificate-vendor-vpn-fix"
+      "signature": "7335584e4505e645885d34259bd78a6c90d79ec44d0266e74796f18c91c929a2af71c646e4a82949f7a9b4c5960cb062d26ed08f06235dafdc08be80a5e61502",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "fd766d593f17edd11b755dde7e99d335890009c92b09631845fbca6b03814cdf7607b44ad7e46f9d9a16d0f08b804797d8adc7cbcdffdf0be0d9488ddbb8850a",
-      "certificate": "test-certificate-platform-vpn-fix"
+      "signature": "7335584e4505e645885d34259bd78a6c90d79ec44d0266e74796f18c91c929a2af71c646e4a82949f7a9b4c5960cb062d26ed08f06235dafdc08be80a5e61502",
+      "certificate": ""
     },
-    "content_hash": "sha256:e81c86eab5577816f6ecbe141f0d7864642a2a7d0ca888a7633f791751628b15"
+    "content_hash": "sha256:0029e4ee399cdc8d0762d379c435304ebed42f220aa8823a5c211c86ef8bd40d"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_NETWORK == true"
+      "CHECK_NETWORK connectivity '1.1.1.1' == true"
     ],
     "applies_when": "ANY"
   },
@@ -53,7 +53,7 @@
       },
       {
         "step": 2,
-        "op": "CHECK_NETWORK",
+        "op": "CHECK_NETWORK connectivity '1.1.1.1'",
         "on_fail": "CONTINUE"
       },
       {
@@ -94,7 +94,7 @@
   },
   "verification": {
     "success_criteria": [
-      "CHECK_NETWORK == true"
+      "CHECK_NETWORK connectivity '1.1.1.1' == true"
     ]
   }
 }

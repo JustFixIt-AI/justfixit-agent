@@ -29,15 +29,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "6020a1f4f9306164526f03e4c132278bac1e19a9936d3435c256e42358c8bbd14373780d9939629f57a082e96338db3036c31e05a252062de99677e919f3e50e",
-      "certificate": "test-certificate-vendor-browser-cache"
+      "signature": "5e57d28dcd0f2c36e1108830ab49d8610a4b514247f23611c51d5876c6e88612f571e9ee974b3182a3f2fb4ae3cbf5d6fae8446cafbf6b076e4cca3bb993e109",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "6020a1f4f9306164526f03e4c132278bac1e19a9936d3435c256e42358c8bbd14373780d9939629f57a082e96338db3036c31e05a252062de99677e919f3e50e",
-      "certificate": "test-certificate-platform-browser-cache"
+      "signature": "5e57d28dcd0f2c36e1108830ab49d8610a4b514247f23611c51d5876c6e88612f571e9ee974b3182a3f2fb4ae3cbf5d6fae8446cafbf6b076e4cca3bb993e109",
+      "certificate": ""
     },
-    "content_hash": "sha256:15dd2039c71bf0c2c6eaa9bde3f08e311127996aeef1cd4a821ad02923ca163d"
+    "content_hash": "sha256:a21293367fcb174a872cd044eb3d0fdf90bc6cab59c64344db0b62b741e13d47"
   },
   "diagnostics": {
     "detection_rules": [
@@ -57,95 +57,111 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting browser cache cleanup'",
-      "LOG 'Open browser tabs will not be affected, but cached content will be re-downloaded'"
-    ],
-    "steps": [
       {
         "step": 1,
-        "action": "LOG 'Detecting installed browsers'",
+        "op": "LOG 'Starting browser cache cleanup'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "LOG 'Closing browser processes for safe cache clearing'",
+        "op": "LOG 'Open browser tabs will not be affected, but cached content will be re-downloaded'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Detecting installed browsers'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Closing browser processes for safe cache clearing'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "KILL_PROCESS 'chrome.exe'",
+        "op": "KILL_PROCESS 'chrome.exe'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "KILL_PROCESS 'Chrome'",
+        "op": "KILL_PROCESS 'Chrome'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "KILL_PROCESS 'firefox.exe'",
+        "op": "KILL_PROCESS 'firefox.exe'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "KILL_PROCESS 'firefox'",
+        "op": "KILL_PROCESS 'firefox'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 7,
-        "action": "KILL_PROCESS 'msedge.exe'",
+        "op": "KILL_PROCESS 'msedge.exe'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 8,
-        "action": "KILL_PROCESS 'msedge'",
+        "op": "KILL_PROCESS 'msedge'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 9,
-        "action": "WAIT 3",
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 10,
-        "action": "CLEAR_BROWSER_CACHE 'chrome'",
+        "op": "CLEAR_BROWSER_CACHE 'chrome'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 60
       },
       {
         "step": 11,
-        "action": "CLEAR_BROWSER_CACHE 'firefox'",
+        "op": "CLEAR_BROWSER_CACHE 'firefox'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 60
       },
       {
         "step": 12,
-        "action": "CLEAR_BROWSER_CACHE 'edge'",
+        "op": "CLEAR_BROWSER_CACHE 'edge'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 60
       },
       {
         "step": 13,
-        "action": "CLEAR_BROWSER_CACHE 'safari'",
+        "op": "CLEAR_BROWSER_CACHE 'safari'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 60
       },
       {
         "step": 14,
-        "action": "LOG 'Browser cache cleanup completed'",
+        "op": "LOG 'Browser cache cleanup completed'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "LOG 'All detected browser caches have been cleared.'",
-      "LOG 'Websites may load slightly slower on first visit as caches are rebuilt.'"
+      {
+        "step": 1,
+        "op": "LOG 'All detected browser caches have been cleared.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Websites may load slightly slower on first visit as caches are rebuilt.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Browser cache clearing is non-destructive. Caches will be rebuilt automatically on next browse.'",
+        "op": "LOG 'Browser cache clearing is non-destructive. Caches will be rebuilt automatically on next browse.'",
         "on_fail": "CONTINUE"
       }
     ]

@@ -43,6 +43,11 @@
       },
       {
         "step": 2,
+        "op": "CHECK_FILE exists '/usr/bin/systemctl'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'Identifying failed services'",
         "on_fail": "CONTINUE"
       }
@@ -172,15 +177,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "64b3846de82d5e292f5c9e12936246a9491d486c71af4793bfb3f7d8c81d8ab34c117575d853bf991042079c6ff2e008eb35a1bd4c2653a7ef49765ce5571e00",
+      "signature": "ce206c52fad4fb64a2b5d39de951c1dafad06c6dd541c4bb85aa21fc333e9262b365217bf85f3424643a34be4ff9e4b5ffd87b6883d2a6f52a6a1b5de778e206",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "64b3846de82d5e292f5c9e12936246a9491d486c71af4793bfb3f7d8c81d8ab34c117575d853bf991042079c6ff2e008eb35a1bd4c2653a7ef49765ce5571e00",
+      "signature": "ce206c52fad4fb64a2b5d39de951c1dafad06c6dd541c4bb85aa21fc333e9262b365217bf85f3424643a34be4ff9e4b5ffd87b6883d2a6f52a6a1b5de778e206",
       "certificate": ""
     },
-    "content_hash": "sha256:1eefaa1819dfab9278fe51d10630c1e436d0a53cad50d7cf7c7d01d06a1316c6",
+    "content_hash": "sha256:668ef1a286ebc2a1dc4d353caf6c2871d618d16977abcb695178e38bcf7fb49a",
     "signature_format": "ed25519"
   }
 }

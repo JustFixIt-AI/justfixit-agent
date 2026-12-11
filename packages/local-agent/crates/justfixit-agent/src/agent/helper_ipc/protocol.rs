@@ -205,7 +205,7 @@ pub enum HelperResponse {
     version: String,
     elevated: bool,
     platform: String,
-    /// `true` on `FEAT-011`+ helpers that honor `backup_scope`. Legacy helpers
+    /// `true` on+ helpers that honor `backup_scope`. Legacy helpers
     /// omit this field, which deserializes to `false` so clients never
     /// downgrade `skip_malware_safe`/`targeted_files` to a legacy helper.
     #[serde(default)]

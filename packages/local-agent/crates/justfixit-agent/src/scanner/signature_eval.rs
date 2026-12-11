@@ -1,5 +1,5 @@
 //! Live signature-pack indicator collection, catalog verification, and IPC/scanner
-//! enrichment (`ADR-018 Phase 4` / `FEAT-015`).
+//! enrichment (`ADR-018 Phase 4`).
 //!
 //! Bridges verified `.jfxsig.gz` signature packs loaded by [`crate::cache::resilience`]
 //! with live endpoint observations from [`crate::scanner::ScanEngine`],
@@ -50,7 +50,7 @@ pub struct ResolvedRecommendedPackage {
 }
 
 /// [`SignatureMatch`] enriched with verified local catalog & revocation state
-/// for Desktop IPC (`scan` / `diagnose`) responses (`FEAT-015`).
+/// for Desktop IPC (`scan` / `diagnose`) responses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnrichedSignatureMatch {
   pub pack_id: String,
@@ -185,8 +185,8 @@ pub fn collect_indicators_from_system_state(state: &SystemState) -> Vec<String> 
 }
 
 /// Verify a rule's `recommended_package_id` against package-ID syntax, the
-/// global `kill_switch.json`, and the active local [`PackageCache`] fail-closed
-/// (`FEAT-015`).
+/// global `kill_switch.json`, and the active local [`PackageCache`] fail-closed.
+///
 ///
 /// # Fail-Closed Guarantees
 /// - Invalid package IDs (rejected by [`split_package_id`]) return
@@ -494,7 +494,7 @@ pub fn signature_matches_to_diagnose_problems(
 
 /// Evaluate active verified `.jfxsig.gz` signature packs against a [`ScanResult`]
 /// (plus any `extra_indicators`) fail-closed, appending matched [`Issue`]s and
-/// a `"signature_packs"` [`CheckStatusEntry`] to `result` (`FEAT-015`).
+/// a `"signature_packs"` [`CheckStatusEntry`] to `result`.
 pub fn enrich_scan_result_with_signature_packs(
   result: &mut ScanResult,
   base_dir: &Path,
@@ -547,7 +547,7 @@ pub fn enrich_scan_result_with_signature_packs(
 
 /// Evaluate active verified `.jfxsig.gz` signature packs against a live
 /// `diagnose` snapshot (`system_state` + `problems` + `extra_indicators`)
-/// fail-closed, appending matched problem JSON objects to `problems` (`FEAT-015`).
+/// fail-closed, appending matched problem JSON objects to `problems`.
 pub fn enrich_diagnose_with_signature_packs(
   diagnostic_id: &str,
   system_state: &SystemState,
@@ -590,7 +590,7 @@ pub fn enrich_diagnose_with_signature_packs(
 }
 
 /// Build the `signature_packs` status JSON object exposed by `knowledge_status`
-/// (`FEAT-015`), failing closed cleanly without crashing on corrupt packs.
+///, failing closed cleanly without crashing on corrupt packs.
 pub fn signature_pack_status_summary(
   base_dir: Option<&Path>,
   device_ring: RolloutRing,

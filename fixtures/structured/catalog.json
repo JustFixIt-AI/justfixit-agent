@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-10T00:00:00Z",
+  "updated_at": "2026-12-11T00:00:00Z",
   "packages": {
     "com.generic.service-logon-failure.diagnose": {
       "latest": "1.0.0",
@@ -777,7 +777,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:1844e8dba497dfd618e77329e4c10ae76a6cba4b611886d1e3ed467bd52a04ed",
+          "hash": "sha256:8c90de7751850b1064e366c9d56dd4de8fbb01ae49e670141a9aff64afc5325e",
           "size_kb": 6,
           "platforms": [
             "windows",
@@ -795,7 +795,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:db1d33f4321161f17595b1eff4a3b8c4a9fa303bc20d0ebf064a870571824186",
+          "hash": "sha256:4b56cec41b9df839d2c2e30fa0c7f6e9adb72161c79f3461302c69ed43123a89",
           "size_kb": 6,
           "platforms": [
             "windows",
@@ -813,7 +813,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:a15472b9aeecede2b6d53756b53b8046cb5878dc95ce3123898267e66b8943dc",
+          "hash": "sha256:a69657a60479e2e6693bfca5ad21680274656f95b3bbba9051ae11bf202d4851",
           "size_kb": 6,
           "platforms": [
             "windows",
@@ -831,7 +831,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:98343b9b90e66498fc6d1eefc8a8d761172fdab73863e26bfd70130555b0c205",
+          "hash": "sha256:16dce3e054d27e17a20c1f233a5fbf70a351a2f3c028fa72adaa016b862ad642",
           "size_kb": 6,
           "platforms": [
             "windows",
@@ -867,7 +867,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:d18a4734219c9d67538bebb3fae085f0bc13247f05701d50a25182cb2af4c9d2",
+          "hash": "sha256:9fa0bfb96d5cbf2ff87c7e8b2a9814449c88c2d0e8b1d0be042e3440c797ba84",
           "size_kb": 3,
           "platforms": [
             "windows",
@@ -884,7 +884,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:b40eb8a75643c0581ef87004a8b67a2b7c094ebdd3812d7760b0a055ead84a19",
+          "hash": "sha256:fa0dabbc2de37a90100f70059b5955544cee7a98fb45d34d4f02e73f18a7b265",
           "size_kb": 3,
           "platforms": [
             "windows",
@@ -901,7 +901,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:27b6fc05952f7b4228e79b82f8dc65bdc1022dbc86fb78e362cf52fc16943228",
+          "hash": "sha256:11e31d18ac04c94ef0ce344b84cda59a3d18ee0b339fce90c7d8c929d633696c",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -917,7 +917,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:d6e530220b9a82ba45746b6d42dad3676c816ec88410fb0d1daf8f85851df148",
+          "hash": "sha256:0aae5a62e0eb7512889dda6aa18ddc2384b2aefc1d84c7d54422339d042e0cdd",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -933,7 +933,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:cc36d19594bc54506c43d58e2ec9547674f1bb6499b3fbb9b8f6756213f26593",
+          "hash": "sha256:5f439cdc1701811979f128e7deed74de59da109f7647ae0d2f48b6cb77e128f7",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -949,8 +949,8 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:8d3d96fa7a64db3b7e1a273c1faee76e64baa0875b721fbfd6b4cf4882d079cd",
-          "size_kb": 4,
+          "hash": "sha256:1c479da9cbb52f9e0a6eceb6c72ec46c5761aad3235848319121398631e7dd5d",
+          "size_kb": 3,
           "platforms": [
             "windows"
           ],
@@ -965,7 +965,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:cfa7351e6860d4b0200e9e4c6e5ff990ae25e3b2933716a92948d1edbfeb6193",
+          "hash": "sha256:77ca1f13f3665f5aecc0041628dd502c3e028217bc3b0aa72d0a37de15093e3d",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -981,7 +981,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:113db8f099d24abcf53c342a55aed84018aec9759c01d8dfa9bd1337fc8609a4",
+          "hash": "sha256:d25db90dbf18aae88f1516405eb9790015e00fb7b72cf0cbd315a82c168fcc24",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -997,7 +997,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:bf4ad1d5b7eb9d9578378f8df96789d05e51b65b9d07adeb4108374a66c1fb3f",
+          "hash": "sha256:5a462d3e51011fa926b96135ef7cca216a318889cc95200d033bae9e80411449",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -1013,7 +1013,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:0e9adbfb7ca7f5d38d69e1f3f077dc6286ed63645f9896d6a3ba5b4595c0b1ef",
+          "hash": "sha256:59363e541e762b69dfb12e28d386554385f07a3164962bf46305f94922ffd237",
           "size_kb": 2,
           "platforms": [
             "windows"
@@ -1029,7 +1029,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:99a6dfc8f1d2c7295485654e65de6d17af364b634ae73cdee1b35581938e52ac",
+          "hash": "sha256:47f5543f9a2cafbf654115bd9e9af58cb464853445e39108d49b1548c3a45ca6",
           "size_kb": 3,
           "platforms": [
             "linux"
@@ -1045,7 +1045,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:4c8738130a1e31ecfa013fb94a0e2ec4525ded6c8e1d91f60da9fe9a2da44c17",
+          "hash": "sha256:8d2c8bca023ccf9ad7270b587d0fe1ca54b6d02ab5eb6bf4a1f0897ca638e849",
           "size_kb": 5,
           "platforms": [
             "windows",
@@ -1063,7 +1063,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:919468b4a75f4300454548b9f9f239e88d18c7c360d785aee7e5f15f0b15f12f",
+          "hash": "sha256:d11d2f946c1512d5786b18bf96770cb37a502c3796b7f9eb3f6487ff001f7c0b",
           "size_kb": 5,
           "platforms": [
             "windows"
@@ -1079,8 +1079,8 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:08e34776b9006624991b21564ab583218005ccc336f1102e7d9d95b98cec6020",
-          "size_kb": 3,
+          "hash": "sha256:b97e65a8902b567a0eb1b61ddcf2b6391562b8b2181d57889102ce90889dff1a",
+          "size_kb": 4,
           "platforms": [
             "windows"
           ],
@@ -1095,7 +1095,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:fc060fe86c9783dd02dccab7c1959762ca20917cec79faed97b6d5a3226be2f9",
+          "hash": "sha256:96dcd14bd673730af7d6c4fd8e87e7d3c2f1b0b8e8f3cb991453af1293a3ac5b",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -1111,8 +1111,8 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:ea9bf667c1538ea3c7c4d1f2f02beca971ad0163dbe97326c600434c96003148",
-          "size_kb": 4,
+          "hash": "sha256:5eea6f3de74984cf2630d6f00c9274cebdd806510d9338aba72e02f903bb2694",
+          "size_kb": 5,
           "platforms": [
             "linux"
           ],
@@ -1127,7 +1127,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:f102977e43c28c2370271c028a8ab34cb8b93f0590e53379b2462fb71fd34228",
+          "hash": "sha256:f9dc54497af4bf7daffbab4eb7462b9df5914a936a8e75a942a228f814d53432",
           "size_kb": 4,
           "platforms": [
             "macos"
@@ -1143,7 +1143,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:e3be28eb9a5aa5db9963f19902fd2ccfbd9cd3bc670ea2d07e5a3968eed8e349",
+          "hash": "sha256:8820ad5e7d7f7841b2eb572eeb4f577247bec12eea8755b0ba0b0e0981908460",
           "size_kb": 6,
           "platforms": [
             "macos"
@@ -1159,7 +1159,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:f7e3d6cfb2b6e0a8c12f691e914a612fe785d778aa65c5b86bd01e2fe5c5db44",
+          "hash": "sha256:d10392c979836ed1be254b615a7891eebd988ba8e4a4f44af872fe502d43914b",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -1175,7 +1175,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:d00d7db14aea4d2d87a4ac20e29129bbaf5b0ca59629d4b05d4d86564dd5ef22",
+          "hash": "sha256:e3369411f015b8bd3aa45d0b326dde8c02acdd80abaab6d9b33ddc511dc4349f",
           "size_kb": 4,
           "platforms": [
             "windows"
@@ -1191,7 +1191,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:4e82f28792b56b0b84977ca7fe8fd43fb999c8dd76c31312e8e011b69e0f704e",
+          "hash": "sha256:963a601d3c0f2550e5c0c832cfb331bc764615ee648d12c0d4edcb3d11cff0a2",
           "size_kb": 5,
           "platforms": [
             "windows"
@@ -1207,7 +1207,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:ad6ead992d2a76f77567a370772f110cb505ebc7eaab1057d7a051b620ef57ff",
+          "hash": "sha256:c98550fe3deddd807047b3c88ab15276dcda34b98ab73a3242232f828784b712",
           "size_kb": 5,
           "platforms": [
             "linux"
@@ -1223,7 +1223,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:7c116169f980871d03c2214c22255ce4f5b15d8e147dfd766b0da1eb42bf99e8",
+          "hash": "sha256:687e62c3cd2926dbc96a80449e1f3ef7f3d682d2424fbaf75705c5f6f3c8f5aa",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -1239,7 +1239,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:b829a7414a814a6b463957fb81781b713c35381f4ba8851be76e1a3256017cab",
+          "hash": "sha256:35905530788242afe68a483263c37514f7050a6b22e3b0a09a3307a774cf91a7",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -1255,8 +1255,8 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:53899b519ed6edeb5aa64986425c0d3e2ca70e127045a166b54ffe94e330e0ba",
-          "size_kb": 4,
+          "hash": "sha256:0933363b1ec5ce77d17c20b2a25d7a08a3f16fa69d3c90245e0ce3d3ade64a8f",
+          "size_kb": 5,
           "platforms": [
             "windows"
           ],
@@ -1271,7 +1271,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:dbaf52096a0abdde400193eb5cba2e71369b60c6d938b5c677977aeeaa268345",
+          "hash": "sha256:8a37d96a90f8ad04ea5030c166b8a08e4210db46d43b133a0ccbc1c74a57eebc",
           "size_kb": 4,
           "platforms": [
             "windows"
@@ -1287,7 +1287,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:fa8bea50fff4d8e5e0de30d6ee10933d43a644393a93fa8e6b655b449c92784f",
+          "hash": "sha256:74e608c513cb89c27c6b5f6763079440c0a5119b7aa45a53711246db5f18a9ee",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -1303,7 +1303,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:728b3e2e78ea2bc1310dc3d3a8a40380a9aaaac8f5cfcb195beea252c7563425",
+          "hash": "sha256:ebf5ff265b460ddb9c713abce036fba6fb13065be74245a7960e6c9cc2f831b7",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -1319,7 +1319,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:04476be6839eb52668c4f1019af0acbac353b50bd4f2c8fcb18056045b27d1f9",
+          "hash": "sha256:c207ada8fede1650e759603672359095218134cd44f9352c3d3ecc590e6f0466",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -1335,7 +1335,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:5f445f022f9c791eba032edb3f091de21e9939be0b576c0d2a00bb58d45e59c0",
+          "hash": "sha256:5487202069b7a1f3a1cdb14fa9ef38d10a4f3a605cb074ac73f701c9f96a7d99",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -1351,7 +1351,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:1a4c733747951d015a72a730dbcdd739667269a7a1234f607636220c065de4d7",
+          "hash": "sha256:9c97a4a4821576ad50d1ae5e11fea8a5cd382d1b097792989adbb2871a29db70",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -1367,7 +1367,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:6ca38b3f7160e0449096d8a1be7243f6373d4648695dd004e8cbaa81a157c95b",
+          "hash": "sha256:246da8fd2539d63ef17bc9988bfb8f0f991527cb50dd949e61a6e0f01e4435bf",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -1383,7 +1383,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:03838bf13fe0830279da476a7c55225aebdae5fb92b8195cf6ca555b770c4cf3",
+          "hash": "sha256:ad1c65dd9b104ca78bc8c2c67f58a2bd184367a2d1253214f9e5df7326e8e245",
           "size_kb": 6,
           "platforms": [
             "windows"
@@ -2298,7 +2298,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:90e44719f81e2c7cce4134e663720d4ba2d15908d83867b9c8fad0d8cd11a6a0",
+          "hash": "sha256:76e0caacfc74a7cd7c7051bc1cac1110cd4d48b5905607e56c4c662b96d22cc5",
           "size_kb": 4,
           "platforms": [
             "windows",
@@ -4687,7 +4687,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:27f627ad841b331c725a4efb7bc94a4400ac1dc6dffa7f55c267e009aa767de2",
+          "hash": "sha256:0da8dafd057e49ba23a3c41af030678b2ac6f7571f58ff9fcaef9facb4ba38d5",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -4719,7 +4719,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:cdb12de2c8ffbf30a622b937f921489ba032ea62fec1b43adeff7a2a8987ffa6",
+          "hash": "sha256:8b6d29bf497b5bc32ee22ab06df36bdc1ade98dce899a1ea2fd54dcf8877ff3d",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -4751,7 +4751,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:168c941b1ce4526451f163a65f44c156232cd8d59b646ccab035ed48ebc65d9e",
+          "hash": "sha256:80e58cccc997acf8c3261af2d4ce2497e3e48a89b61ad6b4d8e2c0dbfe9f6a59",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -4767,7 +4767,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:9090da906713921bd1c7496d512512600a14ed1f1c16a34171e478a10dfe93a8",
+          "hash": "sha256:5ce8657db66c5b454cea8829cbba28cf0e192e602487598aab7ef49277f467a2",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -4783,7 +4783,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:bb634c52cd6a9f9ef298cc07ef62b126fbe526bd4a542bb49c0ef2568306b128",
+          "hash": "sha256:75bf61b0ebcfe5caff2087c539d78ba9e9018b03b8a722b7e1762713173ef056",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -4799,7 +4799,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:e2bb9cb75e19bddb85ba7d09445d3e72278e2937b99621f2cf0a546926ba1970",
+          "hash": "sha256:c175e923b6b4d3cc2f0eab153c9453cf7ee50aea9df4bbbbf5fee83252d2a400",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -4815,7 +4815,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:432950a98c4ae2d34edca3eaf54d3e23f10cac1b1fcdad141a7924a0a549b403",
+          "hash": "sha256:5641804d07752145258b4fdb9208315c63c622111ce1dea9141b103512a9c409",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -4831,7 +4831,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:10ca4261936a8fddfa80babd09808056eb296fc6aeadc03ff9479e9568feac03",
+          "hash": "sha256:0fad68a097f0e4392d8293f23699de32283deb0ce2459545127cc30ca976d959",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -4879,7 +4879,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:6a3b40617526171806395c230dad0d423da0eb37f200d2d1cccdc7c70f373f6a",
+          "hash": "sha256:ac59950725cd5d143590db87e58fc486abab733d42e9ae744789395c9a7630f1",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -4895,7 +4895,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:5bbd59d78e4ab2664d361625790126d1ae9a41be44cef0280dbbfee4eb7eff44",
+          "hash": "sha256:2b03534454e98a6a2a373709b2f7d7a126ab53785d289dff91d497865340a371",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -4911,7 +4911,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:f87c4abd65e2afd9109994cf4672eff857efd3ecb533813b44433b1239c8697e",
+          "hash": "sha256:af9e0673ef4fe660d94e58b5da03e8067fce4e885714683de7acdb4670a5dbd1",
           "size_kb": 3,
           "platforms": [
             "windows"
@@ -4927,8 +4927,8 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:33421f2026b3cb506d8a75754e9fcca1b7231b8bc1cbbec162b3e6390fb01dab",
-          "size_kb": 3,
+          "hash": "sha256:2cd007d40e86aba95e231dd59dbbb716e44eedb54231f1912ef938b41db119d0",
+          "size_kb": 4,
           "platforms": [
             "macos"
           ],
@@ -4943,7 +4943,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:f0b1d843cbbbb2329e903b6d54e34f42921392709ee443794e7ddd98b207ea24",
+          "hash": "sha256:caaa5c50ca79bf90cfcd8fcfc4ee33061ae175d0daa34da7e5188d6f72033251",
           "size_kb": 3,
           "platforms": [
             "macos"
@@ -4959,7 +4959,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:5c0c3f71e76ae9f98f4c26476d45cd60ce7ff2633f72a9dd201e7fde7800a1c8",
+          "hash": "sha256:d739aba3e29d2095c54be946fc613a3951bfc017439abe13bbd816adc77e35cb",
           "size_kb": 3,
           "platforms": [
             "macos"
@@ -4975,7 +4975,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:fb12be8fdbf782eff26b49d2bfadb0ee7b5e34ff28442c1b834d99b8b6a8462b",
+          "hash": "sha256:97c45b9b79cb2db762c9dfea1465a9b0ede9929785d56aa25aa4f0ba4138c0f3",
           "size_kb": 3,
           "platforms": [
             "macos"
@@ -4991,7 +4991,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:b5fbff17d64a4b3b04f90324321a9f0d70aa438a4f9a1ba5da234af2c2c40981",
+          "hash": "sha256:fdaa3ae2331c9526d601f7fa10ee54de9270e4a0600ce8e6a1eefcac5ca7f1c3",
           "size_kb": 2,
           "platforms": [
             "macos"
@@ -5007,7 +5007,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:ecc1ad6ab064ba0bf6fe2788675d23328236f15be89af881bfc73b5344367dde",
+          "hash": "sha256:0b2b9a75bd196ef03a6987b7274c88716fcb01f7c4ddde9f99db96cf6a5ff898",
           "size_kb": 3,
           "platforms": [
             "macos"
@@ -5023,7 +5023,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:21460b925604f4868b3930ea08b0ca6b0187569737f7fd97f0376abc40229b5f",
+          "hash": "sha256:51fddb892a8e81086b0b6c715b676233ba079b817742ccf1bf02db17177e2bbf",
           "size_kb": 3,
           "platforms": [
             "macos"
@@ -5039,7 +5039,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:ed4c4c670103ea88e0db1c8549b55dda47e89ee44185ba5885ad6ea864e12789",
+          "hash": "sha256:473dede18ba542bc7597a55d5e5fd9a5f80f832f8554d0cbe8180037517ec5b6",
           "size_kb": 3,
           "platforms": [
             "macos"
@@ -5055,7 +5055,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:6013237d2062e5a2d696f61899de4ba7e24c6fa7548f836450fe8b688d0cded9",
+          "hash": "sha256:150a386c0d164d27599914f83297c6f258b2df69af5cf59b9a4b831ba8b2ad61",
           "size_kb": 3,
           "platforms": [
             "macos"
@@ -5071,8 +5071,8 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:c2186b61ccd99fb1b9083060f60fc9c55e9d741f04523e9d48fc5c4a6c0efdc0",
-          "size_kb": 3,
+          "hash": "sha256:274669949cfb2013d8564d76ba26646cdc360aaabed21913c0d07c49aeb8586f",
+          "size_kb": 2,
           "platforms": [
             "macos"
           ],
@@ -5087,7 +5087,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:9568800b2f6934cdc8a4e46a118e635df63708f3e6f30bd7eb3fafdeb6074e41",
+          "hash": "sha256:e4d600427ac6f2de462007bdba9ddd648e3cc4bffef4a297a14ff99a4f8d6cbe",
           "size_kb": 3,
           "platforms": [
             "macos"
@@ -5103,7 +5103,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:d7cd03d5d28f319058ba316e31de60f82edc4499788aa3dca2a134cb2921de77",
+          "hash": "sha256:237fd0e19c05b09fb661ec5929974d252024199ff3a6455c17825e0818739b20",
           "size_kb": 3,
           "platforms": [
             "macos"
@@ -5135,7 +5135,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:c7fc39b299d17db65dc93645a3469401de99754481d9a493018d5080adb392e1",
+          "hash": "sha256:f63982c6eae8dcebdace9a86f895c66427a0f416ad2717ac218012f5946743c5",
           "size_kb": 2,
           "platforms": [
             "macos"
@@ -5151,8 +5151,8 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:255d12b505053ac474e94a0e426ef6b67dfbd8972cb243d584ca3e5f353c2fd1",
-          "size_kb": 3,
+          "hash": "sha256:f799836c7f74baed01e1c8d7c7493726ccc94a6b35e0eecbe8ab79f33e441e88",
+          "size_kb": 2,
           "platforms": [
             "macos"
           ],
@@ -5167,7 +5167,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:e5e7e0f60760259fc9423bdd01b73f5a22c0424b2d7bd2d97f104e6460fe6b17",
+          "hash": "sha256:414be2f3dfc7aad75d5cb0e8a23ec57f28d14a6bca8870a0a43e977eb2f94f09",
           "size_kb": 2,
           "platforms": [
             "macos"
@@ -5183,7 +5183,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:2906c2b2bd94b64c503f9c417a1c711a753947ece17c1a865a51b88e7f0c08a5",
+          "hash": "sha256:51967f6068e362806c2e2d5b2fe35c4781a9943c993e73852d5afdec85cc9166",
           "size_kb": 2,
           "platforms": [
             "macos"
@@ -5215,7 +5215,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:37dd5cffc4ef72ab13d5679ee14cef1c849a235de6c467107902d041ecc5318f",
+          "hash": "sha256:3af7e3ace9c2eb104111b9dd438f3f4720bdcbf6bb7a1fbdb1e4f10147c1c33d",
           "size_kb": 4,
           "platforms": [
             "macos"
@@ -5231,7 +5231,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:18e2b3dc121d5d3cd3a6381e5066f37e053a35eedc7b57603d50960a30e081b9",
+          "hash": "sha256:3d27501f363597bd9097e79f78c52e124e7cafd6e04324f61e4324865a7ed6fa",
           "size_kb": 3,
           "platforms": [
             "macos"
@@ -5247,7 +5247,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:cb40159f4ec034ebec576bcc525fe6200d256cf806a34a1beb2f4317b38973c1",
+          "hash": "sha256:9c425f90ec3b22d7971edefabf2b7ca4f692b55b7415ae4afd9591804e9edc15",
           "size_kb": 2,
           "platforms": [
             "macos"
@@ -5263,7 +5263,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:e0ace2c423ab35885fae6246dc70658c14500f70ec5498f3b49933b246ea264f",
+          "hash": "sha256:f333bd510ec4964f94db6e6471b7f1025cacadf993e94b182efdc8a19f963230",
           "size_kb": 3,
           "platforms": [
             "macos"
@@ -5279,8 +5279,8 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:6291d4f864c2ba7eb35990c02fb2e63f6120813cb86ffeba18ee86f2155e6464",
-          "size_kb": 3,
+          "hash": "sha256:c4e177f44b14dbcc7f976e54784d09766576446c4538d189094939d0ab8883d4",
+          "size_kb": 2,
           "platforms": [
             "macos"
           ],
@@ -5295,7 +5295,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:dd05a68fab1a868f0a89ee527a55bade3f7394726559919ba09284ce466f63d8",
+          "hash": "sha256:39af4548bfc7e014191eddce7835223ace2043915519bba53cc12e874b2eb307",
           "size_kb": 2,
           "platforms": [
             "macos"
@@ -5327,7 +5327,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:259a0bf0656458ae0ac3c7c38ac53119e550044dc5f3b4d450509bb013725c7a",
+          "hash": "sha256:917addb092ef6a68000cc2f3d7280a0c0dbc43b0587133d49b366f0ef2cb479c",
           "size_kb": 3,
           "platforms": [
             "macos"
@@ -5343,7 +5343,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:983c04260df7d1787d2c7131e5f715cd3344e7d55c2fc9a13c4d6f381909a2c9",
+          "hash": "sha256:49726d2a8aceff4da78d6f37eef830c52feec60533a3b75184dc9b499dae71f6",
           "size_kb": 3,
           "platforms": [
             "macos"
@@ -5359,7 +5359,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:3e6f17d5dca38886782ada8e45dc6b82683999f62de6c572976ab3f428197f2c",
+          "hash": "sha256:9e90f98abd8ad6d3d831de32eb2c65f3165cfa409e35ff1974a31df755be6f9b",
           "size_kb": 3,
           "platforms": [
             "macos"
@@ -5375,7 +5375,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:e816de07d256fad906354499c1d13fc8f192a73bda1d3491414c92b17a76f160",
+          "hash": "sha256:6ddb96e0901363dfe217bd6518f8c4aee1377887eb41e6143140bdcf2549ed24",
           "size_kb": 3,
           "platforms": [
             "macos"
@@ -5391,8 +5391,8 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:92ea9c293bafe853e729945f57ba57cd5de9bfee9145986781ab945e4ff2ca2c",
-          "size_kb": 3,
+          "hash": "sha256:44e60c99ed229682e1a00a0187f782facfd22ed331eb5670101aa575c13e8e87",
+          "size_kb": 2,
           "platforms": [
             "macos"
           ],
@@ -5407,8 +5407,8 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:7ff50562deb3dfe98bb72a44e3aa3965f96037f771447d905c7c70e4e49d08be",
-          "size_kb": 3,
+          "hash": "sha256:947829837cd568c4eb32ae84ea35b37b967f0f4361ce0c7fe96ffa024a9ec12b",
+          "size_kb": 2,
           "platforms": [
             "macos"
           ],
@@ -5423,7 +5423,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:91a9c8121f567e6ce188ac79635dd4c25e5a2ca2145ee85c4213fc0094ea9d86",
+          "hash": "sha256:281f48c53ad9b7ce4d2f4ca7bc49fb023c324c3b2964394c01f3b776e6f6cf8f",
           "size_kb": 3,
           "platforms": [
             "macos"
@@ -5439,7 +5439,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:89ab5074cd8d1a08459ccb6f6a0e853b4993ef46a4b9ab66442b786396f28419",
+          "hash": "sha256:de4a26865ee4f2606fe6d65380e76e5564c962a4653f735947b5cb87d3572954",
           "size_kb": 3,
           "platforms": [
             "macos"
@@ -5455,7 +5455,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:764c3090c8c583b271651bc3ce907bdcd291d82f1f78f4ef227c644c6abdbfe1",
+          "hash": "sha256:acfbdb14301061185e2e8ec4d72d9b96e5d1ff42b11fcaf9e4d30c35a3fb0514",
           "size_kb": 4,
           "platforms": [
             "macos"
@@ -5471,7 +5471,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:e5bec213884a3240c39dc18cf2daf5b576b7fbd234e6f64433c15aac4daa91a9",
+          "hash": "sha256:124ae7345cfffdefac32fb87a450c37d6d7a4ebe2b5971a8482d729ae787d152",
           "size_kb": 2,
           "platforms": [
             "macos"
@@ -5487,7 +5487,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:dc37b40d70d5588fc9ca40a543f26b3edd3c1ed4728435eb6391d78ea0110338",
+          "hash": "sha256:db95e264e9024cede7b71cd79ab82c8aa575402886edd62b1acad533842f4616",
           "size_kb": 3,
           "platforms": [
             "macos"
@@ -5503,8 +5503,8 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:969d4a6314a13d5cb2f4d4b5b9b9aa7b5251a18fdb1642e545350e069f286703",
-          "size_kb": 3,
+          "hash": "sha256:5642787484144f1a63b00d6b5dc0a8e61627b6e37c4718348fc26cb4945cdd3e",
+          "size_kb": 2,
           "platforms": [
             "macos"
           ],
@@ -5519,7 +5519,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:ee9194806346de50ead142ae553c532b35d37858b0c96589a868d08f0a8fda9a",
+          "hash": "sha256:7681ee88a02f97b004a70478a62896c66e13b86ca838970733e2ebf6f601521d",
           "size_kb": 3,
           "platforms": [
             "macos"
@@ -5535,7 +5535,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:3f3ec18440ce55707e39fc994ad7fc37606538e3110c661d2355187000413842",
+          "hash": "sha256:893acfb94653c74dd05df7f1893aba0518924362a860ace7520d46f192e95fa1",
           "size_kb": 4,
           "platforms": [
             "macos"
@@ -5551,8 +5551,8 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:50eb6d771bf538c20f932c65319bd29f84d9d680e74baec55322ccb13ea1f066",
-          "size_kb": 4,
+          "hash": "sha256:fa4a2331a7d8b14efea7b77aa2c1750187282ed8c090526d36ff8d0a328fd41a",
+          "size_kb": 5,
           "platforms": [
             "windows"
           ],
@@ -5567,7 +5567,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:2d0ab454593c4c9b0c0c41bb3d6997b864a0f87665b1a1239f175fab7f69f532",
+          "hash": "sha256:c7f907023a163f411d9357e87021181e479c6e8e12cd459b0c70d49b6609bf4a",
           "size_kb": 5,
           "platforms": [
             "windows"
@@ -5583,7 +5583,7 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:896713d20470cff7703138e5ccd1dc302bf0b385dba21fe39679c932413ec298",
+          "hash": "sha256:db28c06a14baaebef4ba636ffb8ed24d34248f533f510f3b47c61a667603033f",
           "size_kb": 4,
           "platforms": [
             "windows"
@@ -5599,8 +5599,8 @@
       "vendor": "justfixit.ai",
       "versions": {
         "1.0.0": {
-          "hash": "sha256:c1220c3fafa59276f26b82d32729613627d0decdd61698a33eb78388db5a8ff0",
-          "size_kb": 5,
+          "hash": "sha256:ffc9d7ced78130df9e81c584588d0a7e3d2faa063b7674c8e36426e1efc146ac",
+          "size_kb": 6,
           "platforms": [
             "windows"
           ],

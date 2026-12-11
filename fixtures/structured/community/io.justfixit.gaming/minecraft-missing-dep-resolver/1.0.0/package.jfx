@@ -27,17 +27,17 @@
     "tier": "community"
   },
   "signatures": {
-    "content_hash": "sha256:b24ecd94c5f81bbe227f38d38edad97013a17f00699b974e99855d37789d43dd",
-    "platform": {
-      "signer": "platform.justfixit.ai",
-      "signature": "f5a06256a4a221d0bdcc7044b1bdab71fa6ac0c7fc689dd90bdbac811e68e7fc0639918d523e9f1f63c4e79ec5ef89570020de97ef0ccbb6650958448bd27d07",
-      "certificate": ""
-    },
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "f5a06256a4a221d0bdcc7044b1bdab71fa6ac0c7fc689dd90bdbac811e68e7fc0639918d523e9f1f63c4e79ec5ef89570020de97ef0ccbb6650958448bd27d07",
+      "signature": "cae9bb7b4d84d28f1e26499fb2e603fcbf59383f0893e8a35907387323a86dec87f6e9d6c71ff24003f5d5f2bfd3d320bedeb294459d571d3a1d96983fa4c201",
       "certificate": ""
-    }
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "cae9bb7b4d84d28f1e26499fb2e603fcbf59383f0893e8a35907387323a86dec87f6e9d6c71ff24003f5d5f2bfd3d320bedeb294459d571d3a1d96983fa4c201",
+      "certificate": ""
+    },
+    "content_hash": "sha256:be752e42e25f73376f3190728ae97f43c5e21d21e27f1ac6ea2fad1499a02f82"
   },
   "diagnostics": {
     "detection_rules": [
@@ -119,9 +119,11 @@
       },
       {
         "step": 3,
-        "op": "RUN_COMMAND",
+        "op": "RESOLVE_MISSING_DEPS",
         "args": {
-          "command": "curl -sH 'User-Agent: justfixit.ai/1.0' 'https://api.modrinth.com/v2/search?query=$missing_mod_id&facets=[[\"versions:$mc_version\"],[\"categories:$loader\"]]'"
+          "mc_dir": "$mc_dir",
+          "mc_version": "$mc_version",
+          "loader": "$loader"
         },
         "capture": "modrinth_results",
         "timeout_seconds": 30,

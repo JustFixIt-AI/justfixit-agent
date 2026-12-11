@@ -23,20 +23,20 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "e8b7586262ec6be8f8be05608c605676b817d87d6d0eaa95584200f1b3997cb376ace3331f3726b6a104f420370b3e9796be65a2f29358cfb69cf317c3c2bd0c",
+      "signature": "e3b9efa243e2311b0093694b3a27b09c4ee87be82f65cb4b7d26bc6cb9d7a242d8f714d5eef249145e8a7213be4b80e9c3a5922c883dab6bdd940288bae2bf0d",
       "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "e8b7586262ec6be8f8be05608c605676b817d87d6d0eaa95584200f1b3997cb376ace3331f3726b6a104f420370b3e9796be65a2f29358cfb69cf317c3c2bd0c",
+      "signature": "e3b9efa243e2311b0093694b3a27b09c4ee87be82f65cb4b7d26bc6cb9d7a242d8f714d5eef249145e8a7213be4b80e9c3a5922c883dab6bdd940288bae2bf0d",
       "certificate": ""
     },
-    "content_hash": "sha256:1ce9762fe9d6c4fac577b9ddd020a409024f9c06ebc08128d29539e9633d75d3"
+    "content_hash": "sha256:70572e0343808d3c8c843eb15b706322eec01608dc8f2ef43b328f8e6badafd3"
   },
   "diagnostics": {
     "detection_rules": [
       "CHECK_PROCESS 'steam.exe' == true",
-      "CHECK_DISK 'C:' 1 == true"
+      "CHECK_DISK space 'C:' 1 == true"
     ],
     "applies_when": "ANY"
   },

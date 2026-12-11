@@ -1,4 +1,4 @@
-//! Bounded streaming HTTP response readers for `justfixit-agent` (`BUG-057`).
+//! Bounded streaming HTTP response readers for `justfixit-agent`.
 //!
 //! Responsibilities & security invariants:
 //! - Eliminates unbounded `reqwest::Response::text().await` and `.json().await`

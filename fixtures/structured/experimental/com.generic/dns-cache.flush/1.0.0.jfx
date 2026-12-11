@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "1400dbf6b83c2f94585a7f0f2cb8fb84874f8017961e5515fc2b66b990c0815c0671370e2a81cdb80c0c0b94a19dd1c4a6eef327f2229b479f490c84d0a3930e",
-      "certificate": "test-certificate-vendor-dns-flush"
+      "signature": "d9fb53bc409ad52840d12098aef3e7ef50ba8d5e429d89669c52de65102e2cfaa1df6851f0d7abb2a7fbd14f2b5e40ba21f3cda5730b829955ca86bd7b50c907",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "1400dbf6b83c2f94585a7f0f2cb8fb84874f8017961e5515fc2b66b990c0815c0671370e2a81cdb80c0c0b94a19dd1c4a6eef327f2229b479f490c84d0a3930e",
-      "certificate": "test-certificate-platform-dns-flush"
+      "signature": "d9fb53bc409ad52840d12098aef3e7ef50ba8d5e429d89669c52de65102e2cfaa1df6851f0d7abb2a7fbd14f2b5e40ba21f3cda5730b829955ca86bd7b50c907",
+      "certificate": ""
     },
-    "content_hash": "sha256:d755a1d236bedc78c2504905bdbbd6ce9c60cc94aca192085827c21369e2f539"
+    "content_hash": "sha256:0501cfa8303e46958cb81aeb07a0531a1ecf7bd1b2cdf44b9e6557e64231f4e2"
   },
   "diagnostics": {
     "detection_rules": [
@@ -49,64 +49,80 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting DNS cache flush'",
-      "CHECK_NETWORK connectivity '8.8.8.8'"
+      {
+        "step": 1,
+        "op": "LOG 'Starting DNS cache flush'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_NETWORK connectivity '8.8.8.8'",
+        "on_fail": "CONTINUE"
+      }
     ],
     "steps": [
       {
         "step": 1,
-        "action": "FLUSH_DNS",
+        "op": "FLUSH_DNS",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 15
       },
       {
         "step": 2,
-        "action": "START_SERVICE 'Dnscache'",
+        "op": "START_SERVICE 'Dnscache'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 3,
-        "action": "RUN_SYSTEM_TOOL 'netsh' 'int ip reset'",
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'int ip reset'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 4,
-        "action": "WAIT 5",
+        "op": "WAIT 5",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
+        "op": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 6,
-        "action": "LOG 'DNS cache flush completed'",
+        "op": "LOG 'DNS cache flush completed'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
-      "LOG 'DNS cache has been flushed. Websites should resolve correctly now.'"
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'DNS cache has been flushed. Websites should resolve correctly now.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "START_SERVICE 'Dnscache'",
+        "op": "START_SERVICE 'Dnscache'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "action": "FLUSH_DNS",
+        "op": "FLUSH_DNS",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 3,
-        "action": "LOG 'Rollback complete - DNS client verified and cache refreshed'",
+        "op": "LOG 'Rollback complete - DNS client verified and cache refreshed'",
         "on_fail": "CONTINUE"
       }
     ]

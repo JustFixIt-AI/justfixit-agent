@@ -38,7 +38,7 @@ impl AgentProcess {
   /// In release builds (or when `self.binary_path` does not exist yet in debug
   /// builds), prefers a bootstrap-installed regular, non-symlink/non-reparse
   /// binary under `<base>/bin/<agent_file>` (verifying `<base>/bin` is also not
-  /// a symlink/reparse point) ONLY when it passes full `BUG-018` signed release
+  /// a symlink/reparse point) ONLY when it passes full signed release
   /// record + HWM verification. Fails closed (`Err`) if an installed binary
   /// fails verification and no distinct bundled fallback exists (`P1-4`).
   pub(crate) fn resolve_launch_binary(&self) -> Result<PathBuf, String> {
@@ -82,7 +82,7 @@ impl AgentProcess {
           let installed = bin_dir.join(crate::bootstrap::agent_file_name());
           if let Ok(meta) = std::fs::symlink_metadata(&installed) {
             if meta.file_type().is_file() && !Self::is_symlink_or_reparse(&meta) {
-              // BUG-018 / P1-4: ALWAYS enforce binary signature + signed release
+              // P1-4: ALWAYS enforce binary signature + signed release
               // record (SHA-256 + platform binding) + bundled floor + monotonic
               // high-water-mark, even on restarts where `installed == fallback`
               // or when no bundled fallback exists!
@@ -298,7 +298,7 @@ impl AgentProcess {
     // Re-resolve ~/.justfixit/bin/<agent> dynamically at launch time so a binary
     // downloaded during bootstrap on first run is never shadowed by an older
     // bundled helper resolved before bootstrap ran, and a downgraded/unverified
-    // installed binary fails closed (`BUG-018`, `P1-4`).
+    // installed binary fails closed (`P1-4`).
     let launch_binary = self.resolve_launch_binary()?;
     let mut cmd = Command::new(&launch_binary);
     cmd
@@ -321,7 +321,7 @@ impl AgentProcess {
       cmd.env_remove(key);
     }
 
-    // In release builds (#189, BUG-018, P1-4), enforce cryptographic
+    // In release builds (#189, P1-4), enforce cryptographic
     // verification immediately before `spawn()` to minimize TOCTOU:
     // - Installed `~/.justfixit/bin/<agent>` undergoes full single-read
     //   `verify_installed_agent_for_launch` (binary `.sig` + `.release.json`
@@ -445,7 +445,7 @@ pub(crate) struct AgentChildEnv {
   pub remove: Vec<&'static str>,
 }
 
-/// Build the child-process environment for `justfixit-agent` (`ISSUE-009`).
+/// Build the child-process environment for `justfixit-agent`.
 ///
 /// - When `local_only` is `true`: sets `JUSTFIXIT_LOCAL_ONLY=1` and removes
 ///   `JUSTFIXIT_API_URL` and `JUSTFIXIT_CATALOG_URL` so the spawned agent never
@@ -730,7 +730,7 @@ mod tests {
     );
 
     // Once bootstrap writes <base>/bin/<agent>, an unsigned/forged `.version`
-    // MUST fail closed and keep the bundled fallback (BUG-018).
+    // MUST fail closed and keep the bundled fallback.
     let bin_dir = dir.path().join("bin");
     std::fs::create_dir_all(&bin_dir).unwrap();
     let installed = bin_dir.join(crate::bootstrap::agent_file_name());

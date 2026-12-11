@@ -1,22 +1,21 @@
-//! SPIKE: cross-language RFC 8785 (JCS) content-hash agreement.
+//! Cross-language RFC 8785 (JCS) content-hash agreement.
 //!
 //! Proves the Rust `recompute_content_hash` reproduces, byte-for-byte, the
 //! `signatures.content_hash` produced by the single TypeScript helper
 //! `computeContentHash` (`packages/jfx-lang/src/signature-contract.ts`), which
 //! uses the npm `canonicalize@2.1.0` (RFC 8785 JCS) package.
 //!
-//! Covers `fixtures/signing/golden-vector.json` plus every
-//! `fixtures/packages/*.json`. If any committed hash diverges, the test fails
-//! and prints expected-vs-actual for each file so the divergence pattern is
-//! visible — we DO NOT mutate committed hashes or weaken assertions.
+//! Covers `fixtures/signing/golden-vector.json`, every `fixtures/packages/*.json`,
+//! every `fixtures/structured/**/*.jfx`, RFC 8785 §3.2.3 UTF-16 astral-plane key
+//! ordering, and IEEE 754 safe-integer fail-closed rejection.
 
-// Spike test prints per-fixture results under --nocapture.
+// Prints per-fixture results under --nocapture.
 #![allow(clippy::print_stdout)]
 
 use std::fs;
 use std::path::PathBuf;
 
-use justfixit_jfx::recompute_content_hash;
+use justfixit_jfx::{canonicalize_value, recompute_content_hash};
 
 fn repo_root() -> PathBuf {
   // crate dir = <root>/packages/local-agent/crates/justfixit-jfx
@@ -40,13 +39,27 @@ fn fixture_files() -> Vec<PathBuf> {
     .collect();
   pkgs.sort();
   files.extend(pkgs);
+
+  let structured_dir = repo_root().join("fixtures/structured");
+  let mut structured: Vec<PathBuf> = walkdir::WalkDir::new(&structured_dir)
+    .into_iter()
+    .filter_map(Result::ok)
+    .map(walkdir::DirEntry::into_path)
+    .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("jfx"))
+    .collect();
+  structured.sort();
+  files.extend(structured);
   files
 }
 
 #[test]
 fn rust_jcs_reproduces_ts_content_hash_for_all_fixtures() {
   let files = fixture_files();
-  assert!(!files.is_empty(), "no fixtures discovered");
+  assert!(
+    files.len() >= 150,
+    "expected golden vector + packages + structured fixtures, discovered {}",
+    files.len()
+  );
 
   let mut mismatches: Vec<String> = Vec::new();
   let mut checked = 0usize;
@@ -87,4 +100,36 @@ fn rust_jcs_reproduces_ts_content_hash_for_all_fixtures() {
     checked,
     mismatches.join("\n")
   );
+}
+
+#[test]
+fn rust_jcs_matches_ts_utf16_astral_key_order_sha256() {
+  // RFC 8785 §3.2.3: U+10000 (UTF-16 surrogate pair 0xD800, 0xDC00) MUST sort
+  // before U+FFFF (UTF-16 0xFFFF), matching JavaScript/TypeScript `canonicalize`.
+  let val = serde_json::json!({
+    "\u{10000}": 1,
+    "\u{ffff}": 2,
+    "a": 3
+  });
+  let canon = canonicalize_value(&val).expect("canonicalize astral keys");
+  assert_eq!(canon, "{\"a\":3,\"\u{10000}\":1,\"\u{ffff}\":2}");
+  assert_eq!(
+    recompute_content_hash(&val).expect("hash astral keys"),
+    "sha256:fe13f01b100da846fe864aa07d9df7cfe9ec8499fd0638967cbfdb33fef91321"
+  );
+}
+
+#[test]
+fn rust_jcs_rejects_unsafe_integers_fail_closed() {
+  for raw in [
+    r#"{"id": 9007199254740993}"#,
+    r#"{"id": -9007199254740993}"#,
+    r#"{"nested": [9007199254740993]}"#,
+  ] {
+    let val: serde_json::Value = serde_json::from_str(raw).expect("parse json");
+    assert!(
+      recompute_content_hash(&val).is_err(),
+      "expected unsafe integer in {raw} to fail closed"
+    );
+  }
 }

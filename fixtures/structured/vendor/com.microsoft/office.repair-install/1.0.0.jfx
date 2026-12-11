@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "3dae523cc90be733b0ceb58f7546b57b6c9cea1cfb5ba75323b2d8fb23dcd86f6675b04ebd2d04afbfabf075d7a9b32200ae96d5848d7063988c9ef3fa3fca07",
-      "certificate": "test-certificate-vendor-office-repair"
+      "signature": "92491fd90b26fc55d94d2838beb8b94f0c1cc4a9df9c43fb3c281a85ddad418c32fca803584a91d8d1bd728204b730fee1bc55bee4b931788f276a390125dd0f",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "3dae523cc90be733b0ceb58f7546b57b6c9cea1cfb5ba75323b2d8fb23dcd86f6675b04ebd2d04afbfabf075d7a9b32200ae96d5848d7063988c9ef3fa3fca07",
-      "certificate": "test-certificate-platform-office-repair"
+      "signature": "92491fd90b26fc55d94d2838beb8b94f0c1cc4a9df9c43fb3c281a85ddad418c32fca803584a91d8d1bd728204b730fee1bc55bee4b931788f276a390125dd0f",
+      "certificate": ""
     },
-    "content_hash": "sha256:a1e39bd2bba3a77cf8dbd9daed0c2652f670ec8ca0bca050494935c8683b19f7"
+    "content_hash": "sha256:9c84c29214a32cbdf105aaac70c734089f9cdf74066a24361167d794a47929bb"
   },
   "diagnostics": {
     "detection_rules": [
@@ -53,94 +53,110 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting Microsoft Office 365 repair'",
-      "LOG 'Creating system restore point before repair'"
-    ],
-    "steps": [
       {
         "step": 1,
-        "action": "LOG 'Stopping all Office processes'",
+        "op": "LOG 'Starting Microsoft Office 365 repair'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "KILL_PROCESS 'WINWORD.EXE'",
+        "op": "LOG 'Creating system restore point before repair'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Stopping all Office processes'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "KILL_PROCESS 'WINWORD.EXE'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "KILL_PROCESS 'EXCEL.EXE'",
+        "op": "KILL_PROCESS 'EXCEL.EXE'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "KILL_PROCESS 'POWERPNT.EXE'",
+        "op": "KILL_PROCESS 'POWERPNT.EXE'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "KILL_PROCESS 'OUTLOOK.EXE'",
+        "op": "KILL_PROCESS 'OUTLOOK.EXE'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "KILL_PROCESS 'MSACCESS.EXE'",
+        "op": "KILL_PROCESS 'MSACCESS.EXE'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 7,
-        "action": "STOP_SERVICE 'ClickToRunSvc'",
+        "op": "STOP_SERVICE 'ClickToRunSvc'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 30
       },
       {
         "step": 8,
-        "action": "WAIT 5",
+        "op": "WAIT 5",
         "on_fail": "CONTINUE"
       },
       {
         "step": 9,
-        "action": "RUN_SYSTEM_TOOL 'OfficeClickToRun.exe' 'scenario=Repair platform=x64 culture=en-us forceappshutdown=True RepairType=QuickRepair DisplayLevel=False'",
+        "op": "RUN_SYSTEM_TOOL 'OfficeClickToRun.exe' 'scenario=Repair platform=x64 culture=en-us forceappshutdown=True RepairType=QuickRepair DisplayLevel=False'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 900
       },
       {
         "step": 10,
-        "action": "WAIT 30",
+        "op": "WAIT 30",
         "on_fail": "CONTINUE"
       },
       {
         "step": 11,
-        "action": "START_SERVICE 'ClickToRunSvc'",
+        "op": "START_SERVICE 'ClickToRunSvc'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 12,
-        "action": "VERIFY CHECK_SERVICE status 'ClickToRunSvc' == 'running' ON_FAIL LOG_WARNING",
+        "op": "VERIFY CHECK_SERVICE status 'ClickToRunSvc' == 'running' ON_FAIL LOG_WARNING",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 13,
-        "action": "LOG 'Office repair completed successfully'",
+        "op": "LOG 'Office repair completed successfully'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "VERIFY CHECK_SERVICE status 'ClickToRunSvc' == 'running' ON_FAIL LOG_WARNING",
-      "LOG 'Office 365 repair process completed. A reboot is recommended.'"
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'ClickToRunSvc' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Office 365 repair process completed. A reboot is recommended.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "START_SERVICE 'ClickToRunSvc'",
+        "op": "START_SERVICE 'ClickToRunSvc'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "action": "LOG 'Rollback complete - ClickToRunSvc restarted. System restore point available if needed.'",
+        "op": "LOG 'Rollback complete - ClickToRunSvc restarted. System restore point available if needed.'",
         "on_fail": "CONTINUE"
       }
     ]

@@ -25,19 +25,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "62488a1f9be0ef5e59f19828c3ab5ad544e59a5cd3ccc174c427ab9657a3ad7613e8d365ad68f3ed721d24b1d676157eea6a02e7d4f231ee8b8a306d1513ee01",
-      "certificate": "test-certificate-vendor-wifi-disconnect"
+      "signature": "bd9e8e80882b8e11781c7deb5e9d56c71f0321c0bef5e0a9ec0375ba86e260c3aa73794cb0054516e79e049558ed7873a5d58b616990d62707c5ad18a9fa0a0d",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "62488a1f9be0ef5e59f19828c3ab5ad544e59a5cd3ccc174c427ab9657a3ad7613e8d365ad68f3ed721d24b1d676157eea6a02e7d4f231ee8b8a306d1513ee01",
-      "certificate": "test-certificate-platform-wifi-disconnect"
+      "signature": "bd9e8e80882b8e11781c7deb5e9d56c71f0321c0bef5e0a9ec0375ba86e260c3aa73794cb0054516e79e049558ed7873a5d58b616990d62707c5ad18a9fa0a0d",
+      "certificate": ""
     },
-    "content_hash": "sha256:aa0c191647481a02d7721919a1330c600ce574f0a073fe7e62273edf2e736b86"
+    "content_hash": "sha256:54416dfde1bc3103a0c6f475badba5e2ea2c2c544535866bc07fa5126ee314e6"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_NETWORK == true"
+      "CHECK_NETWORK connectivity '1.1.1.1' == true"
     ],
     "applies_when": "ANY"
   },
@@ -53,7 +53,7 @@
       },
       {
         "step": 2,
-        "op": "CHECK_NETWORK",
+        "op": "CHECK_NETWORK connectivity '1.1.1.1'",
         "on_fail": "CONTINUE"
       },
       {
@@ -94,7 +94,7 @@
   },
   "verification": {
     "success_criteria": [
-      "CHECK_NETWORK == true"
+      "CHECK_NETWORK connectivity '1.1.1.1' == true"
     ]
   }
 }

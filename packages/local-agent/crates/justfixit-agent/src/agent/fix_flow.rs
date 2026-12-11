@@ -113,14 +113,14 @@ pub enum VerifiedPackage {
 }
 
 /// Load and verify a certified package by id from the local cache against one
-/// or more trusted Ed25519 keys (primary + validated rotation keys, `BUG-041`),
+/// or more trusted Ed25519 keys (primary + validated rotation keys),
 /// returning both the verified package and the exact hex SHA-256 of the
 /// verified bytes from a single read (eliminating double-read TOCTOU).
 ///
 /// Enforces:
 /// 1. Non-empty trust anchor list (`NoTrustedKey` fail-closed).
 /// 2. Load-time SignatureGate honoring [`justfixit_jfx::SignatureVerificationPolicy`]
-///    via [`crate::cache::resolve_hybrid_v2_trust_config`] (`BUG-055`).
+/// via [`crate::cache::resolve_hybrid_v2_trust_config`].
 /// 3. Exact `loaded.package_id == fix_package_id` binding (prevents cross-package
 ///    cache substitution attacks).
 pub fn load_cached_verified_package_with_keys_and_hash(
@@ -139,7 +139,7 @@ pub fn load_cached_verified_package_with_keys_and_hash(
 }
 
 /// Load and verify a certified package by id from the local cache under an
-/// explicit [`justfixit_jfx::SignatureVerificationPolicy`] (`ADR-019` / `BUG-055`).
+/// explicit [`justfixit_jfx::SignatureVerificationPolicy`] (`ADR-019`).
 ///
 /// Accepts pure Hybrid v2 packages when `v2_trusted_keys` is configured (even
 /// when `v1_trusted_keys` is empty) and fails closed on v1-only downgrades,
@@ -222,7 +222,7 @@ pub fn load_cached_verified_package_with_hash(
 }
 
 /// Load a certified package by id from the local cache against one or more
-/// trusted Ed25519 keys (`BUG-041`).
+/// trusted Ed25519 keys.
 pub fn load_cached_verified_package_with_keys(
   cache: &PackageCache,
   fix_package_id: &str,
@@ -262,8 +262,8 @@ pub fn load_cached_package(
 }
 
 /// Optional caller-supplied symptom/problem context unioned with the verified
-/// signed package metadata when computing a post-routing [`BackupScope`]
-/// (`BUG-036`).
+/// signed package metadata when computing a post-routing [`BackupScope`].
+///
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BackupScopeContext<'a> {
   pub category: &'a str,
@@ -276,7 +276,7 @@ pub struct BackupScopeContext<'a> {
 /// When `gates.explicit_backup_scope()` is `Some(scope)`, preserves the caller's
 /// explicit scope. When `None` (no caller override), derives the scope AFTER
 /// routing and Ed25519 verification from the signed package's own metadata
-/// unioned with `context` (`BUG-036`), preventing pre-routing callers from
+/// unioned with `context`, preventing pre-routing callers from
 /// freezing `TargetedFiles` on malware/security or deep-system packages.
 fn resolve_gates_for_verified_package(
   verified: &VerifiedPackage,
@@ -322,9 +322,9 @@ fn decode_ed25519_pubkey_hex(hex_str: &str) -> Option<[u8; 32]> {
 }
 
 /// Execute a cached certified package verified against one or more trusted
-/// Ed25519 keys (primary + validated rotation keys, `BUG-041`), resolving
+/// Ed25519 keys (primary + validated rotation keys), resolving
 /// `BackupScope` from verified signed package metadata unioned with `context`
-/// whenever `gates.explicit_backup_scope()` is `None` (`BUG-036`).
+/// whenever `gates.explicit_backup_scope()` is `None`.
 pub async fn execute_cached_package_with_keys_and_context(
   cache: &PackageCache,
   fix_package_id: &str,
@@ -366,7 +366,7 @@ pub async fn execute_cached_package_with_keys_and_context(
 }
 
 /// Execute a cached certified package verified against one or more trusted
-/// Ed25519 keys (primary + validated rotation keys, `BUG-041`).
+/// Ed25519 keys (primary + validated rotation keys).
 pub async fn execute_cached_package_with_keys(
   cache: &PackageCache,
   fix_package_id: &str,
@@ -490,8 +490,8 @@ pub async fn diagnose_and_fix_with_context(
 }
 
 /// Run the generic discover -> load -> execute loop against one or more trusted
-/// Ed25519 keys (primary + validated rotation keys, `BUG-041`) with optional
-/// caller problem/symptom context for post-routing backup-scope resolution (`BUG-036`).
+/// Ed25519 keys (primary + validated rotation keys) with optional
+/// caller problem/symptom context for post-routing backup-scope resolution.
 #[allow(clippy::too_many_arguments)]
 pub async fn diagnose_and_fix_with_keys_and_context(
   router: &DiagnosticRouter,
@@ -545,7 +545,7 @@ pub async fn diagnose_and_fix_with_keys_and_context(
 }
 
 /// Run the generic discover -> load -> execute loop against one or more trusted
-/// Ed25519 keys (primary + validated rotation keys, `BUG-041`).
+/// Ed25519 keys (primary + validated rotation keys).
 pub async fn diagnose_and_fix_with_keys(
   router: &DiagnosticRouter,
   cache: &PackageCache,

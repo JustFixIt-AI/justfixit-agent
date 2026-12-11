@@ -77,7 +77,7 @@ pub struct SecurityPolicy {
   denied_read_filenames: Vec<String>,
 }
 
-/// Alias for [`SecurityPolicy`] used by callers wiring signed remote policies (`FEAT-022`).
+/// Alias for [`SecurityPolicy`] used by callers wiring signed remote policies.
 pub type CommandWhitelist = SecurityPolicy;
 
 impl Default for SecurityPolicy {
@@ -111,7 +111,7 @@ impl SecurityPolicy {
   }
 
   /// Merge a cryptographically verified remote policy with the compiled-in
-  /// baseline policy, enforcing a **strictly monotonic safety floor** (`FEAT-022`).
+  /// baseline policy, enforcing a **strictly monotonic safety floor**.
   ///
   /// Security invariants:
   /// - Every compiled-in `shell_interpreters`, `blocked_commands`, `denied_paths`,
@@ -209,7 +209,7 @@ impl SecurityPolicy {
   }
 
   /// Fetch and verify a signed remote security policy via `loader`, falling back
-  /// to verified disk cache and then compiled-in defaults on any error (`FEAT-022`).
+  /// to verified disk cache and then compiled-in defaults on any error.
   pub async fn load_verified_or_builtin(
     loader: &super::remote_policy::RemoteSecurityPolicyLoader,
   ) -> Self {
@@ -217,7 +217,7 @@ impl SecurityPolicy {
   }
 
   /// Synchronously load a verified, non-expired cached remote security policy,
-  /// falling back to compiled-in defaults on any error (`FEAT-022`).
+  /// falling back to compiled-in defaults on any error.
   pub fn load_verified_from_cache_or_builtin(
     loader: &super::remote_policy::RemoteSecurityPolicyLoader,
   ) -> Self {
@@ -674,7 +674,7 @@ fn is_safe_unit_identifier(val: &str) -> bool {
 /// Canonical denylist of Linux security, firewall, audit, session, and
 /// self-protection systemd units that mutating `systemctl` verbs (`stop`,
 /// `disable`, `mask`, `kill`, `restart`, `reload`, `try-restart`,
-/// `reload-or-restart`) must NEVER disrupt or disable (`BUG-056`).
+/// `reload-or-restart`) must NEVER disrupt or disable.
 ///
 /// Stored lowercase without `.service`/unit-type or `@...` template suffixes;
 /// compare via [`is_protected_systemd_unit`].
@@ -753,7 +753,7 @@ fn is_protected_denylisted_systemctl_verb(verb_lower: &str) -> bool {
 
 /// Validate a `systemctl` `(verb, unit)` pair against the canonical
 /// [`PROTECTED_SYSTEMD_UNITS`] denylist and an optional per-manifest unit
-/// allowlist (`BUG-056`).
+/// allowlist.
 ///
 /// - Rejects any unsafe unit identifier fail-closed.
 /// - Always rejects mutating verbs (`stop`, `disable`, `mask`, `kill`,
@@ -803,7 +803,7 @@ fn is_sp_data_type(arg: &str) -> bool {
 }
 
 /// Explicit allowlist of non-sensitive macOS UI accessibility/animation preference
-/// `(domain, key)` pairs permitted for `defaults` (`FEAT-003`).
+/// `(domain, key)` pairs permitted for `defaults`.
 ///
 /// Restricting `defaults` to this exact 4-key allowlist prevents arbitrary plist
 /// reads (e.g., credential/security domains) or LaunchAgent plist writes.
@@ -1294,7 +1294,7 @@ pub fn check_dangerous_subcommand_flags(base_lower: &str, args: &[&str]) -> Opti
       }
       // Require exact ID matching and official `winget` source pinning on
       // install/upgrade/repair so malware-registered custom sources or substring
-      // matches cannot hijack package resolution (BUG-035).
+      // matches cannot hijack package resolution.
       let mut has_exact = false;
       let mut source_count = 0usize;
       let mut has_pinned_winget_source = false;
@@ -1851,7 +1851,7 @@ pub fn check_dangerous_subcommand_flags(base_lower: &str, args: &[&str]) -> Opti
       // so GNU getopt_long cannot smuggle another verb (`--failed poweroff`),
       // reject arbitrary trailing flags (`-H`/`--host=`, `-M`, `--root`,
       // `--now`) that can invoke SSH or alter systemd behavior, and strictly
-      // reject mutating verbs against `PROTECTED_SYSTEMD_UNITS` (`BUG-056`).
+      // reject mutating verbs against `PROTECTED_SYSTEMD_UNITS`.
       let Some(first) = args.first() else {
         return Some("systemctl requires an explicit safe subcommand".to_string());
       };
@@ -1955,7 +1955,7 @@ pub fn check_dangerous_subcommand_flags(base_lower: &str, args: &[&str]) -> Opti
     }
     _ if justfixit_jfx::operations::WHITELISTED_SYSTEM_TOOLS.contains(&base) => {
       // Fail closed: every whitelisted RUN_SYSTEM_TOOL must define an explicit
-      // argv policy above rather than falling through unchecked (BUG-006).
+      // argv policy above rather than falling through unchecked.
       return Some(format!(
         "no argv policy defined for whitelisted system tool '{base}' (fail-closed)"
       ));
@@ -3169,7 +3169,7 @@ shell_interpreters = ["bash"]
     ));
   }
 
-  /// Regression test for BUG-006: every tool in `WHITELISTED_SYSTEM_TOOLS`
+  /// Regression test for every tool in `WHITELISTED_SYSTEM_TOOLS`
   /// must have an explicit argv policy arm (never hitting the fail-closed
   /// missing-policy fallback) and enforce strict allowed vs. blocked shapes.
   #[test]
@@ -3406,7 +3406,7 @@ shell_interpreters = ["bash"]
     assert!(
       check_dangerous_subcommand_flags("systemctl", &["start", "/tmp/evil.service"]).is_some()
     );
-    // Protected security/core systemd unit denylist (BUG-056)
+    // Protected security/core systemd unit denylist
     for verb in [
       "stop",
       "disable",

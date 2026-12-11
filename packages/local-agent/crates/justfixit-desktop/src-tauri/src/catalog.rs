@@ -58,7 +58,7 @@ fn count_fixes(bytes: &[u8]) -> Result<usize, CatalogError> {
 
 /// Verify a freshly downloaded catalog payload against its raw-byte SHA-256
 /// digest and ADR-018 domain-separated Ed25519 signature (`justfixit-catalog-v1\n || body`)
-/// before parsing and persisting it (`BUG-043`).
+/// before parsing and persisting it.
 fn verify_downloaded_catalog(
   body: &[u8],
   expected_sha256: &str,

@@ -801,7 +801,10 @@ mod _rt {
     pub use alloc_crate::vec::Vec;
     pub unsafe fn string_lift(bytes: Vec<u8>) -> String {
         if cfg!(debug_assertions) {
-            String::from_utf8(bytes).unwrap()
+            match String::from_utf8(bytes) {
+                Ok(s) => s,
+                Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+            }
         } else {
             String::from_utf8_unchecked(bytes)
         }

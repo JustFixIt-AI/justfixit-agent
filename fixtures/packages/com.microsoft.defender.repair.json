@@ -46,6 +46,11 @@
       },
       {
         "step": 2,
+        "op": "CHECK_SERVICE status 'WinDefend'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'Checking for third-party antivirus that may conflict'",
         "on_fail": "CONTINUE"
       }
@@ -150,15 +155,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "fdbc5c8922d1a666ea17272586c5c775cfe8e9610f5ec4aa21c2f091be66c314a0e60469085275a61a160fad4c0aa4010fa8c81ec73957d157e52b4df053820a",
+      "signature": "8acc0a1f7474da8d4607115c726278ff3eea1c7712a8add882818f464b72a5bea30ae17fbf40e1ec27861b6ea367d42ecfe934444b7b7b101724eb9385c6070c",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "fdbc5c8922d1a666ea17272586c5c775cfe8e9610f5ec4aa21c2f091be66c314a0e60469085275a61a160fad4c0aa4010fa8c81ec73957d157e52b4df053820a",
+      "signature": "8acc0a1f7474da8d4607115c726278ff3eea1c7712a8add882818f464b72a5bea30ae17fbf40e1ec27861b6ea367d42ecfe934444b7b7b101724eb9385c6070c",
       "certificate": ""
     },
-    "content_hash": "sha256:4a9cd7f940b80b2ae43c438d2eee9973162ffcfab45863ab11694cab0b24991d",
+    "content_hash": "sha256:c4339f5382ad83da5fb979a2cac875afbb91ca2bf6971a7c285dd6775106e393",
     "signature_format": "ed25519"
   }
 }

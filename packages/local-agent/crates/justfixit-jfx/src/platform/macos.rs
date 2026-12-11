@@ -4,9 +4,11 @@
 
 use super::{
   JfxOperation, PlatformCommand, PlatformTranslator, TranslateError, escape_regex_key,
-  escape_sed_replacement, validate_adapter_name, validate_browser_name, validate_config_key,
-  validate_config_value, validate_dns_server, validate_hostname_or_ip, validate_identifier,
-  validate_path_arg, validate_readonly_path_arg, validate_system_tool, validate_system_tool_args,
+  escape_sed_replacement, is_critical_process, is_critical_service,
+  is_transient_stop_exempt_service, validate_adapter_name, validate_browser_name,
+  validate_config_key, validate_config_value, validate_dns_server, validate_hostname_or_ip,
+  validate_identifier, validate_path_arg, validate_readonly_path_arg, validate_system_tool,
+  validate_system_tool_invocation,
 };
 
 /// Determine whether a macOS `RUN_SYSTEM_TOOL` invocation requires root
@@ -109,6 +111,11 @@ impl PlatformTranslator for MacosTranslator {
       }
       JfxOperation::StopService { name } => {
         let name = validate_identifier(name, "service name")?;
+        if is_critical_service(name) && !is_transient_stop_exempt_service(name) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "STOP_SERVICE on critical service '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "launchctl".into(),
           args: vec!["stop".into(), name.into()],
@@ -127,6 +134,11 @@ impl PlatformTranslator for MacosTranslator {
       }
       JfxOperation::DisableService { name } => {
         let name = validate_identifier(name, "service name")?;
+        if is_critical_service(name) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "DISABLE_SERVICE on critical service '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "launchctl".into(),
           args: vec!["disable".into(), format!("system/{name}")],
@@ -138,6 +150,11 @@ impl PlatformTranslator for MacosTranslator {
       // ── Process ──
       JfxOperation::KillProcess { name } => {
         let name = validate_identifier(name, "process name")?;
+        if is_critical_process(name) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "KILL_PROCESS on critical process '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "killall".into(),
           args: vec!["--".into(), name.into()],
@@ -157,6 +174,11 @@ impl PlatformTranslator for MacosTranslator {
       }
       JfxOperation::StopProcess { name } => {
         let name = validate_identifier(name, "process name")?;
+        if is_critical_process(name) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "STOP_PROCESS on critical process '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "pkill".into(),
           args: vec!["-TERM".into(), "-x".into(), "--".into(), name.into()],
@@ -167,6 +189,11 @@ impl PlatformTranslator for MacosTranslator {
 
       // ── Files ──
       JfxOperation::DeleteFile { path } => {
+        if path.contains('*') || path.contains('?') {
+          return Err(TranslateError::InvalidArgument(format!(
+            "wildcard characters ('*' or '?') are forbidden in DELETE_FILE path: {path}"
+          )));
+        }
         let path = validate_path_arg(path)?;
         Ok(PlatformCommand {
           executable: "rm".into(),
@@ -386,7 +413,7 @@ impl PlatformTranslator for MacosTranslator {
       }),
       JfxOperation::RunSystemTool { tool, args } => {
         let canonical = validate_system_tool(tool)?;
-        validate_system_tool_args(args)?;
+        validate_system_tool_invocation(canonical, args)?;
         // Apple's Application Firewall CLI lives outside standard `$PATH`.
         let executable = if canonical == "socketfilterfw" {
           "/usr/libexec/ApplicationFirewall/socketfilterfw"
@@ -576,12 +603,42 @@ mod tests {
   fn stop_service() {
     let cmd = t()
       .translate(&JfxOperation::StopService {
-        name: "sshd".into(),
+        name: "cups".into(),
       })
       .unwrap();
     assert_eq!(cmd.executable, "launchctl");
-    assert_eq!(cmd.args, ["stop", "sshd"]);
+    assert_eq!(cmd.args, ["stop", "cups"]);
     assert!(cmd.requires_admin);
+
+    // Critical services and processes are rejected fail-closed by MacosTranslator.
+    assert!(
+      t()
+        .translate(&JfxOperation::StopService {
+          name: "sshd".into(),
+        })
+        .is_err()
+    );
+    assert!(
+      t()
+        .translate(&JfxOperation::DisableService {
+          name: "com.apple.endpointsecurity".into(),
+        })
+        .is_err()
+    );
+    assert!(
+      t()
+        .translate(&JfxOperation::StopProcess {
+          name: "securityd".into(),
+        })
+        .is_err()
+    );
+    assert!(
+      t()
+        .translate(&JfxOperation::KillProcess {
+          name: "launchd".into(),
+        })
+        .is_err()
+    );
   }
 
   #[test]

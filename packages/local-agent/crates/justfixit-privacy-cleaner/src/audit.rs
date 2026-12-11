@@ -4,7 +4,7 @@
 //! `ROLLBACK`, `BLOCKED`) with timestamp, category bitmask, and integer counts
 //! only — **never** file paths, file names, or URLs.
 //!
-//! Security invariants (`BUG-030`):
+//! Security invariants:
 //! - Rejects symlinks on `path`, its parent, and existing ancestor components.
 //! - Enforces `0o700` on the parent directory and owner-UID equality on Unix.
 //! - Pre-creates `audit.db` with `O_NOFOLLOW` + `0o600` before `Connection::open`,
@@ -110,7 +110,7 @@ impl AuditLog {
 
     precreate_private_db_file(path)?;
     // Verify no pre-existing symlinked or foreign-owned SQLite sidecars
-    // (-wal/-shm/-journal) exist before SQLite opens or replays them (BUG-030).
+    // (-wal/-shm/-journal) exist before SQLite opens or replays them.
     verify_and_harden_sqlite_sidecars(path)?;
 
     let conn = Connection::open(path)?;
@@ -267,7 +267,7 @@ fn precreate_private_db_file(path: &Path) -> Result<(), AuditError> {
 }
 
 /// Verify and harden SQLite sidecar files (`-wal`, `-shm`, `-journal`) across
-/// all platforms (`BUG-030`).
+/// all platforms.
 ///
 /// Rejects symlinks/reparse points and non-regular files on all OSes. On Unix,
 /// opens each existing sidecar with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`,

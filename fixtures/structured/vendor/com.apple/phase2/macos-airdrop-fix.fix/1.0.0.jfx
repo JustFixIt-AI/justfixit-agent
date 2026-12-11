@@ -26,19 +26,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "7e10b3e8f9fe9399155af2532e009ef6c90d91d4e306e375135286d179d41893ee8366a93d06e75d4511183a5413f1031e9f1975c0c067a8e95e6241648b5306",
-      "certificate": "test-certificate-vendor-airdrop-fix"
+      "signature": "ac275b4413212036694c3f5a693ec6c37bdff667b490dc8ed62cd637a22324a9e0a6b917961157836b06b5c2139ef27d5f7a9fd3381d5411ff378585397bc30e",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "7e10b3e8f9fe9399155af2532e009ef6c90d91d4e306e375135286d179d41893ee8366a93d06e75d4511183a5413f1031e9f1975c0c067a8e95e6241648b5306",
-      "certificate": "test-certificate-platform-airdrop-fix"
+      "signature": "ac275b4413212036694c3f5a693ec6c37bdff667b490dc8ed62cd637a22324a9e0a6b917961157836b06b5c2139ef27d5f7a9fd3381d5411ff378585397bc30e",
+      "certificate": ""
     },
-    "content_hash": "sha256:82bfe4ae02e5d9b2b237667b3980f393d6dcf34f016098c77c48910c8f558f6c"
+    "content_hash": "sha256:3be606126a510a0e8e25a103cae22492313656c1e2e53c1abafbaa57bc47bd31"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_NETWORK == true"
+      "CHECK_NETWORK connectivity '1.1.1.1' == true"
     ],
     "applies_when": "ANY"
   },
@@ -54,7 +54,7 @@
       },
       {
         "step": 2,
-        "op": "CHECK_NETWORK",
+        "op": "CHECK_NETWORK connectivity '1.1.1.1'",
         "on_fail": "CONTINUE"
       },
       {
@@ -95,7 +95,7 @@
   },
   "verification": {
     "success_criteria": [
-      "CHECK_NETWORK == true"
+      "CHECK_NETWORK connectivity '1.1.1.1' == true"
     ]
   }
 }

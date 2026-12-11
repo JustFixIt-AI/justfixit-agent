@@ -9,7 +9,7 @@
     "platform": [
       "windows"
     ],
-    "category": "skyrim",
+    "category": "gaming",
     "risk_level": "medium",
     "estimated_time_minutes": 3,
     "requires_reboot": false,
@@ -27,26 +27,26 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "86710c1127cab64f8507d1938cb30c146b44c08c3df9da256971ee0229f4b07cf162760964309f97d54db82b1852ddc186185420220dcf17354fdd37d3c83100",
-      "certificate": "test-certificate-vendor-skyrim-plugin-conflict"
+      "signature": "8152273c37c0cecb067d59779ad6bf7992a479285fef89c8a22001d586cca52997b4e71f4df0a11e6ab537f4e0f9a71bece1e5616dad2dab7ac4833558a0320d",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "86710c1127cab64f8507d1938cb30c146b44c08c3df9da256971ee0229f4b07cf162760964309f97d54db82b1852ddc186185420220dcf17354fdd37d3c83100",
-      "certificate": "test-certificate-platform-skyrim-plugin-conflict"
+      "signature": "8152273c37c0cecb067d59779ad6bf7992a479285fef89c8a22001d586cca52997b4e71f4df0a11e6ab537f4e0f9a71bece1e5616dad2dab7ac4833558a0320d",
+      "certificate": ""
     },
-    "content_hash": "sha256:6b5b80f3ef3771f7462950fc5c2d06b785bd1b7807695bb927329c3d8a9ffe47"
+    "content_hash": "sha256:b80fa64e72a4aaf7d0642260ea5f3336fe182d2452816025878e336023d53e1c"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_DISK 'C:' 1 == true"
+      "CHECK_DISK space 'C:' 1 == true"
     ],
     "applies_when": "ANY"
   },
   "prerequisites": [
     "GET_OS_VERSION in ['windows-10', 'windows-11']",
     "CHECK_FILE exists '~\\AppData\\Local\\Skyrim Special Edition\\plugins.txt' == true",
-    "CHECK_DISK 'C:' 1"
+    "CHECK_DISK space 'C:' 1"
   ],
   "execution": {
     "steps": [

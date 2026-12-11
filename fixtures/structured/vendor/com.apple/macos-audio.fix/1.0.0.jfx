@@ -27,12 +27,12 @@
     "vendor": {
       "signer": "justfixit.ai",
       "signature": "21e4391ff45b0e18c3dc52bbab4da8eec7315370c19e28c3fb7be1c118b77926f7de4533d7d5c94c469cc8b4037d1febf75250078ba001dc6241623227e09d07",
-      "certificate": "test-certificate-vendor-macos-audio-fix"
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
       "signature": "21e4391ff45b0e18c3dc52bbab4da8eec7315370c19e28c3fb7be1c118b77926f7de4533d7d5c94c469cc8b4037d1febf75250078ba001dc6241623227e09d07",
-      "certificate": "test-certificate-platform-macos-audio-fix"
+      "certificate": ""
     },
     "content_hash": "sha256:f63371aabee19562835d9305343c18a4d7fb712be08654b3a437e039bf576693"
   },

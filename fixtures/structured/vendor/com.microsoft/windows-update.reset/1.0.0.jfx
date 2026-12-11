@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "0fbd51b4788346522327c33fe14208fdfd4e2832cc9cd0bee732d155a806555712317fab9db53eb4471869071dca4b07ca98bb7021e6920867e67cfc7ef6f101",
-      "certificate": "test-certificate-vendor-wu-reset"
+      "signature": "4d88ef0a008ffe89d79d1194d4a057a765bc5acf006d869415f65b0f1b0a22ee0b544ce2b05f88d777be304661109af48ab0074334bbd771135c0388e55b700e",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "0fbd51b4788346522327c33fe14208fdfd4e2832cc9cd0bee732d155a806555712317fab9db53eb4471869071dca4b07ca98bb7021e6920867e67cfc7ef6f101",
-      "certificate": "test-certificate-platform-wu-reset"
+      "signature": "4d88ef0a008ffe89d79d1194d4a057a765bc5acf006d869415f65b0f1b0a22ee0b544ce2b05f88d777be304661109af48ab0074334bbd771135c0388e55b700e",
+      "certificate": ""
     },
-    "content_hash": "sha256:7baff8d569806c22bc76f759327a4c8e94a8928c847f6091f71cbd541437cad1"
+    "content_hash": "sha256:f10cff3384cc18d266b1221681c6a4f1f19f918909cac87bfec173ccf8ba37ae"
   },
   "diagnostics": {
     "detection_rules": [
@@ -52,118 +52,138 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting Windows Update components reset'",
-      "LOG 'Creating system restore point'"
+      {
+        "step": 1,
+        "op": "LOG 'Starting Windows Update components reset'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Creating system restore point'",
+        "on_fail": "CONTINUE"
+      }
     ],
     "steps": [
       {
         "step": 1,
-        "action": "STOP_SERVICE 'bits'",
+        "op": "STOP_SERVICE 'bits'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 30
       },
       {
         "step": 2,
-        "action": "STOP_SERVICE 'wuauserv'",
+        "op": "STOP_SERVICE 'wuauserv'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 30
       },
       {
         "step": 3,
-        "action": "STOP_SERVICE 'cryptsvc'",
+        "op": "STOP_SERVICE 'cryptsvc'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 30
       },
       {
         "step": 4,
-        "action": "STOP_SERVICE 'msiserver'",
+        "op": "STOP_SERVICE 'msiserver'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 30
       },
       {
         "step": 5,
-        "action": "LOG 'All update services stopped'",
+        "op": "LOG 'All update services stopped'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "RESET_WINDOWS_UPDATE_CACHE",
+        "op": "RESET_WINDOWS_UPDATE_CACHE",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 120
       },
       {
         "step": 7,
-        "action": "RUN_SYSTEM_TOOL 'dism' '/Online /Cleanup-Image /RestoreHealth'",
+        "op": "RUN_SYSTEM_TOOL 'dism' '/Online /Cleanup-Image /RestoreHealth'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 600
       },
       {
         "step": 8,
-        "action": "RUN_SYSTEM_TOOL 'netsh' 'winsock reset'",
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'winsock reset'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 9,
-        "action": "START_SERVICE 'bits'",
+        "op": "START_SERVICE 'bits'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 30
       },
       {
         "step": 10,
-        "action": "START_SERVICE 'wuauserv'",
+        "op": "START_SERVICE 'wuauserv'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 30
       },
       {
         "step": 11,
-        "action": "START_SERVICE 'cryptsvc'",
+        "op": "START_SERVICE 'cryptsvc'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 12,
-        "action": "START_SERVICE 'msiserver'",
+        "op": "START_SERVICE 'msiserver'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 13,
-        "action": "LOG 'Windows Update components reset complete'",
+        "op": "LOG 'Windows Update components reset complete'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "VERIFY CHECK_SERVICE status 'wuauserv' == 'running' ON_FAIL LOG_WARNING",
-      "VERIFY CHECK_SERVICE status 'bits' == 'running' ON_FAIL LOG_WARNING",
-      "LOG 'Windows Update reset complete. Please reboot and try updating again.'"
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'wuauserv' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_SERVICE status 'bits' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Windows Update reset complete. Please reboot and try updating again.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "START_SERVICE 'bits'",
+        "op": "START_SERVICE 'bits'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "action": "START_SERVICE 'wuauserv'",
+        "op": "START_SERVICE 'wuauserv'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 3,
-        "action": "START_SERVICE 'cryptsvc'",
+        "op": "START_SERVICE 'cryptsvc'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 4,
-        "action": "START_SERVICE 'msiserver'",
+        "op": "START_SERVICE 'msiserver'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 5,
-        "action": "LOG 'Rollback complete - Windows Update services restarted'",
+        "op": "LOG 'Rollback complete - Windows Update services restarted'",
         "on_fail": "CONTINUE"
       }
     ]

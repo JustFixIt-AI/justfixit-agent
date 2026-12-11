@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "39237c37f002a2b65667ded8c02d8cf6b6a5db4732fdab4be2e88e43aaa39d149fba0111e834321b9b2de51d5931a17ab2cc53bac256b8970dd1261434837008",
-      "certificate": "test-certificate-vendor-spotlight-rebuild"
+      "signature": "5167342cc670e6daf92c2e841aeb555f62ef6406d51ee95b8c02429abbe4000b119c335665d38ec19e68c4b7b6ae0e221e8cc0ccbf679d1a317e5aaf2e1bca0f",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "39237c37f002a2b65667ded8c02d8cf6b6a5db4732fdab4be2e88e43aaa39d149fba0111e834321b9b2de51d5931a17ab2cc53bac256b8970dd1261434837008",
-      "certificate": "test-certificate-platform-spotlight-rebuild"
+      "signature": "5167342cc670e6daf92c2e841aeb555f62ef6406d51ee95b8c02429abbe4000b119c335665d38ec19e68c4b7b6ae0e221e8cc0ccbf679d1a317e5aaf2e1bca0f",
+      "certificate": ""
     },
-    "content_hash": "sha256:c684d871efc7bc38eac0b57449832922426b28e611be56dd50c031149ad42358"
+    "content_hash": "sha256:9af316dadd6f9fc58ab7508fc4873e3cdbf28e7a79ac5901b410c88b9947ff59"
   },
   "diagnostics": {
     "detection_rules": [
@@ -49,84 +49,100 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting Spotlight index rebuild'",
-      "LOG 'Re-indexing will run in the background and may take several hours'"
-    ],
-    "steps": [
       {
         "step": 1,
-        "action": "LOG 'Disabling Spotlight indexing on root volume'",
+        "op": "LOG 'Starting Spotlight index rebuild'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_SYSTEM_TOOL 'mdutil' '-i off /'",
+        "op": "LOG 'Re-indexing will run in the background and may take several hours'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Disabling Spotlight indexing on root volume'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'mdutil' '-i off /'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 30
       },
       {
         "step": 3,
-        "action": "WAIT 3",
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "LOG 'Deleting existing Spotlight index'",
+        "op": "LOG 'Deleting existing Spotlight index'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "RUN_SYSTEM_TOOL 'mdutil' '-E /'",
+        "op": "RUN_SYSTEM_TOOL 'mdutil' '-E /'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 60
       },
       {
         "step": 6,
-        "action": "WAIT 3",
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 7,
-        "action": "LOG 'Re-enabling Spotlight indexing'",
+        "op": "LOG 'Re-enabling Spotlight indexing'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 8,
-        "action": "RUN_SYSTEM_TOOL 'mdutil' '-i on /'",
+        "op": "RUN_SYSTEM_TOOL 'mdutil' '-i on /'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 30
       },
       {
         "step": 9,
-        "action": "WAIT 5",
+        "op": "WAIT 5",
         "on_fail": "CONTINUE"
       },
       {
         "step": 10,
-        "action": "VERIFY CHECK_PROCESS running 'mds' == true ON_FAIL LOG_WARNING",
+        "op": "VERIFY CHECK_PROCESS running 'mds' == true ON_FAIL LOG_WARNING",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 11,
-        "action": "LOG 'Spotlight rebuild initiated. Indexing will complete in the background.'",
+        "op": "LOG 'Spotlight rebuild initiated. Indexing will complete in the background.'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "VERIFY CHECK_PROCESS running 'mds' == true ON_FAIL LOG_WARNING",
-      "LOG 'Spotlight re-indexing is in progress. Search results will improve as indexing completes.'"
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_PROCESS running 'mds' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Spotlight re-indexing is in progress. Search results will improve as indexing completes.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "RUN_SYSTEM_TOOL 'mdutil' '-i on /'",
+        "op": "RUN_SYSTEM_TOOL 'mdutil' '-i on /'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "action": "LOG 'Rollback complete - Spotlight indexing re-enabled'",
+        "op": "LOG 'Rollback complete - Spotlight indexing re-enabled'",
         "on_fail": "CONTINUE"
       }
     ]

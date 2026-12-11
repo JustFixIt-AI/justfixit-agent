@@ -4,10 +4,12 @@
 
 use super::{
   JfxOperation, PlatformCommand, PlatformTranslator, TranslateError, escape_regex_key,
-  validate_adapter_name, validate_config_key, validate_config_value, validate_dns_server,
-  validate_hostname_or_ip, validate_identifier, validate_system_tool, validate_system_tool_args,
-  validate_windows_browser_path, validate_windows_drive, validate_windows_path_arg,
-  validate_windows_registry_path, validate_windows_registry_token,
+  is_critical_process, is_critical_service, is_transient_stop_exempt_service,
+  validate_adapter_name, validate_config_key, validate_config_value,
+  validate_delete_registry_target, validate_dns_server, validate_hostname_or_ip,
+  validate_identifier, validate_set_registry_target, validate_system_tool,
+  validate_system_tool_invocation, validate_windows_browser_path, validate_windows_drive,
+  validate_windows_path_arg, validate_windows_registry_path, validate_windows_registry_token,
 };
 
 /// Windows platform translator.
@@ -43,6 +45,11 @@ impl PlatformTranslator for WindowsTranslator {
       }
       JfxOperation::StopService { name } => {
         let name = validate_identifier(name, "service name")?;
+        if is_critical_service(name) && !is_transient_stop_exempt_service(name) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "STOP_SERVICE on critical service '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "sc.exe".into(),
           args: vec!["stop".into(), name.into()],
@@ -61,6 +68,11 @@ impl PlatformTranslator for WindowsTranslator {
       }
       JfxOperation::DisableService { name } => {
         let name = validate_identifier(name, "service name")?;
+        if is_critical_service(name) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "DISABLE_SERVICE on critical service '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "sc.exe".into(),
           args: vec!["config".into(), name.into(), "start=disabled".into()],
@@ -72,6 +84,11 @@ impl PlatformTranslator for WindowsTranslator {
       // ── Process ──
       JfxOperation::KillProcess { name } => {
         let name = validate_identifier(name, "process name")?;
+        if is_critical_process(name) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "KILL_PROCESS on critical process '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "taskkill.exe".into(),
           args: vec!["/F".into(), "/IM".into(), name.into()],
@@ -96,6 +113,11 @@ impl PlatformTranslator for WindowsTranslator {
       }
       JfxOperation::StopProcess { name } => {
         let name = validate_identifier(name, "process name")?;
+        if is_critical_process(name) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "STOP_PROCESS on critical process '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "taskkill.exe".into(),
           args: vec!["/IM".into(), name.into()],
@@ -243,6 +265,7 @@ impl PlatformTranslator for WindowsTranslator {
 
       // ── Registry ──
       JfxOperation::SetRegistry { path, key, value } => {
+        validate_set_registry_target(path, key)?;
         let path = validate_windows_registry_path(path)?;
         let key = validate_windows_registry_token(key, false, "key")?;
         let value = validate_windows_registry_token(value, true, "value")?;
@@ -262,6 +285,7 @@ impl PlatformTranslator for WindowsTranslator {
         })
       }
       JfxOperation::DeleteRegistry { path } => {
+        validate_delete_registry_target(path)?;
         let path = validate_windows_registry_path(path)?;
         Ok(PlatformCommand {
           executable: "reg.exe".into(),
@@ -334,7 +358,7 @@ impl PlatformTranslator for WindowsTranslator {
       // ── Software ──
       // Pin WinGet install/upgrade/repair to `--exact --source winget --disable-interactivity`
       // so a compromised host with a rogue custom WinGet source or substring match
-      // cannot hijack package resolution or hang on interactive prompts (BUG-035).
+      // cannot hijack package resolution or hang on interactive prompts.
       JfxOperation::InstallPackage { name, .. } => {
         let name = validate_identifier(name, "package name")?;
         Ok(PlatformCommand {
@@ -475,7 +499,7 @@ impl PlatformTranslator for WindowsTranslator {
       }),
       JfxOperation::RunSystemTool { tool, args } => {
         let canonical = validate_system_tool(tool)?;
-        validate_system_tool_args(args)?;
+        validate_system_tool_invocation(canonical, args)?;
         let exe_base = if canonical == "diskcleanup" {
           "cleanmgr"
         } else {
@@ -1366,5 +1390,45 @@ mod tests {
       }),
       Err(TranslateError::InvalidArgument(_))
     ));
+  }
+
+  #[test]
+  fn windows_translator_blocks_critical_services_and_processes() {
+    assert!(
+      t()
+        .translate(&JfxOperation::StopService {
+          name: "WinDefend".into(),
+        })
+        .is_err()
+    );
+    assert!(
+      t()
+        .translate(&JfxOperation::DisableService {
+          name: "cryptsvc".into(),
+        })
+        .is_err()
+    );
+    // Transient `STOP_SERVICE 'cryptsvc'` remains allowed for Windows Update cache reset
+    assert!(
+      t()
+        .translate(&JfxOperation::StopService {
+          name: "cryptsvc".into(),
+        })
+        .is_ok()
+    );
+    assert!(
+      t()
+        .translate(&JfxOperation::KillProcess {
+          name: "lsass.exe".into(),
+        })
+        .is_err()
+    );
+    assert!(
+      t()
+        .translate(&JfxOperation::StopProcess {
+          name: "lsass.exe".into(),
+        })
+        .is_err()
+    );
   }
 }

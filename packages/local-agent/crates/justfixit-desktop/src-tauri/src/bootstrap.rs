@@ -16,32 +16,32 @@ pub const MAX_CATALOG_BYTES: u64 = 32 * 1024 * 1024;
 
 /// ADR-018 domain-separation prefix signed immediately ahead of raw `catalog.json`
 /// bytes so catalog signatures can never collide with agent binaries, remote config,
-/// or JFX packages under the shared Ed25519 root key (`BUG-040`, `BUG-043`).
+/// or JFX packages under the shared Ed25519 root key.
 ///
 /// Must stay byte-for-byte identical to `justfixit-agent/src/cache/catalog.rs::CATALOG_SIG_DOMAIN`
 /// and `scripts/build-catalog.mjs`.
 pub const CATALOG_SIG_DOMAIN: &[u8] = b"justfixit-catalog-v1\n";
 
 /// Domain-separation prefix signed immediately ahead of `<agent>.release.json`
-/// bytes (`BUG-018`). Prevents cross-protocol signature replay with raw binaries,
+/// bytes. Prevents cross-protocol signature replay with raw binaries,
 /// catalogs, or remote config under the shared Ed25519 release root key.
 pub const AGENT_RELEASE_SIG_DOMAIN: &[u8] = b"justfixit-agent-release-v1\n";
 
-/// Maximum permitted size for `<agent>.release.json` (64 KiB, `BUG-018`).
+/// Maximum permitted size for `<agent>.release.json` (64 KiB).
 pub const MAX_AGENT_RELEASE_RECORD_BYTES: u64 = 64 * 1024;
 
-/// Maximum permitted size for `<agent>.release.json.sig` (512 bytes, `BUG-018`).
+/// Maximum permitted size for `<agent>.release.json.sig` (512 bytes).
 pub const MAX_AGENT_RELEASE_SIG_BYTES: u64 = 512;
 
 /// Filename for the per-user monotonic verified-agent high-water-mark floor
-/// stored inside `~/.justfixit/bin/` (`BUG-018`).
+/// stored inside `~/.justfixit/bin/`.
 pub const HIGH_WATER_MARK_FILE: &str = ".verified-agent-floor.json";
 
-/// Maximum permitted size for `.verified-agent-floor.json` (4 KiB, `BUG-018`).
+/// Maximum permitted size for `.verified-agent-floor.json` (4 KiB).
 pub const MAX_HIGH_WATER_MARK_BYTES: u64 = 4 * 1024;
 
 /// Signed release metadata binding an installed `justfixit-agent` binary's
-/// semantic version, target platform, and SHA-256 digest (`BUG-018`).
+/// semantic version, target platform, and SHA-256 digest.
 ///
 /// Stored beside the installed binary as `<agent>.release.json` with a detached
 /// 128-hex Ed25519 signature at `<agent>.release.json.sig` over
@@ -53,8 +53,7 @@ pub struct AgentReleaseRecord {
   pub sha256: String,
 }
 
-/// Pair of an [`AgentReleaseRecord`] and its detached hex Ed25519 signature
-/// (`BUG-018`).
+/// Pair of an [`AgentReleaseRecord`] and its detached hex Ed25519 signature.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct SignedAgentReleaseRecord {
   pub record: AgentReleaseRecord,
@@ -62,7 +61,7 @@ pub struct SignedAgentReleaseRecord {
 }
 
 /// Per-user monotonic high-water-mark floor persisted at
-/// `~/.justfixit/bin/.verified-agent-floor.json` (`BUG-018`).
+/// `~/.justfixit/bin/.verified-agent-floor.json`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct VerifiedAgentFloor {
   pub highest_verified_version: String,
@@ -70,7 +69,7 @@ pub struct VerifiedAgentFloor {
   pub updated_at: String,
 }
 
-/// Launch-time downgrade policy for installed agent selection (`BUG-018`).
+/// Launch-time downgrade policy for installed agent selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AgentLaunchPolicy {
   /// Explicit local UI rollback opt-in. MUST NEVER be enabled by remote
@@ -247,7 +246,7 @@ impl BootstrapManager {
       .await
   }
 
-  /// Run bootstrap with an explicit `local_only` flag (`ISSUE-009`).
+  /// Run bootstrap with an explicit `local_only` flag.
   ///
   /// When `local_only` is `true`, skips all remote manifest and binary/catalog
   /// fetches (zero outbound HTTP attempts) and marks status as `"ready"` so the
@@ -380,7 +379,7 @@ impl BootstrapManager {
       self.update_status("checking", 0.5, "Dev mode — skipping agent download");
     }
 
-    // BUG-018: keep diagnostic `.version` sidecar and fetch/verify the signed
+    // Keep diagnostic `.version` sidecar and fetch/verify the signed
     // `<agent>.release.json` + `<agent>.release.json.sig` release record when
     // served alongside the binary. Launch-time resolution strictly requires the
     // signed release record and never trusts plain `.version` alone.
@@ -509,7 +508,8 @@ impl BootstrapManager {
       }
     }
 
-    let err = last_err.unwrap();
+    let err =
+      last_err.unwrap_or_else(|| BootstrapError::Download("download failed after retries".into()));
     self.update_error(&err.to_string());
     Err(err)
   }
@@ -733,7 +733,7 @@ fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
 /// Read a regular, non-symlink file up to `max_bytes`, failing closed on
 /// symlinks (via `symlink_metadata`, Unix `O_NOFOLLOW`, and post-open
 /// `file.metadata()`), Windows reparse points, special files (FIFOs/devices),
-/// or oversized files (#189, `BUG-018`).
+/// or oversized files (#189).
 fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
   let meta = std::fs::symlink_metadata(path).ok()?;
   if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() || meta.len() > max_bytes {
@@ -809,7 +809,7 @@ pub fn agent_signature_path(binary_path: &Path) -> PathBuf {
 ///
 /// Retained strictly as non-authoritative diagnostic metadata; launch-time
 /// version floor and downgrade checks require a cryptographically signed
-/// [`agent_release_record_path`] + [`agent_release_sig_path`] pair (`BUG-018`).
+/// [`agent_release_record_path`] + [`agent_release_sig_path`] pair.
 pub fn agent_version_path(binary_path: &Path) -> PathBuf {
   let mut os = binary_path.as_os_str().to_os_string();
   os.push(".version");
@@ -817,7 +817,7 @@ pub fn agent_version_path(binary_path: &Path) -> PathBuf {
 }
 
 /// Sidecar signed release metadata path for an on-disk agent binary
-/// (`<binary>.release.json`, `BUG-018`).
+/// (`<binary>.release.json`).
 pub fn agent_release_record_path(binary_path: &Path) -> PathBuf {
   let mut os = binary_path.as_os_str().to_os_string();
   os.push(".release.json");
@@ -825,7 +825,7 @@ pub fn agent_release_record_path(binary_path: &Path) -> PathBuf {
 }
 
 /// Sidecar detached Ed25519 signature path for `<binary>.release.json`
-/// (`<binary>.release.json.sig`, `BUG-018`).
+/// (`<binary>.release.json.sig`).
 pub fn agent_release_sig_path(binary_path: &Path) -> PathBuf {
   let mut os = binary_path.as_os_str().to_os_string();
   os.push(".release.json.sig");
@@ -833,7 +833,7 @@ pub fn agent_release_sig_path(binary_path: &Path) -> PathBuf {
 }
 
 /// Path to the per-user monotonic verified-agent floor file inside `bin_dir`
-/// (`<bin_dir>/.verified-agent-floor.json`, `BUG-018`).
+/// (`<bin_dir>/.verified-agent-floor.json`).
 pub fn high_water_mark_path(bin_dir: &Path) -> PathBuf {
   bin_dir.join(HIGH_WATER_MARK_FILE)
 }
@@ -848,7 +848,7 @@ fn write_sidecar_version(artifact_path: &Path, version: &str) -> std::io::Result
 }
 
 /// Atomically persist a verified `<binary>.release.json` and
-/// `<binary>.release.json.sig` pair alongside `artifact_path` (`BUG-018`).
+/// `<binary>.release.json.sig` pair alongside `artifact_path`.
 pub fn write_signed_agent_release_record(
   artifact_path: &Path,
   record_json_bytes: &[u8],
@@ -867,7 +867,7 @@ pub fn write_signed_agent_release_record(
 
 /// Stream an HTTP response body into memory with a strict hard byte ceiling
 /// (`max_bytes`) so a malicious or misconfigured server omitting or spoofing
-/// `Content-Length` cannot cause unbounded allocation (`BUG-018`).
+/// `Content-Length` cannot cause unbounded allocation.
 async fn read_bounded_response_bytes(
   resp: reqwest::Response,
   max_bytes: u64,
@@ -894,7 +894,7 @@ async fn read_bounded_response_bytes(
 /// Fetch `<artifact_url>.release.json` and `<artifact_url>.release.json.sig`,
 /// verify the domain-separated Ed25519 signature + platform + binary SHA-256
 /// before writing anything to disk, and persist them atomically alongside
-/// `agent_path` (`BUG-018`).
+/// `agent_path`.
 async fn fetch_and_store_agent_release_record(
   artifact_url: &str,
   agent_path: &Path,
@@ -957,7 +957,7 @@ async fn fetch_and_store_agent_release_record(
 ///
 /// Unlike [`parse_version`] (which tolerates legacy partial version strings for
 /// minimum-shell checks), signed agent release records and high-water-mark floors
-/// reject malformed versions fail-closed (`BUG-018`).
+/// reject malformed versions fail-closed.
 pub fn is_valid_semver(version: &str) -> bool {
   if version.is_empty() || version.len() > 128 || version.trim() != version {
     return false;
@@ -1134,7 +1134,7 @@ fn verify_signed_agent_release_record_for_bytes(
 }
 
 /// Verify `<agent>.release.json` + `<agent>.release.json.sig` beside
-/// `binary_path` against `trusted_keys` and `expected_platform` (`BUG-018`).
+/// `binary_path` against `trusted_keys` and `expected_platform`.
 ///
 /// Enforces fail-closed:
 /// - Rejects symlinks (with Unix `O_NOFOLLOW`), Windows reparse points, and
@@ -1167,7 +1167,7 @@ pub fn verify_signed_agent_release_record(
 }
 
 /// Read the persisted per-user verified-agent high-water-mark version from
-/// `<bin_dir>/.verified-agent-floor.json` (`BUG-018`).
+/// `<bin_dir>/.verified-agent-floor.json`.
 ///
 /// Returns `Ok(None)` only when the floor file does not exist yet. Rejects
 /// symlinks, Windows reparse points, oversized files, corrupt JSON, and invalid
@@ -1218,7 +1218,7 @@ pub fn read_high_water_mark(bin_dir: &Path) -> Result<Option<String>, String> {
 
 /// Monotonically advance and atomically persist (`0o600`, rejecting symlinks)
 /// the per-user verified-agent high-water-mark floor in
-/// `<bin_dir>/.verified-agent-floor.json` (`BUG-018`).
+/// `<bin_dir>/.verified-agent-floor.json`.
 ///
 /// If an existing floor is already `>= version`, the file is left untouched and
 /// the existing higher version is returned.
@@ -1281,7 +1281,7 @@ pub fn bundled_agent_version() -> &'static str {
 }
 
 /// Verify that an installed agent binary in `~/.justfixit/bin` is eligible to
-/// launch ahead of the bundled helper (`BUG-018`).
+/// launch ahead of the bundled helper.
 ///
 /// Enforces all four anti-downgrade and integrity gates fail-closed:
 /// 1. Binary signature (`<agent>.sig`) verifies against `trusted_keys`.
@@ -1374,7 +1374,7 @@ pub fn verify_installed_agent_for_launch_with_keys(
 }
 
 /// Launch-time eligibility check using the compiled-in [`TRUSTED_SIGNING_KEYS`]
-/// and current runtime platform (`BUG-018`).
+/// and current runtime platform.
 pub fn verify_installed_agent_for_launch(
   binary_path: &Path,
   bundled_floor: &str,
@@ -1389,7 +1389,7 @@ pub fn verify_installed_agent_for_launch(
   )
 }
 
-/// Version floor (`BUG-018`): true only when the bootstrap-installed agent at
+/// Version floor: true only when the bootstrap-installed agent at
 /// `binary_path` passes binary signature verification, domain-separated signed
 /// release-record verification (SHA-256 + platform binding), bundled version
 /// floor `>= floor`, and the persisted per-user high-water-mark floor.
@@ -1430,7 +1430,7 @@ pub fn read_verified_file_bytes(
 
 /// Single-read bounded verification of an on-disk `catalog.json` against BOTH
 /// raw-byte SHA-256 and ADR-018 domain-separated Ed25519 signature
-/// (`CATALOG_SIG_DOMAIN || bytes`) under [`TRUSTED_SIGNING_KEYS`] (`BUG-043`).
+/// (`CATALOG_SIG_DOMAIN || bytes`) under [`TRUSTED_SIGNING_KEYS`].
 ///
 /// Rejects symlinks, special files (FIFOs), oversized files, and raw
 /// un-prefixed signatures fail-closed.
@@ -1479,7 +1479,7 @@ pub fn verify_file_ed25519(path: &Path, expected_sig: &str, max_bytes: u64) -> b
 }
 
 /// Verify an installed `justfixit-agent` binary on disk using its `<binary>.sig`
-/// sidecar against explicit `trusted_keys` before spawning it (#189, `BUG-018`).
+/// sidecar against explicit `trusted_keys` before spawning it (#189).
 pub fn verify_installed_agent_binary_with_keys(
   binary_path: &Path,
   trusted_keys: &[[u8; 32]],
@@ -1573,7 +1573,7 @@ pub fn verify_ed25519_any_with_domain(
 }
 
 /// Verify an ADR-018 detached Ed25519 catalog signature over
-/// `CATALOG_SIG_DOMAIN || data` against ANY key in `keys` (`BUG-043`).
+/// `CATALOG_SIG_DOMAIN || data` against ANY key in `keys`.
 ///
 /// Rejects raw un-prefixed signatures fail-closed.
 pub fn verify_catalog_ed25519_any(data: &[u8], sig_hex: &str, keys: &[[u8; 32]]) -> bool {

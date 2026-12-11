@@ -43,6 +43,11 @@
       },
       {
         "step": 2,
+        "op": "CHECK_PROCESS running 'mds'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'Re-indexing will run in the background and may take several hours'",
         "on_fail": "CONTINUE"
       }
@@ -144,15 +149,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "85bcfa91e9e9dfc3e32d410675a18deb68869c5927bbeecfcf141765ddf000a35148eee6546ff123c615f816706334fb83344a5eeb6c4fb6596a52eeb7ea7400",
+      "signature": "981d07d07ea72396fca5a43fda3ab410ae252f66269b2cfb072911ebde82c13c470f52d11d1defdf1254c27c24e9f9bac8aaaa24d6be554dec09c498ea48b807",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "85bcfa91e9e9dfc3e32d410675a18deb68869c5927bbeecfcf141765ddf000a35148eee6546ff123c615f816706334fb83344a5eeb6c4fb6596a52eeb7ea7400",
+      "signature": "981d07d07ea72396fca5a43fda3ab410ae252f66269b2cfb072911ebde82c13c470f52d11d1defdf1254c27c24e9f9bac8aaaa24d6be554dec09c498ea48b807",
       "certificate": ""
     },
-    "content_hash": "sha256:9af316dadd6f9fc58ab7508fc4873e3cdbf28e7a79ac5901b410c88b9947ff59",
+    "content_hash": "sha256:8bc54e8aef888345b3645a7bb3a43d0fe7a219a97deeb2c18926ee20b0c07d16",
     "signature_format": "ed25519"
   }
 }

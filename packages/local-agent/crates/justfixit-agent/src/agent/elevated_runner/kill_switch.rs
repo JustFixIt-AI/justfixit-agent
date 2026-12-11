@@ -13,7 +13,7 @@ use super::pinned_io::unix_pinned;
 
 /// Resolve the OS machine-wide admin-owned JustFixIt base directory whose
 /// local `KILL_SWITCH` sentinel AND `cache/kill_switch.json` remote revocation
-/// store must always be enforced by privileged runners (`BUG-041`).
+/// store must always be enforced by privileged runners.
 #[cfg(any(unix, windows))]
 pub(crate) fn machine_kill_switch_base_dir() -> Result<PathBuf, String> {
   #[cfg(windows)]
@@ -116,7 +116,7 @@ pub(crate) fn check_helper_kill_switches(
   // 1. Machine-wide admin-controlled kill switch (ALWAYS fail-closed).
   //    Also record the machine-wide base dir into `catalog_base_dirs` so an
   //    admin-owned `<machine_base>/cache/kill_switch.json` is enforced even if
-  //    an unprivileged caller deletes `~/.justfixit/cache/kill_switch.json` (`BUG-041`).
+  // an unprivileged caller deletes `~/.justfixit/cache/kill_switch.json`.
   #[cfg(any(unix, windows))]
   {
     let machine_base = machine_kill_switch_base_dir()?;

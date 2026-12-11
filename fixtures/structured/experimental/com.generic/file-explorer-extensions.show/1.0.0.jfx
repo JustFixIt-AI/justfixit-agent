@@ -25,15 +25,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "cdb0135fbc5c104ac4f4abe4bc2bffd30ece1c41f13bdcfbf3942872a005284eba542e63003dac885d744cfce46d4c5e89c5e4ba30f3eaa9d69b60fdc93d1c06",
-      "certificate": "production-ed25519-vendor-file-explorer-extensions"
+      "signature": "a4cd15256720df5ada37e5b00424fbeae778e41ad830c9cdcf11ed3c89b33f5342100c5b2d5135b57952fc838edcac75d27dfcf98f4b8543f2a72b7bf5f84909",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "cdb0135fbc5c104ac4f4abe4bc2bffd30ece1c41f13bdcfbf3942872a005284eba542e63003dac885d744cfce46d4c5e89c5e4ba30f3eaa9d69b60fdc93d1c06",
-      "certificate": "production-ed25519-platform-file-explorer-extensions"
+      "signature": "a4cd15256720df5ada37e5b00424fbeae778e41ad830c9cdcf11ed3c89b33f5342100c5b2d5135b57952fc838edcac75d27dfcf98f4b8543f2a72b7bf5f84909",
+      "certificate": ""
     },
-    "content_hash": "sha256:95f3f2a1382a990bbeaeed6d95a5d6d777026a2429a2b4675f97c4f02812d08d"
+    "content_hash": "sha256:204756f8073907c5e705b49ba35b9c0dcb3bc64965296e56dd02f6ee0ed4c986"
   },
   "diagnostics": {
     "detection_rules": [
@@ -46,42 +46,54 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Enabling visible file extensions in Windows File Explorer'"
+      {
+        "step": 1,
+        "op": "LOG 'Enabling visible file extensions in Windows File Explorer'",
+        "on_fail": "CONTINUE"
+      }
     ],
     "steps": [
       {
         "step": 1,
-        "action": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\HideFileExt' 'REG_DWORD' '0'",
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\HideFileExt' 'REG_DWORD' '0'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 15
       },
       {
         "step": 2,
-        "action": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\HideFileExt' == '0' ON_FAIL ROLLBACK",
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\HideFileExt' == '0' ON_FAIL ROLLBACK",
         "on_fail": "ROLLBACK"
       },
       {
         "step": 3,
-        "action": "LOG 'File extensions are now enabled in File Explorer'",
+        "op": "LOG 'File extensions are now enabled in File Explorer'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\HideFileExt' == '0' ON_FAIL LOG_WARNING",
-      "LOG 'Refresh any open File Explorer window (F5) to see file extensions immediately.'"
+      {
+        "step": 1,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\HideFileExt' == '0' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Refresh any open File Explorer window (F5) to see file extensions immediately.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\HideFileExt' 'REG_DWORD' '1'",
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\HideFileExt' 'REG_DWORD' '1'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 2,
-        "action": "LOG 'Rollback complete - restored default hidden file extension setting'",
+        "op": "LOG 'Rollback complete - restored default hidden file extension setting'",
         "on_fail": "CONTINUE"
       }
     ]

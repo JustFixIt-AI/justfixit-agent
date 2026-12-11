@@ -43,6 +43,16 @@
       },
       {
         "step": 2,
+        "op": "CHECK_FILE exists '/etc/resolv.conf'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'systemd-resolved'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
         "op": "LOG 'Checking systemd-resolved and resolv.conf status'",
         "on_fail": "CONTINUE"
       }
@@ -116,6 +126,16 @@
       },
       {
         "step": 2,
+        "op": "VERIFY CHECK_FILE exists '/etc/resolv.conf' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "VERIFY CHECK_SERVICE status 'systemd-resolved' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
         "op": "LOG 'DNS resolution should now be working correctly.'",
         "on_fail": "CONTINUE"
       }
@@ -125,7 +145,7 @@
     "steps": [
       {
         "step": 1,
-        "op": "RESTORE_FILE '/etc/resolv.conf.backup' '/etc/resolv.conf'",
+        "op": "RESTORE_FILE '/etc/resolv.conf' '/etc/resolv.conf.backup'",
         "on_fail": "LOG_WARNING"
       },
       {
@@ -155,15 +175,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "9c3e61b709b76f61246ffc811f6417a5103ff0175d471c95ce04ec5e8ee2cf52c8b0e61485c84fb3428dc472e1c2f58563cf8296b45c565124e091ed00d48b02",
+      "signature": "b3505a5a6be99c636aff97e87281f2ec0d55ad335ddd18ebb86309382fecbee552203d30503b2a870f039cf9f1214275f7b65fa8de0496efe203ff18de4bd607",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "9c3e61b709b76f61246ffc811f6417a5103ff0175d471c95ce04ec5e8ee2cf52c8b0e61485c84fb3428dc472e1c2f58563cf8296b45c565124e091ed00d48b02",
+      "signature": "b3505a5a6be99c636aff97e87281f2ec0d55ad335ddd18ebb86309382fecbee552203d30503b2a870f039cf9f1214275f7b65fa8de0496efe203ff18de4bd607",
       "certificate": ""
     },
-    "content_hash": "sha256:6596311fe2252bba2136352d8e52f31ce1da3bea7ac1ce8fd663e500be17cbd3",
+    "content_hash": "sha256:22e40571c7a5e30a169511621ce84be1b7c2dd21768660c9473774680feb6bfe",
     "signature_format": "ed25519"
   }
 }

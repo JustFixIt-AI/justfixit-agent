@@ -1,4 +1,4 @@
-//! Endpoint content resilience primitives (ADR-018 / FEAT-012):
+//! Endpoint content resilience primitives (ADR-018):
 //!
 //! 1. Anti-rollback sequence & `expires_at` freshness validation
 //! 2. Staged rollout ring (`canary` -> `early_access` -> `production`) &
@@ -55,7 +55,7 @@ pub(crate) const MAX_STATE_FILE_BYTES: u64 = 1024 * 1024;
 
 /// Domain-separation prefix signed immediately ahead of raw compressed
 /// `.jfxsig.gz` bytes so signature-pack signatures can never collide with
-/// `catalog.json` or JFX packages under the shared Ed25519 root key (`BUG-040`).
+/// `catalog.json` or JFX packages under the shared Ed25519 root key.
 pub const SIGPACK_SIG_DOMAIN: &[u8] = b"justfixit-sigpack-v1\n";
 
 /// Maximum compressed bytes accepted for a `.jfxsig.gz` signature pack (4 MiB).
@@ -374,7 +374,7 @@ pub(crate) fn ensure_safe_dir_under(root: &Path, dir: &Path) -> Result<(), Resil
 
 /// Ensure `dir` exists and that EVERY existing ancestor component as well as
 /// `dir` itself is a real non-reparse directory (never a symlink/junction),
-/// creating missing segments one by one safely (`BUG-040`).
+/// creating missing segments one by one safely.
 pub(crate) fn ensure_safe_dir(dir: &Path) -> Result<(), ResilienceError> {
   let norm_dir = normalize_macos_firmlinks(dir);
   let mut cur = PathBuf::new();
@@ -434,7 +434,7 @@ pub(crate) fn ensure_safe_dir(dir: &Path) -> Result<(), ResilienceError> {
   Ok(())
 }
 
-/// Zero-TOCTOU Unix pinned `openat` regular-file read (`BUG-041`).
+/// Zero-TOCTOU Unix pinned `openat` regular-file read.
 ///
 /// Walks EVERY directory component from `/` using
 /// `openat(dirfd, seg, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` and
@@ -645,7 +645,7 @@ fn read_regular_file_if_present_unix(
 /// (including dangling symlinks), zero-TOCTOU pinned `openat` walking on Unix
 /// (`O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` + leaf `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`),
 /// `FILE_FLAG_OPEN_REPARSE_POINT` + handle attribute verification on Windows,
-/// and a strict `max_bytes` cap (`BUG-040`, `BUG-041`).
+/// and a strict `max_bytes` cap.
 ///
 /// Returns `Ok(None)` ONLY when the path (or an ancestor under/including `root`)
 /// truly does not exist (`NotFound`). Dangling symlinks, reparse points, FIFOs,
@@ -1427,7 +1427,7 @@ pub struct CatalogPolicyConfig {
   /// Optional additional Ed25519 verifying keys (64-char hex) for key rotation.
   #[serde(default)]
   pub rotation_public_keys: Vec<String>,
-  /// Optional trusted hybrid v2 (`ML-DSA-87 + ECDSA P-384 / SHA-384`) public keys (`ADR-019` / `BUG-055`).
+  /// Optional trusted hybrid v2 (`ML-DSA-87 + ECDSA P-384 / SHA-384`) public keys (`ADR-019`).
   #[serde(default)]
   pub hybrid_v2_public_keys: Vec<justfixit_jfx::HybridPublicKeyV2>,
   /// Optional explicit [`justfixit_jfx::SignatureVerificationPolicy`].
@@ -1944,7 +1944,7 @@ fn verify_windows_admin_owned_handle(
 }
 
 // ---------------------------------------------------------------------------
-// 4c. Unified JFX Package Trust-Key Resolution & Multi-Key Verification (BUG-041)
+// 4c. Unified JFX Package Trust-Key Resolution & Multi-Key Verification
 // ---------------------------------------------------------------------------
 
 /// Combine an optional primary Ed25519 trust key with validated rotation keys,
@@ -1970,7 +1970,7 @@ pub fn collect_trusted_jfx_keys(primary: Option<&str>, rotation_keys: &[String])
 }
 
 /// Resolve all currently trusted Ed25519 verifying keys (64-char hex) for JFX
-/// packages (`BUG-041`):
+/// packages:
 /// 1. Primary trust anchor from [`justfixit_jfx::resolve_trusted_key`]
 /// 2. Admin-configured `rotation_public_keys` from the tamper-hardened system
 ///    [`CatalogPolicyConfig::load_system`] (silently omitted fail-closed if the
@@ -1996,7 +1996,7 @@ pub fn resolve_all_trusted_jfx_keys() -> Vec<String> {
 
 /// Resolve trusted hybrid v2 (`ML-DSA-87 + ECDSA P-384`) public keys and the
 /// active [`justfixit_jfx::SignatureVerificationPolicy`] from the tamper-hardened
-/// system [`CatalogPolicyConfig::load_system`] (`ADR-019` / `BUG-055`).
+/// system [`CatalogPolicyConfig::load_system`] (`ADR-019`).
 ///
 /// Fails closed: if `catalog-policy.json` exists and fails ownership/ACL/schema
 /// validation, returns `(Vec::new(), HybridV2Required)` so untrusted artifacts
@@ -2024,7 +2024,7 @@ pub fn resolve_hybrid_v2_trust_config() -> (
 }
 
 /// Verify and load a signed JFX package under an explicit
-/// [`justfixit_jfx::SignatureVerificationPolicy`] (`ADR-019` / `BUG-055`).
+/// [`justfixit_jfx::SignatureVerificationPolicy`] (`ADR-019`).
 ///
 /// Delegates to [`justfixit_jfx::load_verified_with_policy`], enforcing
 /// `HybridDomain::Jfx` when hybrid v2 is required or present and failing closed
@@ -2041,8 +2041,8 @@ pub fn load_verified_with_policy(
 
 /// Verify and load a signed JFX package against trusted Ed25519 keys AND the
 /// active system Hybrid v2 trust configuration (`resolve_hybrid_v2_trust_config`),
-/// failing closed on missing keys, downgrade attempts, or cross-domain replay
-/// (`BUG-041` / `BUG-055`).
+/// failing closed on missing keys, downgrade attempts, or cross-domain replay.
+///
 ///
 /// # Errors
 /// Returns an `Err(String)` when no trusted key verifies `bytes` under the
@@ -2059,8 +2059,8 @@ pub fn load_verified_with_trusted_keys(
 // 5. Signed Verify-Before-Decompress Signature Packs (.jfxsig.gz)
 // ---------------------------------------------------------------------------
 
-/// Optional classification for a [`SignatureRule`] or [`ObservedIndicator`]
-/// (`FEAT-015`).
+/// Optional classification for a [`SignatureRule`] or [`ObservedIndicator`].
+///
 ///
 /// Domain and browser-origin rules always enforce DNS label-boundary matching
 /// (rejecting prefix/suffix collisions such as `notevil.com` or
@@ -2086,8 +2086,8 @@ pub enum IndicatorKind {
   ServiceState,
 }
 
-/// A typed endpoint indicator observed during a live scan or diagnostic cycle
-/// (`FEAT-015`).
+/// A typed endpoint indicator observed during a live scan or diagnostic cycle.
+///
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObservedIndicator {
   /// Semantic indicator class used for boundary-safe rule matching.
@@ -2106,7 +2106,7 @@ pub struct SignatureRule {
   pub pattern: String,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub recommended_package_id: Option<String>,
-  /// Optional explicit indicator class (`FEAT-015`). Omitted when `None` for
+  /// Optional explicit indicator class. Omitted when `None` for
   /// full wire-schema backward compatibility with `jfxsig-v1` packs.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub indicator_kind: Option<IndicatorKind>,
@@ -2131,7 +2131,7 @@ pub fn encode_signature_pack(pack: &SignaturePack) -> Result<Vec<u8>, Resilience
 }
 
 /// Verify a detached Ed25519 signature over `SIGPACK_SIG_DOMAIN || compressed_bytes`
-/// using `VerifyingKey::verify_strict` across `trusted_pubkeys_hex` (`BUG-040`).
+/// using `VerifyingKey::verify_strict` across `trusted_pubkeys_hex`.
 ///
 /// Separate from `verify_catalog_signature` (`CATALOG_SIG_DOMAIN`) so signatures
 /// issued under a shared Ed25519 root key can never be replayed across artifact classes.
@@ -2206,7 +2206,7 @@ pub fn verify_sigpack_signature_v2(
 
 /// Verify a detached `catalog.json` signature (`catalog.json.sig` and/or
 /// `catalog.json.sig.v2`) under an explicit [`justfixit_jfx::SignatureVerificationPolicy`]
-/// (`ADR-019` / `BUG-055`).
+/// (`ADR-019`).
 ///
 /// - `HybridV2Required`: requires `sig_v2_json` and verifies `HybridDomain::Catalog`
 ///   against `v2_trusted_keys`. Legacy v1-only catalogs are rejected fail-closed.
@@ -2249,7 +2249,7 @@ pub fn verify_catalog_signature_with_policy(
 
 /// Verify a detached `.jfxsig.gz` signature pack signature (`.sig` and/or `.sig.v2`)
 /// under an explicit [`justfixit_jfx::SignatureVerificationPolicy`] BEFORE any gzip
-/// decompression (`ADR-019` / `BUG-055`).
+/// decompression (`ADR-019`).
 pub fn verify_sigpack_signature_with_policy(
   compressed_bytes: &[u8],
   sig_v1_bytes: Option<&[u8]>,
@@ -2437,7 +2437,7 @@ fn gunzip_and_validate_signature_pack(
 /// 1. Compressed size `<= MAX_COMPRESSED_PACK_BYTES` (4 MiB)
 /// 2. Strict `sha256:<64-hex>` match on raw compressed bytes
 /// 3. Detached Ed25519 signature over `SIGPACK_SIG_DOMAIN || compressed_bytes`
-///    verifies against `trusted_pubkeys_hex` (`verify_strict`, `BUG-040`)
+/// verifies against `trusted_pubkeys_hex` (`verify_strict`)
 /// 4. Bounded gunzip with hard `MAX_DECOMPRESSED_PACK_BYTES` (16 MiB) cap and
 ///    zero trailing garbage bytes after the gzip member
 /// 5. Strict schema validation (`schema_version == 1`, identity matches catalog,
@@ -2559,7 +2559,7 @@ fn write_signature_pack_files(
 
 /// Verify a `.jfxsig.gz` signature pack (hash + detached Ed25519 + bounded
 /// gunzip + strict schema) BEFORE writing `<pack_id>.jfxsig.gz`, `.sig`, and
-/// `.meta.json` atomically into `packs_dir` (ADR-018 Phase 3 / FEAT-014).
+/// `.meta.json` atomically into `packs_dir` (ADR-018 Phase 3).
 pub fn save_verified_signature_pack(
   packs_dir: &Path,
   pack_id: &str,
@@ -2671,7 +2671,7 @@ pub fn read_reusable_signature_pack(
 }
 
 /// Policy-aware variant of [`read_reusable_signature_pack`] supporting `.sig.v2`
-/// hybrid v2 sidecars (`ADR-019` / `BUG-055`).
+/// hybrid v2 sidecars (`ADR-019`).
 #[allow(clippy::too_many_arguments)]
 pub fn read_reusable_signature_pack_with_policy(
   packs_dir: &Path,
@@ -2815,7 +2815,7 @@ pub fn purge_revoked_signature_packs(
 
 /// Load and cryptographically re-verify all active non-revoked `.jfxsig.gz`
 /// signature packs for `base_dir` assuming the [`RolloutRing::Production`]
-/// endpoint ring (ADR-018 Phase 3 / FEAT-014 / BUG-042).
+/// endpoint ring (ADR-018 Phase 3).
 ///
 /// Delegates to [`load_active_signature_packs_for_ring`] with
 /// [`RolloutRing::Production`].
@@ -2828,7 +2828,7 @@ pub fn load_active_signature_packs(
 
 /// Load and cryptographically re-verify all active non-revoked `.jfxsig.gz`
 /// signature packs for `base_dir` and `device_ring` (ADR-018 Phase 3 /
-/// FEAT-014 / BUG-042).
+//).
 ///
 /// # Parameters
 /// - `base_dir`: Agent data root containing `generations/` and `cache/`.
@@ -2841,7 +2841,7 @@ pub fn load_active_signature_packs(
 ///   (failing closed if missing/symlinked) and binds every loaded pack's
 ///   `(pack_id, version, hash)` to the Ed25519-verified `<active_slot>/catalog.json`
 ///   so an attacker cannot locally downgrade or substitute an older signed pack.
-/// - **Pack completeness (`BUG-042`):** When `active_sequence > 0`, every
+/// - **Pack completeness:** When `active_sequence > 0`, every
 ///   `(pack_id, entry)` in `catalog.signature_packs` where
 ///   `entry.ring >= device_ring` and not revoked by global `kill_switch.json`
 ///   MUST be present and verified on disk; missing packs fail closed with
@@ -2870,7 +2870,7 @@ pub fn load_active_signature_packs_for_ring(
 /// Policy-aware loader for active non-revoked `.jfxsig.gz` signature packs
 /// enforcing [`justfixit_jfx::SignatureVerificationPolicy`] across BOTH
 /// `<active_slot>/catalog.json` (`HybridDomain::Catalog`) and each pack
-/// (`HybridDomain::Sigpack`) (`ADR-019` / `BUG-055`).
+/// (`HybridDomain::Sigpack`) (`ADR-019`).
 pub fn load_active_signature_packs_with_policy(
   base_dir: &Path,
   device_ring: RolloutRing,
@@ -3037,7 +3037,7 @@ pub fn load_active_signature_packs_with_policy(
     loaded.push(pack);
   }
 
-  // Fail-closed pack completeness (BUG-042): in a promoted A/B slot, every
+  // Fail-closed pack completeness: in a promoted A/B slot, every
   // ring-eligible non-revoked pack declared by the signed active catalog MUST
   // have been loaded from disk so deleting pack files cannot silently disable
   // detection coverage.
@@ -3090,7 +3090,7 @@ fn severity_rank(severity: &str) -> u8 {
 }
 
 /// Status of loading and verifying active `.jfxsig.gz` signature packs during
-/// a live diagnostic/scan evaluation (`FEAT-015`).
+/// a live diagnostic/scan evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SignatureEvaluationStatus {
@@ -3105,7 +3105,7 @@ pub enum SignatureEvaluationStatus {
 }
 
 /// Structured result returned by [`evaluate_active_signature_packs`] and
-/// [`evaluate_active_signature_packs_for_ring`] (`FEAT-015`).
+/// [`evaluate_active_signature_packs_for_ring`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignatureEvaluation {
   /// Verification/load outcome (`ok`, `no_trusted_keys`, or `failed_closed`).
@@ -3122,8 +3122,8 @@ pub struct SignatureEvaluation {
 }
 
 /// Load active verified `.jfxsig.gz` signature packs under `base_dir` for the
-/// [`RolloutRing::Production`] ring and evaluate `indicators` fail-closed
-/// (`FEAT-015`).
+/// [`RolloutRing::Production`] ring and evaluate `indicators` fail-closed.
+///
 ///
 /// Never panics or propagates load errors that could crash the daemon: if
 /// trusted keys are absent or active packs are missing, corrupt, tampered, or
@@ -3143,7 +3143,7 @@ pub fn evaluate_active_signature_packs(
 }
 
 /// Load active verified `.jfxsig.gz` signature packs under `base_dir` for
-/// `device_ring` and evaluate `indicators` fail-closed (`FEAT-015`).
+/// `device_ring` and evaluate `indicators` fail-closed.
 ///
 /// # Parameters
 /// - `base_dir`: Agent data root containing `generations/` and `cache/`.
@@ -3178,7 +3178,7 @@ pub fn evaluate_active_signature_packs_for_ring(
 /// `base_dir` for `device_ring`, enforcing
 /// [`justfixit_jfx::SignatureVerificationPolicy`] across both catalog
 /// (`HybridDomain::Catalog`) and signature packs (`HybridDomain::Sigpack`)
-/// (`ADR-019` / `BUG-055`).
+/// (`ADR-019`).
 pub fn evaluate_active_signature_packs_with_policy(
   base_dir: &Path,
   device_ring: RolloutRing,
@@ -3414,7 +3414,7 @@ fn looks_like_filesystem_path(s: &str) -> bool {
 }
 
 /// Enforce ReDoS-free DNS label-boundary matching of `domain_lower` against a
-/// Unicode-lowercased indicator string `indicator_lower` (`FEAT-015`).
+/// Unicode-lowercased indicator string `indicator_lower`.
 ///
 /// # Matching Semantics
 /// - **Matches:** exact hostnames (`evil.com`), subdomains (`sub.evil.com`),
@@ -3517,7 +3517,7 @@ fn indicator_kinds_compatible(rule_kind: Option<IndicatorKind>, obs_kind: Indica
 
 /// Match verified [`SignaturePack`] rules against observed endpoint indicator
 /// strings using ReDoS-proof Unicode case-folding (`.to_lowercase()`) and
-/// DNS label-boundary matching for domain/host rules (`FEAT-015`).
+/// DNS label-boundary matching for domain/host rules.
 ///
 /// Rules explicitly tagged [`IndicatorKind::Domain`] or
 /// [`IndicatorKind::BrowserOrigin`], as well as any rule whose pattern matches
@@ -3592,7 +3592,7 @@ pub fn match_signature_packs(
 
 /// Match verified [`SignaturePack`] rules against typed [`ObservedIndicator`]
 /// entries with strict kind compatibility, Unicode `.to_lowercase()` folding,
-/// and DNS label-boundary matching (`FEAT-015`).
+/// and DNS label-boundary matching.
 ///
 /// File-path indicators (`IndicatorKind::FilePath`) never match domain/origin
 /// rules, and typed rules only match compatible indicator kinds.
@@ -4068,7 +4068,7 @@ mod tests {
     .unwrap();
     assert_eq!(loaded, pack);
 
-    // Raw-bytes signature without SIGPACK_SIG_DOMAIN is rejected fail-closed (BUG-040)
+    // Raw-bytes signature without SIGPACK_SIG_DOMAIN is rejected fail-closed
     let raw_sig = key.sign(&compressed).to_bytes();
     assert!(matches!(
       verify_and_load_signature_pack(
@@ -4084,7 +4084,7 @@ mod tests {
       ))
     ));
 
-    // Cross-domain signature created with CATALOG_SIG_DOMAIN is rejected fail-closed (BUG-040)
+    // Cross-domain signature created with CATALOG_SIG_DOMAIN is rejected fail-closed
     let catalog_domain_sig =
       sign_with_domain(&key, super::super::catalog::CATALOG_SIG_DOMAIN, &compressed);
     assert!(matches!(
@@ -4825,7 +4825,7 @@ mod tests {
     }
   }
 
-  /// BUG-042: Deleting a ring-eligible active signature pack from a promoted A/B
+  /// Deleting a ring-eligible active signature pack from a promoted A/B
   /// slot MUST fail closed in `load_active_signature_packs[_for_ring]` rather
   /// than silently degrading to an empty rule set, while out-of-ring and
   /// kill-switch-revoked packs remain exempt.
@@ -4974,7 +4974,7 @@ mod tests {
     assert_eq!(after_revoke[0].pack_id, "canary-pack");
   }
 
-  /// FEAT-015: Domain-boundary matching must accept exact domains, subdomains,
+  /// Domain-boundary matching must accept exact domains, subdomains,
   /// and URL/origin authorities while rejecting prefix collisions (`notevil.com`),
   /// super-domain suffix collisions (`evil.com.attacker.org`, `evil.com.internal`),
   /// filesystem paths (`/tmp/evil.com.txt`), userinfo spoofing, and benign-host paths.
@@ -5101,7 +5101,7 @@ mod tests {
     assert_eq!(typed_origin[0].rule_id, "domain.explicit.origin");
   }
 
-  /// FEAT-015: Non-ASCII Unicode `.to_lowercase()` case folding must match
+  /// Non-ASCII Unicode `.to_lowercase()` case folding must match
   /// localized OS paths and display names without false positives on unrelated
   /// localized inputs or domain prefixes.
   #[test]
@@ -5168,7 +5168,7 @@ mod tests {
     );
   }
 
-  /// FEAT-015: `evaluate_active_signature_packs` must return verified matches on
+  /// `evaluate_active_signature_packs` must return verified matches on
   /// valid packs and fail closed with empty matches + structured error status on
   /// missing keys or corrupt/tampered packs without panicking or crashing.
   #[test]

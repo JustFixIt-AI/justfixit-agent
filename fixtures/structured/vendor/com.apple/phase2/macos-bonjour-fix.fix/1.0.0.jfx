@@ -27,19 +27,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "8ea183c8aa7180588a7a312ab21ab8e3cbc3dff15c9e18a81c28119b2e5afc6b85a81b8394015528c7d3a8124189f2968964034afc8f77476caaa625b4d84107",
-      "certificate": "test-certificate-vendor-bonjour-fix"
+      "signature": "3a69f0e24e12bc978af47eb3567454d2523f283bf6bcb8fb22b287915edc16df644eb01344b54065f5add8e5b757851a334cddc492dca7fd9f38d872ec52fc0c",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "8ea183c8aa7180588a7a312ab21ab8e3cbc3dff15c9e18a81c28119b2e5afc6b85a81b8394015528c7d3a8124189f2968964034afc8f77476caaa625b4d84107",
-      "certificate": "test-certificate-platform-bonjour-fix"
+      "signature": "3a69f0e24e12bc978af47eb3567454d2523f283bf6bcb8fb22b287915edc16df644eb01344b54065f5add8e5b757851a334cddc492dca7fd9f38d872ec52fc0c",
+      "certificate": ""
     },
-    "content_hash": "sha256:6d8ee632cf0c2476b1852e16f899504096076152434828fdc96924325861792f"
+    "content_hash": "sha256:3518e3647c6c5b65d20318479c4d0a75c4260b11f550d90f53b4563c3ba507c8"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_NETWORK == true"
+      "CHECK_NETWORK connectivity '1.1.1.1' == true"
     ],
     "applies_when": "ANY"
   },

@@ -1,4 +1,4 @@
-//! Fail-closed filesystem containment and symlink guards (`BUG-030`).
+//! Fail-closed filesystem containment and symlink guards.
 //!
 //! Enforces canonical root containment, symlink/reparse-point rejection,
 //! Unix `O_DIRECTORY | O_NOFOLLOW` + `unlinkat` deletion, and owner/permission

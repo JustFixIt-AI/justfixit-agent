@@ -27,19 +27,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "7d50dd2fc61557ddd01dd5bf3ef9712144c4b9a8885e7497bedd1eadbe45d98a8c3cad5dc51c6aa78a1555be076e49661233c01165a2a011af04954f595f8105",
-      "certificate": "test-certificate-vendor-macos-dns-optimizer"
+      "signature": "922be5f98174d1b7c5c532f0453b5cb2c60ac8b4ddb39ba1ae802dd291176065c694f0420f9fa9314710138db28c34d5886a0285465bc1c4610ee05eeaf5d509",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "7d50dd2fc61557ddd01dd5bf3ef9712144c4b9a8885e7497bedd1eadbe45d98a8c3cad5dc51c6aa78a1555be076e49661233c01165a2a011af04954f595f8105",
-      "certificate": "test-certificate-platform-macos-dns-optimizer"
+      "signature": "922be5f98174d1b7c5c532f0453b5cb2c60ac8b4ddb39ba1ae802dd291176065c694f0420f9fa9314710138db28c34d5886a0285465bc1c4610ee05eeaf5d509",
+      "certificate": ""
     },
-    "content_hash": "sha256:df5786458190cdc3055697de3afc0e62893c2256cc858e2a9c221c4e0f908c87"
+    "content_hash": "sha256:bcbd65f6b631a9afafb6150ad12d48d1941cd219d8115701eef803db35331ed9"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_NETWORK == true"
+      "CHECK_NETWORK connectivity '1.1.1.1' == true"
     ],
     "applies_when": "ANY"
   },

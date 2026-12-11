@@ -1,5 +1,5 @@
 //! Catalog index for JFX packages — load, save, verify detached Ed25519
-//! signatures, and query `catalog.json` (ADR-018 / FEAT-012).
+//! signatures, and query `catalog.json` (ADR-018).
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -175,7 +175,7 @@ impl KillSwitch {
   ///
   /// Used on equal-sequence catalog refreshes (`catalog.sequence <= last_verified_sequence`)
   /// so a replayed or co-sequenced catalog can add new emergency halts or revocations
-  /// without ever clearing or weakening a persisted kill switch (`BUG-040`).
+  /// without ever clearing or weakening a persisted kill switch.
   pub fn merge_strengthened(&self, incoming: &Self) -> Self {
     let mut merged_packages = self.revoked_packages.clone();
     for inc in &incoming.revoked_packages {
@@ -303,7 +303,7 @@ pub struct VersionEntry {
 
 /// Domain-separation prefix signed immediately ahead of raw `catalog.json` bytes
 /// so catalog signatures can never collide with signature packs or JFX packages
-/// under the shared Ed25519 root key (`BUG-040`).
+/// under the shared Ed25519 root key.
 pub const CATALOG_SIG_DOMAIN: &[u8] = b"justfixit-catalog-v1\n";
 
 fn decode_hex_fixed<const N: usize>(hex_str: &str) -> Result<[u8; N], String> {
@@ -400,7 +400,7 @@ pub(crate) fn verify_domain_separated_signature(
 ///
 /// Uses `VerifyingKey::verify_strict` to reject malleable/small-order signatures
 /// and enforces explicit domain separation (`CATALOG_SIG_DOMAIN`) so raw-byte or
-/// cross-domain signatures fail closed (`BUG-040`).
+/// cross-domain signatures fail closed.
 /// Returns the matching trusted public key hex string on success.
 pub fn verify_catalog_signature(
   payload_bytes: &[u8],

@@ -7,7 +7,7 @@
 //! 4. Compliance SKU lock (server-side license flag).
 //! 5. Rolling rate limit (max 3 cleanup runs per hour).
 //!
-//! Security invariants (`BUG-031`):
+//! Security invariants:
 //! - macOS checks user-readable `/usr/bin/profiles list` (instead of root-only
 //!   `profiles show -all`), `/Library/Managed Preferences`, and Screen Time /
 //!   Family Controls preference plists, failing closed on any unreadable or
@@ -103,7 +103,7 @@ pub fn parse_windows_mdm_status(output: &str) -> bool {
 }
 
 /// Parse `reg.exe query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Parental Controls\Users"`
-/// output fail-closed (`BUG-031`).
+/// output fail-closed.
 ///
 /// Returns `false` ONLY when:
 /// - `exit_ok` is `true` and output is non-empty with zero user SID subkeys, OR
@@ -287,7 +287,7 @@ pub fn detect_device_context(compliance_sku: bool) -> DeviceContext {
   #[cfg(not(any(target_os = "macos", target_os = "windows")))]
   {
     // Fail closed on platforms without native MDM / parental-controls probes
-    // so unmanaged status is never assumed blindly (BUG-031).
+    // so unmanaged status is never assumed blindly.
     DeviceContext {
       mdm_enrolled: true,
       parental_controls_active: true,

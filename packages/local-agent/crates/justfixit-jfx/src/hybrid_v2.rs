@@ -1,5 +1,5 @@
 //! Hybrid Post-Quantum (`ML-DSA-87` FIPS 204 + `ECDSA P-384` / `SHA-384`) v2
-//! dual-signature engine (`ADR-019` Phase 2 / `FEAT-016`).
+//! dual-signature engine (`ADR-019` Phase 2).
 //!
 //! Responsibilities & security invariants:
 //! - Pure-Rust `fips204` (`ml-dsa-87`, MIT/Apache-2.0, zero C/NASM) paired with
@@ -59,7 +59,7 @@ pub const P384_SPKI_DER_BYTES: usize = P384_SPKI_PREFIX.len() + P384_RAW_POINT_B
 /// Maximum permitted size (`16 KiB`) for an encoded v2 signature header or detached JSON file.
 pub const MAX_ENVELOPE_V2_HEADER_BYTES: usize = 16 * 1024;
 
-/// Strict domain-separation prefix for v1 Ed25519 remote security policy signatures (`FEAT-022`).
+/// Strict domain-separation prefix for v1 Ed25519 remote security policy signatures.
 /// Must match TypeScript `SECURITY_POLICY_SIG_DOMAIN_V1` byte-for-byte.
 pub const SECURITY_POLICY_SIG_DOMAIN_V1: &[u8] = b"justfixit-security-policy-v1\n";
 
@@ -69,7 +69,7 @@ pub const MAX_SECURITY_POLICY_BYTES: usize = 256 * 1024;
 const MIN_P384_DER_SIG_BYTES: usize = 8;
 const MAX_P384_DER_SIG_BYTES: usize = 128;
 
-/// Strict domain-separation namespaces for all 6 v2 artifact classes (`ADR-019` §3.2 & `FEAT-022`).
+/// Strict domain-separation namespaces for all 6 v2 artifact classes (`ADR-019` §3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HybridDomain {
   /// JFX repair package canonical bytes (`justfixit-jfx-v2\n`).
@@ -127,7 +127,7 @@ pub struct HybridPublicKeyV2 {
 }
 
 /// Cryptographic signature verification policy governing legacy v1 Ed25519 vs
-/// hybrid v2 (`ML-DSA-87 + ECDSA P-384 / SHA-384`) enforcement (`ADR-019` / `BUG-055`).
+/// hybrid v2 (`ML-DSA-87 + ECDSA P-384 / SHA-384`) enforcement (`ADR-019`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum SignatureVerificationPolicy {
@@ -307,7 +307,7 @@ pub fn validate_key_id(key_id: &str) -> Result<(), HybridV2Error> {
 }
 
 /// Construct the canonical metadata-bound byte payload signed for
-/// `GET /config/v1/security-policy.toml` (`FEAT-022`):
+/// `GET /config/v1/security-policy.toml`:
 ///
 ///   `{policy_version}\n{issued_at_unix}\n{expires_at_unix}\n` || `raw_toml`
 ///
@@ -361,7 +361,7 @@ pub fn build_security_policy_signed_payload(
 }
 
 /// Construct the exact v1 Ed25519 domain-separated signing input for
-/// `GET /config/v1/security-policy.toml` (`FEAT-022`):
+/// `GET /config/v1/security-policy.toml`:
 ///
 ///   `justfixit-security-policy-v1\n` || `build_security_policy_signed_payload(...)`
 ///

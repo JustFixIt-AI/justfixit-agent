@@ -6,7 +6,7 @@
 //! never corrupted), system caches, screenshots, downloads, and opt-in
 //! LLM-chat / shell-history artifacts.
 //!
-//! Security invariants (`BUG-030`):
+//! Security invariants:
 //! - Every directory enumeration and file/SQLite access verifies canonical
 //!   containment under `home_dir` with zero symlinks on the entire ancestor
 //!   chain via [`crate::fs_guard::verify_contained_no_symlinks`].
@@ -795,7 +795,7 @@ impl InventoryEngine {
     if include_opt_in {
       // Strictly restrict LLM scanning to cache/session/history subdirectories so
       // app-support root configs (`claude_desktop_config.json`, MCP definitions,
-      // `Preferences`, `Local State`, auth stores) are NEVER touched (BUG-030).
+      // `Preferences`, `Local State`, auth stores) are NEVER touched.
       for llm_root in [
         self
           .home_dir

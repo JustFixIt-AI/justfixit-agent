@@ -41,6 +41,11 @@
       },
       {
         "step": 2,
+        "op": "CHECK_PROCESS running 'coreaudiod'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'Any currently playing audio will be briefly interrupted'",
         "on_fail": "CONTINUE"
       }
@@ -124,15 +129,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "30d6a88e201d8c10c9aab466a72bedc947f9366edd82fe45bed6c14fd63c53f250533d682f36b10fcee5d39022be06834160342c4429e6b1ab0fc89d822f9509",
+      "signature": "e1d23e26b6ec8be4e89b63c16120743b4005eac4cc7271936376293f4ec649b5af1333d985b9b7b0ad4bab2458587ed0b8d30685fd2ca2e71235fd6c721a450b",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "30d6a88e201d8c10c9aab466a72bedc947f9366edd82fe45bed6c14fd63c53f250533d682f36b10fcee5d39022be06834160342c4429e6b1ab0fc89d822f9509",
+      "signature": "e1d23e26b6ec8be4e89b63c16120743b4005eac4cc7271936376293f4ec649b5af1333d985b9b7b0ad4bab2458587ed0b8d30685fd2ca2e71235fd6c721a450b",
       "certificate": ""
     },
-    "content_hash": "sha256:6ce676a71306443c564187e4e0a384cd2aaa19c08953f7287876721c82080869",
+    "content_hash": "sha256:2165c08074e4d0e7cec39a4fa7ff0c980f56164a70f0cec9846f4e60dbaccd43",
     "signature_format": "ed25519"
   }
 }

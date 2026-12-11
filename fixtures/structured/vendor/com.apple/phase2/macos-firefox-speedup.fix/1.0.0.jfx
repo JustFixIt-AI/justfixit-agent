@@ -26,19 +26,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "8c669e2213b703c79355bed4e8f32e011a5610ba03ebf5f1cc6132f8ad48fa4d084cd82f304892366717d72bba82fff510113efab3287b36356ae9ccd82b8901",
-      "certificate": "test-certificate-vendor-firefox-speedup"
+      "signature": "bd4561a9569c60f5905779406d7c5e81517e85c18eaaeeee0fad52723f95bf4bbeccd4cb46ac09c4750188365de49e5bb13a512e18430a3a00d9375d2be3aa02",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "8c669e2213b703c79355bed4e8f32e011a5610ba03ebf5f1cc6132f8ad48fa4d084cd82f304892366717d72bba82fff510113efab3287b36356ae9ccd82b8901",
-      "certificate": "test-certificate-platform-firefox-speedup"
+      "signature": "bd4561a9569c60f5905779406d7c5e81517e85c18eaaeeee0fad52723f95bf4bbeccd4cb46ac09c4750188365de49e5bb13a512e18430a3a00d9375d2be3aa02",
+      "certificate": ""
     },
-    "content_hash": "sha256:6385d8700f45f0fe5443344d5afada00081321a031547d17d7bd7a40bd5db075"
+    "content_hash": "sha256:ae6f44d48ec27ce97a25234d95d8b13c79923827d157f20b3e14b49fa7b5a113"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_DISK '/' 1 == true"
+      "CHECK_DISK space '/' 1 == true"
     ],
     "applies_when": "ANY"
   },
@@ -80,7 +80,7 @@
   },
   "verification": {
     "success_criteria": [
-      "CHECK_DISK '/' 1 == true"
+      "CHECK_DISK space '/' 1 == true"
     ]
   }
 }

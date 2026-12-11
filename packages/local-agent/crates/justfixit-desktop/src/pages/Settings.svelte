@@ -86,7 +86,7 @@
 
     // Load persisted settings and runtime egress flags before deciding whether
     // to query hosted billing, and block window-focus refreshes until both
-    // resolve so local-only/community builds issue ZERO billing requests (ISSUE-009).
+    // resolve so local-only/community builds issue ZERO billing requests.
     void Promise.all([settings.load(), loadEgressFlags()]).then(([, flags]) => {
       if (disposed) return;
       runtimeLocalOnlyEnv = flags.local_only_env;
@@ -103,7 +103,7 @@
 
     // System Settings and browser-based Stripe Checkout/Billing Portal run in
     // external apps — refresh permissions and billing state on focus so plan
-    // changes take effect immediately without restarting (BUG-022).
+    // changes take effect immediately without restarting.
     const refreshOnFocus = () => {
       permissions.load();
       if (!settingsLoaded) return;
@@ -134,7 +134,7 @@
   function handleBackgroundAutoFixToggle(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     if (input.checked) {
-      // ISSUE-006: Never enable background auto-fix without explicit local
+      // Never enable background auto-fix without explicit local
       // consent confirmation in the modal dialog.
       input.checked = false;
       showBackgroundAutoFixDialog = true;

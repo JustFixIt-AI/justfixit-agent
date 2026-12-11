@@ -25,15 +25,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "6806f4235b6e2b4df0d9fc7298eaeb90a0358029141ea33008a36429f95dcc8d2770497303c4c1340096768ee636672fa15042abf73a764883a1efbfaeb5f00f",
-      "certificate": "test-certificate-vendor-linux-dns"
+      "signature": "238df1396ae557896dc783026b81f8bda8b645a4ba53b629c079a42d9a4b093f2ff22e7415ad71620a5f6ba2bf5adbe3a6f456cf081d44936d3cd7fe8c7ea00d",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "6806f4235b6e2b4df0d9fc7298eaeb90a0358029141ea33008a36429f95dcc8d2770497303c4c1340096768ee636672fa15042abf73a764883a1efbfaeb5f00f",
-      "certificate": "test-certificate-platform-linux-dns"
+      "signature": "238df1396ae557896dc783026b81f8bda8b645a4ba53b629c079a42d9a4b093f2ff22e7415ad71620a5f6ba2bf5adbe3a6f456cf081d44936d3cd7fe8c7ea00d",
+      "certificate": ""
     },
-    "content_hash": "sha256:520f20230202e5b9d97f61f3f82313c001b9eea42183c71d31e0b14338d6bea5"
+    "content_hash": "sha256:20ab6069579dd11272af42113e14901853e9b5c824b3ea376ebe7673ab920fc1"
   },
   "diagnostics": {
     "detection_rules": [
@@ -49,90 +49,117 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting Linux DNS fix'",
-      "LOG 'Checking systemd-resolved and resolv.conf status'"
-    ],
-    "steps": [
       {
         "step": 1,
-        "action": "LOG 'Backing up current resolv.conf'",
+        "op": "LOG 'Starting Linux DNS fix'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "COPY_FILE '/etc/resolv.conf' '/etc/resolv.conf.backup'",
+        "op": "LOG 'Checking systemd-resolved and resolv.conf status'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Backing up current resolv.conf'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "COPY_FILE '/etc/resolv.conf' '/etc/resolv.conf.backup'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 3,
-        "action": "FLUSH_DNS",
+        "op": "FLUSH_DNS",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 4,
-        "action": "RESTART_SERVICE 'systemd-resolved'",
+        "op": "RESTART_SERVICE 'systemd-resolved'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 30
       },
       {
         "step": 5,
-        "action": "WAIT 3",
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "IF CHECK_DNS resolves 'www.google.com' == false THEN SET_DNS_SERVER 'eth0' '8.8.8.8' '1.1.1.1'",
-        "on_fail": "LOG_WARNING",
+        "op": "IF CHECK_DNS resolves 'www.google.com' == false",
+        "on_fail": "CONTINUE",
         "timeout_seconds": 15
       },
       {
         "step": 7,
-        "action": "RESTART_SERVICE 'NetworkManager'",
+        "op": "SET_DNS_SERVER 'eth0' '1.1.1.1'",
         "on_fail": "LOG_WARNING",
-        "timeout_seconds": 30
+        "timeout_seconds": 15
       },
       {
         "step": 8,
-        "action": "WAIT 5",
+        "op": "END_IF",
         "on_fail": "CONTINUE"
       },
       {
         "step": 9,
-        "action": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
-        "on_fail": "LOG_WARNING"
+        "op": "RESTART_SERVICE 'NetworkManager'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
       },
       {
         "step": 10,
-        "action": "LOG 'Linux DNS fix completed'",
+        "op": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 11,
+        "op": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 12,
+        "op": "LOG 'Linux DNS fix completed'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
-      "LOG 'DNS resolution should now be working correctly.'"
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'DNS resolution should now be working correctly.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "COPY_FILE '/etc/resolv.conf.backup' '/etc/resolv.conf'",
+        "op": "COPY_FILE '/etc/resolv.conf.backup' '/etc/resolv.conf'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "action": "RESTART_SERVICE 'systemd-resolved'",
+        "op": "RESTART_SERVICE 'systemd-resolved'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 3,
-        "action": "RESTART_SERVICE 'NetworkManager'",
+        "op": "RESTART_SERVICE 'NetworkManager'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 4,
-        "action": "LOG 'Rollback complete - original resolv.conf restored'",
+        "op": "LOG 'Rollback complete - original resolv.conf restored'",
         "on_fail": "CONTINUE"
       }
     ]

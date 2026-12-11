@@ -44,6 +44,11 @@
       },
       {
         "step": 2,
+        "op": "CHECK_FILE exists '/Library/Application Support/com.apple.TCC/TCC.db'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'All applications will need to re-request permissions after this fix'",
         "on_fail": "CONTINUE"
       }
@@ -104,7 +109,7 @@
     "steps": [
       {
         "step": 1,
-        "op": "RESTORE_FILE '~/Library/Application Support/com.apple.TCC/TCC.db.backup' '~/Library/Application Support/com.apple.TCC/TCC.db'",
+        "op": "RESTORE_FILE '~/Library/Application Support/com.apple.TCC/TCC.db' '~/Library/Application Support/com.apple.TCC/TCC.db.backup'",
         "on_fail": "LOG_WARNING"
       },
       {
@@ -129,15 +134,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "2611302ad266e2f0a159a997e3d51df0e1f7da49ab01506d542846c7f34b65d83ea94e3ae5cb77555895107ce504d9ab96611137e69375bf4bf94449db8d8103",
+      "signature": "08582e32537063cec8628d6001314f26f658843a3f5894b8f55a943cbf1bcabac902232d2cd36468bcbf14745496d2e30dd033b4f5e20c15062a4447776cf802",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "2611302ad266e2f0a159a997e3d51df0e1f7da49ab01506d542846c7f34b65d83ea94e3ae5cb77555895107ce504d9ab96611137e69375bf4bf94449db8d8103",
+      "signature": "08582e32537063cec8628d6001314f26f658843a3f5894b8f55a943cbf1bcabac902232d2cd36468bcbf14745496d2e30dd033b4f5e20c15062a4447776cf802",
       "certificate": ""
     },
-    "content_hash": "sha256:e1a7c1f24413ddf2359a36829c2020e970cd527e33db61a4aa44e03cb38a946a",
+    "content_hash": "sha256:1717500cd35c7fba363cecedcfc9e0f6dfa1ac0bdd33dae2953aae313bd7bc89",
     "signature_format": "ed25519"
   }
 }

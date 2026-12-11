@@ -26,20 +26,20 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "011f2a06cae808ecc0d6e2ce6c97faf32f3572795ea4c570f8986c5b856e85a9ad854a363870bc257ff8b7b1c43e0ee60f7731c36eff63580b21e5829f55630d",
+      "signature": "2ca4895e9a2fa7caa89bfbb95a11c515d9fa286aae7e8f44376a779d79428d06b88e50dcc15699208fe9460dadac64719dc0ee75fb5a59e66e2758688bacc607",
       "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "011f2a06cae808ecc0d6e2ce6c97faf32f3572795ea4c570f8986c5b856e85a9ad854a363870bc257ff8b7b1c43e0ee60f7731c36eff63580b21e5829f55630d",
+      "signature": "2ca4895e9a2fa7caa89bfbb95a11c515d9fa286aae7e8f44376a779d79428d06b88e50dcc15699208fe9460dadac64719dc0ee75fb5a59e66e2758688bacc607",
       "certificate": ""
     },
-    "content_hash": "sha256:7c97b019d8939bf4998604813dc6dd4e9378f7f2eb97acd8ad6c5ae9e8a1a4e6"
+    "content_hash": "sha256:857a80da3f973ca3db980cb2efee052d59fd8c2481265ede59522f93fbf9e362"
   },
   "diagnostics": {
     "detection_rules": [
-      "RUN_COMMAND 'java -version' CAPTURE output",
-      "CHECK_STRING output NOT_CONTAINS '21.'",
+      "CHECK_JAVA_VERSION '$mc_version' == false",
+      "CHECK_STRING launcher_log CONTAINS 'has been compiled by a more recent version of the Java Runtime'",
       "CHECK_FILE exists '$APPDATA\\.minecraft\\launcher_log.txt' == true",
       "CHECK_STRING launcher_log CONTAINS 'UnsupportedClassVersionError'"
     ],

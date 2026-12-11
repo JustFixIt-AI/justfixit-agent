@@ -50,7 +50,7 @@ pub trait FixResolver: Send + Sync {
   }
 
   /// Resolve and Ed25519-verify a canonical Wire JFX 1.0 package against one or
-  /// more trusted keys (primary + validated rotation keys, `BUG-041`).
+  /// more trusted keys (primary + validated rotation keys).
   fn resolve_wire_with_keys<'a>(
     &'a self,
     fix_id: &'a str,

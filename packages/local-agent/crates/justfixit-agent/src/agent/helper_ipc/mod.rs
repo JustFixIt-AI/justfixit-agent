@@ -346,10 +346,10 @@ impl HelperClient {
     self.probe_backup_scope_support().await.is_some()
   }
 
-  /// Probe helper liveness and whether it enforces `backup_scope` (`FEAT-011`).
+  /// Probe helper liveness and whether it enforces `backup_scope`.
   ///
   /// Returns `None` if the helper is unavailable, `Some(true)` if the helper
-  /// supports `backup_scope`, and `Some(false)` if an older pre-`FEAT-011`
+  /// supports `backup_scope`, and `Some(false)` if an older pre-
   /// helper daemon is installed (in which case callers MUST NOT delegate
   /// `SkipMalwareSafe` or `TargetedFiles` to it).
   pub async fn probe_backup_scope_support(&self) -> Option<bool> {

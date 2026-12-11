@@ -44,6 +44,11 @@
       },
       {
         "step": 2,
+        "op": "CHECK_FILE exists '/Library/Preferences/SystemConfiguration/com.apple.airport.preferences.plist'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'WiFi will be temporarily disconnected. Saved WiFi passwords may need to be re-entered.'",
         "on_fail": "CONTINUE"
       }
@@ -133,11 +138,16 @@
     "post_flight": [
       {
         "step": 1,
-        "op": "LOG 'WiFi preferences have been reset. Please reconnect to your WiFi network.'",
+        "op": "VERIFY CHECK_NETWORK connectivity '8.8.8.8' == true ON_FAIL LOG_WARNING",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
+        "op": "LOG 'WiFi preferences have been reset. Please reconnect to your WiFi network.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'A reboot is recommended for full effect.'",
         "on_fail": "CONTINUE"
       }
@@ -182,15 +192,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "4fc4c54a715ebc1470180c35f378f8ae79182a0a5d891cc4f823ea995b739983f5a6f22af2b95e4eb66956ed8c2314d51b2b831f50977ded0f6c42580e576a0b",
+      "signature": "9578924c8708c1c9fceeab1596146e2a9785abb4726064bb23bd1d3e5b50cb0f36164eaf53607677bf04a4ba9b112576c1fbc4f6e613479ed2e1a835a5b6130c",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "4fc4c54a715ebc1470180c35f378f8ae79182a0a5d891cc4f823ea995b739983f5a6f22af2b95e4eb66956ed8c2314d51b2b831f50977ded0f6c42580e576a0b",
+      "signature": "9578924c8708c1c9fceeab1596146e2a9785abb4726064bb23bd1d3e5b50cb0f36164eaf53607677bf04a4ba9b112576c1fbc4f6e613479ed2e1a835a5b6130c",
       "certificate": ""
     },
-    "content_hash": "sha256:5cbfac2352db32bc0b608f7ee556b772558fb87f3a895bd07f86db70a77b5cf6",
+    "content_hash": "sha256:110a072c77687d8f9d8a2c933b453e639153d127aa55709bd5cff55b8d0825ae",
     "signature_format": "ed25519"
   }
 }

@@ -46,6 +46,21 @@
       },
       {
         "step": 2,
+        "op": "CHECK_FILE exists '/usr/bin/apt'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_PROCESS running 'apt'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_PROCESS running 'dpkg'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
         "op": "LOG 'Checking for dpkg/apt lock files'",
         "on_fail": "CONTINUE"
       }
@@ -58,53 +73,63 @@
       },
       {
         "step": 2,
-        "op": "KILL_PROCESS 'apt'",
+        "op": "CHECK_PROCESS running 'apt'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "op": "KILL_PROCESS 'dpkg'",
+        "op": "CHECK_PROCESS running 'dpkg'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "op": "DELETE_FILE '/var/lib/dpkg/lock-frontend'",
+        "op": "KILL_PROCESS 'apt'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "op": "DELETE_FILE '/var/lib/dpkg/lock'",
+        "op": "KILL_PROCESS 'dpkg'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "op": "DELETE_FILE '/var/cache/apt/archives/lock'",
+        "op": "DELETE_FILE '/var/lib/dpkg/lock-frontend'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 7,
-        "op": "DELETE_FILE '/var/lib/apt/lists/lock'",
+        "op": "DELETE_FILE '/var/lib/dpkg/lock'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 8,
-        "op": "LOG 'Phase 2: Refreshing APT package metadata and services'",
+        "op": "DELETE_FILE '/var/cache/apt/archives/lock'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 9,
+        "op": "DELETE_FILE '/var/lib/apt/lists/lock'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 10,
+        "op": "LOG 'Phase 2: Refreshing APT package metadata and services'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 11,
         "op": "UPDATE_PACKAGE 'apt'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 120
       },
       {
-        "step": 10,
+        "step": 12,
         "op": "RESTART_SERVICE 'apt-daily.timer'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
-        "step": 11,
+        "step": 13,
         "op": "LOG 'APT lock cleanup and package refresh completed.'",
         "on_fail": "CONTINUE"
       }
@@ -112,6 +137,16 @@
     "post_flight": [
       {
         "step": 1,
+        "op": "VERIFY CHECK_FILE exists '/var/lib/dpkg/lock-frontend' == false ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_PROCESS running 'apt' == false ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'APT packages have been repaired. Try installing your package again.'",
         "on_fail": "CONTINUE"
       }
@@ -141,15 +176,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "012806d74e60e749dceb68ae996c8535e6d41e5047950246a8f6b38527538ed93730d6fa8e781a6ea0826ad6814e9662fdc95dcbccf34a74123255d813afc805",
+      "signature": "14700892b84a576f447413dcfbad3e568ebcd08bd8d3d3d030f8d500aa4b2a40b8a565090922818ed402980fd9a1867e3f700f98ca2dd2fddcc5f6bb768c030f",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "012806d74e60e749dceb68ae996c8535e6d41e5047950246a8f6b38527538ed93730d6fa8e781a6ea0826ad6814e9662fdc95dcbccf34a74123255d813afc805",
+      "signature": "14700892b84a576f447413dcfbad3e568ebcd08bd8d3d3d030f8d500aa4b2a40b8a565090922818ed402980fd9a1867e3f700f98ca2dd2fddcc5f6bb768c030f",
       "certificate": ""
     },
-    "content_hash": "sha256:d49a91c73065d002764dccc8c526b9ad8ecf8f6e39ee59192d8ace54a8932050",
+    "content_hash": "sha256:f2c447b2f0d1ac6cdbd730032052d754f5eb8e8fcba46fdb43e23036ce145d7b",
     "signature_format": "ed25519"
   }
 }

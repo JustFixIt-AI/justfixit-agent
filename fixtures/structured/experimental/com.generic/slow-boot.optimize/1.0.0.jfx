@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "38f95f1ac9be36eff60b39ebc358f3e1afc0ad8ef543542fb45887ae510769a5f6eacb374ce75a2b83d0a2333bf88a56dec6cafcd3dc6d7732b83ea154f00b0a",
-      "certificate": "test-certificate-vendor-slow-boot"
+      "signature": "67744aff4f72d07757ddce51c33c01c3c4635774bcd3fa03ca51fb4d9be0d2cd743f8bb29d313c686c107e442a8e94ad2519ef2ac1581e520eca758222071404",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "38f95f1ac9be36eff60b39ebc358f3e1afc0ad8ef543542fb45887ae510769a5f6eacb374ce75a2b83d0a2333bf88a56dec6cafcd3dc6d7732b83ea154f00b0a",
-      "certificate": "test-certificate-platform-slow-boot"
+      "signature": "67744aff4f72d07757ddce51c33c01c3c4635774bcd3fa03ca51fb4d9be0d2cd743f8bb29d313c686c107e442a8e94ad2519ef2ac1581e520eca758222071404",
+      "certificate": ""
     },
-    "content_hash": "sha256:1e6b6e883066c522c4db958b32bf57fe7b9a10a4bd5583497a7edc3d91335cf2"
+    "content_hash": "sha256:7ec2a8fc0f83f2ce0490a473fec30c7c65dde0b57e8e47d4d824e39896c8bc7f"
   },
   "diagnostics": {
     "detection_rules": [
@@ -50,90 +50,102 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting boot optimization'",
-      "LOG 'Current startup items will be analyzed and non-essential items disabled'"
-    ],
-    "steps": [
       {
         "step": 1,
-        "action": "LOG 'Analyzing startup programs'",
+        "op": "LOG 'Starting boot optimization'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "CLEAR_TEMP_FILES",
+        "op": "LOG 'Current startup items will be analyzed and non-essential items disabled'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Analyzing startup programs'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CLEAR_TEMP_FILES",
         "on_fail": "CONTINUE",
         "timeout_seconds": 60
       },
       {
         "step": 3,
-        "action": "CLEAR_THUMBNAIL_CACHE",
+        "op": "CLEAR_THUMBNAIL_CACHE",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 4,
-        "action": "DISABLE_SERVICE 'SysMain'",
+        "op": "DISABLE_SERVICE 'SysMain'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 5,
-        "action": "DISABLE_SERVICE 'DiagTrack'",
+        "op": "DISABLE_SERVICE 'DiagTrack'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 6,
-        "action": "SET_REGISTRY 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\VerboseStatus' 'REG_DWORD' '1'",
+        "op": "SET_REGISTRY 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\VerboseStatus' 'REG_DWORD' '1'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 7,
-        "action": "RUN_SYSTEM_TOOL 'sfc' '/scannow'",
+        "op": "RUN_SYSTEM_TOOL 'sfc' '/scannow'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 600
       },
       {
         "step": 8,
-        "action": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\\EnablePrefetcher' 'REG_DWORD' '3'",
+        "op": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\\EnablePrefetcher' 'REG_DWORD' '3'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 9,
-        "action": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\\EnableSuperfetch' 'REG_DWORD' '3'",
+        "op": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\\EnableSuperfetch' 'REG_DWORD' '3'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 10,
-        "action": "LOG 'Boot optimization completed. Reboot to see improvements.'",
+        "op": "LOG 'Boot optimization completed. Reboot to see improvements.'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "LOG 'Startup optimization complete. Please reboot your computer to apply changes.'"
+      {
+        "step": 1,
+        "op": "LOG 'Startup optimization complete. Please reboot your computer to apply changes.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "ENABLE_SERVICE 'SysMain'",
+        "op": "ENABLE_SERVICE 'SysMain'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "action": "ENABLE_SERVICE 'DiagTrack'",
+        "op": "ENABLE_SERVICE 'DiagTrack'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 3,
-        "action": "DELETE_REGISTRY 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\VerboseStatus'",
+        "op": "DELETE_REGISTRY 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\VerboseStatus'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 4,
-        "action": "LOG 'Rollback complete - services re-enabled'",
+        "op": "LOG 'Rollback complete - services re-enabled'",
         "on_fail": "CONTINUE"
       }
     ]

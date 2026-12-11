@@ -88,7 +88,7 @@ fn inventory_seeded_enumerates_multi_profile_and_respects_opt_in() {
   );
 
   // Opt-in only artifacts (OD-2 / OD-3): cache/history subdir is eligible,
-  // while root app config (`claude_desktop_config.json`) MUST NEVER be targeted (BUG-030).
+  // while root app config (`claude_desktop_config.json`) MUST NEVER be targeted.
   seed_file(
     &home
       .path()

@@ -232,7 +232,7 @@ impl<'a> PrivacyCleaner<'a> {
 
     let root = self.inventory.home_dir();
     for target in plan.targets_for_categories(&selection.enabled_categories) {
-      // Re-verify full ancestor non-symlink containment under home_dir at EXECUTE time (BUG-030).
+      // Re-verify full ancestor non-symlink containment under home_dir at EXECUTE time.
       if verify_contained_no_symlinks(root, &target.path).is_err() {
         continue;
       }

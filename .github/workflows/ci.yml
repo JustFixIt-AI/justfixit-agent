@@ -47,9 +47,9 @@ jobs:
           export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
           TMPHOME="$(mktemp -d)"
           trap 'rm -rf "$TMPHOME"' EXIT
-          HOME="$TMPHOME" cargo test -p justfixit-agent --no-default-features --lib --locked
+          HOME="$TMPHOME" cargo test -p justfixit-agent --no-default-features --locked
           if [ -n "$(ls -A "$TMPHOME")" ]; then
-            echo "ERROR: unit tests polluted HOME ($TMPHOME):" >&2
+            echo "ERROR: unit/integration tests polluted HOME ($TMPHOME):" >&2
             ls -la "$TMPHOME" >&2
             exit 1
           fi

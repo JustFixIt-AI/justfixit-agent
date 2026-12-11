@@ -13,7 +13,7 @@
   let starting = $state(false);
   let direction = $state<"forward" | "back">("forward");
   // Capture re-consent status before consent.accept() updates the ToS version
-  // on step 4 so re-consent never clobbers existing user settings (BUG-046).
+  // on step 4 so re-consent never clobbers existing user settings.
   let isReConsent = $state(consent.needsReConsent);
 
   onMount(() => {
@@ -71,7 +71,7 @@
     try {
       // Registers the LaunchAgent (autoStart defaults true from 34-02) as the
       // final step of first-time onboarding per D-06, never clobbering saved
-      // user settings during ToS re-consent (BUG-046).
+      // user settings during ToS re-consent.
       if (!isReConsent) {
         if (settings.loading) {
           await settings.load();

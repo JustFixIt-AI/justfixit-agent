@@ -43,6 +43,16 @@
       },
       {
         "step": 2,
+        "op": "CHECK_DISK space C: 1",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE exists 'C:\\Windows\\Temp'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
         "op": "LOG 'This will clear temp files, thumbnail cache, and browser caches'",
         "on_fail": "CONTINUE"
       }
@@ -98,15 +108,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "9274bb81f7381a68930e359cc66849c14a36875955049bba194f7566702f3c16c5f9140bc748c569bd91ddd55a74775dea056f642d6627a583756b53c54a5603",
+      "signature": "1c0543a5d2702f49ef2a308686cb04daabc9b4ca71f43a3f1ce5b892e58e67fa35a1171cd18ecc816cebb1c50c056b3a9347ecdb51959974f0b54fb3c648aa0b",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "9274bb81f7381a68930e359cc66849c14a36875955049bba194f7566702f3c16c5f9140bc748c569bd91ddd55a74775dea056f642d6627a583756b53c54a5603",
+      "signature": "1c0543a5d2702f49ef2a308686cb04daabc9b4ca71f43a3f1ce5b892e58e67fa35a1171cd18ecc816cebb1c50c056b3a9347ecdb51959974f0b54fb3c648aa0b",
       "certificate": ""
     },
-    "content_hash": "sha256:3b6dd5dcbada0c81b77ba5c58db09fd3b03d6efe11d0b28bb6ab5f22938e90fe",
+    "content_hash": "sha256:cadeeb2bb9917c345863db6dc2489b257ca7dd10027d50868d5d6a570fd76aed",
     "signature_format": "ed25519"
   }
 }

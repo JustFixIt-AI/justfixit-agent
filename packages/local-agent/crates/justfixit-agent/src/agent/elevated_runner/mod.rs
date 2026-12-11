@@ -67,7 +67,7 @@ const MAX_RESULT_JSON_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Shared verified execution core used by BOTH Phase 1A (`--execute-signed-package`)
 /// and Phase 1B (`helper_ipc` privileged helper service), verifying `bytes`
-/// against one or more trusted Ed25519 keys (primary + validated rotation keys, `BUG-041`)
+/// against one or more trusted Ed25519 keys (primary + validated rotation keys)
 /// and deriving the safest [`crate::agent::snapshot::BackupScope`] from the verified package metadata.
 #[allow(dead_code)]
 pub(crate) async fn execute_signed_package_bytes_with_keys(
@@ -121,8 +121,8 @@ pub(crate) async fn execute_signed_package_bytes_with_key_and_scope(
   .await
 }
 
-/// Shared verified execution core honoring multi-key trust rotation (`BUG-041`)
-/// AND optional explicit [`crate::agent::snapshot::BackupScope`] (`FEAT-011`, `BUG-036`).
+/// Shared verified execution core honoring multi-key trust rotation
+/// AND optional explicit [`crate::agent::snapshot::BackupScope`].
 ///
 /// Security invariants:
 /// - Always classifies the verified signed package's own metadata via
@@ -164,7 +164,7 @@ pub(crate) async fn execute_signed_package_bytes_with_keys_and_scope(
 }
 
 /// Policy-aware privileged execution core enforcing
-/// [`justfixit_jfx::SignatureVerificationPolicy`] (`ADR-019` / `BUG-055`)
+/// [`justfixit_jfx::SignatureVerificationPolicy`] (`ADR-019`)
 /// across both legacy Ed25519 and Hybrid v2 (`ML-DSA-87 + ECDSA P-384`) packages.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_signed_package_bytes_with_policy(
@@ -231,7 +231,7 @@ pub(crate) async fn execute_signed_package_bytes_with_policy(
   };
 
   // Always classify the verified signed JFX package's own metadata FIRST
-  // (BUG-036). Never let an unprivileged IPC caller or CLI flag force a
+  //. Never let an unprivileged IPC caller or CLI flag force a
   // privileged `root`/`LocalSystem` runner to take a VSS/APFS snapshot or
   // local file archive of a malware/security remediation package.
   let pkg_rec = crate::agent::snapshot::recommend_backup_scope_for_loaded_package(
@@ -252,7 +252,7 @@ pub(crate) async fn execute_signed_package_bytes_with_policy(
 
   // Enforce local kill switch, remote catalog revocations across EVERY
   // resolved base dir (machine-wide + invoking caller profile + euid home + process home),
-  // AND the verified backup scope (`BUG-036` + `BUG-041`).
+  // AND the verified backup scope.
   let mut gates = ExecutionGates::new(Some(ks_ctx.home_ks), ConsentGate::NotRequired)
     .with_backup_scope(resolved_scope);
   for base_dir in ks_ctx.catalog_base_dirs {
@@ -306,7 +306,7 @@ pub async fn execute_signed_package_file_with_steps(
 /// Elevated child entrypoint with optional `step_indices` slice and optional
 /// [`crate::agent::snapshot::BackupScope`] (`None` derives the scope from the
 /// verified signed package's own metadata via `recommend_backup_scope`),
-/// verifying against primary + validated rotation keys (`BUG-041`).
+/// verifying against primary + validated rotation keys.
 pub async fn execute_signed_package_file_with_steps_and_scope(
   pkg_path: &Path,
   expected_content_hash: &str,
@@ -541,7 +541,7 @@ fn create_private_staging_dir() -> Result<StagingDirGuard, String> {
 }
 
 /// Verify that `loaded` is production-signed under the compiled-in trust anchor
-/// (or a validated system `CatalogPolicyConfig.rotation_public_keys` entry, `BUG-041`)
+/// (or a validated system `CatalogPolicyConfig.rotation_public_keys` entry)
 /// and within `MAX_SIGNED_PACKAGE_BYTES`, returning `(pkg_bytes, expected_hash)`.
 fn prepare_verified_delegation_payload(loaded: &LoadedPackage) -> Option<(Vec<u8>, String)> {
   // In dev/debug builds on macOS, `osascript` strips user environment
@@ -705,7 +705,7 @@ pub async fn try_delegate_elevated_execution(
   let (pkg_bytes, expected_hash) = prepare_verified_delegation_payload(loaded)?;
 
   // 1. Phase 1B: Try the installed Privileged Helper first (0 UAC / 0 macOS prompts).
-  //    Never delegate non-FullMachine scopes to a pre-FEAT-011 helper that
+  // Never delegate non-FullMachine scopes to a pre- helper that
   //    would silently drop `backup_scope` and create a full-volume snapshot.
   if let Some(helper) = crate::agent::helper_ipc::HelperClient::system()
     && let Some(supports_scope) = helper.probe_backup_scope_support().await

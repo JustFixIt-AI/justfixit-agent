@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "66285c87ab52bdb2c88030c1308380242a83a573a125f40287368b66e7e317284e7165c4789698536bd25df31045adae7c21c197ab02b8c705799862fcf3db0f",
-      "certificate": "test-certificate-vendor-store-reset"
+      "signature": "9a02fbfe0b2a73e5bd41c34b1c01f3a5dc0c4a40ebfb5fa9d31164da4eba8ae551224e801826b3a556d904a1cfcf822accf62817281af108a66ec05a11210506",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "66285c87ab52bdb2c88030c1308380242a83a573a125f40287368b66e7e317284e7165c4789698536bd25df31045adae7c21c197ab02b8c705799862fcf3db0f",
-      "certificate": "test-certificate-platform-store-reset"
+      "signature": "9a02fbfe0b2a73e5bd41c34b1c01f3a5dc0c4a40ebfb5fa9d31164da4eba8ae551224e801826b3a556d904a1cfcf822accf62817281af108a66ec05a11210506",
+      "certificate": ""
     },
-    "content_hash": "sha256:473640dfc7c712f3f3cbca8aa689b129ea2f7a9608faba8607ee2c5135d92f2c"
+    "content_hash": "sha256:e566d0d329ae77f6b830a15ae9727ed97fd26302e4310a15fc3841b142f46d0d"
   },
   "diagnostics": {
     "detection_rules": [
@@ -51,70 +51,86 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting Microsoft Store reset'",
-      "LOG 'Store apps may need to be re-downloaded after this fix'"
-    ],
-    "steps": [
       {
         "step": 1,
-        "action": "KILL_PROCESS 'WinStore.App.exe'",
+        "op": "LOG 'Starting Microsoft Store reset'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "STOP_SERVICE 'InstallService'",
+        "op": "LOG 'Store apps may need to be re-downloaded after this fix'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "KILL_PROCESS 'WinStore.App.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "STOP_SERVICE 'InstallService'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 30
       },
       {
         "step": 3,
-        "action": "RUN_SYSTEM_TOOL 'WSReset.exe' ''",
+        "op": "RUN_SYSTEM_TOOL 'WSReset.exe' ''",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 60
       },
       {
         "step": 4,
-        "action": "WAIT 10",
+        "op": "WAIT 10",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "CLEAR_TEMP_FILES",
+        "op": "CLEAR_TEMP_FILES",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 6,
-        "action": "START_SERVICE 'InstallService'",
+        "op": "START_SERVICE 'InstallService'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 7,
-        "action": "WAIT 5",
+        "op": "WAIT 5",
         "on_fail": "CONTINUE"
       },
       {
         "step": 8,
-        "action": "LOG 'Microsoft Store reset completed'",
+        "op": "LOG 'Microsoft Store reset completed'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "VERIFY CHECK_SERVICE status 'InstallService' == 'running' ON_FAIL LOG_WARNING",
-      "LOG 'Microsoft Store has been reset. Try opening the Store again.'"
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'InstallService' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Microsoft Store has been reset. Try opening the Store again.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "START_SERVICE 'InstallService'",
+        "op": "START_SERVICE 'InstallService'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "action": "LOG 'Rollback complete - Store services restarted'",
+        "op": "LOG 'Rollback complete - Store services restarted'",
         "on_fail": "CONTINUE"
       }
     ]

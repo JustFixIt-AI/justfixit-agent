@@ -215,11 +215,18 @@ fn check_service_linux() {
 fn stop_service_macos() {
   let cmd = macos()
     .translate(&JfxOperation::StopService {
-      name: "sshd".into(),
+      name: "cups".into(),
     })
     .unwrap();
   assert_eq!(cmd.executable, "launchctl");
   assert!(cmd.args.contains(&"stop".to_string()));
+  assert!(
+    macos()
+      .translate(&JfxOperation::StopService {
+        name: "sshd".into(),
+      })
+      .is_err()
+  );
 }
 
 #[test]
@@ -237,11 +244,18 @@ fn stop_service_windows() {
 fn stop_service_linux() {
   let cmd = linux()
     .translate(&JfxOperation::StopService {
-      name: "sshd".into(),
+      name: "nginx".into(),
     })
     .unwrap();
   assert_eq!(cmd.executable, "systemctl");
   assert!(cmd.args.contains(&"stop".to_string()));
+  assert!(
+    linux()
+      .translate(&JfxOperation::StopService {
+        name: "sshd".into(),
+      })
+      .is_err()
+  );
 }
 
 // ---------------------------------------------------------------------------

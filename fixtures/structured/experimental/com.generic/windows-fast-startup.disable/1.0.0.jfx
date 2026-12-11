@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "dfe2ba5248a9fa54452babed0f8c04e7cd8153137b9e23bf23cebb0373644e1d99ea122412fb73d0fd0c5e7158a4e5d63433989e88f2ee85424326adccb9e003",
-      "certificate": "production-ed25519-vendor-windows-fast-startup"
+      "signature": "68ef58d3e4409dcc0951a741a7aa2d4486c28eb2ff09078dfddec6d6739da97bebb79a682c261b97b8c1dc507222ae3bb3d40acd637c81e58be0091b0600a209",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "dfe2ba5248a9fa54452babed0f8c04e7cd8153137b9e23bf23cebb0373644e1d99ea122412fb73d0fd0c5e7158a4e5d63433989e88f2ee85424326adccb9e003",
-      "certificate": "production-ed25519-platform-windows-fast-startup"
+      "signature": "68ef58d3e4409dcc0951a741a7aa2d4486c28eb2ff09078dfddec6d6739da97bebb79a682c261b97b8c1dc507222ae3bb3d40acd637c81e58be0091b0600a209",
+      "certificate": ""
     },
-    "content_hash": "sha256:8f78f3e6478bccf25f1877fde46fae373db409cad7d8469af03c8c3d425c778b"
+    "content_hash": "sha256:c82077e59f0a2c00ee9f2e50111334011bc9881a3f85054fb3bc362978a7ffcf"
   },
   "diagnostics": {
     "detection_rules": [
@@ -47,42 +47,54 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Disabling Windows Fast Startup (HiberbootEnabled = 0)'"
+      {
+        "step": 1,
+        "op": "LOG 'Disabling Windows Fast Startup (HiberbootEnabled = 0)'",
+        "on_fail": "CONTINUE"
+      }
     ],
     "steps": [
       {
         "step": 1,
-        "action": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power\\HiberbootEnabled' 'REG_DWORD' '0'",
+        "op": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power\\HiberbootEnabled' 'REG_DWORD' '0'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 15
       },
       {
         "step": 2,
-        "action": "VERIFY READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power\\HiberbootEnabled' == '0' ON_FAIL ROLLBACK",
+        "op": "VERIFY READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power\\HiberbootEnabled' == '0' ON_FAIL ROLLBACK",
         "on_fail": "ROLLBACK"
       },
       {
         "step": 3,
-        "action": "LOG 'Windows Fast Startup disabled successfully'",
+        "op": "LOG 'Windows Fast Startup disabled successfully'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "VERIFY READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power\\HiberbootEnabled' == '0' ON_FAIL LOG_WARNING",
-      "LOG 'Your next Shut Down will perform a full clean kernel shutdown.'"
+      {
+        "step": 1,
+        "op": "VERIFY READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power\\HiberbootEnabled' == '0' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Your next Shut Down will perform a full clean kernel shutdown.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power\\HiberbootEnabled' 'REG_DWORD' '1'",
+        "op": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power\\HiberbootEnabled' 'REG_DWORD' '1'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 2,
-        "action": "LOG 'Rollback complete - restored default Windows Fast Startup setting'",
+        "op": "LOG 'Rollback complete - restored default Windows Fast Startup setting'",
         "on_fail": "CONTINUE"
       }
     ]

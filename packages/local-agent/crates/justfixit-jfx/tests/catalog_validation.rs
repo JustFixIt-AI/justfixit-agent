@@ -256,7 +256,7 @@ fn check_forbidden_catalog_op(section: &str, idx: usize, op_text: &str, errs: &m
   // Windows `Dnscache` is a non-stoppable protected service (Win32 1052);
   // packages must use `START_SERVICE 'Dnscache'` + `FLUSH_DNS`, never STOP/RESTART.
   // Raw `RUN_SYSTEM_TOOL 'launchctl'` (quoted, unquoted, or path-qualified) is
-  // forbidden in favor of typed JFX service ops (BUG-002).
+  // forbidden in favor of typed JFX service ops.
   let is_launchctl_tool = |raw_tool: &str| {
     let trimmed = raw_tool.trim().trim_matches(|c| c == '\'' || c == '"');
     let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
@@ -282,7 +282,7 @@ fn check_forbidden_catalog_op(section: &str, idx: usize, op_text: &str, errs: &m
       && is_launchctl_tool(tool)
     {
       errs.push(format!(
-        "{section}[{idx}]: raw `RUN_SYSTEM_TOOL 'launchctl'` forbidden (BUG-002); use typed JFX service ops"
+        "{section}[{idx}]: raw `RUN_SYSTEM_TOOL 'launchctl'` forbidden; use typed JFX service ops"
       ));
     }
   } else {
@@ -295,7 +295,7 @@ fn check_forbidden_catalog_op(section: &str, idx: usize, op_text: &str, errs: &m
       && tokens.next().is_some_and(is_launchctl_tool)
     {
       errs.push(format!(
-        "{section}[{idx}]: raw `RUN_SYSTEM_TOOL 'launchctl'` forbidden (BUG-002); use typed JFX service ops"
+        "{section}[{idx}]: raw `RUN_SYSTEM_TOOL 'launchctl'` forbidden; use typed JFX service ops"
       ));
     }
   }
@@ -506,8 +506,8 @@ fn all_non_minecraft_structured_catalog_fixtures_validate_and_preflight() {
   }
 
   assert!(
-    checked >= 70,
-    "expected >= 70 non-Minecraft structured catalog fixtures, checked {checked}"
+    checked >= 135,
+    "expected >= 135 non-Minecraft structured catalog fixtures, checked {checked}"
   );
 
   if !failures.is_empty() {
@@ -567,7 +567,7 @@ fn check_forbidden_catalog_op_rejects_run_command_and_dnscache_stop_restart_and_
   }
 }
 
-/// BUG-001 / BUG-002 regression: every OSS-exported developer fixture under
+// regression: every OSS-exported developer fixture under
 /// `fixtures/packages/*.json` must verify against `fixtures/dev-trusted-pubkey.hex`,
 /// must never attempt to stop or restart non-stoppable `Dnscache` or Tamper-Protected
 /// Defender services (`WinDefend`, `WdNisSvc`), and must never invoke raw
@@ -615,7 +615,7 @@ fn dev_fixtures_packages_verify_and_forbid_dnscache_or_defender_service_restarts
       }
     };
 
-    // BUG-004 regression: every dev fixture must pass full Rust schema + semantic validation
+    // Regression: every dev fixture must pass full Rust schema + semantic validation
     // (valid category enum, zero wildcard DELETE_FILE paths, only whitelisted RUN_SYSTEM_TOOL)
     // AND translate cleanly on every declared `metadata.platform` via PlatformTranslator.
     match validate_package(&loaded.raw) {

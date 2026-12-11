@@ -9,7 +9,7 @@
     "platform": [
       "windows"
     ],
-    "category": "roblox",
+    "category": "gaming",
     "risk_level": "low",
     "estimated_time_minutes": 1,
     "requires_reboot": false,
@@ -26,19 +26,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "fbb83cfe2367358b94f7231e7d62eca50312646e14f2e6028a5bf1599139b6c552af776687fa66a401a51db5743a781a45fb9d75b2a827a4827a137e9b5a9e05",
-      "certificate": "test-certificate-vendor-roblox-fps-optimize"
+      "signature": "97539d1b68a8c29fe7ca7c0ed8354dff1ac07b879eab709706e391efbb05d5d1fd7479702d6c282d91e22ef7e3b920ae00cec7f13bec550e7e7adab147c7dc01",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "fbb83cfe2367358b94f7231e7d62eca50312646e14f2e6028a5bf1599139b6c552af776687fa66a401a51db5743a781a45fb9d75b2a827a4827a137e9b5a9e05",
-      "certificate": "test-certificate-platform-roblox-fps-optimize"
+      "signature": "97539d1b68a8c29fe7ca7c0ed8354dff1ac07b879eab709706e391efbb05d5d1fd7479702d6c282d91e22ef7e3b920ae00cec7f13bec550e7e7adab147c7dc01",
+      "certificate": ""
     },
-    "content_hash": "sha256:69b38b07552db0ae8016eecf2e00fae386ab66a997355625ae63a5a432817c8f"
+    "content_hash": "sha256:3e66999043cf4ed5c582260477c796025ef0d1309f49618b0c6c66c40831f836"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_DISK 'C:' 1 == true"
+      "CHECK_DISK space 'C:' 1 == true"
     ],
     "applies_when": "ANY"
   },

@@ -28,7 +28,7 @@ pub struct Settings {
   /// default) to match Onboarding and About copy; toggled via Settings.
   #[serde(default = "default_telemetry")]
   pub telemetry: bool,
-  /// Zero-egress local-only mode (`ISSUE-009`). Defaults to `false` to preserve
+  /// Zero-egress local-only mode. Defaults to `false` to preserve
   /// standard hosted behavior. When `true` (or when `JUSTFIXIT_LOCAL_ONLY` is
   /// set in either debug or release builds), disables updater checks, remote
   /// bootstrap manifest fetches, remote catalog/config fetches, telemetry, and
@@ -36,16 +36,16 @@ pub struct Settings {
   #[serde(default = "default_local_only")]
   pub local_only: bool,
   /// Explicit per-user local opt-in for silent Tier-1 background auto-fix
-  /// (`ISSUE-006`). Defaults to `false` everywhere and can NEVER be flipped to
+  ///. Defaults to `false` everywhere and can NEVER be flipped to
   /// `true` by remote config or release manifests; remote inputs may only
   /// disable it via kill switch.
   #[serde(default = "default_background_auto_fix_enabled")]
   pub background_auto_fix_enabled: bool,
   /// Local RFC-3339 timestamp recorded when the user explicitly confirmed the
-  /// background auto-fix consent dialog in Settings (`ISSUE-006`).
+  /// background auto-fix consent dialog in Settings.
   #[serde(default)]
   pub background_auto_fix_consent_at: Option<String>,
-  /// Tier-1 background auto-fix policy version accepted by the user (`ISSUE-006`).
+  /// Tier-1 background auto-fix policy version accepted by the user.
   #[serde(default)]
   pub background_auto_fix_policy_version: Option<String>,
 }
@@ -147,7 +147,7 @@ pub fn is_local_only_active() -> bool {
 
 impl Settings {
   /// Evaluate effective background Tier-1 auto-fix status combining local
-  /// persisted opt-in with optional remote kill-switch inputs (`ISSUE-006`).
+  /// persisted opt-in with optional remote kill-switch inputs.
   ///
   /// Invariant (`never_remote_enabled`):
   /// - Remote config (`feature_flags["auto_fix_enabled"] = true`) and manifest
@@ -220,7 +220,7 @@ impl Settings {
       if enabled {
         // Only reuse existing consent metadata when background auto-fix is
         // already enabled; every `false -> true` transition MUST supply fresh
-        // consent metadata in the incoming patch (`ISSUE-006`).
+        // consent metadata in the incoming patch.
         let consent_at = patch
           .background_auto_fix_consent_at
           .or_else(|| {
@@ -455,7 +455,7 @@ fn update_settings_at(path: &Path, changes: SettingsPatch) -> Result<Settings, S
 /// Effective runtime egress and community-build flags exposed to the desktop
 /// frontend so `Settings.svelte` can suppress hosted billing controls and
 /// requests whenever any persisted, runtime-env, or compile-time restriction
-/// is active (`ISSUE-009`).
+/// is active.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EgressFlags {
   /// True when `JUSTFIXIT_LOCAL_ONLY` is set to a truthy value (`1`/`true`/`yes`/`on`).
@@ -891,7 +891,7 @@ mod tests {
       kill_switch: false,
     };
 
-    // ISSUE-006 invariant: remote inputs MUST NEVER flip local default-OFF setting to true.
+    // Invariant: remote inputs MUST NEVER flip local default-OFF setting to true.
     assert!(
       !local
         .effective_background_auto_fix(Some(&sanitized_true_cfg), Some(&remote_manifest_features),),

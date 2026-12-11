@@ -77,7 +77,7 @@ pub const DEFAULT_CATALOG_BASE: &str = "https://updates.justfixit.ai/releases/ca
 /// signed manifest (`components.catalog.url` minus `/catalog.json`).
 pub const CATALOG_BASE_FILE: &str = "catalog-base-url";
 
-/// Maximum accepted byte length of `catalog-base-url` read from disk (`BUG-040`).
+/// Maximum accepted byte length of `catalog-base-url` read from disk.
 const MAX_CATALOG_BASE_FILE_BYTES: u64 = 2048;
 
 /// Resolve the cloud catalog base URL the agent syncs FROM.
@@ -166,7 +166,7 @@ impl SyncService {
     catalog_url: &str,
     trusted_pubkey_hex: Option<String>,
   ) -> Self {
-    // ADR-018 Phase 2 (FEAT-013): rollout ring is NEVER read from untrusted
+    // ADR-018 Phase 2: rollout ring is NEVER read from untrusted
     // process environment variables; production callers load it from the
     // tamper-hardened root/admin-owned `CatalogPolicyConfig`.
     let rollout_ring = RolloutRing::Production;
@@ -220,7 +220,7 @@ impl SyncService {
     self
   }
 
-  /// Configure trusted hybrid v2 (`ML-DSA-87 + ECDSA P-384`) public keys (`ADR-019` / `BUG-055`).
+  /// Configure trusted hybrid v2 (`ML-DSA-87 + ECDSA P-384`) public keys (`ADR-019`).
   ///
   /// Defaults [`SignatureVerificationPolicy`] to `HybridV2Required` whenever
   /// `keys` is non-empty (call [`Self::with_signature_policy`] afterwards only
@@ -399,7 +399,7 @@ impl SyncService {
     if self.signature_policy.requires_hybrid_v2() {
       // Unconditionally require and verify `catalog.json.sig.v2` under `HybridV2Required`
       // regardless of `require_signed_catalog` so 404-stripping both `.sig` and `.sig.v2`
-      // can NEVER downgrade or bypass Hybrid v2 enforcement (`BUG-055`).
+      // can NEVER downgrade or bypass Hybrid v2 enforcement.
       if catalog_sig_v2.is_none() {
         warn!(
           "catalog.json.sig.v2 missing under HybridV2Required policy; failing closed (downgrade rejected)"
@@ -442,7 +442,7 @@ impl SyncService {
 
     // 2a-ii. In strict signed-catalog mode (`require_signed_catalog`), require
     //        a positive anti-rollback sequence (`sequence > 0`) AND an explicit
-    //        `expires_at` freshness deadline (`BUG-040`).
+    // `expires_at` freshness deadline.
     if self.require_signed_catalog {
       if catalog.sequence == 0 {
         warn!("signed catalog has sequence=0 while require_signed_catalog=true; failing closed");
@@ -509,7 +509,7 @@ impl SyncService {
       // strictly newer sequence (`catalog.sequence > prev_watermark`) may
       // replace/relax a persisted `kill_switch.json`. Equal-sequence refreshes
       // (or `sequence == 0` in compatibility mode) strictly union/strengthen
-      // active halts and revocations so replays can never wipe them (`BUG-040`).
+      // active halts and revocations so replays can never wipe them.
       let prev_watermark = gen_store.anti_rollback_watermark();
       let effective_kill_switch = if catalog.sequence > prev_watermark {
         catalog.kill_switch.clone()
@@ -813,7 +813,7 @@ impl SyncService {
       }
 
       // Sync, verify-before-decompress, and stage `.jfxsig.gz` signature packs
-      // into `<staging_dir>/signature-packs/` (ADR-018 Phase 3 / FEAT-014).
+      // into `<staging_dir>/signature-packs/` (ADR-018 Phase 3).
       let active_sig_packs_dir = if gen_store.state().active_sequence > 0 {
         Some(gen_store.active_signature_packs_dir())
       } else {
@@ -978,7 +978,7 @@ impl SyncService {
       }
     }
 
-    // Signature pack handling on non-A/B paths (BUG-042):
+    // Signature pack handling on non-A/B paths:
     // - When `refresh_active_slot` is true (`active_sequence > 0`), NEVER mutate
     //   `active_signature_packs_dir()` or overwrite `<active_dir>/catalog.json[.sig]`
     //   in place. Any attempt to add, modify, or remove non-revoked eligible
@@ -1060,7 +1060,7 @@ impl SyncService {
   }
 
   /// Read-only check used on same-sequence signed refreshes of an already
-  /// promoted A/B slot (`BUG-042`). Never writes to `active_packs_dir` or
+  /// promoted A/B slot. Never writes to `active_packs_dir` or
   /// `<active_dir>/catalog.json[.sig]`.
   ///
   /// Succeeds silently when the active slot already contains the exact set of
@@ -1334,7 +1334,7 @@ impl SyncService {
   /// Verify a downloaded package's signature under [`Self::signature_policy`]
   /// across all configured trust keys (hybrid v2 and/or Ed25519 primary +
   /// rotation) and bind the verified package's `package_id` and `version` to
-  /// the catalog entry (#196, `ADR-019` / `BUG-055`).
+  /// the catalog entry (#196, `ADR-019`).
   ///
   /// Fail-closed: missing trusted keys, downgrade attempts, cross-domain
   /// signatures, or ID/version mismatches are unconditionally rejected.
@@ -2116,7 +2116,7 @@ mod tests {
     );
   }
 
-  // ── ADR-018 / FEAT-012 end-to-end catalog resilience tests ──────────────
+  // ── ADR-018 end-to-end catalog resilience tests ──────────────
 
   fn sign_catalog_hex(key: &SigningKey, catalog_json: &str) -> Vec<u8> {
     let mut payload =
@@ -2268,7 +2268,7 @@ mod tests {
     );
     assert!(r_bad.packages_added.is_empty());
 
-    // 3. Raw-bytes signature without CATALOG_SIG_DOMAIN MUST fail closed (BUG-040)
+    // 3. Raw-bytes signature without CATALOG_SIG_DOMAIN MUST fail closed
     let raw_sig_hex = format!(
       "{}\n",
       hex(&rotated_key.sign(catalog.as_bytes()).to_bytes())
@@ -2717,7 +2717,7 @@ mod tests {
     assert!(svc_ks.is_auto_fix_halted());
 
     // 2. Replay a DIFFERENT validly signed catalog at the SAME sequence 500 with
-    //    kill_switch cleared — MUST NOT clear persisted halts or revocations (BUG-040)!
+    // kill_switch cleared — MUST NOT clear persisted halts or revocations!
     let replay_same_seq = serde_json::json!({
       "version": 1,
       "sequence": 500,
@@ -3510,7 +3510,7 @@ mod tests {
     );
   }
 
-  /// ADR-018 Phase 3 (`FEAT-014`): verify (1) tampered/404 signature pack blocks
+  /// ADR-018 Phase 3: verify (1) tampered/404 signature pack blocks
   /// A/B promotion and leaves ETag uncommitted, (2) per-pack rollout ring gating
   /// skips `canary` packs on `production`, (3) unchanged packs reuse verified
   /// bytes across A/B generations without re-downloading, (4) global kill-switch
@@ -3787,7 +3787,7 @@ mod tests {
     );
   }
 
-  /// BUG-042: A same-sequence signed refresh on a promoted active A/B slot MUST
+  /// A same-sequence signed refresh on a promoted active A/B slot MUST
   /// NEVER mutate `active_signature_packs_dir()` or `<active_dir>/catalog.json[.sig]`
   /// in place. Attempts to add, change, or remove packs fail closed (requiring
   /// a sequence bump, leaving ETag uncommitted and the active LKG slot 100%

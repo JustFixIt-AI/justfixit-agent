@@ -44,6 +44,11 @@
       },
       {
         "step": 2,
+        "op": "CHECK_SERVICE status 'InstallService'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'Store apps may need to be re-downloaded after this fix'",
         "on_fail": "CONTINUE"
       }
@@ -130,15 +135,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "2728a5c285bfbd94fab50d3d9d442fc80df503b551619a5638efc310108c6c60308c2862351753d94ac006f5fdeedc1c68d1b2a50269d97ffe9ee589c0843c06",
+      "signature": "c7c2c3f0287ca6e6ad4d2424e17654de1e054138dcef50e013c037f3b85445fd483b5f69b7f2ce224709953258f011003cd2379f70d3700ffd0f52c8912fbe00",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "2728a5c285bfbd94fab50d3d9d442fc80df503b551619a5638efc310108c6c60308c2862351753d94ac006f5fdeedc1c68d1b2a50269d97ffe9ee589c0843c06",
+      "signature": "c7c2c3f0287ca6e6ad4d2424e17654de1e054138dcef50e013c037f3b85445fd483b5f69b7f2ce224709953258f011003cd2379f70d3700ffd0f52c8912fbe00",
       "certificate": ""
     },
-    "content_hash": "sha256:5df3c1ea1fb46135c86db277c9cc052dcf60370a0276d5781be94790b1757753",
+    "content_hash": "sha256:9cceeecf80072fd92a06f92d0d1ec12ca382cd6373d0bb52fb660124707e3705",
     "signature_format": "ed25519"
   }
 }

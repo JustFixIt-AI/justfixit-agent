@@ -27,17 +27,17 @@
     "tier": "community"
   },
   "signatures": {
-    "content_hash": "sha256:c9e2860bf62093ccb5e5bc1c3744ececc3e1ffcac6f8e7533a41ee0ab2c4f01a",
-    "platform": {
-      "signer": "platform.justfixit.ai",
-      "signature": "43826410b5dd581482be8084763fcf54b5214ee089bdfabaece5dd3f8fb034dce191e8fd1f286ea35dbe7ae5e27a2540d7c1dfcb1b4af6d5ee245738c94b570e",
-      "certificate": ""
-    },
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "43826410b5dd581482be8084763fcf54b5214ee089bdfabaece5dd3f8fb034dce191e8fd1f286ea35dbe7ae5e27a2540d7c1dfcb1b4af6d5ee245738c94b570e",
+      "signature": "81c34b9a9da25f571f2894e0e743fd3beb82a90e3d0bf44a346a904dd8dc1d41ae594978adf19f2e6c720e3879c09abb992a8e8e2b918d020fdb460a23a7cd05",
       "certificate": ""
-    }
+    },
+    "platform": {
+      "signer": "platform.justfixit.ai",
+      "signature": "81c34b9a9da25f571f2894e0e743fd3beb82a90e3d0bf44a346a904dd8dc1d41ae594978adf19f2e6c720e3879c09abb992a8e8e2b918d020fdb460a23a7cd05",
+      "certificate": ""
+    },
+    "content_hash": "sha256:5a0f08b5ec35b2be0fe8b6963d96a5e9ce577b825507116a9e79f9b091aa6936"
   },
   "diagnostics": {
     "detection_rules": [
@@ -102,9 +102,9 @@
       },
       {
         "step": 2,
-        "op": "RUN_COMMAND",
+        "op": "CREATE_DIR",
         "args": {
-          "command": "mkdir -p $mc_dir/mods.quarantine"
+          "path": "$mc_dir/mods.quarantine"
         },
         "on_fail": "ROLLBACK"
       },

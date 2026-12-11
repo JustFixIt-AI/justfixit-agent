@@ -27,15 +27,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "4ebab3b4c42bc629fdd37b97d98f5729cf652cd0a7d16b3615713d6f44553080bdaa60fd93ec9b68a22c26a3a97262f428f3d0520360ad199b059b7e3ce95a0b",
-      "certificate": "test-certificate-vendor-disk-firstaid"
+      "signature": "8480de87f9b6041c1e242342655363db43307021ed15834532b6d9411aa7c7d0aed34336738c2f3aff24f33cfdff442f60b60f4ed357de86369764a228bcbc04",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "4ebab3b4c42bc629fdd37b97d98f5729cf652cd0a7d16b3615713d6f44553080bdaa60fd93ec9b68a22c26a3a97262f428f3d0520360ad199b059b7e3ce95a0b",
-      "certificate": "test-certificate-platform-disk-firstaid"
+      "signature": "8480de87f9b6041c1e242342655363db43307021ed15834532b6d9411aa7c7d0aed34336738c2f3aff24f33cfdff442f60b60f4ed357de86369764a228bcbc04",
+      "certificate": ""
     },
-    "content_hash": "sha256:08498b34fb9f6ff88d4646cb144959eebb924a5d6f3dbd5400f711a8d45d20b2"
+    "content_hash": "sha256:c4fbdea8a1dde7ee207f6e1fdd4509c30ec7e821f4bcaf687c4dfd124a2845b9"
   },
   "diagnostics": {
     "detection_rules": [
@@ -50,8 +50,16 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting Disk Utility First Aid'",
-      "LOG 'This may take 10-15 minutes. Do not power off the computer.'"
+      {
+        "step": 1,
+        "op": "LOG 'Starting Disk Utility First Aid'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'This may take 10-15 minutes. Do not power off the computer.'",
+        "on_fail": "CONTINUE"
+      }
     ],
     "steps": [
       {
@@ -93,8 +101,16 @@
       }
     ],
     "post_flight": [
-      "CHECK_DISK space / 1",
-      "LOG 'Disk First Aid complete. Check Disk Utility for detailed results.'"
+      {
+        "step": 1,
+        "op": "CHECK_DISK space / 1",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Disk First Aid complete. Check Disk Utility for detailed results.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {

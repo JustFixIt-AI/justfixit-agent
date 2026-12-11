@@ -10,7 +10,7 @@
       "windows",
       "macos"
     ],
-    "category": "roblox",
+    "category": "gaming",
     "risk_level": "low",
     "estimated_time_minutes": 2,
     "requires_reboot": false,
@@ -26,19 +26,19 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "388cecdc9a541f391e8525c28c74e21deec7c3705139d248a864ee911380cf46720255e9a9fa65dbbd4efc095279fae4fd5162f4da5e6c149cef08f2fba48200",
-      "certificate": "test-certificate-vendor-roblox-cache-clear"
+      "signature": "feb17ec0ebbb664f224f383f55bee741ff2cf06d989e6c022f594b843a5bb9be62c72e73636f7c639d82e8190fdd9d5fcbb5ce82abb51c0d5cc4fe55cbd8ea06",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "388cecdc9a541f391e8525c28c74e21deec7c3705139d248a864ee911380cf46720255e9a9fa65dbbd4efc095279fae4fd5162f4da5e6c149cef08f2fba48200",
-      "certificate": "test-certificate-platform-roblox-cache-clear"
+      "signature": "feb17ec0ebbb664f224f383f55bee741ff2cf06d989e6c022f594b843a5bb9be62c72e73636f7c639d82e8190fdd9d5fcbb5ce82abb51c0d5cc4fe55cbd8ea06",
+      "certificate": ""
     },
-    "content_hash": "sha256:01ffcfdea69b8a4affa2f91dce0e1777135c64178a20108f7e88754534d3acde"
+    "content_hash": "sha256:cfbcf40244d28deed40d859cd7ec4c1973bd7978c97ed6a126099a838e76ef8c"
   },
   "diagnostics": {
     "detection_rules": [
-      "CHECK_NETWORK == true"
+      "CHECK_NETWORK connectivity '1.1.1.1' == true"
     ],
     "applies_when": "ANY"
   },

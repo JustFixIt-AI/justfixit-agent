@@ -1,4 +1,4 @@
-//! Linux-specific platform implementation (`FEAT-021`).
+//! Linux-specific platform implementation.
 //!
 //! Provides:
 //! - Service management via `systemctl` (Linux runtime) and pure output parsing
@@ -145,7 +145,7 @@ const NON_LVM_MAPPER_VG_PREFIXES: &[&str] = &["luks", "crypt"];
 // Snapshot types & pure parsing / validation / argv builders
 // ---------------------------------------------------------------------------
 
-/// Detected Linux root filesystem snapshot backend (`FEAT-021`).
+/// Detected Linux root filesystem snapshot backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinuxSnapshotBackend {
   /// Btrfs root subvolume snapshots stored under `snapshot_dir` (`0700`).
@@ -1110,7 +1110,7 @@ async fn run_snapshot_command(
   .map_err(|e| PlatformError::SnapshotFailed(format!("{} failed: {e}", cmd.program)))
 }
 
-/// Create a Linux Btrfs or LVM2 system snapshot (`FEAT-021`).
+/// Create a Linux Btrfs or LVM2 system snapshot.
 ///
 /// Fails closed with an actionable [`PlatformError::SnapshotFailed`] when root
 /// (`/`) is neither Btrfs nor LVM (for example, plain `ext4` without LVM), so
@@ -1158,7 +1158,7 @@ pub async fn create_snapshot(description: &str) -> Result<String, PlatformError>
   Ok(platform_id)
 }
 
-/// Roll back a Linux Btrfs or LVM2 system snapshot (`FEAT-021`, `P1-5`).
+/// Roll back a Linux Btrfs or LVM2 system snapshot (`P1-5`).
 ///
 /// - For **Btrfs (`btrfs:<id>`)**: restores each path in `changed_paths`
 ///   atomically from `/var/lib/justfixit/snapshots/<id>/<rel_path>` (failing
@@ -1226,7 +1226,7 @@ pub async fn rollback_snapshot(platform_id: &str) -> Result<(), PlatformError> {
   rollback_snapshot_paths(platform_id, &[]).await
 }
 
-/// Delete a Linux Btrfs or LVM2 system snapshot (`FEAT-021`).
+/// Delete a Linux Btrfs or LVM2 system snapshot.
 #[cfg(target_os = "linux")]
 pub async fn delete_snapshot(platform_id: &str) -> Result<(), PlatformError> {
   let parsed = parse_snapshot_platform_id(platform_id)?;

@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "7e2fb54accac863e0c34fbca6626c27070d0bdc4241a67f6c406e218086715ceaa117cfc7de879ee5a2889a4472ab3dedc9da80d5f03d1e913f922ca062a9f09",
-      "certificate": "production-ed25519-vendor-windows-start-ads-disable"
+      "signature": "849faec4b1afbcfb70215fa9ae1a01b7da481e2a2db4de87f9e1d91ced4137376ae73346669c16fc4d297c9d087d85254e716de7b2344f28f4b42c87e67b8600",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "7e2fb54accac863e0c34fbca6626c27070d0bdc4241a67f6c406e218086715ceaa117cfc7de879ee5a2889a4472ab3dedc9da80d5f03d1e913f922ca062a9f09",
-      "certificate": "production-ed25519-platform-windows-start-ads-disable"
+      "signature": "849faec4b1afbcfb70215fa9ae1a01b7da481e2a2db4de87f9e1d91ced4137376ae73346669c16fc4d297c9d087d85254e716de7b2344f28f4b42c87e67b8600",
+      "certificate": ""
     },
-    "content_hash": "sha256:7710312d03739cce439f6b6e87d75e6328432b490bff8a711503d5d75f21f9f1"
+    "content_hash": "sha256:3d3047ce29a4253c0e70f267a5f33881726545ffaf746f510472ce13ae799697"
   },
   "diagnostics": {
     "detection_rules": [
@@ -47,94 +47,110 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Disabling Windows Start Menu ads, tips, and setup nag prompts for current user'"
+      {
+        "step": 1,
+        "op": "LOG 'Disabling Windows Start Menu ads, tips, and setup nag prompts for current user'",
+        "on_fail": "CONTINUE"
+      }
     ],
     "steps": [
       {
         "step": 1,
-        "action": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338388Enabled' 'REG_DWORD' '0'",
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338388Enabled' 'REG_DWORD' '0'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 15
       },
       {
         "step": 2,
-        "action": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338389Enabled' 'REG_DWORD' '0'",
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338389Enabled' 'REG_DWORD' '0'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 15
       },
       {
         "step": 3,
-        "action": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SoftLandingEnabled' 'REG_DWORD' '0'",
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SoftLandingEnabled' 'REG_DWORD' '0'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 15
       },
       {
         "step": 4,
-        "action": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement\\ScoobeSystemSettingEnabled' 'REG_DWORD' '0'",
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement\\ScoobeSystemSettingEnabled' 'REG_DWORD' '0'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 15
       },
       {
         "step": 5,
-        "action": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338388Enabled' == '0' ON_FAIL ROLLBACK",
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338388Enabled' == '0' ON_FAIL ROLLBACK",
         "on_fail": "ROLLBACK"
       },
       {
         "step": 6,
-        "action": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338389Enabled' == '0' ON_FAIL ROLLBACK",
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338389Enabled' == '0' ON_FAIL ROLLBACK",
         "on_fail": "ROLLBACK"
       },
       {
         "step": 7,
-        "action": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SoftLandingEnabled' == '0' ON_FAIL ROLLBACK",
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SoftLandingEnabled' == '0' ON_FAIL ROLLBACK",
         "on_fail": "ROLLBACK"
       },
       {
         "step": 8,
-        "action": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement\\ScoobeSystemSettingEnabled' == '0' ON_FAIL ROLLBACK",
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement\\ScoobeSystemSettingEnabled' == '0' ON_FAIL ROLLBACK",
         "on_fail": "ROLLBACK"
       },
       {
         "step": 9,
-        "action": "LOG 'Windows tips, Start Menu suggestions, and setup nags disabled'",
+        "op": "LOG 'Windows tips, Start Menu suggestions, and setup nags disabled'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SoftLandingEnabled' == '0' ON_FAIL LOG_WARNING",
-      "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement\\ScoobeSystemSettingEnabled' == '0' ON_FAIL LOG_WARNING",
-      "LOG 'Promotional tips and setup nags are now turned off for your account.'"
+      {
+        "step": 1,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SoftLandingEnabled' == '0' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement\\ScoobeSystemSettingEnabled' == '0' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Promotional tips and setup nags are now turned off for your account.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338388Enabled' 'REG_DWORD' '1'",
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338388Enabled' 'REG_DWORD' '1'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 2,
-        "action": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338389Enabled' 'REG_DWORD' '1'",
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338389Enabled' 'REG_DWORD' '1'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 3,
-        "action": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SoftLandingEnabled' 'REG_DWORD' '1'",
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SoftLandingEnabled' 'REG_DWORD' '1'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 4,
-        "action": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement\\ScoobeSystemSettingEnabled' 'REG_DWORD' '1'",
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement\\ScoobeSystemSettingEnabled' 'REG_DWORD' '1'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 5,
-        "action": "LOG 'Rollback complete - restored default Windows tips and suggestions settings'",
+        "op": "LOG 'Rollback complete - restored default Windows tips and suggestions settings'",
         "on_fail": "CONTINUE"
       }
     ]

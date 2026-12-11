@@ -2240,7 +2240,7 @@ impl PrivilegeEscalation {
     Err(PrivilegeError::UnsupportedPlatform)
   }
 
-  /// Test-only unprivileged shell execution helper gated strictly behind `#[cfg(test)]` (`BUG-056`).
+  /// Test-only unprivileged shell execution helper gated strictly behind `#[cfg(test)]`.
   ///
   /// Production builds MUST NEVER expose a public `sh -c` / `cmd /C` shell
   /// primitive; all production command execution uses argv-only whitelisted paths.

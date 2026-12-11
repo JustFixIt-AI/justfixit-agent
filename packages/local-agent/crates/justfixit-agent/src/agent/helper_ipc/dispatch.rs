@@ -34,7 +34,7 @@ pub(super) struct HelperServerState {
 ///   `expected_content_hash`, exact canonical `SystemBatch` slicing, machine +
 ///   caller kill switches, and malware-safe backup-scope policy (refusing
 ///   caller-forced `FullMachine`/`TargetedFiles` on malware/security packages,
-///   `BUG-036`) inside `elevated_runner`.
+//) inside `elevated_runner`.
 /// - `RollbackByHandle` looks up ONLY helper-owned records in
 ///   `state.config.undo_base_dir`, enforces caller ownership (`record.caller_id`),
 ///   enforces machine + caller kill switches fail-closed, and passes ONLY

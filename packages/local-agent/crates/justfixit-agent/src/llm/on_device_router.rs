@@ -1,4 +1,4 @@
-//! On-device `Phi-4` & local model triage router (`ADR-021` / `FEAT-029`).
+//! On-device `Phi-4` & local model triage router (`ADR-021`).
 //!
 //! Responsibilities & security boundaries:
 //! - Defines [`LocalModelSpec`] and [`LocalModelCatalog`], including the

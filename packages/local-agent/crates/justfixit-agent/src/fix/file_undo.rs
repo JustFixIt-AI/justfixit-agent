@@ -200,8 +200,8 @@ pub fn backup_fix_targets(
   max_bytes: u64,
 ) -> Result<FileBackup, String> {
   // Reject a symlinked/reparse home directory or pre-planted symlinked
-  // `<home>/.justfixit-backups` root BEFORE creating any backup directory
-  // (`BUG-037`).
+  // `<home>/.justfixit-backups` root BEFORE creating any backup directory.
+  //
   let home_meta = std::fs::symlink_metadata(home)
     .map_err(|e| format!("could not inspect user folder {}: {e}", home.display()))?;
   if is_symlink_or_reparse(&home_meta) || !home_meta.file_type().is_dir() {
@@ -258,7 +258,7 @@ pub fn backup_fix_targets(
 
   // Enforce ONE cumulative byte budget across ALL `backup_file` and
   // `backup_tree` targets so `N` targets can never copy `N * max_bytes`
-  // (`BUG-037`). On any error, clean up the newly created partial session dir.
+  //. On any error, clean up the newly created partial session dir.
   let mut remaining_bytes: u64 = max_bytes;
   let backup_res: Result<(), String> = (|| {
     for p in &resolved {
@@ -1712,7 +1712,7 @@ mod tests {
     );
   }
 
-  // ── BUG-037: Backup permissions, symlinked root, and cumulative DoS cap ──
+  // ── Backup permissions, symlinked root, and cumulative DoS cap ──
 
   #[cfg(unix)]
   #[test]

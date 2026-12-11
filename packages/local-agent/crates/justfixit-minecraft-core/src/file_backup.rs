@@ -54,7 +54,7 @@ pub struct BackedUpFile {
   pub sha256: Option<String>,
   /// Original Unix permission bits (`mode & 0o777`) captured at backup time so
   /// rollback/Undo preserves private permissions (e.g. `0o600`) instead of
-  /// widening them to `0o644` (`BUG-037`).
+  /// widening them to `0o644`.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub unix_mode: Option<u32>,
 }
@@ -240,7 +240,7 @@ impl FileBackup {
       ));
     }
     // Fail closed if `<root>/.justfixit-backups` already exists as a symlink or
-    // non-directory BEFORE creating any directory inside it (`BUG-037`).
+    // non-directory BEFORE creating any directory inside it.
     let parent = format!("{}/{}", instance_root, Self::BACKUP_DIR_NAME);
     if fs.is_symlink(&parent) {
       return Err(format!(
@@ -306,7 +306,7 @@ impl FileBackup {
 
   /// Back up a single file while enforcing an optional hard byte cap
   /// (`max_bytes`), storing the backup blob privately (`0o600` on Unix) and
-  /// recording the original file's Unix mode for faithful restoration (`BUG-037`).
+  /// recording the original file's Unix mode for faithful restoration.
   /// Returns `(backup_dest_path, bytes_copied)`.
   pub fn backup_file_bounded(
     &mut self,
@@ -433,8 +433,8 @@ impl FileBackup {
 
   /// Like [`Self::backup_tree`], returning `(files_backed_up, total_bytes_copied)`
   /// so multi-target callers (`backup_fix_targets`) can enforce a single
-  /// cumulative byte budget across all `backup_tree` and `backup_file` calls
-  /// (`BUG-037`).
+  /// cumulative byte budget across all `backup_tree` and `backup_file` calls.
+  ///
   pub fn backup_tree_tracked(
     &mut self,
     dir: &str,
@@ -710,7 +710,7 @@ impl FileBackup {
     }
     // Single-FD verified copy + pinned atomic rename eliminates hash-then-copy
     // TOCTOU, hardlink in-place clobber (#192), and permission widening
-    // (`BUG-037`: preserves `file.unix_mode`, defaulting to `0o600` if absent).
+    // (preserves `file.unix_mode`, defaulting to `0o600` if absent).
     fs.copy_file_verified_bounded(
       &file.backup,
       &file.original,

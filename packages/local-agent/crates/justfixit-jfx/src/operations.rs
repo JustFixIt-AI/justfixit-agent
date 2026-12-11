@@ -380,19 +380,30 @@ pub fn is_read_only(op: &JfxOperation) -> bool {
 /// Returns true if the operation mutates persistent system state in a way
 /// that requires a rollback path to be recoverable.
 ///
-/// Destructive categories are `file`, `registry`, `software`, and `system`:
-/// these can alter or destroy on-disk data, the registry, installed
-/// software, or reboot the machine. Transient/self-healing categories
-/// (`service`, `process`, `network`, `cache`) and pure read/flow ops
-/// (`diagnostic`, `flow`) are NOT considered destructive — restarting a
-/// service or flushing DNS is idempotent and self-recovering.
+/// Destructive operations include:
+/// - All `file`, `registry`, `software`, and `system` category operations
+///   (altering on-disk data, the Windows registry, installed packages, or
+///   running system tools / rebooting).
+/// - Persistent state-changing service and network operations:
+///   `STOP_SERVICE`, `DISABLE_SERVICE`, and `SET_DNS_SERVER`.
 ///
-/// Used by the validator (VAL-02) to require rollback coverage whenever a
-/// package performs a destructive operation.
+/// Transient, self-recovering operations (`RESTART_SERVICE`, `START_SERVICE`,
+/// `ENABLE_SERVICE`, `KILL_PROCESS`, `FLUSH_DNS`, `RESET_NETWORK_ADAPTER`,
+/// `cache` ops) and read/flow operations (`diagnostic`, `LOG`, `WAIT`, `IF`,
+/// `END_IF`, `VERIFY`) are NOT considered destructive.
+///
+/// Used by both the validator (VAL-02) and preflight (`preflight.rs`) to
+/// require restorative rollback coverage whenever a package performs a
+/// destructive operation.
 pub fn is_destructive(op: &JfxOperation) -> bool {
   matches!(
     operation_category(op),
     "file" | "registry" | "software" | "system"
+  ) || matches!(
+    op,
+    JfxOperation::StopService { .. }
+      | JfxOperation::DisableService { .. }
+      | JfxOperation::SetDnsServer { .. }
   )
 }
 
@@ -694,5 +705,44 @@ mod tests {
     let op = JfxOperation::CheckPort { port: 443 };
     let op2 = op.clone();
     assert_eq!(op, op2);
+  }
+
+  #[test]
+  fn is_destructive_covers_persistent_service_and_dns_mutations() {
+    assert!(is_destructive(&JfxOperation::StopService {
+      name: "Spooler".into()
+    }));
+    assert!(is_destructive(&JfxOperation::DisableService {
+      name: "SysMain".into()
+    }));
+    assert!(is_destructive(&JfxOperation::SetDnsServer {
+      adapter: "Wi-Fi".into(),
+      server: "1.1.1.1".into()
+    }));
+    assert!(is_destructive(&JfxOperation::DeleteFile {
+      path: "/tmp/x".into()
+    }));
+    assert!(is_destructive(&JfxOperation::SetRegistry {
+      path: r"HKCU\Software\Test".into(),
+      key: "k".into(),
+      value: "v".into()
+    }));
+    assert!(is_destructive(&JfxOperation::Reboot));
+
+    // Read-only, flow, and transient self-recovering ops remain non-destructive.
+    assert!(!is_destructive(&JfxOperation::CheckService {
+      name: "Spooler".into()
+    }));
+    assert!(!is_destructive(&JfxOperation::Log {
+      message: "hi".into()
+    }));
+    assert!(!is_destructive(&JfxOperation::Wait { seconds: 5 }));
+    assert!(!is_destructive(&JfxOperation::FlushDns));
+    assert!(!is_destructive(&JfxOperation::RestartService {
+      name: "Spooler".into()
+    }));
+    assert!(!is_destructive(&JfxOperation::KillProcess {
+      name: "chrome".into()
+    }));
   }
 }

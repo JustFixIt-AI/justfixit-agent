@@ -27,25 +27,25 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "b7b21bbd35e2a9a1f568290bc655ea4d35f632da64c254800203493de4afb571f505ed4eb2a7c66f9d6721ed6c8d4aa8131f1414b24dccaca381affda97d5909",
-      "certificate": "test-certificate-vendor-apt-fix"
+      "signature": "8127787d0033b6fe5df11e5d23bc36085c24137f6eaba39037c3081b1acf49b3ee4c3dd24f7afb8370c5d1ed50f4f267f86641ee762887205430bf704914e80b",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "b7b21bbd35e2a9a1f568290bc655ea4d35f632da64c254800203493de4afb571f505ed4eb2a7c66f9d6721ed6c8d4aa8131f1414b24dccaca381affda97d5909",
-      "certificate": "test-certificate-platform-apt-fix"
+      "signature": "8127787d0033b6fe5df11e5d23bc36085c24137f6eaba39037c3081b1acf49b3ee4c3dd24f7afb8370c5d1ed50f4f267f86641ee762887205430bf704914e80b",
+      "certificate": ""
     },
-    "content_hash": "sha256:c7a20a2dcaa98f6d254b19efef8b2cd48c91be44999ee8852c915d3afd48d0bb"
+    "content_hash": "sha256:6ef8b018b9e0e4423145e0a5ccba1711bf5f0840ff6026bc822fcd7614a191b5"
   },
   "diagnostics": {
     "detection_rules": [
       "CHECK_FILE exists '/usr/bin/apt' == true",
-      "CHECK_DISK '/' 2 == true"
+      "CHECK_DISK space '/' 2 == true"
     ],
     "applies_when": "ALL"
   },
   "prerequisites": [
-    "CHECK_DISK '/' 2"
+    "CHECK_DISK space '/' 2"
   ],
   "execution": {
     "steps": [
@@ -107,7 +107,7 @@
   },
   "verification": {
     "success_criteria": [
-      "CHECK_DISK '/' 1 == true"
+      "CHECK_DISK space '/' 1 == true"
     ]
   }
 }

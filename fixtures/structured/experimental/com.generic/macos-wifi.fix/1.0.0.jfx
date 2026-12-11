@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "c25d6013d90c8b02081af54a1988e43b3b111f9b40cc41807a5bdd1ffa8cda2e4a238d2f56c762b98eb50475f59c40717556e700b5487e46568236214d109204",
-      "certificate": "test-certificate-vendor-macos-wifi"
+      "signature": "e212b8801408c9dd114b19cdcd092ef7a8cabcfa23bc40d32f19a8abf95516e4c8b125010fcbb2c8b56450825a4fd9dd6518f59a75ca824484e848d446a4170f",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "c25d6013d90c8b02081af54a1988e43b3b111f9b40cc41807a5bdd1ffa8cda2e4a238d2f56c762b98eb50475f59c40717556e700b5487e46568236214d109204",
-      "certificate": "test-certificate-platform-macos-wifi"
+      "signature": "e212b8801408c9dd114b19cdcd092ef7a8cabcfa23bc40d32f19a8abf95516e4c8b125010fcbb2c8b56450825a4fd9dd6518f59a75ca824484e848d446a4170f",
+      "certificate": ""
     },
-    "content_hash": "sha256:d76bb4d7a9cd6163eb615db92c1e00ca38a150804ab5236099c054ef82180665"
+    "content_hash": "sha256:2573b9a2ee265a5685c8d1e6247c66543bf8eca678324613d6fe0a0fbe9c3f27"
   },
   "diagnostics": {
     "detection_rules": [
@@ -50,121 +50,137 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting macOS WiFi fix'",
-      "LOG 'WiFi will be temporarily disconnected. Saved WiFi passwords may need to be re-entered.'"
-    ],
-    "steps": [
       {
         "step": 1,
-        "action": "LOG 'Backing up current WiFi preferences'",
+        "op": "LOG 'Starting macOS WiFi fix'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "COPY_FILE '/Library/Preferences/SystemConfiguration/com.apple.airport.preferences.plist' '/Library/Preferences/SystemConfiguration/com.apple.airport.preferences.plist.backup'",
+        "op": "LOG 'WiFi will be temporarily disconnected. Saved WiFi passwords may need to be re-entered.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Backing up current WiFi preferences'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "COPY_FILE '/Library/Preferences/SystemConfiguration/com.apple.airport.preferences.plist' '/Library/Preferences/SystemConfiguration/com.apple.airport.preferences.plist.backup'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 3,
-        "action": "COPY_FILE '/Library/Preferences/SystemConfiguration/com.apple.wifi.message-tracer.plist' '/Library/Preferences/SystemConfiguration/com.apple.wifi.message-tracer.plist.backup'",
+        "op": "COPY_FILE '/Library/Preferences/SystemConfiguration/com.apple.wifi.message-tracer.plist' '/Library/Preferences/SystemConfiguration/com.apple.wifi.message-tracer.plist.backup'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 4,
-        "action": "COPY_FILE '/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist' '/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist.backup'",
+        "op": "COPY_FILE '/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist' '/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist.backup'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 5,
-        "action": "RUN_SYSTEM_TOOL 'networksetup' '-setairportpower en0 off'",
+        "op": "RUN_SYSTEM_TOOL 'networksetup' '-setairportpower en0 off'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 15
       },
       {
         "step": 6,
-        "action": "WAIT 3",
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 7,
-        "action": "DELETE_FILE '/Library/Preferences/SystemConfiguration/com.apple.airport.preferences.plist'",
+        "op": "DELETE_FILE '/Library/Preferences/SystemConfiguration/com.apple.airport.preferences.plist'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 8,
-        "action": "DELETE_FILE '/Library/Preferences/SystemConfiguration/com.apple.wifi.message-tracer.plist'",
+        "op": "DELETE_FILE '/Library/Preferences/SystemConfiguration/com.apple.wifi.message-tracer.plist'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 9,
-        "action": "FLUSH_DNS",
+        "op": "FLUSH_DNS",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 10,
-        "action": "RUN_SYSTEM_TOOL 'dscacheutil' '-flushcache'",
+        "op": "RUN_SYSTEM_TOOL 'dscacheutil' '-flushcache'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 15
       },
       {
         "step": 11,
-        "action": "KILL_PROCESS 'mDNSResponder'",
+        "op": "KILL_PROCESS 'mDNSResponder'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 10
       },
       {
         "step": 12,
-        "action": "WAIT 3",
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 13,
-        "action": "RUN_SYSTEM_TOOL 'networksetup' '-setairportpower en0 on'",
+        "op": "RUN_SYSTEM_TOOL 'networksetup' '-setairportpower en0 on'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 15
       },
       {
         "step": 14,
-        "action": "WAIT 10",
+        "op": "WAIT 10",
         "on_fail": "CONTINUE"
       },
       {
         "step": 15,
-        "action": "LOG 'macOS WiFi fix completed. Please reconnect to your WiFi network.'",
+        "op": "LOG 'macOS WiFi fix completed. Please reconnect to your WiFi network.'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "LOG 'WiFi preferences have been reset. Please reconnect to your WiFi network.'",
-      "LOG 'A reboot is recommended for full effect.'"
+      {
+        "step": 1,
+        "op": "LOG 'WiFi preferences have been reset. Please reconnect to your WiFi network.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'A reboot is recommended for full effect.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "COPY_FILE '/Library/Preferences/SystemConfiguration/com.apple.airport.preferences.plist.backup' '/Library/Preferences/SystemConfiguration/com.apple.airport.preferences.plist'",
+        "op": "COPY_FILE '/Library/Preferences/SystemConfiguration/com.apple.airport.preferences.plist.backup' '/Library/Preferences/SystemConfiguration/com.apple.airport.preferences.plist'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "action": "COPY_FILE '/Library/Preferences/SystemConfiguration/com.apple.wifi.message-tracer.plist.backup' '/Library/Preferences/SystemConfiguration/com.apple.wifi.message-tracer.plist'",
+        "op": "COPY_FILE '/Library/Preferences/SystemConfiguration/com.apple.wifi.message-tracer.plist.backup' '/Library/Preferences/SystemConfiguration/com.apple.wifi.message-tracer.plist'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 3,
-        "action": "COPY_FILE '/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist.backup' '/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist'",
+        "op": "COPY_FILE '/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist.backup' '/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 4,
-        "action": "RUN_SYSTEM_TOOL 'networksetup' '-setairportpower en0 on'",
+        "op": "RUN_SYSTEM_TOOL 'networksetup' '-setairportpower en0 on'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 5,
-        "action": "LOG 'Rollback complete - original WiFi preferences restored'",
+        "op": "LOG 'Rollback complete - original WiFi preferences restored'",
         "on_fail": "CONTINUE"
       }
     ]

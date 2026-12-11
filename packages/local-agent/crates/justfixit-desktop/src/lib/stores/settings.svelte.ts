@@ -8,7 +8,7 @@ const AUTOSTART_UNREGISTER_FAILURE_MESSAGE =
 const GENERIC_SAVE_FAILURE_MESSAGE =
   "We couldn't save your settings. Please try again.";
 
-/** Policy version recorded alongside explicit per-user local opt-in (`ISSUE-006`). */
+/** Policy version recorded alongside explicit per-user local opt-in. */
 export const BACKGROUND_AUTO_FIX_POLICY_VERSION = "2026-12-tier1-v1";
 
 export class SettingsStore {

@@ -25,15 +25,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "90d310beb3bd82c7a8dea835b2dbba84d5147b2a76935aaa5c98bde2b7f19a69d82023cd72c6f934e98980b02982eaeffd09d5b732695080630b17e3751a3300",
-      "certificate": "production-ed25519-vendor-windows-bluetooth-fix"
+      "signature": "f7f8a989c948f5fe4e6ebbfc24bb0fbfd1ac5ef8bd6ab95f90c066fea75785c670776b89545141f339ba0aa6284d356ec5a9ca3e8b7a78df9793a22650793b05",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "90d310beb3bd82c7a8dea835b2dbba84d5147b2a76935aaa5c98bde2b7f19a69d82023cd72c6f934e98980b02982eaeffd09d5b732695080630b17e3751a3300",
-      "certificate": "production-ed25519-platform-windows-bluetooth-fix"
+      "signature": "f7f8a989c948f5fe4e6ebbfc24bb0fbfd1ac5ef8bd6ab95f90c066fea75785c670776b89545141f339ba0aa6284d356ec5a9ca3e8b7a78df9793a22650793b05",
+      "certificate": ""
     },
-    "content_hash": "sha256:278fb043d260d371bd99457f5f6d1603b43b22007e87445d5c13358c38340edf"
+    "content_hash": "sha256:99666811ea4ff3899e22376d0fb20e266952a89bbfcb55ff5ca1c8becd1cdd05"
   },
   "diagnostics": {
     "detection_rules": [
@@ -47,54 +47,70 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting Windows Bluetooth Support Service reset'",
-      "LOG 'Connected Bluetooth devices may reconnect briefly'"
+      {
+        "step": 1,
+        "op": "LOG 'Starting Windows Bluetooth Support Service reset'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Connected Bluetooth devices may reconnect briefly'",
+        "on_fail": "CONTINUE"
+      }
     ],
     "steps": [
       {
         "step": 1,
-        "action": "ENABLE_SERVICE 'bthserv'",
+        "op": "ENABLE_SERVICE 'bthserv'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 2,
-        "action": "RESTART_SERVICE 'bthserv'",
+        "op": "RESTART_SERVICE 'bthserv'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 30
       },
       {
         "step": 3,
-        "action": "WAIT 2",
+        "op": "WAIT 2",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "VERIFY CHECK_SERVICE status 'bthserv' == 'running' ON_FAIL ROLLBACK",
+        "op": "VERIFY CHECK_SERVICE status 'bthserv' == 'running' ON_FAIL ROLLBACK",
         "on_fail": "ROLLBACK"
       },
       {
         "step": 5,
-        "action": "LOG 'Bluetooth Support Service restarted successfully'",
+        "op": "LOG 'Bluetooth Support Service restarted successfully'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "VERIFY CHECK_SERVICE status 'bthserv' == 'running' ON_FAIL LOG_WARNING",
-      "LOG 'Bluetooth service has been reset. Reconnect or pair your device now.'"
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'bthserv' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Bluetooth service has been reset. Reconnect or pair your device now.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "START_SERVICE 'bthserv'",
+        "op": "START_SERVICE 'bthserv'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 2,
-        "action": "LOG 'Rollback complete - Bluetooth Support Service started'",
+        "op": "LOG 'Rollback complete - Bluetooth Support Service started'",
         "on_fail": "CONTINUE"
       }
     ]

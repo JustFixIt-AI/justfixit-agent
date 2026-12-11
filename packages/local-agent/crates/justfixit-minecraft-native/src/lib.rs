@@ -128,7 +128,7 @@ mod unix_pinned {
 
   /// Walk `dir` component-by-component from `/` using
   /// `openat(dirfd, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` so
-  /// NO intermediate symlink can redirect reads, writes, or renames (`BUG-037`).
+  /// NO intermediate symlink can redirect reads, writes, or renames.
   #[allow(unsafe_code)]
   pub(super) fn open_pinned_dir_no_symlink(
     dir: &Path,
@@ -211,7 +211,7 @@ mod unix_pinned {
 
   /// Ensure `dir` exists without traversing any symlink ancestor or leaf,
   /// creating missing directories with `0o700` and enforcing `0o700` on every
-  /// newly created directory plus the final leaf directory (`BUG-037`).
+  /// newly created directory plus the final leaf directory.
   #[allow(unsafe_code)]
   pub(super) fn ensure_private_dir_no_symlink(dir: &Path) -> Result<(), String> {
     let walk_path = resolve_abs_clean(dir, "private backup dir")?;
@@ -509,7 +509,7 @@ mod unix_pinned {
   /// `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` on source leaf, `fstat` regular check,
   /// `0o600` private staging file, streaming `take(limit + 1)` byte cap,
   /// optional SHA-256 verification, pre-rename `fchmod` permission preservation,
-  /// and pinned `renameat`) (`BUG-037`).
+  /// and pinned `renameat`).
   #[allow(unsafe_code)]
   pub(super) fn copy_file_verified_bounded_pinned(
     from: &Path,

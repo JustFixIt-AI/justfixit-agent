@@ -1,4 +1,4 @@
-//! Hardened outbound `rustls` TLS configuration for `justfixit-rag` (`ADR-019` / `FEAT-016`).
+//! Hardened outbound `rustls` TLS configuration for `justfixit-rag` (`ADR-019`).
 //!
 //! Permits only 256-bit AEAD suites (zero 128-bit AES), prioritizes
 //! `TLS13_AES_256_GCM_SHA384` and `SECP384R1` (`P-384`), and uses `webpki-roots`

@@ -547,7 +547,7 @@ pub(super) mod windows_pinned {
 
   /// Read the OS-authoritative owner SID string of an already-opened Windows
   /// directory/file handle via `GetSecurityInfo` + `ConvertSidToStringSidW`
-  /// (`BUG-041`), mirroring Unix `staging_owner_uid` derivation.
+  ///, mirroring Unix `staging_owner_uid` derivation.
   #[allow(unsafe_code)]
   fn read_handle_owner_sid(handle: windows::Win32::Foundation::HANDLE) -> Result<String, String> {
     use std::ffi::c_void;
@@ -653,7 +653,7 @@ pub(super) mod windows_pinned {
 
   /// Pre-validate `result_out` BEFORE executing a package on Windows and return
   /// the OS-authoritative owner SID string of the validated non-reparse staging
-  /// parent directory handle (`BUG-041`).
+  /// parent directory handle.
   pub(in crate::agent::elevated_runner) fn prevalidate_result_out(
     path: &Path,
   ) -> Result<String, String> {

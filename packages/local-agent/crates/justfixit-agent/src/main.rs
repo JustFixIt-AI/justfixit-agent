@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+#![cfg_attr(test, allow(clippy::unwrap_used))]
 #![allow(clippy::uninlined_format_args)]
 #![allow(clippy::print_stderr)]
 #![allow(clippy::print_stdout)]
@@ -44,7 +46,7 @@ fn resolve_sentry_dsn() -> Option<String> {
 
 /// Crash/error reporting opt-in check. Delegates to the single shared policy in
 /// `justfixit_agent::logging::otel::is_telemetry_enabled` (matching desktop
-/// `telemetry.rs`, `BUG-046`: fail-closed OFF unless explicitly opted in).
+/// `telemetry.rs`, fail-closed OFF unless explicitly opted in).
 fn telemetry_enabled() -> bool {
   logging::otel::is_telemetry_enabled()
 }
@@ -139,7 +141,7 @@ enum CliMode {
     result_out: PathBuf,
     steps: Option<Vec<usize>>,
     /// Explicit `--backup-scope` override; `None` defers to the verified signed
-    /// package's own `recommend_backup_scope` classification (`BUG-036`).
+    /// package's own `recommend_backup_scope` classification.
     backup_scope: Option<agent::snapshot::BackupScope>,
   },
 }
@@ -515,7 +517,7 @@ async fn main() -> ExitCode {
   }
 
   // Load any verified Phase 3 rotated JFX trust anchor written by the desktop
-  // shell before starting IPC handlers or daemon loops (BUG-031).
+  // shell before starting IPC handlers or daemon loops.
   if let Some(home) = dirs::home_dir() {
     agent::init_trust_key_rotation(&home.join(".justfixit"));
   }

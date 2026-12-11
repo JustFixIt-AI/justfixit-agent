@@ -40,7 +40,7 @@ pub fn settings_json_has_local_only(settings_json: Option<&str>) -> bool {
 }
 
 /// Evaluate fail-closed opt-in telemetry policy from env vars and raw
-/// `settings.json` text (matches desktop `telemetry.rs`, `BUG-046`):
+/// `settings.json` text (matches desktop `telemetry.rs`):
 /// - `JUSTFIXIT_LOCAL_ONLY=1|true|yes|on` or `"local_only": true` in `settings.json` -> `false`
 /// - `JUSTFIXIT_TELEMETRY=0|off|false|no` or non-zero `DO_NOT_TRACK` -> `false`
 /// - `JUSTFIXIT_TELEMETRY=1|on|true|yes` -> `true`
@@ -92,7 +92,7 @@ pub fn evaluate_telemetry_opt_in(
 }
 
 /// Check whether outbound telemetry is enabled (matches desktop `telemetry.rs`
-/// fail-closed opt-in policy, `BUG-046`, and zero-egress `local_only` mode).
+/// fail-closed opt-in policy, and zero-egress `local_only` mode).
 pub fn is_telemetry_enabled() -> bool {
   let jfx_env = std::env::var("JUSTFIXIT_TELEMETRY").ok();
   let dnt_env = std::env::var("DO_NOT_TRACK").ok();

@@ -2,8 +2,9 @@
 //!
 //! Runs in its own test binary so live execution (`dry_run = false`) never races
 //! the unit-test `BACKUP_DETECTION_CALLS` counter in `agent::executor`, and
-//! creates its temporary workspace inside `$HOME` so `FileBackup` confinement
-//! passes on macOS, Windows, and Linux CI alike.
+//! isolates its temporary workspace, `.justfixit-backups`, and undo store inside
+//! the system temp directory via `ExecutionGates::with_backup_home` /
+//! `with_undo_base_dir` so `$HOME` is never touched.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::uninlined_format_args)]
 
@@ -16,12 +17,42 @@ use justfixit_agent::cache::PackageCache;
 use justfixit_jfx::LoadedPackage;
 use serde_json::json;
 
-fn home_tempdir() -> tempfile::TempDir {
-  let home = dirs::home_dir().expect("home dir must exist");
-  tempfile::Builder::new()
-    .prefix(".justfixit-wire-test-")
-    .tempdir_in(home)
-    .expect("create tempdir in home")
+/// Isolated fake home + working directory in the system temp dir, paired with
+/// `ExecutionGates` overrides so neither workspace files nor `.justfixit*`
+/// backup/undo directories ever touch the invoking user's real `$HOME`.
+struct IsolatedWireEnv {
+  _home: tempfile::TempDir,
+  work: tempfile::TempDir,
+  gates: ExecutionGates,
+}
+
+impl IsolatedWireEnv {
+  fn new(prefix: &str) -> Self {
+    let home = tempfile::Builder::new()
+      .prefix("justfixit-wire-home-")
+      .tempdir()
+      .expect("create isolated fake home tempdir");
+    let work = tempfile::Builder::new()
+      .prefix(prefix)
+      .tempdir_in(home.path())
+      .expect("create work tempdir inside isolated fake home");
+    let gates = ExecutionGates::none()
+      .with_backup_home(home.path().to_path_buf())
+      .with_undo_base_dir(home.path().join(".justfixit"));
+    Self {
+      _home: home,
+      work,
+      gates,
+    }
+  }
+
+  fn path(&self) -> &std::path::Path {
+    self.work.path()
+  }
+
+  const fn gates(&self) -> &ExecutionGates {
+    &self.gates
+  }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -51,11 +82,11 @@ fn loaded_from_steps(steps: &serde_json::Value) -> LoadedPackage {
 
 #[tokio::test]
 async fn native_file_ops_run_without_shell_and_preserve_continue_success() {
-  let dir = home_tempdir();
-  let cfg_path = dir.path().join("app.conf");
-  let bak_path = dir.path().join("app.conf.bak");
-  let copy_path = dir.path().join("app.copy");
-  let missing_path = dir.path().join("nonexistent.txt");
+  let env = IsolatedWireEnv::new("wire-ops-");
+  let cfg_path = env.path().join("app.conf");
+  let bak_path = env.path().join("app.conf.bak");
+  let copy_path = env.path().join("app.copy");
+  let missing_path = env.path().join("nonexistent.txt");
   std::fs::write(&cfg_path, "mode=broken\nother=keep\n").unwrap();
 
   let loaded = loaded_from_steps(&json!([
@@ -67,7 +98,7 @@ async fn native_file_ops_run_without_shell_and_preserve_continue_success() {
     { "step": 6, "op": "LOG 'done with quotes '\'' ok'" }
   ]));
 
-  let outcome = execute_wire_package_gated(&loaded, &ExecutionGates::none(), false)
+  let outcome = execute_wire_package_gated(&loaded, env.gates(), false)
     .await
     .expect("native Wire JFX ops must succeed");
   assert_eq!(
@@ -204,8 +235,8 @@ async fn core_host_catalog_fixtures_pass_wire_runner_dry_run() {
 
 #[tokio::test]
 async fn native_cross_platform_diagnostics_and_permissions_execute_in_process() {
-  let dir = home_tempdir();
-  let test_file = dir.path().join("native-check.txt");
+  let env = IsolatedWireEnv::new("wire-diag-");
+  let test_file = env.path().join("native-check.txt");
   std::fs::write(&test_file, "ok").unwrap();
 
   let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -229,7 +260,7 @@ async fn native_cross_platform_diagnostics_and_permissions_execute_in_process() 
   ]);
 
   let loaded = loaded_from_steps(&steps);
-  let outcome = execute_wire_package_gated(&loaded, &ExecutionGates::none(), false)
+  let outcome = execute_wire_package_gated(&loaded, env.gates(), false)
     .await
     .expect("native cross-platform JFX ops must succeed without powershell.exe");
   assert_eq!(
@@ -285,9 +316,9 @@ async fn wire_runner_blocks_protected_process_service_and_sensitive_registry_in_
 
 #[tokio::test]
 async fn verify_step_and_plan_criteria_fail_and_trigger_rollback_steps() {
-  let tmp = tempfile::tempdir().unwrap();
-  let marker = tmp.path().join("rollback_ran.txt");
-  let missing = tmp.path().join("definitely_does_not_exist.txt");
+  let env = IsolatedWireEnv::new("wire-rb-");
+  let marker = env.path().join("rollback_ran.txt");
+  let missing = env.path().join("definitely_does_not_exist.txt");
 
   // Step 1 creates a temp dir, Step 2 fails a real VERIFY check with ON_FAIL ROLLBACK,
   // and `rollback.steps` creates a marker file proving rollback_steps actually executed.
@@ -314,7 +345,7 @@ async fn verify_step_and_plan_criteria_fail_and_trigger_rollback_steps() {
     }),
   };
 
-  let outcome = execute_wire_package_gated(&loaded, &ExecutionGates::none(), false)
+  let outcome = execute_wire_package_gated(&loaded, env.gates(), false)
     .await
     .expect("execute_wire_package_gated should return RolledBack outcome");
   assert_eq!(outcome.status, ExecutionStatus::RolledBack);
@@ -336,14 +367,10 @@ async fn verify_step_and_plan_criteria_fail_and_trigger_rollback_steps() {
 
 #[tokio::test]
 async fn var_capture_reuse_and_if_check_file_comparison_work() {
-  let home = dirs::home_dir().expect("home dir");
-  let tmp = tempfile::Builder::new()
-    .prefix(".jfx-wire-if-test-")
-    .tempdir_in(&home)
-    .unwrap();
-  let present = tmp.path().join("present.txt");
+  let env = IsolatedWireEnv::new("wire-if-");
+  let present = env.path().join("present.txt");
   std::fs::write(&present, b"ok").unwrap();
-  let branch_dir = tmp.path().join("if_branch_taken");
+  let branch_dir = env.path().join("if_branch_taken");
 
   let loaded = LoadedPackage {
     package_id: "com.test.var-reuse-and-if".into(),
@@ -371,7 +398,7 @@ async fn var_capture_reuse_and_if_check_file_comparison_work() {
     }),
   };
 
-  let outcome = execute_wire_package_gated(&loaded, &ExecutionGates::none(), false)
+  let outcome = execute_wire_package_gated(&loaded, env.gates(), false)
     .await
     .expect("run");
   assert_eq!(
@@ -455,14 +482,10 @@ fn command_whitelist_allows_tool_scoped_volume_roots_and_blocks_destructive_root
 
 #[tokio::test]
 async fn verify_handles_system_paths_spaces_negations_and_if_in_rollback_steps() {
-  let home = dirs::home_dir().expect("home dir");
-  let tmp = tempfile::Builder::new()
-    .prefix(".jfx-wire-verify-edge-")
-    .tempdir_in(&home)
-    .unwrap();
-  let missing = tmp.path().join("definitely_absent.txt");
-  let skipped_dir = tmp.path().join("rollback_if_false_must_not_exist");
-  let ran_dir = tmp.path().join("rollback_if_true_must_exist");
+  let env = IsolatedWireEnv::new("wire-verify-edge-");
+  let missing = env.path().join("definitely_absent.txt");
+  let skipped_dir = env.path().join("rollback_if_false_must_not_exist");
+  let ran_dir = env.path().join("rollback_if_true_must_exist");
 
   #[cfg(target_os = "macos")]
   let sys_check = "VERIFY CHECK_FILE exists '/usr/sbin/diskutil' == true";
@@ -502,7 +525,7 @@ async fn verify_handles_system_paths_spaces_negations_and_if_in_rollback_steps()
       "rollback": { "steps": [] }
     }),
   };
-  let ok_out = execute_wire_package_gated(&ok_pkg, &ExecutionGates::none(), false)
+  let ok_out = execute_wire_package_gated(&ok_pkg, env.gates(), false)
     .await
     .expect("edge ok verify should run");
   assert_eq!(
@@ -556,7 +579,7 @@ async fn verify_handles_system_paths_spaces_negations_and_if_in_rollback_steps()
       }
     }),
   };
-  let rb_out = execute_wire_package_gated(&rb_if_pkg, &ExecutionGates::none(), false)
+  let rb_out = execute_wire_package_gated(&rb_if_pkg, env.gates(), false)
     .await
     .expect("rollback if test should run");
   assert_eq!(rb_out.status, ExecutionStatus::RolledBack);

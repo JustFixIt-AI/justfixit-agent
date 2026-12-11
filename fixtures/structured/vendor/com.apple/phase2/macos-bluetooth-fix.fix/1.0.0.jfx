@@ -27,12 +27,12 @@
     "vendor": {
       "signer": "justfixit.ai",
       "signature": "0501f15291ea5bcec8487d3c0a71dfc7ffc37330eaee6f3f5a9a76ba79774745cca729c295ca3508f0f948cc98e6710c0b9d7e1ff82ca260bbebb0da13656b0b",
-      "certificate": "test-certificate-vendor-bluetooth-fix"
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
       "signature": "0501f15291ea5bcec8487d3c0a71dfc7ffc37330eaee6f3f5a9a76ba79774745cca729c295ca3508f0f948cc98e6710c0b9d7e1ff82ca260bbebb0da13656b0b",
-      "certificate": "test-certificate-platform-bluetooth-fix"
+      "certificate": ""
     },
     "content_hash": "sha256:fe7fbd0e75865c463a951318ff4709b2d295b391fdad9142b540afdab9451e1f"
   },

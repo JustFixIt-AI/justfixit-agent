@@ -215,7 +215,7 @@ fn check_can_elevate(is_elevated: bool, helper_installed: bool) -> bool {
 }
 
 /// Live, fail-closed permission and privilege status for onboarding's permission
-/// step, Settings, and pre-fix readiness banners (D-03/D-04/D-08, BUG-019). Any
+/// step, Settings, and pre-fix readiness banners (D-03/D-04/D-08). Any
 /// probe uncertainty resolves to `false` ("Not granted") — this command is never
 /// allowed to report a permission as granted unless the probe positively confirmed it.
 #[tauri::command]

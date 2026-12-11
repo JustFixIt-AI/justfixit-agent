@@ -1,5 +1,5 @@
 /**
- * Vitest setup file for the JustFixIt desktop UI test harness (`FEAT-017`).
+ * Vitest setup file for the JustFixIt desktop UI test harness.
  *
  * Installs `@testing-library/jest-dom` matchers and mocks `@tauri-apps/api/*`
  * and `@sentry/svelte` before any Svelte stores or components initialize.

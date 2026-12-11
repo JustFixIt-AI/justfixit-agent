@@ -106,10 +106,13 @@ fn hex_encode(bytes: &[u8]) -> String {
   s
 }
 
-/// A minimal but spec-valid JFX package (passes verify-jfx-packages.mjs):
-/// required keys present, one execution step, a rollback step, success
-/// criteria, and a `signatures` block with a placeholder content_hash that
-/// the signer will overwrite with the real canonical hash.
+/// A minimal, fully schema-valid JFX 1.0 package that passes both TypeScript
+/// `@justfixit/jfx-lang` `validatePackage()` and Rust `justfixit-jfx`
+/// `validate_package()`: complete metadata, diagnostics, prerequisites, valid
+/// allowlisted ops, valid rollback & verification, and an unsigned `signatures`
+/// block with a placeholder `content_hash` (no malformed empty `vendor` /
+/// `platform` blocks) that `scripts/sign-package.mjs` overwrites with the real
+/// canonical hash and Ed25519 signature.
 fn unsigned_package_json() -> String {
   r#"{
   "jfx_version": "1.0",
@@ -118,26 +121,34 @@ fn unsigned_package_json() -> String {
   "metadata": {
     "name": "Interop Test Fix",
     "description": "Cross-language sign/verify interop fixture for SIGN-02.",
+    "author": "justfixit.ai",
     "platform": ["macos"],
-    "risk_level": "low"
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": ["interop", "dns"]
   },
   "signatures": {
-    "vendor": { "signer": "", "signature": "", "certificate": "" },
-    "platform": { "signer": "", "signature": "", "certificate": "" },
-    "content_hash": ""
+    "content_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
   },
+  "diagnostics": {
+    "detection_rules": ["CHECK_DNS 'google.com'"],
+    "applies_when": "ANY"
+  },
+  "prerequisites": ["GET_OS_VERSION"],
   "execution": {
     "steps": [
-      { "step": 1, "op": "RUN_SYSTEM_TOOL 'diskutil'", "on_fail": "ROLLBACK" }
+      { "step": 1, "op": "FLUSH_DNS", "on_fail": "ROLLBACK" }
     ]
   },
   "rollback": {
     "steps": [
-      { "step": 1, "op": "RUN_SYSTEM_TOOL 'diskutil'", "on_fail": "LOG_WARNING" }
+      { "step": 1, "op": "FLUSH_DNS", "on_fail": "LOG_WARNING" }
     ]
   },
   "verification": {
-    "success_criteria": ["exit_code == 0"]
+    "success_criteria": ["CHECK_DNS 'google.com'"]
   }
 }
 "#

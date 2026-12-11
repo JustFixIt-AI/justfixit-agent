@@ -97,7 +97,7 @@ fn load_verified_bytes(data: &[u8]) -> Result<LoadedPackage, LoaderError> {
 }
 
 /// Verify and load a JFX package under an explicit
-/// [`justfixit_jfx::SignatureVerificationPolicy`] (`ADR-019` / `BUG-055`).
+/// [`justfixit_jfx::SignatureVerificationPolicy`] (`ADR-019`).
 pub fn load_verified_bytes_with_policy(
   data: &[u8],
   v1_trusted_pubkeys_hex: &[String],

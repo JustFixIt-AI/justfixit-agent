@@ -25,15 +25,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "9312f46b084f576d523a1e002c1723b876456e72c7800b6f0f0500f0b81db4ebe653c790a7af604e3a878690eea6705474bd9c7eb1b1e2ccb0ac9e56f2d2fd0b",
-      "certificate": "test-certificate-vendor-printer-spooler"
+      "signature": "2fe86a87ee17b903e64c36684acfd74be7caa318ee8659d1150ecb5f483ecf7e3f67cde3fa1fa1b30413a86f9c3d5503e954017813cb128c5b5f460581f1aa02",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "9312f46b084f576d523a1e002c1723b876456e72c7800b6f0f0500f0b81db4ebe653c790a7af604e3a878690eea6705474bd9c7eb1b1e2ccb0ac9e56f2d2fd0b",
-      "certificate": "test-certificate-platform-printer-spooler"
+      "signature": "2fe86a87ee17b903e64c36684acfd74be7caa318ee8659d1150ecb5f483ecf7e3f67cde3fa1fa1b30413a86f9c3d5503e954017813cb128c5b5f460581f1aa02",
+      "certificate": ""
     },
-    "content_hash": "sha256:9aa2452fa94b70a1de832677a2788c40f008bbe5a761c40b1b0dd20497737eee"
+    "content_hash": "sha256:decc6753faf750f7a4059274f1c7632e77f5e97bc82000173c9e1b32b70932e3"
   },
   "diagnostics": {
     "detection_rules": [
@@ -49,69 +49,85 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting print spooler fix'",
-      "LOG 'Pending print jobs will be cleared'"
+      {
+        "step": 1,
+        "op": "LOG 'Starting print spooler fix'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Pending print jobs will be cleared'",
+        "on_fail": "CONTINUE"
+      }
     ],
     "steps": [
       {
         "step": 1,
-        "action": "STOP_SERVICE 'Spooler'",
+        "op": "STOP_SERVICE 'Spooler'",
         "on_fail": "CONTINUE",
         "timeout_seconds": 30
       },
       {
         "step": 2,
-        "action": "WAIT 3",
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 3,
-        "action": "KILL_PROCESS 'spoolsv.exe'",
+        "op": "KILL_PROCESS 'spoolsv.exe'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "CLEAR_PRINT_QUEUE",
+        "op": "CLEAR_PRINT_QUEUE",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 30
       },
       {
         "step": 5,
-        "action": "WAIT 2",
+        "op": "WAIT 2",
         "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "START_SERVICE 'Spooler'",
+        "op": "START_SERVICE 'Spooler'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 30
       },
       {
         "step": 7,
-        "action": "VERIFY CHECK_SERVICE status 'Spooler' == 'running' ON_FAIL ROLLBACK",
+        "op": "VERIFY CHECK_SERVICE status 'Spooler' == 'running' ON_FAIL ROLLBACK",
         "on_fail": "ROLLBACK"
       },
       {
         "step": 8,
-        "action": "LOG 'Print spooler fix completed successfully'",
+        "op": "LOG 'Print spooler fix completed successfully'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "VERIFY CHECK_SERVICE status 'Spooler' == 'running' ON_FAIL LOG_WARNING",
-      "LOG 'Print spooler has been reset. Try printing again.'"
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'Spooler' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Print spooler has been reset. Try printing again.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "START_SERVICE 'Spooler'",
+        "op": "START_SERVICE 'Spooler'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "action": "LOG 'Rollback complete - Spooler service restarted'",
+        "op": "LOG 'Rollback complete - Spooler service restarted'",
         "on_fail": "CONTINUE"
       }
     ]

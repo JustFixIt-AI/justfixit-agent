@@ -22,7 +22,7 @@ use tracing::{debug, info, instrument, warn};
 use uuid::Uuid;
 
 // ---------------------------------------------------------------------------
-// Backup Scope Policy (FEAT-011)
+// Backup Scope Policy
 // ---------------------------------------------------------------------------
 
 /// User-selectable or agent-recommended backup scope for a fix execution.
@@ -282,7 +282,7 @@ fn merge_backup_recommendations(
 
 /// Recommend the safest default [`BackupScope`] for a signature-verified Wire
 /// JFX 1.0 [`justfixit_jfx::LoadedPackage`], unioned with optional caller
-/// problem/symptom context (`BUG-036`).
+/// problem/symptom context.
 ///
 /// Security invariant: the signed package's own `metadata.category`,
 /// `package_id`, `metadata.name`/`title`, `metadata.description`,
@@ -364,7 +364,7 @@ pub fn recommend_backup_scope_for_loaded_package(
 }
 
 /// Recommend the safest default [`BackupScope`] for any verified cached package
-/// (Wire JFX 1.0 or legacy `JfxPackage`), unioned with caller context (`BUG-036`).
+/// (Wire JFX 1.0 or legacy `JfxPackage`), unioned with caller context.
 pub fn recommend_backup_scope_for_verified_package(
   verified: &crate::agent::fix_flow::VerifiedPackage,
   extra_category: &str,
@@ -1206,7 +1206,7 @@ mod tests {
     assert_eq!(std::fs::read(&cfg).unwrap(), b"v1");
   }
 
-  // ── BackupScope Policy & Malware-Safe Snapshots (FEAT-011) ──────────
+  // ── BackupScope Policy & Malware-Safe Snapshots ──────────
 
   #[test]
   fn backup_scope_parses_canonical_values_and_rejects_unknown_fail_closed() {
@@ -1412,7 +1412,7 @@ mod tests {
     assert!(!home.path().join(".justfixit-backups").exists());
   }
 
-  // ── BUG-036: Signed package metadata & namespace classification tests ──
+  // ── Signed package metadata & namespace classification tests ──
 
   #[test]
   fn recommend_backup_scope_classifies_security_namespace_and_eset_without_reset_false_positive() {

@@ -27,15 +27,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "0e9b17317e4d055dd4192bfa42e342ff96786c706e4a2dce6b575005b060f468b59df6b3d2a83b9af41e31fdc1f76659aa4694af251829f9bf6548acc9e71e0f",
-      "certificate": "test-certificate-vendor-disk-health"
+      "signature": "716572d2735046aba07e7408ea37f0f7c41d5edca2b6499079ba3fc72135170704c837323e420462038df39c958738b30f6a5ab0e01e7164194fb25d688e160f",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "0e9b17317e4d055dd4192bfa42e342ff96786c706e4a2dce6b575005b060f468b59df6b3d2a83b9af41e31fdc1f76659aa4694af251829f9bf6548acc9e71e0f",
-      "certificate": "test-certificate-platform-disk-health"
+      "signature": "716572d2735046aba07e7408ea37f0f7c41d5edca2b6499079ba3fc72135170704c837323e420462038df39c958738b30f6a5ab0e01e7164194fb25d688e160f",
+      "certificate": ""
     },
-    "content_hash": "sha256:8d48e4170eec02527e5c70397c562049841eb89c3b7399dfc7166d2e7d95e8e2"
+    "content_hash": "sha256:c6fd6a16b918c422068e43a353905ef610b66af9ea2cdab696a49d822398ce6b"
   },
   "diagnostics": {
     "detection_rules": [
@@ -52,96 +52,112 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting disk health check and repair'",
-      "LOG 'This process may take 20-30 minutes. Do not power off the computer.'"
-    ],
-    "steps": [
       {
         "step": 1,
-        "action": "LOG 'Phase 1: Running System File Checker (sfc /scannow)'",
+        "op": "LOG 'Starting disk health check and repair'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_SYSTEM_TOOL 'sfc' '/scannow'",
+        "op": "LOG 'This process may take 20-30 minutes. Do not power off the computer.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Running System File Checker (sfc /scannow)'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'sfc' '/scannow'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 900
       },
       {
         "step": 3,
-        "action": "WAIT 5",
+        "op": "WAIT 5",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "LOG 'Phase 2: Running DISM to repair component store'",
+        "op": "LOG 'Phase 2: Running DISM to repair component store'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 5,
-        "action": "RUN_SYSTEM_TOOL 'DISM' '/Online /Cleanup-Image /RestoreHealth'",
+        "op": "RUN_SYSTEM_TOOL 'DISM' '/Online /Cleanup-Image /RestoreHealth'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 1200
       },
       {
         "step": 6,
-        "action": "WAIT 5",
+        "op": "WAIT 5",
         "on_fail": "CONTINUE"
       },
       {
         "step": 7,
-        "action": "LOG 'Phase 3: Running sfc again after DISM repair'",
+        "op": "LOG 'Phase 3: Running sfc again after DISM repair'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 8,
-        "action": "RUN_SYSTEM_TOOL 'sfc' '/scannow'",
+        "op": "RUN_SYSTEM_TOOL 'sfc' '/scannow'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 900
       },
       {
         "step": 9,
-        "action": "LOG 'Phase 4: Running online NTFS scan and scheduling boot-time disk check'",
+        "op": "LOG 'Phase 4: Running online NTFS scan and scheduling boot-time disk check'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 10,
-        "action": "RUN_SYSTEM_TOOL 'chkdsk' 'C: /scan'",
+        "op": "RUN_SYSTEM_TOOL 'chkdsk' 'C: /scan'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 300
       },
       {
         "step": 11,
-        "action": "RUN_SYSTEM_TOOL 'chkntfs' '/c C:'",
+        "op": "RUN_SYSTEM_TOOL 'chkntfs' '/c C:'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 12,
-        "action": "LOG 'Disk health check and repair completed. Offline chkdsk is scheduled for next reboot if needed.'",
+        "op": "LOG 'Disk health check and repair completed. Offline chkdsk is scheduled for next reboot if needed.'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "LOG 'All disk repair tools have been run. Please reboot to complete chkdsk.'",
-      "LOG 'Check C:\\Windows\\Logs\\CBS\\CBS.log for sfc results.'"
+      {
+        "step": 1,
+        "op": "LOG 'All disk repair tools have been run. Please reboot to complete chkdsk.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Check C:\\Windows\\Logs\\CBS\\CBS.log for sfc results.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "LOG 'Disk repair tools are non-destructive and read-repair only. No rollback needed.'",
+        "op": "LOG 'Disk repair tools are non-destructive and read-repair only. No rollback needed.'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_SYSTEM_TOOL 'chkntfs' '/x C:'",
+        "op": "RUN_SYSTEM_TOOL 'chkntfs' '/x C:'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 3,
-        "action": "LOG 'Rollback complete - cancelled scheduled chkdsk if applicable'",
+        "op": "LOG 'Rollback complete - cancelled scheduled chkdsk if applicable'",
         "on_fail": "CONTINUE"
       }
     ]

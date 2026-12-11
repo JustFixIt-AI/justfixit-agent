@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "7c12f18f711e677880212dec8682c5b01060a91f0ed09a4ece3c5f2ac431d3f84ff7b1164dff6f60923fb336072c2b0881363219940adb917eab181dd0d2940a",
-      "certificate": "test-certificate-vendor-systemd-restart"
+      "signature": "39facd94bf02ec5b0ea06931fcf386da48e5499f6ed7ab158859a63d7ae7f10a6141d063146db504f047ca3e5973a626249ddb48433ea411f2b853c54fb88a01",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "7c12f18f711e677880212dec8682c5b01060a91f0ed09a4ece3c5f2ac431d3f84ff7b1164dff6f60923fb336072c2b0881363219940adb917eab181dd0d2940a",
-      "certificate": "test-certificate-platform-systemd-restart"
+      "signature": "39facd94bf02ec5b0ea06931fcf386da48e5499f6ed7ab158859a63d7ae7f10a6141d063146db504f047ca3e5973a626249ddb48433ea411f2b853c54fb88a01",
+      "certificate": ""
     },
-    "content_hash": "sha256:155a8fe14430622772efb9725228c952f16b520ee65133c3c9a7cb4ac6108a67"
+    "content_hash": "sha256:e63ec05a6d880f1ae54b110b51f778225e90a8cd6c2347ca1e8bc676180043a3"
   },
   "diagnostics": {
     "detection_rules": [
@@ -49,114 +49,130 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Starting systemd service diagnosis and restart'",
-      "LOG 'Identifying failed services'"
-    ],
-    "steps": [
       {
         "step": 1,
-        "action": "LOG 'Phase 1: Listing failed systemd services'",
+        "op": "LOG 'Starting systemd service diagnosis and restart'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 2,
-        "action": "RUN_SYSTEM_TOOL 'systemctl' '--failed'",
+        "op": "LOG 'Identifying failed services'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Listing failed systemd services'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'systemctl' '--failed'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 3,
-        "action": "LOG 'Phase 2: Resetting failed service states'",
+        "op": "LOG 'Phase 2: Resetting failed service states'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "RUN_SYSTEM_TOOL 'systemctl' 'reset-failed'",
+        "op": "RUN_SYSTEM_TOOL 'systemctl' 'reset-failed'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 5,
-        "action": "LOG 'Phase 3: Reloading systemd daemon configuration'",
+        "op": "LOG 'Phase 3: Reloading systemd daemon configuration'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 6,
-        "action": "RUN_SYSTEM_TOOL 'systemctl' 'daemon-reload'",
+        "op": "RUN_SYSTEM_TOOL 'systemctl' 'daemon-reload'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 7,
-        "action": "WAIT 3",
+        "op": "WAIT 3",
         "on_fail": "CONTINUE"
       },
       {
         "step": 8,
-        "action": "LOG 'Phase 4: Cleaning old journal logs to free disk space'",
+        "op": "LOG 'Phase 4: Cleaning old journal logs to free disk space'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 9,
-        "action": "RUN_SYSTEM_TOOL 'journalctl' '--vacuum-time=7d'",
+        "op": "RUN_SYSTEM_TOOL 'journalctl' '--vacuum-time=7d'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 60
       },
       {
         "step": 10,
-        "action": "RUN_SYSTEM_TOOL 'journalctl' '--vacuum-size=500M'",
+        "op": "RUN_SYSTEM_TOOL 'journalctl' '--vacuum-size=500M'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 60
       },
       {
         "step": 11,
-        "action": "LOG 'Phase 5: Attempting to restart common services'",
+        "op": "LOG 'Phase 5: Attempting to restart common services'",
         "on_fail": "CONTINUE"
       },
       {
         "step": 12,
-        "action": "RUN_SYSTEM_TOOL 'systemctl' 'restart NetworkManager'",
+        "op": "RUN_SYSTEM_TOOL 'systemctl' 'restart NetworkManager'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 13,
-        "action": "RUN_SYSTEM_TOOL 'systemctl' 'restart systemd-resolved'",
+        "op": "RUN_SYSTEM_TOOL 'systemctl' 'restart systemd-resolved'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 14,
-        "action": "WAIT 5",
+        "op": "WAIT 5",
         "on_fail": "CONTINUE"
       },
       {
         "step": 15,
-        "action": "RUN_SYSTEM_TOOL 'systemctl' '--failed'",
+        "op": "RUN_SYSTEM_TOOL 'systemctl' '--failed'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 16,
-        "action": "LOG 'Systemd service restart completed'",
+        "op": "LOG 'Systemd service restart completed'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "LOG 'Failed services have been diagnosed and restarted.'",
-      "LOG 'Run systemctl --failed to verify no services remain in a failed state.'"
+      {
+        "step": 1,
+        "op": "LOG 'Failed services have been diagnosed and restarted.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Run systemctl --failed to verify no services remain in a failed state.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "RUN_SYSTEM_TOOL 'systemctl' 'daemon-reload'",
+        "op": "RUN_SYSTEM_TOOL 'systemctl' 'daemon-reload'",
         "on_fail": "LOG_WARNING"
       },
       {
         "step": 2,
-        "action": "LOG 'Rollback complete - systemd daemon reloaded'",
+        "op": "LOG 'Rollback complete - systemd daemon reloaded'",
         "on_fail": "CONTINUE"
       }
     ]

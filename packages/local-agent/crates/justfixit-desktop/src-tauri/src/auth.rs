@@ -531,6 +531,19 @@ fn delete_token() {
   }
 }
 
+/// Store the pending PKCE verifier and provider, recovering cleanly if a prior
+/// panic poisoned either mutex instead of aborting the sign-in flow.
+fn store_pending_oauth(state: &AuthState, verifier: String, provider: String) {
+  *state
+    .pkce_verifier
+    .lock()
+    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(verifier);
+  *state
+    .pending_provider
+    .lock()
+    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(provider);
+}
+
 #[tauri::command]
 pub async fn start_oauth(
   state: tauri::State<'_, AuthState>,
@@ -539,8 +552,7 @@ pub async fn start_oauth(
   log::info!("start_oauth: beginning sign-in flow (provider={provider})");
   let (verifier, challenge) = generate_pkce();
 
-  *state.pkce_verifier.lock().unwrap() = Some(verifier.clone());
-  *state.pending_provider.lock().unwrap() = Some(provider.clone());
+  store_pending_oauth(&state, verifier.clone(), provider.clone());
 
   // listen_for_callback binds an ephemeral port, builds the auth URL,
   // opens the browser, waits for the OAuth redirect, and exchanges the code.
@@ -1015,7 +1027,7 @@ fn test_mode_token() -> Option<TokenResponse> {
 /// so raw Firebase tokens never cross the Tauri IPC boundary into the WebView
 /// (D-10, #194).
 ///
-/// In `local_only` mode (`ISSUE-009`), returns `Ok(None)` immediately with zero
+/// In `local_only` mode, returns `Ok(None)` immediately with zero
 /// outbound HTTP requests and without deleting persisted credentials.
 pub(crate) async fn get_stored_token_internal() -> Result<Option<TokenResponse>, String> {
   get_stored_token_internal_with_local_only(crate::settings::is_local_only_active()).await
@@ -1083,8 +1095,7 @@ pub async fn get_stored_token(
 /// when `last_auth_confirmed_at` is still inside the 30-day offline grace window.
 ///
 /// Mirrors `get_stored_token_internal`'s offline-grace check so Dashboard and
-/// Settings never disagree about whether an expired offline session is signed in
-/// (`BUG-043`).
+/// Settings never disagree about whether an expired offline session is signed in.
 fn project_current_user_at(token: Option<TokenResponse>, now_secs: u64) -> Option<CurrentUser> {
   token
     .filter(|t| auth_confirmed_within_grace(t.last_auth_confirmed_at, now_secs))
@@ -1098,7 +1109,7 @@ fn project_current_user_at(token: Option<TokenResponse>, now_secs: u64) -> Optio
 /// Decode-only account projection for the frontend (D-10). Reuses
 /// `load_token()` and enforces the exact same offline-grace window as
 /// `get_stored_token` so expired sessions return `Ok(None)` consistently on
-/// both Dashboard and Settings (`BUG-043`). In debug builds with
+/// both Dashboard and Settings. In debug builds with
 /// `JUSTFIXIT_TEST_MODE=1`, inherits the same mocked token `get_stored_token`
 /// uses so E2E tests work out of the box. Never returns `id_token` or
 /// `refresh_token`: only `CurrentUser`'s three display fields cross the IPC
@@ -1229,7 +1240,7 @@ where
     Err(e) if e.kind == RefreshFailureKind::Permanent => {
       // Firebase confirmed the refresh token is revoked/expired — clear both
       // persisted credentials and any in-memory token held by the running
-      // `justfixit-agent` process (`BUG-043`).
+      // `justfixit-agent` process.
       delete_fn();
       clear_agent_auth_token(agent_state, "refresh_auth_token").await;
       Err(format!("permanent: {}", e.message))
@@ -1237,7 +1248,7 @@ where
     Err(e) => {
       // Transient offline/5xx failure: never delete the stored refresh token.
       // Inside the 30-day offline grace window (measured from the last
-      // successful sign-in/refresh, BUG-017), report `transient:` so the UI
+      // successful sign-in/refresh), report `transient:` so the UI
       // keeps the cached user signed in and retries in 5 minutes. Past the
       // grace window, clear any in-memory agent token and report
       // `grace_expired:` (matching `get_stored_token`) so the UI prompts
@@ -1839,5 +1850,37 @@ mod tests {
       );
       assert!(err.contains("local-only"), "{label}: got {err}");
     }
+  }
+
+  #[test]
+  fn store_pending_oauth_recovers_from_poisoned_mutexes() {
+    let state = std::sync::Arc::new(AuthState::new());
+    let s1 = std::sync::Arc::clone(&state);
+    let _ = std::thread::spawn(move || {
+      let _g1 = s1.pkce_verifier.lock().unwrap();
+      let _g2 = s1.pending_provider.lock().unwrap();
+      panic!("intentional poison for recovery test");
+    })
+    .join();
+
+    assert!(state.pkce_verifier.lock().is_err());
+    assert!(state.pending_provider.lock().is_err());
+
+    store_pending_oauth(&state, "verifier-123".to_string(), "google".to_string());
+
+    assert_eq!(
+      *state
+        .pkce_verifier
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner),
+      Some("verifier-123".to_string())
+    );
+    assert_eq!(
+      *state
+        .pending_provider
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner),
+      Some("google".to_string())
+    );
   }
 }

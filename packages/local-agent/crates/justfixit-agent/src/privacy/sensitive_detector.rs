@@ -54,81 +54,80 @@ struct SecretPattern {
   regex: Regex,
 }
 
+/// Static secret-detection patterns compiled lazily on first use.
+///
+/// Every entry is verified at test time by `all_static_secret_patterns_compile`
+/// so invalid regexes fail CI while runtime compilation never calls `.unwrap()`.
+const RAW_SECRET_PATTERNS: &[(SecretKind, &str)] = &[
+  // AWS Access Key ID (always starts with AKIA)
+  (SecretKind::AwsAccessKey, r"AKIA[0-9A-Z]{16}"),
+  // AWS Secret Access Key (40-char base64ish after known prefixes)
+  (
+    SecretKind::AwsSecretKey,
+    r"(?i)(?:aws_secret_access_key|aws_secret)\s*[=:]\s*[A-Za-z0-9/+=]{40}",
+  ),
+  // OpenAI API key (sk-...)
+  (SecretKind::OpenAiKey, r"sk-[A-Za-z0-9_-]{20,}"),
+  // Anthropic API key (sk-ant-...)
+  (SecretKind::AnthropicKey, r"sk-ant-[A-Za-z0-9_-]{20,}"),
+  // GitHub PAT (ghp_, gho_, ghu_, ghs_, ghr_)
+  (SecretKind::GitHubPat, r"gh[pousr]_[A-Za-z0-9_]{36,}"),
+  // GitHub App token (ghs_)
+  (SecretKind::GitHubAppToken, r"ghs_[A-Za-z0-9_]{36,}"),
+  // npm token
+  (SecretKind::NpmToken, r"npm_[A-Za-z0-9]{36,}"),
+  // Bearer tokens in headers
+  (
+    SecretKind::BearerToken,
+    r"(?i)bearer\s+[A-Za-z0-9_.=/-]{20,}",
+  ),
+  // PEM private keys (full block: header, base64 body, and footer if present, #197)
+  (
+    SecretKind::PrivateKey,
+    r"(?s)-----BEGIN\s+(?:RSA\s+|EC\s+|DSA\s+|OPENSSH\s+|ENCRYPTED\s+|ED25519\s+|PKCS8\s+|PGP\s+)?PRIVATE\s+KEY-----[\s\S]*?(?:-----END\s+(?:RSA\s+|EC\s+|DSA\s+|OPENSSH\s+|ENCRYPTED\s+|ED25519\s+|PKCS8\s+|PGP\s+)?PRIVATE\s+KEY-----|$)",
+  ),
+  // Slack tokens (xoxb-, xoxp-, xoxs-, xoxa-)
+  (
+    SecretKind::SlackToken,
+    r"xox[bpsa]-[0-9]+-[0-9]+-[A-Za-z0-9]+",
+  ),
+  // Stripe keys (sk_live_, sk_test_, pk_live_, pk_test_)
+  (
+    SecretKind::StripeKey,
+    r"[sp]k_(?:live|test)_[A-Za-z0-9]{20,}",
+  ),
+  // Google API key (AIza...)
+  (SecretKind::GoogleApiKey, r"AIza[A-Za-z0-9_-]{35}"),
+  // Generic API key patterns (key=..., api_key=..., apikey=...)
+  (
+    SecretKind::GenericApiKey,
+    r#"(?i)(?:api[_-]?key|api[_-]?secret|access[_-]?token)\s*[=:]\s*"?[A-Za-z0-9_/+=.-]{20,}"#,
+  ),
+];
+
+/// Assignment / quoted value pattern for high-entropy fallback scanning.
+const HIGH_ENTROPY_ASSIGNMENT_PATTERN: &str = r#"[=:"]\s*([A-Za-z0-9+/=_-]{20,})"#;
+
+/// Compile a static regex without panicking, logging an error if a pattern is
+/// ever malformed so runtime callers fail gracefully instead of aborting.
+fn compile_static_regex(label: &str, expr: &str) -> Option<Regex> {
+  match Regex::new(expr) {
+    Ok(re) => Some(re),
+    Err(err) => {
+      tracing::error!(pattern = label, error = %err, "failed to compile static secret regex");
+      None
+    }
+  }
+}
+
+/// Compiled secret-detection regexes initialized once on first scan.
 static PATTERNS: LazyLock<Vec<SecretPattern>> = LazyLock::new(|| {
-  vec![
-    // AWS Access Key ID (always starts with AKIA)
-    SecretPattern {
-      kind: SecretKind::AwsAccessKey,
-      regex: Regex::new(r"AKIA[0-9A-Z]{16}").unwrap(),
-    },
-    // AWS Secret Access Key (40-char base64ish after known prefixes)
-    SecretPattern {
-      kind: SecretKind::AwsSecretKey,
-      regex: Regex::new(r"(?i)(?:aws_secret_access_key|aws_secret)\s*[=:]\s*[A-Za-z0-9/+=]{40}")
-        .unwrap(),
-    },
-    // OpenAI API key (sk-...)
-    SecretPattern {
-      kind: SecretKind::OpenAiKey,
-      regex: Regex::new(r"sk-[A-Za-z0-9_-]{20,}").unwrap(),
-    },
-    // Anthropic API key (sk-ant-...)
-    SecretPattern {
-      kind: SecretKind::AnthropicKey,
-      regex: Regex::new(r"sk-ant-[A-Za-z0-9_-]{20,}").unwrap(),
-    },
-    // GitHub PAT (ghp_, gho_, ghu_, ghs_, ghr_)
-    SecretPattern {
-      kind: SecretKind::GitHubPat,
-      regex: Regex::new(r"gh[pousr]_[A-Za-z0-9_]{36,}").unwrap(),
-    },
-    // GitHub App token (ghs_)
-    SecretPattern {
-      kind: SecretKind::GitHubAppToken,
-      regex: Regex::new(r"ghs_[A-Za-z0-9_]{36,}").unwrap(),
-    },
-    // npm token
-    SecretPattern {
-      kind: SecretKind::NpmToken,
-      regex: Regex::new(r"npm_[A-Za-z0-9]{36,}").unwrap(),
-    },
-    // Bearer tokens in headers
-    SecretPattern {
-      kind: SecretKind::BearerToken,
-      regex: Regex::new(r"(?i)bearer\s+[A-Za-z0-9_.=/-]{20,}").unwrap(),
-    },
-    // PEM private keys (full block: header, base64 body, and footer if present, #197)
-    SecretPattern {
-      kind: SecretKind::PrivateKey,
-      regex: Regex::new(
-        r"(?s)-----BEGIN\s+(?:RSA\s+|EC\s+|DSA\s+|OPENSSH\s+|ENCRYPTED\s+|ED25519\s+|PKCS8\s+|PGP\s+)?PRIVATE\s+KEY-----[\s\S]*?(?:-----END\s+(?:RSA\s+|EC\s+|DSA\s+|OPENSSH\s+|ENCRYPTED\s+|ED25519\s+|PKCS8\s+|PGP\s+)?PRIVATE\s+KEY-----|$)",
-      )
-      .unwrap(),
-    },
-    // Slack tokens (xoxb-, xoxp-, xoxs-, xoxa-)
-    SecretPattern {
-      kind: SecretKind::SlackToken,
-      regex: Regex::new(r"xox[bpsa]-[0-9]+-[0-9]+-[A-Za-z0-9]+").unwrap(),
-    },
-    // Stripe keys (sk_live_, sk_test_, pk_live_, pk_test_)
-    SecretPattern {
-      kind: SecretKind::StripeKey,
-      regex: Regex::new(r"[sp]k_(?:live|test)_[A-Za-z0-9]{20,}").unwrap(),
-    },
-    // Google API key (AIza...)
-    SecretPattern {
-      kind: SecretKind::GoogleApiKey,
-      regex: Regex::new(r"AIza[A-Za-z0-9_-]{35}").unwrap(),
-    },
-    // Generic API key patterns (key=..., api_key=..., apikey=...)
-    SecretPattern {
-      kind: SecretKind::GenericApiKey,
-      regex: Regex::new(
-        r#"(?i)(?:api[_-]?key|api[_-]?secret|access[_-]?token)\s*[=:]\s*"?[A-Za-z0-9_/+=.-]{20,}"#,
-      )
-      .unwrap(),
-    },
-  ]
+  RAW_SECRET_PATTERNS
+    .iter()
+    .filter_map(|&(kind, expr)| {
+      compile_static_regex(&format!("{kind:?}"), expr).map(|regex| SecretPattern { kind, regex })
+    })
+    .collect()
 });
 
 // High-entropy detection: Shannon entropy threshold for 20+ char strings
@@ -208,10 +207,11 @@ pub fn contains_secrets(text: &str) -> bool {
 
 fn detect_high_entropy(text: &str, matches: &mut Vec<SecretMatch>) {
   // Look for quoted strings or assignment values that look high-entropy
-  let assignment_re: &Regex = {
-    static RE: LazyLock<Regex> =
-      LazyLock::new(|| Regex::new(r#"[=:"]\s*([A-Za-z0-9+/=_-]{20,})"#).unwrap());
-    &RE
+  static RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    compile_static_regex("HighEntropyAssignment", HIGH_ENTROPY_ASSIGNMENT_PATTERN)
+  });
+  let Some(assignment_re) = RE.as_ref() else {
+    return;
   };
 
   for cap in assignment_re.find_iter(text) {
@@ -460,5 +460,18 @@ mod tests {
   fn shannon_entropy_high_for_random() {
     // A string with many distinct chars
     assert!(shannon_entropy("aB3$cD7!eF9@gH1#iJ5%kL8^") > 4.0);
+  }
+
+  #[test]
+  fn all_static_secret_patterns_compile() {
+    assert_eq!(
+      PATTERNS.len(),
+      RAW_SECRET_PATTERNS.len(),
+      "every static secret-detection regex must compile cleanly"
+    );
+    assert!(
+      Regex::new(HIGH_ENTROPY_ASSIGNMENT_PATTERN).is_ok(),
+      "high-entropy assignment regex must compile cleanly"
+    );
   }
 }

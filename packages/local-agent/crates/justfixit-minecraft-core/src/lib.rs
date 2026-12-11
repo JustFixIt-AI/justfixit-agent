@@ -101,7 +101,7 @@ pub trait FileSystem {
   }
   /// Ensure `path` exists as a real (non-symlink) directory with owner-only
   /// permissions (`0o700` on Unix) so backup stores never expose user files to
-  /// other local accounts (`BUG-037`).
+  /// other local accounts.
   fn ensure_private_dir(&self, path: &str) -> Result<(), String> {
     if self.is_symlink(path) {
       return Err(format!("refusing symlinked directory: {path}"));
@@ -110,7 +110,7 @@ pub trait FileSystem {
   }
   /// Return the Unix permission bits (`mode & 0o777`) of a regular non-symlink
   /// file so restores preserve original permissions without widening `0o600`
-  /// files (`BUG-037`). Returns `None` on non-Unix or virtual/WASM filesystems.
+  /// files. Returns `None` on non-Unix or virtual/WASM filesystems.
   fn file_mode(&self, _path: &str) -> Option<u32> {
     None
   }
@@ -145,7 +145,7 @@ pub trait FileSystem {
   /// streaming `max_bytes` cap (`Some(limit)` rejects any file whose streamed
   /// size exceeds `limit`), and optional Unix destination permissions
   /// (`unix_mode`, masked to `0o777`; native Unix defaults to `0o600` when
-  /// `None`) (`BUG-037`). Returns the exact number of bytes copied.
+  /// `None`). Returns the exact number of bytes copied.
   fn copy_file_verified_bounded(
     &self,
     from: &str,

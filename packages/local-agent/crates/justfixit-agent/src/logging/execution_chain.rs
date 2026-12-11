@@ -1,5 +1,5 @@
-//! Tamper-evident `SHA-384` execution telemetry hash chain (`FEAT-021`,
-//! byte-for-byte aligned with `FEAT-019`'s `repair-api`
+//! Tamper-evident `SHA-384` execution telemetry hash chain (
+//! byte-for-byte aligned with's `repair-api`
 //! `packages/repair-api/src/services/execution-telemetry.ts`).
 //!
 //! Cryptographic & privacy invariants:

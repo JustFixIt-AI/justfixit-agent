@@ -1,6 +1,6 @@
 export type Verification = "passed" | "failed" | "pending";
 
-/** User-selectable or agent-recommended backup scope for fix execution (`FEAT-011`). */
+/** User-selectable or agent-recommended backup scope for fix execution. */
 export type BackupScope = "targeted_files" | "full_machine" | "skip_malware_safe";
 
 export interface BackupRecommendation {

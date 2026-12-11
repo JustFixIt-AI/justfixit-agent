@@ -63,19 +63,22 @@ fn fix_file_dry_run_produces_success_outcome() {
     code, stderr
   );
 
-  // stdout should be valid JSON with "Success" status
+  // stdout should be valid JSON dry-run preview report
   let outcome: serde_json::Value = serde_json::from_str(&stdout).expect(&format!(
     "stdout should be valid JSON.\nstdout: {}\nstderr: {}",
     stdout, stderr
   ));
 
   assert_eq!(
-    outcome["status"],
-    "Success",
-    "expected Success status.\nfull outcome: {}",
+    outcome["mode"],
+    "dry_run",
+    "expected dry_run mode.\nfull outcome: {}",
     serde_json::to_string_pretty(&outcome).unwrap()
   );
-  assert_eq!(outcome["rolled_back"], false);
+  assert_eq!(outcome["valid"], true);
+  assert_eq!(outcome["steps_total"], 2);
+  assert_eq!(outcome["validation_errors"], serde_json::json!([]));
+  assert_eq!(outcome["plan"].as_array().map(Vec::len), Some(2));
 }
 
 #[test]
@@ -97,11 +100,13 @@ fn fix_file_nonexistent_path_exits_with_error() {
 
 #[test]
 fn no_args_starts_daemon_briefly() {
-  // With no args, the agent starts the daemon. We can't let it run forever,
-  // so we just verify it starts without immediate panic by giving it a short
-  // timeout and checking it didn't exit with a crash code.
+  // With no args, the agent starts the daemon. Isolate HOME/USERPROFILE into a
+  // disposable tempdir so startup logs/state never pollute the invoking `$HOME`.
+  let fake_home = tempfile::tempdir().expect("create isolated fake home for daemon test");
   let bin = env!("CARGO_BIN_EXE_justfixit-agent");
   let child = Command::new(bin)
+        .env("HOME", fake_home.path())
+        .env("USERPROFILE", fake_home.path())
         .env("RUST_LOG", "error") // suppress noisy startup logs
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())

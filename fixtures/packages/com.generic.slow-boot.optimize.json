@@ -44,6 +44,11 @@
       },
       {
         "step": 2,
+        "op": "CHECK_REGISTRY exists 'HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'Current startup items will be analyzed and non-essential items disabled'",
         "on_fail": "CONTINUE"
       }
@@ -151,15 +156,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "2da76b87b70aa0003ca1914e8bacb01e927504e381457723a7154f1a44241e0350caee4e78d348474ad562a04fdd954d21833d658984faadc7bbb834ea49070a",
+      "signature": "16de64da9f1ccfab3b73635eecb1ce91d1cd9695f70a1d4c1cb15c563df8fe2440901dcb2961c15a8d288999670412dace49f779c34eed8811fdea65086ad101",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "2da76b87b70aa0003ca1914e8bacb01e927504e381457723a7154f1a44241e0350caee4e78d348474ad562a04fdd954d21833d658984faadc7bbb834ea49070a",
+      "signature": "16de64da9f1ccfab3b73635eecb1ce91d1cd9695f70a1d4c1cb15c563df8fe2440901dcb2961c15a8d288999670412dace49f779c34eed8811fdea65086ad101",
       "certificate": ""
     },
-    "content_hash": "sha256:5258f5b3b8b47b7d6495a30ef639b2f78e996b0ad8d831b32a1caa74f901a4c0",
+    "content_hash": "sha256:4e72be26c2af335ee93c6034f86ac40c8fd9b52379080935a0d7c3aa299785e8",
     "signature_format": "ed25519"
   }
 }

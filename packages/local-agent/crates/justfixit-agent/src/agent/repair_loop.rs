@@ -149,7 +149,7 @@ impl RepairLoop {
 
   /// Evaluate active verified `.jfxsig.gz` signature packs under
   /// `self.config.kill_switch_base_dir` against live indicators collected from
-  /// `system_state` plus `extra_indicators` (`FEAT-015`).
+  /// `system_state` plus `extra_indicators`.
   ///
   /// Returns `None` when `kill_switch_base_dir` is unset. Never panics or
   /// crashes the loop when active packs are corrupt, tampered, or missing.
@@ -181,7 +181,7 @@ impl RepairLoop {
 
   /// Returns `true` if a verified signature-pack match requires explicit user
   /// consent (and malware-safe backup-scope selection) rather than silent
-  /// background auto-execution (`FEAT-015`, `FEAT-011`, `BUG-036`).
+  /// background auto-execution.
   fn signature_match_requires_consent(m: &crate::cache::SignatureMatch) -> bool {
     matches!(
       m.category.to_ascii_lowercase().as_str(),
@@ -201,7 +201,7 @@ impl RepairLoop {
   /// Convert verified [`crate::cache::SignatureMatch`] hits into ranked
   /// [`FixCandidate`]s while respecting global `kill_switch.json` revocations,
   /// cached package Ed25519 verification, and mandatory user-consent /
-  /// malware-safe backup-scope boundaries (`FEAT-015`, `FEAT-011`, `BUG-036`).
+  /// malware-safe backup-scope boundaries.
   ///
   /// When multiple matched rules reference the same `fix_id`, merges them and
   /// promotes `tier_override` to `Some(SafetyTier::Consent)` if ANY rule
@@ -254,7 +254,7 @@ impl RepairLoop {
 
   /// Execute a single Observe -> Think -> Act -> Verify cycle against an
   /// explicit [`SystemState`] snapshot and optional `extra_indicators`
-  /// (`FEAT-015`), evaluating active verified signature packs alongside live
+  ///, evaluating active verified signature packs alongside live
   /// health metrics while preserving kill-switch, opt-in auto-fix, and
   /// malware-safe consent gates.
   pub async fn run_cycle_with_state(
@@ -641,7 +641,7 @@ impl RepairLoop {
     // across ALL candidates in the cycle (including non-signature router/resolver
     // candidates, even if the signature rule's own recommended package was
     // revoked) so silent background auto-execution never runs on a malware- or
-    // security-flagged endpoint cycle (`FEAT-015`, `FEAT-011`, `BUG-036`).
+    // security-flagged endpoint cycle.
     let cycle_requires_consent = sig_matches
       .iter()
       .any(Self::signature_match_requires_consent);
@@ -813,7 +813,7 @@ impl RepairLoop {
 
       match &action {
         RepairAction::Proposed { .. } => {
-          // ISSUE-006: Dry-run proposals never mutate durable StateStore outcomes.
+          // Dry-run proposals never mutate durable StateStore outcomes.
           fix_chain.push(FixAttempt {
             fix_id: candidate.fix_id.clone(),
             score: candidate.score,
@@ -1276,7 +1276,7 @@ impl RepairLoop {
     let action = match exec_result {
       Ok(outcome) if outcome.status == crate::ExecutionStatus::Success => {
         if self.config.dry_run {
-          // ISSUE-006: Dry-run never reports `FixApplied` so UI, state store,
+          // Dry-run never reports `FixApplied` so UI, state store,
           // and telemetry/learning never mistake a proposal for a real fix.
           info!(
               status = ?outcome.status,
@@ -1396,7 +1396,7 @@ impl RepairLoop {
       None => return,
     };
 
-    // ISSUE-006: Never record a dry-run proposal as an applied fix outcome in
+    // Never record a dry-run proposal as an applied fix outcome in
     // the RAG learning corpus so proposals cannot inflate real fix success rates.
     if matches!(action, RepairAction::Proposed { .. }) {
       debug!(
@@ -2297,7 +2297,7 @@ mod tests {
     );
 
     let action = repair_loop.run_once().await;
-    // ISSUE-006: Dry-run MUST emit `Proposed`, NEVER `FixApplied`, and MUST NOT
+    // Dry-run MUST emit `Proposed`, NEVER `FixApplied`, and MUST NOT
     // record a fake applied-fix outcome in the RAG corpus.
     assert!(
       matches!(action, RepairAction::Proposed { .. }),
@@ -2686,7 +2686,7 @@ mod tests {
     );
 
     let action = repair_loop.run_once().await;
-    // ISSUE-006: dry_run emits Proposed and does NOT record a fake applied outcome.
+    // dry_run emits Proposed and does NOT record a fake applied outcome.
     let (outcome, decision) = match action {
       RepairAction::Proposed { outcome, decision } => (outcome, decision),
       other => panic!("expected Proposed in dry_run, got {:?}", other),
@@ -4275,7 +4275,7 @@ mod tests {
     );
   }
 
-  /// FEAT-015: `RepairLoop` evaluates active verified `.jfxsig.gz` packs
+  /// `RepairLoop` evaluates active verified `.jfxsig.gz` packs
   /// against live `SystemState` observations, surfaces malware/security
   /// findings as `ConsentRequired` (never silently auto-executing malware fixes
   /// without user consent & malware-safe backup scope), honors `kill_switch.json`

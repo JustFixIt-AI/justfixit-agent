@@ -26,15 +26,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "5d383c02da0250ac5707a62fc55f3dbc5d6f8595f3ed217561af65df761b854fa37dabe525bc37e397943f9da073e303c6f7ad6b3bea777e61cee0a92e2db30e",
-      "certificate": "production-ed25519-vendor-windows-clock-sync-fix"
+      "signature": "9f1777ec2a21c318bcae51341db8bb461d38c22aa05ae9721c521ab95b1be7eb72e01b4a0ac6ee65965db3f9da19167a35a2d312bba03c8c500a2755c72f4d05",
+      "certificate": ""
     },
     "platform": {
       "signer": "platform.justfixit.ai",
-      "signature": "5d383c02da0250ac5707a62fc55f3dbc5d6f8595f3ed217561af65df761b854fa37dabe525bc37e397943f9da073e303c6f7ad6b3bea777e61cee0a92e2db30e",
-      "certificate": "production-ed25519-platform-windows-clock-sync-fix"
+      "signature": "9f1777ec2a21c318bcae51341db8bb461d38c22aa05ae9721c521ab95b1be7eb72e01b4a0ac6ee65965db3f9da19167a35a2d312bba03c8c500a2755c72f4d05",
+      "certificate": ""
     },
-    "content_hash": "sha256:31ef024479f39219dee0455aef561a8cb8e37461bd18aded6f6fa7562f0c1c92"
+    "content_hash": "sha256:bb1652b54279faf96e74c60c35cc4edfbfd1bbc76fd2f34d6c739d82b753ec88"
   },
   "diagnostics": {
     "detection_rules": [
@@ -48,53 +48,65 @@
   ],
   "execution": {
     "pre_flight": [
-      "LOG 'Enabling and restarting Windows Time (W32Time) service'"
+      {
+        "step": 1,
+        "op": "LOG 'Enabling and restarting Windows Time (W32Time) service'",
+        "on_fail": "CONTINUE"
+      }
     ],
     "steps": [
       {
         "step": 1,
-        "action": "ENABLE_SERVICE 'W32Time'",
+        "op": "ENABLE_SERVICE 'W32Time'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 30
       },
       {
         "step": 2,
-        "action": "RESTART_SERVICE 'W32Time'",
+        "op": "RESTART_SERVICE 'W32Time'",
         "on_fail": "ROLLBACK",
         "timeout_seconds": 30
       },
       {
         "step": 3,
-        "action": "WAIT 2",
+        "op": "WAIT 2",
         "on_fail": "CONTINUE"
       },
       {
         "step": 4,
-        "action": "VERIFY CHECK_SERVICE status 'W32Time' == 'running' ON_FAIL ROLLBACK",
+        "op": "VERIFY CHECK_SERVICE status 'W32Time' == 'running' ON_FAIL ROLLBACK",
         "on_fail": "ROLLBACK"
       },
       {
         "step": 5,
-        "action": "LOG 'Windows Time service is enabled and running'",
+        "op": "LOG 'Windows Time service is enabled and running'",
         "on_fail": "CONTINUE"
       }
     ],
     "post_flight": [
-      "VERIFY CHECK_SERVICE status 'W32Time' == 'running' ON_FAIL LOG_WARNING",
-      "LOG 'Automatic Windows Time synchronization is now active.'"
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'W32Time' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Automatic Windows Time synchronization is now active.'",
+        "on_fail": "CONTINUE"
+      }
     ]
   },
   "rollback": {
     "steps": [
       {
         "step": 1,
-        "action": "START_SERVICE 'W32Time'",
+        "op": "START_SERVICE 'W32Time'",
         "on_fail": "LOG_WARNING",
         "timeout_seconds": 30
       },
       {
         "step": 2,
-        "action": "LOG 'Rollback complete - Windows Time service started'",
+        "op": "LOG 'Rollback complete - Windows Time service started'",
         "on_fail": "CONTINUE"
       }
     ]

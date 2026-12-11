@@ -39,6 +39,11 @@
         "step": 1,
         "op": "LOG 'Refreshing macOS Dock and Launchpad process'",
         "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_PROCESS running 'Dock'",
+        "on_fail": "CONTINUE"
       }
     ],
     "steps": [
@@ -105,15 +110,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "af63b3a1bee0316f10ac1d758a37fa8e27d1506f758fa9ea98a4fc2a172720ffab5345d3b5dcec80d7037c142225f8e81a9d2bcadc587a3b9ac03f68aa238301",
+      "signature": "a7f17c8187d1630f9285a94996e9d45c5d0c6dbad45bfeb41ab27ce8cf526f2de2a25f404981a67a28f20163e3082d4f98464aec6f32d53ff0466e2e45b2dd00",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "af63b3a1bee0316f10ac1d758a37fa8e27d1506f758fa9ea98a4fc2a172720ffab5345d3b5dcec80d7037c142225f8e81a9d2bcadc587a3b9ac03f68aa238301",
+      "signature": "a7f17c8187d1630f9285a94996e9d45c5d0c6dbad45bfeb41ab27ce8cf526f2de2a25f404981a67a28f20163e3082d4f98464aec6f32d53ff0466e2e45b2dd00",
       "certificate": ""
     },
-    "content_hash": "sha256:89950b386059eec8c955f66d57e2cdef2febee149dfb5c35b7765ed72611b506",
+    "content_hash": "sha256:d996cc62b89bdfa1787391b1b27ba18dad4c462cfc885fe62c79303f358d0685",
     "signature_format": "ed25519"
   }
 }

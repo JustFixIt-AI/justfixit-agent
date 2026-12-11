@@ -42,6 +42,11 @@
       },
       {
         "step": 2,
+        "op": "CHECK_NETWORK connectivity '8.8.8.8'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'Wi-Fi will be temporarily disconnected. You will need to reconnect to your network.'",
         "on_fail": "CONTINUE"
       }
@@ -127,15 +132,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "63fd70e04085d26a96b215c993f6dd523ee8fea52243529efdc123848b572c60d8c48ea1165711dd683ba99aae592a1a3a1fc3313c7e8a3723705c711dc9c10b",
+      "signature": "eb46d2960ec0d78f8d2e31052faaae2a6184efc3b2203ebbc156275747ca9007f5ebd52cb0feab481a74c7a1cb05a802ef0646ab150329290ad8e0a2ba2b6607",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "63fd70e04085d26a96b215c993f6dd523ee8fea52243529efdc123848b572c60d8c48ea1165711dd683ba99aae592a1a3a1fc3313c7e8a3723705c711dc9c10b",
+      "signature": "eb46d2960ec0d78f8d2e31052faaae2a6184efc3b2203ebbc156275747ca9007f5ebd52cb0feab481a74c7a1cb05a802ef0646ab150329290ad8e0a2ba2b6607",
       "certificate": ""
     },
-    "content_hash": "sha256:6eb335d54813d45d1365073020343864e79b19c5de568ec82caac4c56be01c6f",
+    "content_hash": "sha256:117d5f02c79664d27cd4e3cc2081143c547a76e962385ab0bb6b794d4275f9d0",
     "signature_format": "ed25519"
   }
 }

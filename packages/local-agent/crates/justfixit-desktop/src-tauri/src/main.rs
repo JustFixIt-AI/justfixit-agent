@@ -11,7 +11,8 @@
 #![allow(clippy::single_match_else)]
 #![allow(clippy::uninlined_format_args)]
 #![allow(clippy::unused_self)]
-#![allow(clippy::unwrap_used)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+#![cfg_attr(test, allow(clippy::unwrap_used))]
 #![allow(clippy::redundant_closure)]
 #![allow(clippy::significant_drop_tightening)]
 #![allow(clippy::struct_excessive_bools)]
@@ -818,7 +819,7 @@ fn resolve_release_agent_binary_path_with_keys(
   let bundled = desktop_exe.and_then(|exe| bundled_helper_candidate(exe, agent_file));
 
   if installed.exists() {
-    // BUG-018: an installed agent only wins when its binary signature AND
+    // An installed agent only wins when its binary signature AND
     // domain-separated signed release record verify, bind the exact SHA-256 +
     // platform, meet the bundled version floor, and satisfy the monotonic
     // high-water-mark floor. If verification fails and no bundled helper
@@ -983,7 +984,7 @@ mod helper_path_tests {
     // Release resolver prefers ~/.justfixit/bin/<agent> ONLY when present AND
     // its binary signature + domain-separated signed release record verify,
     // bind the binary SHA-256 + platform, meet the bundled version floor, and
-    // satisfy the monotonic per-user high-water-mark (BUG-018).
+    // satisfy the monotonic per-user high-water-mark.
     use ed25519_dalek::{Signer, SigningKey};
     use sha2::{Digest, Sha256};
 

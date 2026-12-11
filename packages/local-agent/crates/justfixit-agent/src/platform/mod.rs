@@ -124,7 +124,7 @@ const MAX_REGISTRY_KEY_LEN: usize = 512;
 const MAX_REGISTRY_VALUE_NAME_LEN: usize = 256;
 
 /// Strictly validate a local Windows registry key path and value name before
-/// passing them to `reg.exe` (BUG-027).
+/// passing them to `reg.exe`.
 ///
 /// Enforces:
 /// - Local hive allowlist (`HKCU\`, `HKLM\`, `HKCR\`, `HKU\`, `HKCC\` and long forms)

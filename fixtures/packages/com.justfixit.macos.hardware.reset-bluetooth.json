@@ -41,6 +41,11 @@
       },
       {
         "step": 2,
+        "op": "CHECK_SERVICE status 'com.apple.bluetoothd'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
         "op": "LOG 'All paired Bluetooth devices will need to be re-paired after this fix'",
         "on_fail": "CONTINUE"
       }
@@ -157,15 +162,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "0a77a8e8d5905563f3006f9823e7125c7d09f5ef90e9bde39e8d8996b90673018da2209ec7434afe3bb579254c0ac0b110f9494cd16b3bfc0b781689164f9308",
+      "signature": "fe3c2df89e0af8e15e36572132b4fddfba974f4db901e2a9d24e22126025c1906963b5bd109db128a1fa0e7311233e8caa80cb4270b572c2dd2873392069f701",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "0a77a8e8d5905563f3006f9823e7125c7d09f5ef90e9bde39e8d8996b90673018da2209ec7434afe3bb579254c0ac0b110f9494cd16b3bfc0b781689164f9308",
+      "signature": "fe3c2df89e0af8e15e36572132b4fddfba974f4db901e2a9d24e22126025c1906963b5bd109db128a1fa0e7311233e8caa80cb4270b572c2dd2873392069f701",
       "certificate": ""
     },
-    "content_hash": "sha256:38cda614a706439b9df92a9496dc7035d0c031abc7f224f126c5743c4068e929",
+    "content_hash": "sha256:efa8021d44902944d5134670bd13decc00f81baba501a3b594081d76c24f275a",
     "signature_format": "ed25519"
   }
 }

@@ -1,4 +1,5 @@
-#![allow(clippy::unwrap_used)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+#![cfg_attr(test, allow(clippy::unwrap_used))]
 #![allow(clippy::panic)]
 #![allow(clippy::collapsible_if)]
 // Suppress pedantic clippy lints — will be fixed incrementally in future passes

@@ -31,7 +31,7 @@ impl ElevationProfile {
 }
 
 /// World- or per-user-writable POSIX temporary roots that must NEVER trigger
-/// pure-system root elevation (BUG-027).
+/// pure-system root elevation.
 const WORLD_OR_USER_WRITABLE_POSIX_TMP_PREFIXES: &[&str] = &[
   "/var/tmp",
   "/private/var/tmp",

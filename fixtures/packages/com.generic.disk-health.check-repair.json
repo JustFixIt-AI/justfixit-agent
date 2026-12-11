@@ -46,6 +46,16 @@
       },
       {
         "step": 2,
+        "op": "CHECK_DISK space C: 1",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_FILE exists 'C:\\Windows\\System32\\sfc.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
         "op": "LOG 'This process may take 20-30 minutes. Do not power off the computer.'",
         "on_fail": "CONTINUE"
       }
@@ -154,15 +164,15 @@
   "signatures": {
     "vendor": {
       "signer": "justfixit.ai",
-      "signature": "5cec04ec8b078a6945eb42c49316c07f4b65b6f897fb1bf75256fda205e0bf679fabd1ad5264e7bdd9d8f439d01c6f1a957751195778f247bf45d6278a8ded08",
+      "signature": "4500608a1eed7d065675be94d60714170ddc7f597092a20b2872e5e67dd94717ef722ec46f7ab13ec50516ebee0aa1f0238cbd4215ec1bb6572a70faed6d3405",
       "certificate": ""
     },
     "platform": {
       "signer": "justfixit.ai",
-      "signature": "5cec04ec8b078a6945eb42c49316c07f4b65b6f897fb1bf75256fda205e0bf679fabd1ad5264e7bdd9d8f439d01c6f1a957751195778f247bf45d6278a8ded08",
+      "signature": "4500608a1eed7d065675be94d60714170ddc7f597092a20b2872e5e67dd94717ef722ec46f7ab13ec50516ebee0aa1f0238cbd4215ec1bb6572a70faed6d3405",
       "certificate": ""
     },
-    "content_hash": "sha256:28a9c974cd9e393786472faa65f81877c292335cfac980aa32751efb29643410",
+    "content_hash": "sha256:89c64709975f6e70e312655c27652e6b53ce6da7be85fc572b8949396edd1d28",
     "signature_format": "ed25519"
   }
 }

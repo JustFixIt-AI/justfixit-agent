@@ -1,8 +1,8 @@
 /**
  * Pure billing state types and deterministic transitions shared by
  * `BillingStore` (`src/lib/stores/billing.svelte.ts`), kept framework-free so
- * `node --test` can verify sign-out reset and plan-label invariants directly
- * (`BUG-043`).
+ * `node --test` can verify sign-out reset and plan-label invariants directly.
+ *
  */
 
 export interface BillingInfo {
@@ -30,7 +30,7 @@ const PLAN_LABELS: Record<string, string> = {
 /**
  * Reset all billing fields to their signed-out baseline so a previous user's
  * tier, billing-portal eligibility, or error banner can never flash or persist
- * after sign-out or permanent token expiry (`BUG-043`).
+ * after sign-out or permanent token expiry.
  */
 export function clearBillingState(target: BillingStateFields): void {
   target.info = null;

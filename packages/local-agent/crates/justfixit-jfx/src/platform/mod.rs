@@ -5,10 +5,19 @@
 
 pub mod linux;
 pub mod macos;
+pub mod system_tool_policy;
 pub mod windows;
 
 // Re-export the canonical JfxOperation from the operations module.
 pub use crate::operations::JfxOperation;
+pub use system_tool_policy::{
+  CRITICAL_PROCESSES, CRITICAL_REGISTRY_PATTERNS, CRITICAL_SERVICES, MAX_CHKNTFS_TIMEOUT_SECONDS,
+  MAX_SYSTEM_TOOL_ARGS, MIN_DELETE_REGISTRY_SEGMENTS, POWER_OR_RUNLEVEL_SYSTEMD_TARGETS,
+  is_critical_process, is_critical_registry_target, is_critical_service,
+  is_forbidden_systemd_target, is_protected_systemd_unit, is_transient_stop_exempt_service,
+  normalize_service_name, validate_delete_registry_target, validate_set_registry_target,
+  validate_system_tool_invocation,
+};
 
 /// A concrete platform command ready for execution.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -402,8 +411,11 @@ pub fn validate_windows_path_arg(path: &str) -> Result<&str, TranslateError> {
   Ok(path)
 }
 
-/// Validate a Windows registry key path for `reg.exe` (must start with a known hive and
-/// contain no control characters or leading option flags).
+/// Validate a Windows registry key path for `reg.exe`.
+///
+/// Requires a known Windows hive prefix, rejects control characters, leading
+/// option flags, forward slashes, `..` traversal segments, trailing separators,
+/// and empty/whitespace-only segments (`\\`, `\/`, `HKLM\ \SYSTEM`).
 pub fn validate_windows_registry_path(path: &str) -> Result<&str, TranslateError> {
   const ALLOWED_HIVES: &[&str] = &[
     "HKLM\\",
@@ -420,10 +432,16 @@ pub fn validate_windows_registry_path(path: &str) -> Result<&str, TranslateError
   let upper = path.to_ascii_uppercase();
   if path.is_empty()
     || path.len() > 512
+    || path.trim() != path
     || path.starts_with('/')
     || path.starts_with('-')
+    || path.contains('/')
+    || path.ends_with('\\')
     || path.chars().any(char::is_control)
     || !ALLOWED_HIVES.iter().any(|h| upper.starts_with(h))
+    || path
+      .split('\\')
+      .any(|seg| seg.trim().is_empty() || seg.trim() == "..")
   {
     return Err(TranslateError::InvalidArgument(format!(
       "invalid Windows registry path: {path}"

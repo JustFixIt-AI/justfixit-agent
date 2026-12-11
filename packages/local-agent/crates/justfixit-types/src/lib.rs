@@ -269,7 +269,7 @@ pub struct FixStep {
   ts(export, export_to = "../../../../shared-types/src/generated/")
 )]
 pub enum StepAction {
-  /// Run a shell command
+  /// Run a constrained system tool command (argv-only; never a shell)
   Command { cmd: String, args: Vec<String> },
   /// Write content to a file
   WriteFile { path: String, content: String },
@@ -363,7 +363,10 @@ pub struct SnapshotInfo {
 // ---------------------------------------------------------------------------
 
 /// Wire-format JFX package matching the canonical JSON Schema.
-/// Use `From` conversions to translate between this and the domain `JfxPackage`.
+///
+/// Use `TryFrom<WireJfxPackage>` to convert into a domain `JfxPackage` (failing
+/// closed on forbidden or unsupported operations) and `From<JfxPackage>` to
+/// serialize back to wire format.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS))]
 #[cfg_attr(
@@ -638,43 +641,214 @@ impl From<FailurePolicy> for WireOnFail {
   }
 }
 
-fn wire_step_to_fix_step(ws: &WireJfxStep) -> FixStep {
-  let args = ws.args.clone().unwrap_or_default();
-  let action = match ws.op.as_str() {
-    "RUN_COMMAND" => StepAction::Command {
-      cmd: args.get("cmd").cloned().unwrap_or_default(),
-      args: args
-        .get("args")
-        .map(|a| a.split_whitespace().map(String::from).collect())
-        .unwrap_or_default(),
-    },
+/// Error returned when converting a [`WireJfxPackage`] or [`WireJfxStep`] into
+/// domain execution types fails closed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WireConversionError {
+  /// The wire step requested `RUN_COMMAND` (forbidden arbitrary shell execution).
+  #[error("step {step}: forbidden wire operation '{op}' is not permitted")]
+  ForbiddenOperation { step: u32, op: String },
+  /// The wire step operation is not a recognized typed domain operation.
+  #[error("step {step}: unsupported wire operation '{op}'")]
+  UnsupportedOperation { step: u32, op: String },
+  /// A required argument for a typed wire operation is missing or blank.
+  #[error("step {step} ({op}): missing required argument '{arg}'")]
+  MissingRequiredArg {
+    step: u32,
+    op: String,
+    arg: &'static str,
+  },
+  /// An argument for a typed wire operation failed safety/shape validation.
+  #[error("step {step} ({op}): invalid argument '{arg}': {reason}")]
+  InvalidArg {
+    step: u32,
+    op: String,
+    arg: &'static str,
+    reason: &'static str,
+  },
+}
+
+fn require_non_empty_arg(
+  ws: &WireJfxStep,
+  args: &IndexMap<String, String>,
+  key: &'static str,
+) -> Result<String, WireConversionError> {
+  let Some(value) = args.get(key) else {
+    return Err(WireConversionError::MissingRequiredArg {
+      step: ws.step,
+      op: ws.op.clone(),
+      arg: key,
+    });
+  };
+  let trimmed = value.trim();
+  if trimmed.is_empty() {
+    return Err(WireConversionError::MissingRequiredArg {
+      step: ws.step,
+      op: ws.op.clone(),
+      arg: key,
+    });
+  }
+  Ok(trimmed.to_string())
+}
+
+/// Shell and script interpreters that wire `RUN_SYSTEM_TOOL` must never invoke.
+const FORBIDDEN_WIRE_SHELL_INTERPRETERS: &[&str] = &[
+  "sh",
+  "bash",
+  "zsh",
+  "dash",
+  "fish",
+  "csh",
+  "tcsh",
+  "ksh",
+  "cmd",
+  "powershell",
+  "pwsh",
+  "wscript",
+  "cscript",
+  "mshta",
+  "osascript",
+];
+
+fn is_forbidden_run_command_op(op: &str) -> bool {
+  op.split_whitespace()
+    .next()
+    .is_some_and(|head| head.eq_ignore_ascii_case("RUN_COMMAND"))
+}
+
+fn reject_forbidden_run_command(steps: &[WireJfxStep]) -> Result<(), WireConversionError> {
+  for ws in steps {
+    if is_forbidden_run_command_op(&ws.op) {
+      return Err(WireConversionError::ForbiddenOperation {
+        step: ws.step,
+        op: ws.op.clone(),
+      });
+    }
+  }
+  Ok(())
+}
+
+fn validate_wire_system_tool(ws: &WireJfxStep, raw_tool: &str) -> Result<(), WireConversionError> {
+  if raw_tool
+    .chars()
+    .any(|c| c.is_whitespace() || c.is_control())
+  {
+    return Err(WireConversionError::InvalidArg {
+      step: ws.step,
+      op: ws.op.clone(),
+      arg: "tool",
+      reason: "tool identifier must not contain whitespace or control characters",
+    });
+  }
+  if raw_tool.contains('/') || raw_tool.contains('\\') {
+    return Err(WireConversionError::InvalidArg {
+      step: ws.step,
+      op: ws.op.clone(),
+      arg: "tool",
+      reason: "tool identifier must be a bare executable name without path separators",
+    });
+  }
+  if raw_tool.starts_with('-') {
+    return Err(WireConversionError::InvalidArg {
+      step: ws.step,
+      op: ws.op.clone(),
+      arg: "tool",
+      reason: "tool identifier must not start with '-'",
+    });
+  }
+  let lower = raw_tool.to_ascii_lowercase();
+  let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+  if FORBIDDEN_WIRE_SHELL_INTERPRETERS.contains(&stem) {
+    return Err(WireConversionError::InvalidArg {
+      step: ws.step,
+      op: ws.op.clone(),
+      arg: "tool",
+      reason: "shell and script interpreters are forbidden in RUN_SYSTEM_TOOL",
+    });
+  }
+  Ok(())
+}
+
+fn wire_step_to_fix_step(ws: &WireJfxStep) -> Result<FixStep, WireConversionError> {
+  let empty_args = IndexMap::new();
+  let args = ws.args.as_ref().unwrap_or(&empty_args);
+  let op_trimmed = ws.op.trim();
+
+  // Explicitly fail closed on `RUN_COMMAND` (arbitrary shell/command execution is forbidden).
+  if is_forbidden_run_command_op(op_trimmed) {
+    return Err(WireConversionError::ForbiddenOperation {
+      step: ws.step,
+      op: ws.op.clone(),
+    });
+  }
+
+  let action = match op_trimmed {
+    "RUN_SYSTEM_TOOL" => {
+      let raw_tool = args
+        .get("tool")
+        .or_else(|| args.get("cmd"))
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| WireConversionError::MissingRequiredArg {
+          step: ws.step,
+          op: ws.op.clone(),
+          arg: "tool",
+        })?;
+      validate_wire_system_tool(ws, raw_tool)?;
+      StepAction::Command {
+        cmd: raw_tool.to_string(),
+        args: args
+          .get("args")
+          .map(|a| a.split_whitespace().map(String::from).collect())
+          .unwrap_or_default(),
+      }
+    }
     "WRITE_FILE" => StepAction::WriteFile {
-      path: args.get("path").cloned().unwrap_or_default(),
+      path: require_non_empty_arg(ws, args, "path")?,
       content: args.get("content").cloned().unwrap_or_default(),
     },
     "DELETE_FILE" | "DELETE_PATH" => StepAction::DeletePath {
-      path: args.get("path").cloned().unwrap_or_default(),
+      path: require_non_empty_arg(ws, args, "path")?,
     },
     "RESTART_SERVICE" => StepAction::RestartService {
-      name: args.get("name").cloned().unwrap_or_default(),
+      name: require_non_empty_arg(ws, args, "name")?,
     },
-    "REGISTRY_SET" => StepAction::RegistrySet {
-      key: args.get("key").cloned().unwrap_or_default(),
-      value_name: args.get("value_name").cloned().unwrap_or_default(),
+    "REGISTRY_SET" | "SET_REGISTRY" => StepAction::RegistrySet {
+      key: require_non_empty_arg(ws, args, "key")?,
+      value_name: require_non_empty_arg(ws, args, "value_name")?,
       value: args.get("value").cloned().unwrap_or_default(),
     },
-    other => StepAction::Command {
-      cmd: other.to_string(),
-      args: args.values().cloned().collect(),
-    },
+    _ => {
+      return Err(WireConversionError::UnsupportedOperation {
+        step: ws.step,
+        op: ws.op.clone(),
+      });
+    }
   };
 
-  FixStep {
+  Ok(FixStep {
     order: ws.step,
-    description: format!("{} step {}", ws.op, ws.step),
+    description: format!("{op_trimmed} step {}", ws.step),
     action,
     timeout_seconds: ws.timeout_seconds.unwrap_or(30),
     on_fail: ws.on_fail.into(),
+  })
+}
+
+impl TryFrom<&WireJfxStep> for FixStep {
+  type Error = WireConversionError;
+
+  fn try_from(ws: &WireJfxStep) -> Result<Self, Self::Error> {
+    wire_step_to_fix_step(ws)
+  }
+}
+
+impl TryFrom<WireJfxStep> for FixStep {
+  type Error = WireConversionError;
+
+  fn try_from(ws: WireJfxStep) -> Result<Self, Self::Error> {
+    wire_step_to_fix_step(&ws)
   }
 }
 
@@ -682,11 +856,11 @@ fn fix_step_to_wire_step(fs: &FixStep) -> WireJfxStep {
   let (op, args) = match &fs.action {
     StepAction::Command { cmd, args: a } => {
       let mut m = IndexMap::new();
-      m.insert("cmd".to_string(), cmd.clone());
+      m.insert("tool".to_string(), cmd.clone());
       if !a.is_empty() {
         m.insert("args".to_string(), a.join(" "));
       }
-      ("RUN_COMMAND".to_string(), m)
+      ("RUN_SYSTEM_TOOL".to_string(), m)
     }
     StepAction::WriteFile { path, content } => {
       let mut m = IndexMap::new();
@@ -727,8 +901,21 @@ fn fix_step_to_wire_step(fs: &FixStep) -> WireJfxStep {
   }
 }
 
-impl From<WireJfxPackage> for JfxPackage {
-  fn from(w: WireJfxPackage) -> Self {
+impl TryFrom<WireJfxPackage> for JfxPackage {
+  type Error = WireConversionError;
+
+  fn try_from(w: WireJfxPackage) -> Result<Self, Self::Error> {
+    if let Some(pre) = &w.execution.pre_flight {
+      reject_forbidden_run_command(pre)?;
+    }
+    if let Some(post) = &w.execution.post_flight {
+      reject_forbidden_run_command(post)?;
+    }
+    reject_forbidden_run_command(&w.rollback.steps)?;
+    if let Some(verify) = &w.verification.verification_steps {
+      reject_forbidden_run_command(verify)?;
+    }
+
     let id = Uuid::new_v5(&JFX_UUID_NAMESPACE, w.package_id.as_bytes());
     let tier = w.metadata.tier.map_or(FixTier::Community, FixTier::from);
     let steps: Vec<FixStep> = w
@@ -736,7 +923,7 @@ impl From<WireJfxPackage> for JfxPackage {
       .steps
       .iter()
       .map(wire_step_to_fix_step)
-      .collect();
+      .collect::<Result<Vec<_>, _>>()?;
     let on_fail = steps
       .first()
       .map_or(FailurePolicy::Rollback, |s| s.on_fail.clone());
@@ -749,7 +936,7 @@ impl From<WireJfxPackage> for JfxPackage {
       })
       .collect();
 
-    JfxPackage {
+    Ok(JfxPackage {
       id,
       name: w.metadata.name,
       version: w.version,
@@ -766,7 +953,7 @@ impl From<WireJfxPackage> for JfxPackage {
       steps,
       on_fail,
       sha256: w.signatures.content_hash,
-    }
+    })
   }
 }
 
@@ -876,7 +1063,7 @@ mod wire_tests {
                 ],
                 "steps": [
                     {"step": 1, "op": "RESTART_SERVICE", "args": {"name": "spooler"}, "on_fail": "ROLLBACK", "timeout_seconds": 30},
-                    {"step": 2, "op": "RUN_COMMAND", "args": {"cmd": "ipconfig", "args": "/flushdns"}, "on_fail": "ABORT"}
+                    {"step": 2, "op": "RUN_SYSTEM_TOOL", "args": {"tool": "ipconfig", "args": "/flushdns"}, "on_fail": "ABORT"}
                 ],
                 "post_flight": [
                     {"step": 1, "op": "LOG", "args": {"message": "Done"}, "on_fail": "CONTINUE"}
@@ -915,7 +1102,7 @@ mod wire_tests {
   fn wire_to_domain_conversion() {
     let wire: WireJfxPackage =
       serde_json::from_str(sample_wire_json()).expect("failed to deserialize");
-    let domain: JfxPackage = wire.into();
+    let domain = JfxPackage::try_from(wire).expect("typed wire package must convert");
 
     let expected_id = Uuid::new_v5(&JFX_UUID_NAMESPACE, b"com.example.test-fix");
     assert_eq!(domain.id, expected_id);
@@ -947,14 +1134,229 @@ mod wire_tests {
     let original_name = wire.metadata.name.clone();
     let original_hash = wire.signatures.content_hash.clone();
 
-    let domain: JfxPackage = wire.into();
+    let domain = JfxPackage::try_from(wire).expect("typed wire package must convert");
     let back: WireJfxPackage = domain.into();
 
     assert_eq!(back.metadata.name, original_name);
     assert_eq!(back.signatures.content_hash, original_hash);
     assert_eq!(back.execution.steps.len(), 2);
     assert_eq!(back.execution.steps[0].op, "RESTART_SERVICE");
-    assert_eq!(back.execution.steps[1].op, "RUN_COMMAND");
+    assert_eq!(back.execution.steps[1].op, "RUN_SYSTEM_TOOL");
+    assert_eq!(
+      back.execution.steps[1]
+        .args
+        .as_ref()
+        .and_then(|m| m.get("tool"))
+        .map(String::as_str),
+      Some("ipconfig")
+    );
+  }
+
+  #[test]
+  fn rejects_wire_run_command_operation() {
+    for forbidden_op in ["RUN_COMMAND", "run_command", "RUN_COMMAND echo hi"] {
+      let mut wire: WireJfxPackage =
+        serde_json::from_str(sample_wire_json()).expect("failed to deserialize");
+      let mut args = IndexMap::new();
+      args.insert("cmd".to_string(), "sh".to_string());
+      args.insert("args".to_string(), "-c id".to_string());
+      wire.execution.steps = vec![WireJfxStep {
+        step: 1,
+        op: forbidden_op.to_string(),
+        args: Some(args),
+        capture: None,
+        timeout_seconds: Some(15),
+        on_fail: WireOnFail::Abort,
+      }];
+
+      let err = JfxPackage::try_from(wire).expect_err("RUN_COMMAND must fail closed");
+      assert_eq!(
+        err,
+        WireConversionError::ForbiddenOperation {
+          step: 1,
+          op: forbidden_op.to_string(),
+        }
+      );
+    }
+  }
+
+  #[test]
+  fn rejects_unknown_wire_operation_without_command_fallback() {
+    for unknown_op in ["EXEC_SHELL", "EVAL", "BASH", "", "UNKNOWN_FUTURE_OP"] {
+      let step = WireJfxStep {
+        step: 2,
+        op: unknown_op.to_string(),
+        args: Some(IndexMap::from([("x".to_string(), "y".to_string())])),
+        capture: None,
+        timeout_seconds: Some(10),
+        on_fail: WireOnFail::Abort,
+      };
+      let err = FixStep::try_from(&step).expect_err("unknown wire op must fail closed");
+      assert_eq!(
+        err,
+        WireConversionError::UnsupportedOperation {
+          step: 2,
+          op: unknown_op.to_string(),
+        }
+      );
+    }
+  }
+
+  #[test]
+  fn rejects_typed_wire_ops_missing_or_invalid_args() {
+    let missing_tool = WireJfxStep {
+      step: 1,
+      op: "RUN_SYSTEM_TOOL".to_string(),
+      args: None,
+      capture: None,
+      timeout_seconds: None,
+      on_fail: WireOnFail::Abort,
+    };
+    assert_eq!(
+      FixStep::try_from(&missing_tool).expect_err("missing tool must fail"),
+      WireConversionError::MissingRequiredArg {
+        step: 1,
+        op: "RUN_SYSTEM_TOOL".to_string(),
+        arg: "tool",
+      }
+    );
+
+    let shell_like_tool = WireJfxStep {
+      step: 1,
+      op: "RUN_SYSTEM_TOOL".to_string(),
+      args: Some(IndexMap::from([(
+        "tool".to_string(),
+        "cmd /c whoami".to_string(),
+      )])),
+      capture: None,
+      timeout_seconds: None,
+      on_fail: WireOnFail::Abort,
+    };
+    assert!(matches!(
+      FixStep::try_from(&shell_like_tool),
+      Err(WireConversionError::InvalidArg { arg: "tool", .. })
+    ));
+
+    let missing_path = WireJfxStep {
+      step: 3,
+      op: "DELETE_FILE".to_string(),
+      args: Some(IndexMap::from([("path".to_string(), "   ".to_string())])),
+      capture: None,
+      timeout_seconds: None,
+      on_fail: WireOnFail::Rollback,
+    };
+    assert_eq!(
+      FixStep::try_from(&missing_path).expect_err("blank path must fail"),
+      WireConversionError::MissingRequiredArg {
+        step: 3,
+        op: "DELETE_FILE".to_string(),
+        arg: "path",
+      }
+    );
+  }
+
+  #[test]
+  fn converts_all_supported_typed_wire_operations() {
+    let cases = [
+      (
+        "DELETE_FILE",
+        IndexMap::from([("path".to_string(), "/tmp/cache.tmp".to_string())]),
+      ),
+      (
+        "WRITE_FILE",
+        IndexMap::from([
+          ("path".to_string(), "/tmp/cfg.ini".to_string()),
+          ("content".to_string(), "ok=1".to_string()),
+        ]),
+      ),
+      (
+        "REGISTRY_SET",
+        IndexMap::from([
+          ("key".to_string(), r"HKCU\Software\Example".to_string()),
+          ("value_name".to_string(), "Enabled".to_string()),
+          ("value".to_string(), "1".to_string()),
+        ]),
+      ),
+    ];
+    for (step_num, (op, args)) in (1_u32..).zip(cases) {
+      let step = WireJfxStep {
+        step: step_num,
+        op: op.to_string(),
+        args: Some(args),
+        capture: None,
+        timeout_seconds: Some(20),
+        on_fail: WireOnFail::Rollback,
+      };
+      let converted = FixStep::try_from(&step).expect("supported typed op must convert");
+      assert_eq!(converted.timeout_seconds, 20);
+    }
+  }
+
+  #[test]
+  fn rejects_paths_flags_and_shell_interpreters_in_run_system_tool() {
+    for forbidden_tool in [
+      "/bin/sh",
+      "cmd.exe",
+      "CMD.EXE",
+      "powershell.exe",
+      "pwsh",
+      "bash",
+      "osascript",
+      "../tool",
+      r"C:\Windows\System32\ipconfig.exe",
+      "-flag",
+    ] {
+      let step = WireJfxStep {
+        step: 1,
+        op: "RUN_SYSTEM_TOOL".to_string(),
+        args: Some(IndexMap::from([(
+          "tool".to_string(),
+          forbidden_tool.to_string(),
+        )])),
+        capture: None,
+        timeout_seconds: Some(10),
+        on_fail: WireOnFail::Abort,
+      };
+      let err =
+        FixStep::try_from(&step).expect_err(&format!("tool '{forbidden_tool}' must be rejected"));
+      assert!(
+        matches!(err, WireConversionError::InvalidArg { arg: "tool", .. }),
+        "expected InvalidArg for '{forbidden_tool}', got {err:?}"
+      );
+    }
+  }
+
+  #[test]
+  fn rejects_run_command_in_preflight_postflight_rollback_and_verification() {
+    let forbidden_step = WireJfxStep {
+      step: 9,
+      op: "RUN_COMMAND".to_string(),
+      args: Some(IndexMap::from([("cmd".to_string(), "id".to_string())])),
+      capture: None,
+      timeout_seconds: Some(10),
+      on_fail: WireOnFail::Abort,
+    };
+
+    for section in ["pre_flight", "post_flight", "rollback", "verification"] {
+      let mut wire: WireJfxPackage =
+        serde_json::from_str(sample_wire_json()).expect("failed to deserialize");
+      match section {
+        "pre_flight" => wire.execution.pre_flight = Some(vec![forbidden_step.clone()]),
+        "post_flight" => wire.execution.post_flight = Some(vec![forbidden_step.clone()]),
+        "rollback" => wire.rollback.steps = vec![forbidden_step.clone()],
+        "verification" => wire.verification.verification_steps = Some(vec![forbidden_step.clone()]),
+        _ => unreachable!(),
+      }
+      let err = JfxPackage::try_from(wire)
+        .expect_err(&format!("RUN_COMMAND in {section} must fail closed"));
+      assert_eq!(
+        err,
+        WireConversionError::ForbiddenOperation {
+          step: 9,
+          op: "RUN_COMMAND".to_string(),
+        }
+      );
+    }
   }
 
   #[test]

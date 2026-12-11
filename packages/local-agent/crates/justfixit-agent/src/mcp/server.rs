@@ -92,7 +92,7 @@ pub fn is_loopback_host(host: &str) -> bool {
     .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Explicit opt-in hosted Repair API endpoint (NEVER used as a silent fallback — `BUG-057`).
+/// Explicit opt-in hosted Repair API endpoint (NEVER used as a silent fallback).
 pub const HOSTED_API_URL: &str = "https://api.justfixit.ai";
 
 /// Parse a boolean environment flag (`1`, `true`, `yes`, `on`, case-insensitive).
@@ -105,7 +105,7 @@ pub fn is_truthy_env_flag(raw: Option<&str>) -> bool {
   })
 }
 
-/// Resolve the optional Repair API base URL without silent hosted egress (`BUG-057`).
+/// Resolve the optional Repair API base URL without silent hosted egress.
 ///
 /// - When `local_only` is `true` (`JUSTFIXIT_LOCAL_ONLY=1`), unconditionally
 ///   returns `Ok(None)` so cloud/hosted API calls are never attempted.
@@ -164,7 +164,7 @@ impl std::fmt::Debug for McpState {
 impl McpState {
   /// Construct MCP server state from an explicit URL and API key.
   ///
-  /// Fail-closed (`BUG-057`): empty or invalid `api_url` sets `api_url = None`
+  /// Fail-closed: empty or invalid `api_url` sets `api_url = None`
   /// rather than silently falling back to a hosted cloud endpoint.
   pub fn new(api_url: String, api_key: String) -> Self {
     let trimmed = api_url.trim();

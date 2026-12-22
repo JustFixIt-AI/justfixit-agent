@@ -14,23 +14,23 @@
     "tauri": "tauri"
   },
   "dependencies": {
-    "@sentry/svelte": "^10.68.0",
+    "@sentry/svelte": "^10.78.2",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-notification": "^2.8.1",
     "@tauri-apps/plugin-shell": "^2.6.0",
     "@tauri-apps/plugin-window-state": "^2.5.1"
   },
   "devDependencies": {
-    "@sveltejs/vite-plugin-svelte": "^5",
-    "@tailwindcss/vite": "^4",
-    "@tauri-apps/cli": "^2.13.0",
+    "@sveltejs/vite-plugin-svelte": "^5.1.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@tauri-apps/cli": "^2.13.1",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/svelte": "^5.4.2",
-    "jsdom": "^31.0.1",
-    "svelte": "^5",
-    "tailwindcss": "^4",
-    "typescript": "^5.7",
-    "vite": "^6",
+    "jsdom": "^31.3.0",
+    "svelte": "^5.63.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "vite": "^6.4.6",
     "vitest": "^5.1.2"
   }
 }

@@ -524,7 +524,7 @@ fn resolve_symlinks_if_exists(path: &str) -> Option<String> {
     let Some(parent) = cur.parent() else {
       break;
     };
-    if parent.as_os_str().is_empty() {
+    if parent.as_os_str().is_empty() || parent == Path::new("/") || parent == Path::new("\\") {
       break;
     }
     if let Ok(mut resolved_parent) = std::fs::canonicalize(parent) {
@@ -1195,5 +1195,13 @@ filenames = ["master.key"]
 
     // User-supplied verbatim paths are still checked raw before symlink resolution and rejected.
     assert!(config().is_denied_path(r"\\?\C:\Users\alice\Desktop\file.txt"));
+  }
+
+  #[test]
+  fn resolve_symlinks_if_exists_does_not_canonicalize_bare_root() {
+    assert_eq!(
+      resolve_symlinks_if_exists("/definitely-nonexistent-jfx-root-dir/file.txt"),
+      None
+    );
   }
 }

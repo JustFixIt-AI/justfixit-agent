@@ -117,7 +117,8 @@ fn denied_paths_allow_normal_files() {
   assert!(!p.is_denied_path("/tmp/foo.txt"));
   assert!(!p.is_denied_path("/var/log/syslog"));
   assert!(!p.is_denied_path("/etc/hosts"));
-  assert!(!p.is_denied_path("C:\\Windows\\Temp\\test.txt"));
+  assert!(!p.is_denied_path("C:\\Users\\alice\\AppData\\Local\\Temp\\test.txt"));
+  assert!(p.is_denied_path("C:\\Windows\\Temp\\test.txt"));
 }
 
 // ---------------------------------------------------------------------------
@@ -292,7 +293,8 @@ fn sensitive_read_paths_allow_legitimate_diagnostics() {
   assert!(!p.is_sensitive_read_path("/etc/hosts"));
   assert!(!p.is_sensitive_read_path("/var/log/syslog"));
   assert!(!p.is_sensitive_read_path("/tmp/diagnostics.txt"));
-  assert!(!p.is_sensitive_read_path("C:\\Windows\\System32\\drivers\\etc\\hosts"));
+  assert!(!p.is_sensitive_read_path("C:\\Users\\alice\\AppData\\Local\\Temp\\diagnostics.txt"));
+  assert!(!p.is_sensitive_stat_path("C:\\Windows\\System32\\drivers\\etc\\hosts"));
 }
 
 // ---------------------------------------------------------------------------

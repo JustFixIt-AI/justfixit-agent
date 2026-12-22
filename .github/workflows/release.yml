@@ -1,0 +1,333 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version override (without leading v)'
+        required: false
+        default: '0.3.1-beta'
+        type: string
+      publish_release:
+        description: 'Publish GitHub Release from dispatch'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve-version:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      publish: ${{ steps.meta.outputs.publish }}
+    steps:
+      - id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            VER="${TAG#v}"
+            PUBLISH="true"
+          else
+            VER="${{ inputs.version }}"
+            VER="${VER#v}"
+            TAG="v${VER}"
+            PUBLISH="${{ inputs.publish_release }}"
+          fi
+          if ! [[ "${VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z._-]+)?$ ]]; then
+            echo "ERROR: Invalid release version '${VER}'" >&2
+            exit 1
+          fi
+          if [[ "${VER}" == *-* ]]; then
+            PRERELEASE="true"
+          else
+            PRERELEASE="false"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "publish=${PUBLISH}" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    needs: resolve-version
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Install standalone pnpm
+        run: npm install -g pnpm@10.34.5
+      - name: Build justfixit-agent (release, Windows)
+        working-directory: packages/local-agent
+        run: cargo build --release -p justfixit-agent --no-default-features --locked
+      - name: Install desktop UI dependencies
+        working-directory: packages/local-agent/crates/justfixit-desktop
+        run: pnpm install --frozen-lockfile
+      - name: Build Tauri installers (NSIS + best-effort MSI)
+        working-directory: packages/local-agent/crates/justfixit-desktop
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $agentExe = (Resolve-Path "..\..\target\release\justfixit-agent.exe").Path
+          $override = @{
+            version = $env:RELEASE_VERSION
+            bundle = @{
+              createUpdaterArtifacts = $false
+              resources = @{
+                "resources/catalog" = "catalog"
+                $agentExe = "justfixit-agent.exe"
+              }
+            }
+          } | ConvertTo-Json -Depth 6
+          Set-Content -Path "src-tauri\ci.bundle.json" -Value $override -Encoding UTF8
+
+          pnpm tauri build --bundles nsis --config src-tauri/ci.bundle.json
+          if ($LASTEXITCODE -ne 0) { throw "NSIS build failed ($LASTEXITCODE)" }
+
+          pnpm tauri build --bundles msi --config src-tauri/ci.bundle.json
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "MSI build failed ($LASTEXITCODE); continuing with NSIS installer."
+            $global:LASTEXITCODE = 0
+          }
+      - name: Stage Windows artifacts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
+          Copy-Item "packages/local-agent/target/release/justfixit-agent.exe" "dist-windows/justfixit-agent-windows-x86_64.exe"
+          Get-ChildItem -Recurse "packages/local-agent/target/release/bundle/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-Item $_.FullName "dist-windows/$($_.Name)" }
+          Get-ChildItem -Recurse "packages/local-agent/target/release/bundle/msi" -Filter "*.msi" -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-Item $_.FullName "dist-windows/$($_.Name)" }
+          Get-ChildItem dist-windows | Format-Table Name, Length
+      - id: upload-unsigned
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-unsigned
+          path: dist-windows/*
+          if-no-files-found: error
+
+  sign-windows-signpath:
+    needs: [resolve-version, build-windows]
+    if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Submit signing request to SignPath Foundation
+        uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ needs.build-windows.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist-windows-signed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-signed
+          path: dist-windows-signed/*
+          if-no-files-found: error
+
+  build-macos:
+    needs: resolve-version
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Install standalone pnpm
+        run: npm install -g pnpm@10.34.5
+      - name: Build justfixit-agent (release, macOS)
+        working-directory: packages/local-agent
+        run: cargo build --release -p justfixit-agent --no-default-features --locked
+      - name: Install desktop UI dependencies
+        working-directory: packages/local-agent/crates/justfixit-desktop
+        run: pnpm install --frozen-lockfile
+      - name: Build Tauri app & DMG (unsigned unless signing secrets configured)
+        working-directory: packages/local-agent/crates/justfixit-desktop
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const cfg = {
+              version: process.env.RELEASE_VERSION,
+              bundle: { createUpdaterArtifacts: false }
+            };
+            fs.writeFileSync("src-tauri/ci.bundle.json", JSON.stringify(cfg, null, 2));
+          '
+          pnpm tauri build --bundles dmg,app --config src-tauri/ci.bundle.json
+      - name: Build macOS privileged helper .pkg (unsigned preview)
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-macos
+          ./scripts/build-macos-helper-pkg.sh \
+            --unsigned \
+            --version "${RELEASE_VERSION}" \
+            --binary packages/local-agent/target/release/justfixit-agent \
+            --output "dist-macos/JustFixIt-Helper-${RELEASE_VERSION}.pkg"
+      - name: Stage macOS artifacts
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-macos
+          cp packages/local-agent/target/release/justfixit-agent dist-macos/justfixit-agent-macos-arm64
+          find packages/local-agent/target/release/bundle/dmg -maxdepth 2 -name '*.dmg' -exec cp {} dist-macos/ \;
+          if [ -d packages/local-agent/target/release/bundle/macos/JustFixIt.app ]; then
+            tar -czf "dist-macos/JustFixIt-${RELEASE_VERSION}-macos-arm64.app.tar.gz" \
+              -C packages/local-agent/target/release/bundle/macos JustFixIt.app
+          fi
+          ls -lh dist-macos
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-artifacts
+          path: dist-macos/*
+          if-no-files-found: error
+
+  build-linux:
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Install Linux Tauri system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev patchelf
+      - name: Install standalone pnpm
+        run: npm install -g pnpm@10.34.5
+      - name: Build justfixit-agent (release, Linux)
+        working-directory: packages/local-agent
+        run: cargo build --release -p justfixit-agent --no-default-features --locked
+      - name: Install desktop UI dependencies
+        working-directory: packages/local-agent/crates/justfixit-desktop
+        run: pnpm install --frozen-lockfile
+      - name: Build Tauri Linux bundles (.deb & .AppImage)
+        working-directory: packages/local-agent/crates/justfixit-desktop
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const cfg = {
+              version: process.env.RELEASE_VERSION,
+              bundle: { createUpdaterArtifacts: false }
+            };
+            fs.writeFileSync("src-tauri/ci.bundle.json", JSON.stringify(cfg, null, 2));
+          '
+          pnpm tauri build --bundles deb,appimage --config src-tauri/ci.bundle.json
+      - name: Stage Linux artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist-linux
+          cp packages/local-agent/target/release/justfixit-agent dist-linux/justfixit-agent-linux-x86_64
+          find packages/local-agent/target/release/bundle/deb -maxdepth 2 -name '*.deb' -exec cp {} dist-linux/ \; || true
+          find packages/local-agent/target/release/bundle/appimage -maxdepth 2 -name '*.AppImage' -exec cp {} dist-linux/ \; || true
+          ls -lh dist-linux
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-artifacts
+          path: dist-linux/*
+          if-no-files-found: error
+
+  package-and-attest:
+    needs: [resolve-version, build-windows, sign-windows-signpath, build-macos, build-linux]
+    if: always() && needs.build-windows.result == 'success' && needs.build-macos.result == 'success' && needs.build-linux.result == 'success' && (needs.sign-windows-signpath.result == 'success' || needs.sign-windows-signpath.result == 'skipped')
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download Windows artifacts (signed if available)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.sign-windows-signpath.result == 'success' && 'windows-signed' || 'windows-unsigned' }}
+          path: release-dist
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-artifacts
+          path: release-dist
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-artifacts
+          path: release-dist
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-dist
+          sha256sum * | tee SHA256SUMS.txt
+      - name: Attest build provenance (SLSA / Sigstore)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-dist/*
+      - name: Publish GitHub Release
+        if: needs.resolve-version.outputs.publish == 'true'
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+        with:
+          tag_name: ${{ needs.resolve-version.outputs.tag }}
+          name: ${{ needs.resolve-version.outputs.tag }} — JustFixIt Local Agent & Desktop
+          prerelease: ${{ needs.resolve-version.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          files: release-dist/*
+          body: |
+            Release artifacts built on ephemeral GitHub-hosted runners (`windows-latest`, `macos-latest`, `ubuntu-latest`) from `${{ github.sha }}`.
+
+            See [`CODE_SIGNING_POLICY.md`](https://github.com/${{ github.repository }}/blob/main/CODE_SIGNING_POLICY.md) and [`docs/public/RELEASE_STATUS.md`](https://github.com/${{ github.repository }}/blob/main/docs/public/RELEASE_STATUS.md) for current code-signing status.
+
+            Verify checksums and GitHub Artifact Attestations:
+            ```bash
+            sha256sum -c SHA256SUMS.txt
+            gh attestation verify <artifact> --repo ${{ github.repository }}
+            ```

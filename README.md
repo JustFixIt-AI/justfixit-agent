@@ -5,11 +5,13 @@ finds what is broken, picks a signed fix, asks the user, backs up, applies the
 fix, checks the result and rolls back if needed — plus the Tauri 2 desktop
 app (Svelte 5 UI) that people actually click.
 
-> **Status: source preview.** This repository is a curated snapshot of the
-> JustFixIt source, exported from source commit `bdb5508d35f3`. Repository
-> history is not published. There is no public installer built from this
-> repository yet, and the hosted JustFixIt API is not open to community users
-> yet. See [docs/public/RELEASE_STATUS.md](docs/public/RELEASE_STATUS.md).
+> **Status: canonical open-source repository (Developer & Security Preview).**
+> `JustFixIt-AI/justfixit-agent` is the canonical public repository for the
+> JustFixIt local agent, Rust JFX runtime, and Tauri 2 desktop app, developed
+> openly with public pull requests, commit history, and GitHub-hosted release
+> builds. See [docs/public/RELEASE_STATUS.md](docs/public/RELEASE_STATUS.md),
+> [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md),
+> [GOVERNANCE.md](GOVERNANCE.md), and [MAINTAINERS.md](MAINTAINERS.md).
 
 > **This software changes your system when it runs a fix.** Building and
 > running tests is safe; running the agent's fix paths, some integration

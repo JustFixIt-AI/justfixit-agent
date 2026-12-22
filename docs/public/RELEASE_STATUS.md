@@ -7,16 +7,30 @@ Legal FAQ are published at [legal.justfixit.ai](https://legal.justfixit.ai).
 
 ## Public Preview (live) & GA roadmap
 
-- **Source preview live:** `JustFixIt-AI/justfixit-agent` is published as an
-  Apache-2.0 curated snapshot with fork-safe public CI, automated secret
-  scanning, private-reference checks, and CycloneDX SBOM / third-party notices.
+- **Canonical open-source repo live:** `JustFixIt-AI/justfixit-agent` is the
+  canonical Apache-2.0 repository for the local agent, Rust JFX runtime, and
+  Tauri 2 desktop app, with public pull requests, fork-safe GitHub Actions CI,
+  automated secret scanning, GitHub Artifact Attestations, and CycloneDX SBOM /
+  third-party notices. See [GOVERNANCE.md](../../GOVERNANCE.md),
+  [MAINTAINERS.md](../../MAINTAINERS.md), and
+  [CODE_SIGNING_POLICY.md](../../CODE_SIGNING_POLICY.md).
 - **Safety defaults active:** background auto-fix defaults to **OFF**,
   mutating repairs require explicit local user consent and pre-fix snapshots,
   and `JUSTFIXIT_LOCAL_ONLY=1` enforces zero outbound network egress in both
   debug and release builds.
+- **Release & signing pipeline:**
+  - `.github/workflows/release.yml` builds Windows (`.exe` / `.msi` / standalone
+    agent), macOS (`.dmg` / `.app.tar.gz` / helper `.pkg` / standalone agent),
+    and Linux (`.deb` / `.AppImage` / standalone agent) exclusively on
+    GitHub-hosted runners with `SHA256SUMS.txt` and SLSA provenance
+    (`actions/attest-build-provenance`).
+  - Free Windows code signing is planned via the SignPath Foundation open-source
+    program (see [CODE_SIGNING_POLICY.md](../../CODE_SIGNING_POLICY.md)); macOS
+    signing/notarization activates automatically when Apple Developer ID
+    secrets are configured in the protected `release` environment.
 - **General Availability gates (pending):**
-  - Signed & notarized macOS (`.dmg`/`.pkg`) and Windows (`.msi`/`.exe`)
-    desktop installers
+  - Signed Windows (SignPath Foundation) and signed/notarized macOS (Apple
+    Developer ID) desktop installers
   - Hosted verified local `Phi-4` / `Phi-4-mini` GGUF model artifacts
   - Live Windows 11 Chaos VM and destructive Apply + Undo hardware QA
 

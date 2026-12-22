@@ -48,9 +48,12 @@ fn run_node_cli(cli_js: &Path, args: &[&str]) -> (String, String, i32) {
 }
 
 fn run_agent_bin(args: &[&str]) -> (String, String, i32) {
+  let fake_home = tempfile::tempdir().expect("create isolated fake home for interop test");
   let bin = env!("CARGO_BIN_EXE_justfixit-agent");
   let output = Command::new(bin)
     .args(args)
+    .env("HOME", fake_home.path())
+    .env("USERPROFILE", fake_home.path())
     .env("RUST_LOG", "warn")
     .output()
     .expect("failed to execute justfixit-agent binary");

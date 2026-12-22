@@ -35,12 +35,15 @@ const FIXTURES_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"
 
 /// Helper: run the agent binary with the given args, returning (stdout, stderr, exit_code).
 fn run_agent(args: &[&str]) -> (String, String, i32) {
+  let fake_home = tempfile::tempdir().expect("create isolated fake home for cli test");
   let bin = env!("CARGO_BIN_EXE_justfixit-agent");
   let output = Command::new(bin)
-        .args(args)
-        .env("RUST_LOG", "warn") // reduce noise in test output
-        .output()
-        .expect("failed to execute justfixit-agent binary");
+    .args(args)
+    .env("HOME", fake_home.path())
+    .env("USERPROFILE", fake_home.path())
+    .env("RUST_LOG", "warn") // reduce noise in test output
+    .output()
+    .expect("failed to execute justfixit-agent binary");
 
   let stdout = String::from_utf8_lossy(&output.stdout).to_string();
   let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -175,10 +178,13 @@ fn fix_file_dry_run_verified_package_exits_zero() {
 
 #[test]
 fn fix_file_live_refuses_without_runtime_opt_in() {
+  let fake_home = tempfile::tempdir().expect("create isolated fake home for cli test");
   let fixture = Path::new(FIXTURES_DIR).join("dns-flush-fix.json");
   let bin = env!("CARGO_BIN_EXE_justfixit-agent");
   let output = Command::new(bin)
     .args(["--fix-file", fixture.to_str().unwrap()])
+    .env("HOME", fake_home.path())
+    .env("USERPROFILE", fake_home.path())
     .env_remove("JUSTFIXIT_DEV_ALLOW_UNSIGNED_EXECUTE")
     .env("RUST_LOG", "warn")
     .output()

@@ -2244,7 +2244,11 @@ fn resolve_with_ancestor_symlinks(path: &Path) -> Option<PathBuf> {
   while let Some(name) = cur.file_name() {
     tail.push(name.to_os_string());
     match cur.parent() {
-      Some(parent) if !parent.as_os_str().is_empty() => {
+      Some(parent)
+        if !parent.as_os_str().is_empty()
+          && parent != Path::new("/")
+          && parent != Path::new("\\") =>
+      {
         cur = parent;
         if let Ok(mut canon) = std::fs::canonicalize(cur) {
           for comp in tail.into_iter().rev() {
@@ -3819,5 +3823,15 @@ allowed = ["ping", ".", "..", "C:ping", "evil:stream", "bad/cmd", "bad\\cmd"]
       );
       assert!(!merged.is_command_allowed(rejected));
     }
+  }
+
+  #[test]
+  fn resolve_with_ancestor_symlinks_skips_bare_root_and_allows_ipconfig_flushdns() {
+    assert_eq!(
+      resolve_with_ancestor_symlinks(Path::new("/nonexistent_slash_flag_or_posix_path")),
+      None
+    );
+    #[cfg(windows)]
+    assert!(is_command_safe("ipconfig", &["/flushdns".into()]).is_ok());
   }
 }

@@ -874,7 +874,8 @@ async fn propose_fix_matches_pure_wire_jfx_package_via_index_without_calling_llm
     "DNS not resolving websites fail to load flush dns cache resolver stale entries"
   };
   let card = problem("t-wire-dns-idx", "network", evidence, None);
-  let ctx = context(&r, &fx, None);
+  let no_issues = |_: &str| Vec::new();
+  let ctx = context(&r, &fx, Some(&no_issues));
   let prop_resp = ipc_server::propose_fix_dispatch(&card, &ctx, json!(1)).await;
   let prop = result(&prop_resp);
 
@@ -996,7 +997,8 @@ async fn cloud_candidate_wire_jfx_is_validated_proposed_and_executed() {
     Box::new(StubLlm(None)),
     Some(Box::new(MockCloudWithCandidate)),
   );
-  let ctx = context(&router, &fx, None);
+  let no_issues = |_: &str| Vec::new();
+  let ctx = context(&router, &fx, Some(&no_issues));
   let p = problem(
     "cloud-dns-1",
     "network",

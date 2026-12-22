@@ -80,6 +80,7 @@ pub fn check() -> Vec<Issue> {
                 // nonexistent hardcoded package ID.
                 fix_package_id: None,
                 evidence: crashes.iter().take(3).cloned().collect(),
+              local_details: Vec::new(),
             });
     }
   }
@@ -99,6 +100,7 @@ pub fn check() -> Vec<Issue> {
             category: "stability".into(),
             fix_package_id: None,
             evidence: crash_counts.keys().take(5).cloned().collect(),
+          local_details: Vec::new(),
         });
   }
 

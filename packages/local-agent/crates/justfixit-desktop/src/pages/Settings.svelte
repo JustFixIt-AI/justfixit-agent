@@ -34,6 +34,7 @@
   }
 
   let settingsLoaded = $state(false);
+  let persistedLocalOnly = $state(false);
   let runtimeLocalOnlyEnv = $state(false);
   let runtimeCommunityBuild = $state(false);
   let runtimeHostedBillingDisabled = $state(false);
@@ -45,11 +46,20 @@
     return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
   }
 
+  // Reflect `JUSTFIXIT_LOCAL_ONLY=1` env override directly in the toggle.
+  const effectiveLocalOnly = $derived(settings.localOnly || runtimeLocalOnlyEnv);
+
   const isCommunityBuild = $derived(
-    isCommunityBuildEnv() || runtimeCommunityBuild || settings.localOnly || runtimeLocalOnlyEnv,
+    isCommunityBuildEnv()
+      || runtimeCommunityBuild
+      || persistedLocalOnly
+      || settings.localOnly
+      || runtimeLocalOnlyEnv,
   );
+  // Keep billing CTAs disabled until `local_only: false` is actually SAVED.
   const hostedBillingEnabled = $derived(
     settingsLoaded
+      && !persistedLocalOnly
       && !settings.localOnly
       && !runtimeLocalOnlyEnv
       && !isCommunityBuild
@@ -89,6 +99,7 @@
     // resolve so local-only/community builds issue ZERO billing requests.
     void Promise.all([settings.load(), loadEgressFlags()]).then(([, flags]) => {
       if (disposed) return;
+      persistedLocalOnly = settings.localOnly;
       runtimeLocalOnlyEnv = flags.local_only_env;
       runtimeCommunityBuild = flags.community_build;
       runtimeHostedBillingDisabled = flags.hosted_billing_disabled;
@@ -119,10 +130,39 @@
   });
 
   async function handleSave() {
+    const prevLocalOnly = persistedLocalOnly;
+    const requestedLocalOnly = settings.localOnly;
     await settings.save();
+    if (
+      requestedLocalOnly &&
+      (!settings.saveError || settings.saveError.includes("externally started justfixit-agent"))
+    ) {
+      // `local_only: true` was already persisted to disk even if an unowned
+      // external agent could not be restarted — immediately clear in-memory UI
+      // auth/account/billing state so Settings/Dashboard never show a stale
+      // signed-in session.
+      persistedLocalOnly = true;
+      auth.clearForLocalOnly();
+    }
     if (!settings.saveError) {
+      persistedLocalOnly = settings.localOnly;
+      if (!settings.localOnly && prevLocalOnly && !runtimeLocalOnlyEnv) {
+        void auth.init();
+      }
       onBack();
     }
+  }
+
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (event.key === "Escape" && showBackgroundAutoFixDialog) {
+      event.preventDefault();
+      handleBackgroundAutoFixCancel();
+    }
+  }
+
+  function handleLocalOnlyChange(event: Event) {
+    if (runtimeLocalOnlyEnv) return;
+    settings.localOnly = (event.currentTarget as HTMLInputElement).checked;
   }
 
   function handleBack() {
@@ -198,6 +238,8 @@
   const APP_VERSION = $derived(appVersion.value);
   const BUILD_YEAR = "2026";
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 <div class="screen">
   {#if showAbout}
@@ -469,13 +511,20 @@
           <label class="setting-row">
             <div>
               <p class="setting-title">Local-Only Mode (Zero Egress)</p>
-              <p class="setting-desc">Disable automatic update checks, remote manifest fetches, and hosted billing requests</p>
+              <p class="setting-desc">
+                Disable automatic update checks, remote manifest fetches, and hosted billing requests
+                {#if runtimeLocalOnlyEnv}
+                  <span data-testid="settings-local-only-env-note"> · Locked on by JUSTFIXIT_LOCAL_ONLY environment variable</span>
+                {/if}
+              </p>
             </div>
             <input
               data-testid="settings-local-only"
-              data-checked={String(settings.localOnly)}
+              data-checked={String(effectiveLocalOnly)}
               type="checkbox"
-              bind:checked={settings.localOnly}
+              checked={effectiveLocalOnly}
+              disabled={runtimeLocalOnlyEnv}
+              onchange={handleLocalOnlyChange}
               class="toggle"
             />
           </label>

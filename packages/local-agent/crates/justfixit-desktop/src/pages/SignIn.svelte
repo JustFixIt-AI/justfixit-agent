@@ -34,11 +34,23 @@
     auth.skip();
     onSkip();
   }
+
+  function handleBack() {
+    if (signingIn) return;
+    auth.skip();
+    onBack?.();
+  }
 </script>
 
 <div class="screen">
   {#if onBack}
-    <button data-testid="sign-in-back" onclick={onBack} class="back-arrow" aria-label="Go back">
+    <button
+      data-testid="sign-in-back"
+      onclick={handleBack}
+      disabled={signingIn}
+      class="back-arrow"
+      aria-label="Go back"
+    >
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <polyline points="15 18 9 12 15 6"></polyline>
       </svg>
@@ -124,9 +136,13 @@
     transition: all 0.2s;
     z-index: 10;
   }
-  .back-arrow:hover {
+  .back-arrow:hover:not(:disabled) {
     color: rgba(255, 255, 255, 0.8);
     background: rgba(255, 255, 255, 0.08);
+  }
+  .back-arrow:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
   }
 
   .content {

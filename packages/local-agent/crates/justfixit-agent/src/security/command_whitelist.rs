@@ -280,9 +280,17 @@ impl SecurityPolicy {
       "c:/windows",
       "c:/windows/system32",
     ];
+    let is_pure_short_flag = path.starts_with('-') && !path.contains(['/', '\\', ':', '~', '.']);
+    if !is_pure_short_flag && justfixit_jfx::policy::is_denied_path(path) {
+      return true;
+    }
+
     let variants = path_variants(path);
 
     for variant in &variants {
+      if !is_pure_short_flag && justfixit_jfx::policy::is_denied_path(variant) {
+        return true;
+      }
       let trimmed = if variant == "/" {
         "/"
       } else {
@@ -327,6 +335,11 @@ impl SecurityPolicy {
   /// WITHOUT blocking benign OS binaries/roots (`/usr`, `/System`, `C:\Windows`)
   /// during stat-only `CHECK_FILE` / `CHECK_DISK` existence checks.
   pub fn is_sensitive_stat_path(&self, path: &str) -> bool {
+    let is_pure_short_flag = path.starts_with('-') && !path.contains(['/', '\\', ':', '~', '.']);
+    if !is_pure_short_flag && justfixit_jfx::policy::is_sensitive_stat_path(path) {
+      return true;
+    }
+
     let variants = path_variants(path);
 
     for denied in &self.denied_read_paths {
@@ -341,6 +354,9 @@ impl SecurityPolicy {
     }
 
     for variant in &variants {
+      if !is_pure_short_flag && justfixit_jfx::policy::is_sensitive_stat_path(variant) {
+        return true;
+      }
       let lower = variant.to_lowercase();
       if lower == "/etc/shadow"
         || lower.starts_with("/etc/shadow/")
@@ -706,33 +722,20 @@ pub const PROTECTED_SYSTEMD_UNITS: &[&str] = &[
   "justfixit-agent",
 ];
 
-const SYSTEMD_UNIT_TYPE_SUFFIXES: &[&str] = &[
-  ".service", ".socket", ".target", ".timer", ".path", ".mount", ".scope", ".slice",
-];
-
-/// Normalize a systemd unit name by trimming whitespace, ASCII-lowercasing,
-/// stripping known unit-type suffixes (`.service`, `.socket`, etc.), and
-/// stripping any `@...` template instance suffix (`sshd@1.service` -> `sshd`).
+/// Normalize a systemd/launchd unit name by delegating to `justfixit_jfx::policy`.
 pub fn normalize_systemd_unit_name(unit: &str) -> String {
-  let lower = unit.trim().to_ascii_lowercase();
-  let mut base = lower.as_str();
-  for suffix in SYSTEMD_UNIT_TYPE_SUFFIXES {
-    if let Some(stripped) = base.strip_suffix(suffix) {
-      base = stripped;
-      break;
-    }
-  }
-  if let Some((prefix, _)) = base.split_once('@') {
-    base = prefix;
-  }
-  base.to_string()
+  justfixit_jfx::policy::normalize_service_name(unit)
 }
 
-/// Returns `true` if `unit` matches any protected security/core systemd unit in
-/// [`PROTECTED_SYSTEMD_UNITS`] after [`normalize_systemd_unit_name`] normalization.
+/// Returns `true` if `unit` matches any protected security/core service/unit
+/// in `justfixit_jfx::policy` after normalization.
 pub fn is_protected_systemd_unit(unit: &str) -> bool {
-  let normalized = normalize_systemd_unit_name(unit);
-  PROTECTED_SYSTEMD_UNITS.contains(&normalized.as_str())
+  justfixit_jfx::policy::is_critical_service(unit)
+}
+
+/// Returns `true` if `unit` is a forbidden systemd target/slice/shutdown unit or `debug-shell`.
+pub fn is_forbidden_systemd_target(unit: &str) -> bool {
+  justfixit_jfx::policy::is_forbidden_systemd_target(unit)
 }
 
 /// Returns `true` for mutating `systemctl` verbs that disrupt, stop, reload,
@@ -752,16 +755,7 @@ fn is_protected_denylisted_systemctl_verb(verb_lower: &str) -> bool {
 }
 
 /// Validate a `systemctl` `(verb, unit)` pair against the canonical
-/// [`PROTECTED_SYSTEMD_UNITS`] denylist and an optional per-manifest unit
-/// allowlist.
-///
-/// - Rejects any unsafe unit identifier fail-closed.
-/// - Always rejects mutating verbs (`stop`, `disable`, `mask`, `kill`,
-///   `restart`, `reload`, `try-restart`, `reload-or-restart`) on protected
-///   security/core units, even if `allowed_manifest_units` names them.
-/// - When `allowed_manifest_units` is `Some(allowlist)` and `verb` is a mutating
-///   verb (including `start`/`enable`), requires `unit` to match an entry in
-///   `allowlist` after [`normalize_systemd_unit_name`] normalization.
+/// policy denylist and an optional per-manifest unit allowlist.
 pub fn validate_systemctl_unit_policy(
   verb: &str,
   unit: &str,
@@ -771,6 +765,13 @@ pub fn validate_systemctl_unit_policy(
     return Err(format!("unsafe systemd unit identifier '{unit}'"));
   }
   let verb_lower = verb.trim().to_ascii_lowercase();
+  let is_any_mutating = is_protected_denylisted_systemctl_verb(&verb_lower)
+    || matches!(verb_lower.as_str(), "start" | "enable" | "reset-failed");
+  if is_any_mutating && is_forbidden_systemd_target(unit) {
+    return Err(format!(
+      "systemctl '{verb_lower}' on forbidden systemd target/unit '{unit}' is forbidden"
+    ));
+  }
   if is_protected_denylisted_systemctl_verb(&verb_lower) && is_protected_systemd_unit(unit) {
     return Err(format!(
       "systemctl '{verb_lower}' on protected security/core unit '{unit}' is forbidden"
@@ -1462,25 +1463,8 @@ pub fn check_dangerous_subcommand_flags(base_lower: &str, args: &[&str]) -> Opti
       }
     }
     "socketfilterfw" => {
-      // Align with Layer 1 `pattern_rules` (`blocks_socketfilterfw_off`): never
-      // allow disabling the firewall (`--setglobalstate off`), only enabling it
-      // or adjusting signed-app/stealth toggles.
-      let lower_args: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
-      let refs: Vec<&str> = lower_args.iter().map(String::as_str).collect();
-      let allowed = matches!(
-        refs.as_slice(),
-        ["--getglobalstate" | "--getstealthmode" | "--getallowsigned" | "--listapps"]
-          | ["--setglobalstate", "on"]
-          | [
-            "--setallowsigned" | "--setallowsignedapp" | "--setstealthmode",
-            "on" | "off"
-          ]
-      );
-      if !allowed {
-        return Some(format!(
-          "socketfilterfw arguments '{}' are not on the firewall allowlist",
-          args.join(" ")
-        ));
+      if let Err(err) = justfixit_jfx::policy::validate_socketfilterfw_args(args) {
+        return Some(err);
       }
     }
     "systemsetup" => {
@@ -1864,14 +1848,34 @@ pub fn check_dangerous_subcommand_flags(base_lower: &str, args: &[&str]) -> Opti
         }
         "reset-failed" => match &args[1..] {
           [] => true,
-          [unit] => is_safe_unit_identifier(unit),
-          ["--", unit] => is_safe_unit_identifier(unit),
+          [unit] => {
+            if is_forbidden_systemd_target(unit) {
+              protected_denial = Some(format!(
+                "systemctl 'reset-failed' on forbidden systemd target/unit '{unit}' is forbidden"
+              ));
+              false
+            } else {
+              is_safe_unit_identifier(unit)
+            }
+          }
+          ["--", unit] => {
+            if is_forbidden_systemd_target(unit) {
+              protected_denial = Some(format!(
+                "systemctl 'reset-failed' on forbidden systemd target/unit '{unit}' is forbidden"
+              ));
+              false
+            } else {
+              is_safe_unit_identifier(unit)
+            }
+          }
           _ => false,
         },
         "mask" | "kill" => {
           // Always forbidden for ALL units; emit explicit protected-unit reason when targeted.
           for &arg in &args[1..] {
-            if is_safe_unit_identifier(arg) && is_protected_systemd_unit(arg) {
+            if is_safe_unit_identifier(arg)
+              && (is_protected_systemd_unit(arg) || is_forbidden_systemd_target(arg))
+            {
               protected_denial = Some(format!(
                 "systemctl '{first_lower}' on protected security/core unit '{arg}' is forbidden"
               ));
@@ -1899,6 +1903,13 @@ pub fn check_dangerous_subcommand_flags(base_lower: &str, args: &[&str]) -> Opti
               continue;
             }
             if is_safe_unit_identifier(arg) {
+              if !is_readonly && is_forbidden_systemd_target(arg) {
+                protected_denial = Some(format!(
+                  "systemctl '{first_lower}' on forbidden systemd target/unit '{arg}' is forbidden"
+                ));
+                valid = false;
+                break;
+              }
               if deny_protected && is_protected_systemd_unit(arg) {
                 protected_denial = Some(format!(
                   "systemctl '{first_lower}' on protected security/core unit '{arg}' is forbidden"
@@ -2486,7 +2497,8 @@ mod tests {
     assert!(!p.is_sensitive_read_path("/etc/hosts"));
     assert!(!p.is_sensitive_read_path("/var/log/syslog"));
     assert!(!p.is_sensitive_read_path("/tmp/diagnostics.txt"));
-    assert!(!p.is_sensitive_read_path("C:\\Windows\\System32\\drivers\\etc\\hosts"));
+    assert!(!p.is_sensitive_stat_path("C:\\Windows\\System32\\drivers\\etc\\hosts"));
+    assert!(p.is_denied_path("C:\\Windows\\System32\\drivers\\etc\\hosts"));
   }
 
   #[test]
@@ -2953,7 +2965,7 @@ shell_interpreters = ["bash"]
 
   #[test]
   fn feat003_macos_tools_strict_allowlists_permit_safe_and_block_dangerous() {
-    // socketfilterfw
+    // socketfilterfw (on-only for setters)
     for ok in [
       &["--getglobalstate"][..],
       &["--getstealthmode"][..],
@@ -2963,7 +2975,6 @@ shell_interpreters = ["bash"]
       &["--setallowsigned", "on"][..],
       &["--setallowsignedapp", "on"][..],
       &["--setstealthmode", "on"][..],
-      &["--setstealthmode", "off"][..],
     ] {
       assert!(
         check_dangerous_subcommand_flags("socketfilterfw", ok).is_none(),
@@ -2973,6 +2984,9 @@ shell_interpreters = ["bash"]
     for bad in [
       &[][..],
       &["--setglobalstate", "off"][..],
+      &["--setstealthmode", "off"][..],
+      &["--setallowsigned", "off"][..],
+      &["--setallowsignedapp", "off"][..],
       &["--add", "/tmp/evil"][..],
       &["--unblockapp", "/tmp/evil"][..],
       &["--setblockall", "on"][..],

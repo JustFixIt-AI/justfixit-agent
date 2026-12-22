@@ -10,11 +10,16 @@ pub mod checks;
 pub mod detection;
 pub mod engine;
 pub mod health_signals;
+pub mod indicator_registry;
 pub mod jfx_scanner;
 pub mod signature_eval;
 
 pub use checks::{CheckOutcome, CheckStatus};
 pub use engine::{CheckStatusEntry, Issue, ScanCategory, ScanEngine, ScanResult};
+pub use indicator_registry::{
+  KNOWN_PRODUCER_INDICATORS, PERSISTENCE_PRODUCED_INDICATORS, ProducerIndicator,
+  RemediationDisposition, is_known_producer_indicator, producer_for_indicator,
+};
 pub use signature_eval::{
   EnrichedSignatureMatch, ResolvedRecommendedPackage, collect_indicators_from_issues,
   collect_indicators_from_problem_values, collect_indicators_from_system_state,

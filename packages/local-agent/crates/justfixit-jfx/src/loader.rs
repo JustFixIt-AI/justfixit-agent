@@ -12,7 +12,7 @@ pub enum LoaderError {
   Io(#[from] std::io::Error),
 
   #[error("JSON parse error: {0}")]
-  Json(#[from] serde_json::Error),
+  Json(String),
 
   #[error("missing required field: {0}")]
   MissingField(String),
@@ -22,6 +22,29 @@ pub enum LoaderError {
   /// public key. Fail-closed — an unsigned/untrusted package never loads.
   #[error("signature rejected: {0}")]
   SignatureRejected(String),
+
+  /// The package matched the compiled-in or verified remote revocation list
+  /// (by `(package_id, version)` or canonical content hash). Fail-closed.
+  #[error("package {package_id}@{version} is revoked: {reason}")]
+  PackageRevoked {
+    package_id: String,
+    version: String,
+    reason: String,
+  },
+}
+
+fn enforce_effective_revocation(raw: &serde_json::Value) -> Result<(), LoaderError> {
+  match crate::revocation::check_effective_package_value_revocation(raw) {
+    Ok(Some(hit)) => Err(LoaderError::PackageRevoked {
+      package_id: hit.package_id,
+      version: hit.version,
+      reason: hit.reason,
+    }),
+    Ok(None) => Ok(()),
+    Err(err) => Err(LoaderError::SignatureRejected(format!(
+      "revocation check failed closed: {err}"
+    ))),
+  }
 }
 
 /// Load a JFX package from a file path.
@@ -65,6 +88,7 @@ pub fn load_from_bytes(data: &[u8]) -> Result<LoadedPackage, LoaderError> {
 /// Fail-closed: any missing/invalid input yields [`LoaderError::SignatureRejected`].
 pub fn load_verified(data: &[u8], trusted_pubkey_hex: &str) -> Result<LoadedPackage, LoaderError> {
   let package = parse_jfx_bytes(data)?;
+  enforce_effective_revocation(&package.raw)?;
   verify_package_signature(&package.raw, trusted_pubkey_hex)?;
   Ok(package)
 }
@@ -73,13 +97,30 @@ pub fn load_verified(data: &[u8], trusted_pubkey_hex: &str) -> Result<LoadedPack
 /// dual-signature and canonical `content_hash_sha384` verification (`ADR-019` Phase 2).
 ///
 /// Fail-closed: rejects any missing/malformed/invalid hybrid v2 envelope or SHA-384 mismatch
-/// with [`LoaderError::SignatureRejected`].
+/// with [`LoaderError::SignatureRejected`], and rejects revoked packages with
+/// [`LoaderError::PackageRevoked`].
 pub fn load_verified_hybrid_v2(
   data: &[u8],
   trusted_keys: &[crate::hybrid_v2::HybridPublicKeyV2],
 ) -> Result<LoadedPackage, LoaderError> {
   let package = parse_jfx_bytes(data)?;
+  enforce_effective_revocation(&package.raw)?;
   crate::hybrid_v2::verify_package_hybrid_v2(&package.raw, trusted_keys)
+    .map_err(|e| LoaderError::SignatureRejected(e.to_string()))?;
+  Ok(package)
+}
+
+/// Load a JFX package from raw bytes using separate `fix-packages-platform`
+/// and `fix-packages-vendor` trust key lists, enforcing `vendor != platform`
+/// key and signature independence.
+pub fn load_verified_hybrid_v2_with_roles(
+  data: &[u8],
+  platform_keys: &[crate::hybrid_v2::HybridPublicKeyV2],
+  vendor_keys: &[crate::hybrid_v2::HybridPublicKeyV2],
+) -> Result<LoadedPackage, LoaderError> {
+  let package = parse_jfx_bytes(data)?;
+  enforce_effective_revocation(&package.raw)?;
+  crate::hybrid_v2::verify_package_hybrid_v2_with_roles(&package.raw, platform_keys, vendor_keys)
     .map_err(|e| LoaderError::SignatureRejected(e.to_string()))?;
   Ok(package)
 }
@@ -87,6 +128,9 @@ pub fn load_verified_hybrid_v2(
 /// Load a JFX package from raw bytes under an explicit [`crate::hybrid_v2::SignatureVerificationPolicy`].
 ///
 /// # Security Invariants (Fail-Closed)
+/// - Enforces the compiled-in and verified remote revocation list, returning
+///   [`LoaderError::PackageRevoked`] for any revoked `(package_id, version)` or
+///   content hash.
 /// - `HybridV2Required` unconditionally
 ///   verifies `signatures.content_hash_sha384` and `signatures.v2` over `HybridDomain::Jfx`
 ///   against `v2_trusted_keys`. Legacy v1-only packages and empty `v2_trusted_keys` fail closed.
@@ -104,6 +148,7 @@ pub fn load_verified_with_policy(
   policy: crate::hybrid_v2::SignatureVerificationPolicy,
 ) -> Result<LoadedPackage, LoaderError> {
   let package = parse_jfx_bytes(data)?;
+  enforce_effective_revocation(&package.raw)?;
   match policy {
     crate::hybrid_v2::SignatureVerificationPolicy::HybridV2Required => {
       crate::hybrid_v2::verify_package_hybrid_v2(&package.raw, v2_trusted_keys)
@@ -158,7 +203,8 @@ pub fn load_verified_from_path(
 }
 
 fn parse_jfx_bytes(data: &[u8]) -> Result<LoadedPackage, LoaderError> {
-  let value: serde_json::Value = serde_json::from_slice(data)?;
+  let value = crate::canonical::parse_json_no_duplicate_keys(data)
+    .map_err(|e| LoaderError::Json(e.to_string()))?;
 
   let obj = value
     .as_object()
@@ -209,6 +255,8 @@ fn verify_package_signature(
     .get("signatures")
     .and_then(|v| v.as_object())
     .ok_or_else(|| reject("package has no `signatures` block"))?;
+
+  crate::hybrid_v2::validate_v2_dual_slot_independence(raw).map_err(|e| reject(&e.to_string()))?;
 
   // SIGNATURE_CONTRACT.md §1.8: if `signature_format` is present, it MUST be
   // `"ed25519"`. Hard-reject any other value or non-string type.
@@ -321,6 +369,28 @@ mod tests {
   fn load_from_bytes_invalid_json() {
     let err = load_from_bytes(b"not json").unwrap_err();
     assert!(matches!(err, LoaderError::Json(_)));
+  }
+
+  #[test]
+  fn load_from_bytes_and_load_verified_reject_duplicate_keys() {
+    let signing_key = SigningKey::generate(&mut OsRng);
+    let pubkey_hex = hex_encode(&signing_key.verifying_key().to_bytes());
+    for dup_json in [
+      r#"{"package_id":"test-pkg","version":"1.0.0","jfx_version":"1.0","execution":{},"execution":{}}"#,
+      r#"{"package_id":"test-pkg","version":"1.0.0","jfx_version":"1.0","execution":{},"\u0065xecution":{}}"#,
+      r#"{"package_id":"test-pkg","version":"1.0.0","jfx_version":"1.0","execution":{"steps":[{"op":"A","op":"B"}]}}"#,
+    ] {
+      let err = load_from_bytes(dup_json.as_bytes()).unwrap_err();
+      assert!(
+        matches!(err, LoaderError::Json(_)),
+        "expected LoaderError::Json for {dup_json}, got {err:?}"
+      );
+      let ver_err = load_verified(dup_json.as_bytes(), &pubkey_hex).unwrap_err();
+      assert!(
+        matches!(ver_err, LoaderError::Json(_)),
+        "expected LoaderError::Json in load_verified for {dup_json}, got {ver_err:?}"
+      );
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -693,5 +763,169 @@ mod tests {
       )),
       crate::hybrid_v2::SignatureVerificationPolicy::HybridV2Required
     );
+  }
+
+  #[test]
+  fn load_verified_variants_reject_revoked_packages_by_id_and_by_content_hash() {
+    let v1_key = SigningKey::generate(&mut OsRng);
+    let v1_pub = hex_encode(&v1_key.verifying_key().to_bytes());
+    let v2_key = crate::hybrid_v2::HybridKeyPairV2::generate("rev-loader-v2").unwrap();
+
+    // 1. Package matching a compiled-in revoked (package_id, version) fails with PackageRevoked
+    //    across load_verified, load_verified_hybrid_v2, and load_verified_with_policy.
+    let body_by_id = serde_json::json!({
+      "package_id": "com.justfixit.macos.network.fix-slow-internet",
+      "version": "1.0.0",
+      "jfx_version": "1.0"
+    });
+    let ch = crate::canonical::recompute_content_hash(&body_by_id).unwrap();
+    let ch384 = crate::canonical::recompute_content_hash_sha384(&body_by_id).unwrap();
+    let canonical = crate::canonical::canonical_package_bytes(&body_by_id).unwrap();
+    let v1_sig = hex_encode(&v1_key.sign(ch.as_bytes()).to_bytes());
+    let v2_env =
+      crate::hybrid_v2::sign_hybrid_v2(crate::hybrid_v2::HybridDomain::Jfx, &canonical, &v2_key)
+        .unwrap();
+    let mut full_by_id = body_by_id;
+    full_by_id.as_object_mut().unwrap().insert(
+      "signatures".to_string(),
+      serde_json::json!({
+        "platform": { "signer": "justfixit.ai", "signature": v1_sig, "certificate": "cert" },
+        "content_hash": ch,
+        "content_hash_sha384": ch384,
+        "signature_format": "ed25519",
+        "v2": v2_env
+      }),
+    );
+    let bytes_by_id = serde_json::to_vec(&full_by_id).unwrap();
+
+    assert!(matches!(
+      load_verified(&bytes_by_id, &v1_pub),
+      Err(LoaderError::PackageRevoked { .. })
+    ));
+    assert!(matches!(
+      load_verified_hybrid_v2(&bytes_by_id, std::slice::from_ref(v2_key.public_key())),
+      Err(LoaderError::PackageRevoked { .. })
+    ));
+    assert!(matches!(
+      load_verified_with_policy(
+        &bytes_by_id,
+        std::slice::from_ref(&v1_pub),
+        std::slice::from_ref(v2_key.public_key()),
+        crate::hybrid_v2::SignatureVerificationPolicy::HybridV2Required,
+      ),
+      Err(LoaderError::PackageRevoked { .. })
+    ));
+
+    // 2. Package with non-revoked ID/version whose content_hash matches a revoked hash
+    //    is ALSO rejected with PackageRevoked.
+    let body_by_hash = serde_json::json!({
+      "package_id": "com.example.renamed.pkg",
+      "version": "9.9.9",
+      "jfx_version": "1.0"
+    });
+    let revoked_hash = "sha256:e29de3f337ea4148abb98b3174c3408dac3af8fa259381d8e657b2b1b6bab7bf";
+    let sig_hash = hex_encode(&v1_key.sign(revoked_hash.as_bytes()).to_bytes());
+    let mut full_by_hash = body_by_hash;
+    full_by_hash.as_object_mut().unwrap().insert(
+      "signatures".to_string(),
+      serde_json::json!({
+        "platform": { "signer": "justfixit.ai", "signature": sig_hash, "certificate": "cert" },
+        "content_hash": revoked_hash,
+        "signature_format": "ed25519"
+      }),
+    );
+    let bytes_by_hash = serde_json::to_vec(&full_by_hash).unwrap();
+    assert!(matches!(
+      load_verified(&bytes_by_hash, &v1_pub),
+      Err(LoaderError::PackageRevoked { .. })
+    ));
+  }
+
+  #[test]
+  fn loader_rejects_v2_dual_slot_vendor_equal_platform_across_all_entry_points() {
+    let v1_plat = SigningKey::generate(&mut OsRng);
+    let v1_vend = SigningKey::generate(&mut OsRng);
+    let v1_plat_pub = hex_encode(&v1_plat.verifying_key().to_bytes());
+    let v2_plat = crate::hybrid_v2::HybridKeyPairV2::generate("plat-v2-2026").unwrap();
+    let v2_vend = crate::hybrid_v2::HybridKeyPairV2::generate("vend-v2-2026").unwrap();
+
+    let body = serde_json::json!({
+      "package_id": "test-dual-slot-loader",
+      "version": "1.0.0",
+      "jfx_version": "1.0"
+    });
+    let sha256 = crate::canonical::recompute_content_hash(&body).unwrap();
+    let sha384 = crate::canonical::recompute_content_hash_sha384(&body).unwrap();
+    let canonical = crate::canonical::canonical_package_bytes(&body).unwrap();
+    let v1_plat_sig = hex_encode(&v1_plat.sign(sha256.as_bytes()).to_bytes());
+    let v1_vend_sig = hex_encode(&v1_vend.sign(sha256.as_bytes()).to_bytes());
+    let v2_plat_env =
+      crate::hybrid_v2::sign_hybrid_v2(crate::hybrid_v2::HybridDomain::Jfx, &canonical, &v2_plat)
+        .unwrap();
+    let v2_vend_env =
+      crate::hybrid_v2::sign_hybrid_v2(crate::hybrid_v2::HybridDomain::Jfx, &canonical, &v2_vend)
+        .unwrap();
+
+    // Independent dual-slot package succeeds
+    let mut pkg = body;
+    pkg.as_object_mut().unwrap().insert(
+      "signatures".into(),
+      serde_json::json!({
+        "platform": { "signer": "platform.justfixit.ai", "signature": v1_plat_sig },
+        "vendor": { "signer": "vendor.example.com", "signature": v1_vend_sig },
+        "content_hash": sha256,
+        "content_hash_sha384": sha384,
+        "signature_format": "ed25519",
+        "v2": v2_plat_env,
+        "v2_vendor": v2_vend_env,
+      }),
+    );
+    let valid_bytes = serde_json::to_vec(&pkg).unwrap();
+    let loaded = load_verified_hybrid_v2_with_roles(
+      &valid_bytes,
+      std::slice::from_ref(v2_plat.public_key()),
+      std::slice::from_ref(v2_vend.public_key()),
+    )
+    .expect("independent vendor and platform slots must load");
+    assert_eq!(loaded.package_id, "test-dual-slot-loader");
+
+    // Colliding vendor/platform v1 slot signature bytes on a v2 package -> rejected
+    // by BOTH load_verified AND load_verified_hybrid_v2 AND load_verified_with_policy
+    let mut same_slot_sig = pkg.clone();
+    same_slot_sig["signatures"]["vendor"]["signature"] = serde_json::json!(v1_plat_sig);
+    let bad_bytes = serde_json::to_vec(&same_slot_sig).unwrap();
+    assert!(matches!(
+      load_verified(&bad_bytes, &v1_plat_pub),
+      Err(LoaderError::SignatureRejected(_))
+    ));
+    assert!(matches!(
+      load_verified_hybrid_v2(
+        &bad_bytes,
+        &[v2_plat.public_key().clone(), v2_vend.public_key().clone()],
+      ),
+      Err(LoaderError::SignatureRejected(_))
+    ));
+    assert!(matches!(
+      load_verified_with_policy(
+        &bad_bytes,
+        std::slice::from_ref(&v1_plat_pub),
+        std::slice::from_ref(v2_plat.public_key()),
+        crate::hybrid_v2::SignatureVerificationPolicy::HybridV2Required,
+      ),
+      Err(LoaderError::SignatureRejected(_))
+    ));
+
+    // Colliding key_id across v2 and v2_vendor -> rejected
+    let mut same_v2_key_id = pkg;
+    same_v2_key_id["signatures"]["v2_vendor"]["key_id"] = serde_json::json!("plat-v2-2026");
+    let bad_v2_bytes = serde_json::to_vec(&same_v2_key_id).unwrap();
+    assert!(matches!(
+      load_verified_hybrid_v2_with_roles(
+        &bad_v2_bytes,
+        std::slice::from_ref(v2_plat.public_key()),
+        std::slice::from_ref(v2_vend.public_key()),
+      ),
+      Err(LoaderError::SignatureRejected(_))
+    ));
   }
 }

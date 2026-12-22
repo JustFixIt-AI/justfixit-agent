@@ -50,153 +50,6 @@ const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 /// Maximum parent-chain depth walked when excluding ancestor processes.
 const MAX_ANCESTOR_DEPTH: usize = 64;
 
-/// Critical OS and security processes that `STOP_PROCESS` and `KILL_PROCESS` must NEVER terminate.
-/// Stored lowercase without `.exe` suffix for normalized cross-OS comparison.
-const PROTECTED_PROCESSES: &[&str] = &[
-  // Windows kernel / session / security processes
-  "system",
-  "smss",
-  "csrss",
-  "wininit",
-  "services",
-  "lsass",
-  "lsaiso",
-  "winlogon",
-  "svchost",
-  "dwm",
-  "fontdrvhost",
-  "registry",
-  "memory compression",
-  "ntoskrnl",
-  "msmpeng",
-  "nissrv",
-  "securityhealthservice",
-  // macOS / Unix kernel / session / security daemons
-  "kernel_task",
-  "launchd",
-  "windowserver",
-  "loginwindow",
-  "opendirectoryd",
-  "securityd",
-  "init",
-  "systemd",
-  "sshd",
-  // Self-protection (including 15-char Linux /proc/<pid>/comm truncation)
-  "justfixit-agent",
-  "justfixit-desktop",
-  "justfixit-deskt",
-];
-
-/// Critical OS services that `STOP_SERVICE`, `RESTART_SERVICE`, and `DISABLE_SERVICE` must NEVER
-/// stop, restart, or disable. Stored lowercase for case-insensitive comparison.
-const PROTECTED_SERVICES: &[&str] = &[
-  // Windows core boot, RPC, event logging, firewall & agent
-  "rpcss",
-  "dcomlaunch",
-  "lsm",
-  "samss",
-  "eventlog",
-  "bfe",
-  "mpssvc",
-  "plugplay",
-  "power",
-  "profsvc",
-  "brokerinfrastructure",
-  "systemeventsbroker",
-  "gpsvc",
-  "userenv",
-  "justfixitagent",
-  // macOS / Linux core daemons
-  "com.apple.windowserver",
-  "com.apple.loginwindow",
-  "com.apple.opendirectoryd",
-  "com.apple.securityd",
-  "sshd",
-  "systemd-journald",
-  "dbus",
-];
-
-/// Security/AV services that may be stopped/restarted by certified repair packages
-/// (e.g. `com.microsoft.defender.repair`) but must NEVER be permanently disabled.
-const PROTECTED_DISABLE_ONLY_SERVICES: &[&str] =
-  &["windefend", "wdnissvc", "securityhealthservice", "sense"];
-
-/// Sensitive Windows registry subkey prefixes blocked for ALL operations (read & write).
-/// Paths are normalized (`ControlSet001`..`ControlSet999` -> `CurrentControlSet`) before matching.
-const SENSITIVE_REGISTRY_PREFIXES: &[(&str, &str)] = &[
-  ("HKLM", "SAM"),
-  ("HKLM", "SECURITY"),
-  ("HKLM", "SYSTEM\\CURRENTCONTROLSET\\CONTROL\\LSA"),
-  ("HKLM", "SYSTEM\\CURRENTCONTROLSET\\SERVICES\\NTDS"),
-];
-
-/// Protected Windows registry subkey/value prefixes blocked for ALL mutations
-/// (`SET_REGISTRY` / `DELETE_REGISTRY`). Checked against BOTH `subkey` and `subkey\value_name`.
-const PROTECTED_REGISTRY_MUTATION_PREFIXES: &[(&str, &str)] = &[
-  (
-    "HKLM",
-    "SOFTWARE\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\IMAGE FILE EXECUTION OPTIONS",
-  ),
-  (
-    "HKLM",
-    "SOFTWARE\\WOW6432NODE\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\IMAGE FILE EXECUTION OPTIONS",
-  ),
-  (
-    "HKLM",
-    "SOFTWARE\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\SILENTPROCESSEXIT",
-  ),
-  (
-    "HKLM",
-    "SOFTWARE\\WOW6432NODE\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\SILENTPROCESSEXIT",
-  ),
-  (
-    "HKLM",
-    "SOFTWARE\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\WINLOGON",
-  ),
-  (
-    "HKLM",
-    "SOFTWARE\\WOW6432NODE\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\WINLOGON",
-  ),
-  (
-    "HKLM",
-    "SOFTWARE\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\WINDOWS",
-  ),
-  (
-    "HKLM",
-    "SOFTWARE\\WOW6432NODE\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\WINDOWS",
-  ),
-  ("HKLM", "SYSTEM\\CURRENTCONTROLSET\\CONTROL\\SAFEBOOT"),
-  (
-    "HKLM",
-    "SYSTEM\\CURRENTCONTROLSET\\CONTROL\\SECURITYPROVIDERS",
-  ),
-  (
-    "HKLM",
-    "SYSTEM\\CURRENTCONTROLSET\\CONTROL\\SESSION MANAGER\\BOOTEXECUTE",
-  ),
-  (
-    "HKLM",
-    "SYSTEM\\CURRENTCONTROLSET\\CONTROL\\SESSION MANAGER\\APPCERTDLLS",
-  ),
-  (
-    "HKLM",
-    "SYSTEM\\CURRENTCONTROLSET\\CONTROL\\SESSION MANAGER\\KNOWNDLLS",
-  ),
-  // Direct service registry tampering bypasses `PROTECTED_SERVICES`; services must be managed via
-  // typed JFX service operations instead.
-  ("HKLM", "SYSTEM\\CURRENTCONTROLSET\\SERVICES"),
-  // UAC disablement & Defender exclusion tampering
-  (
-    "HKLM",
-    "SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\POLICIES\\SYSTEM\\ENABLELUA",
-  ),
-  (
-    "HKLM",
-    "SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\POLICIES\\SYSTEM\\CONSENTPROMPTBEHAVIORADMIN",
-  ),
-  ("HKLM", "SOFTWARE\\MICROSOFT\\WINDOWS DEFENDER\\EXCLUSIONS"),
-];
-
 /// Antivirus/Defender disablement registry value names (mirrored from Layer 1 `safety_policy.toml`).
 /// Writing `"0"` is permitted so `com.microsoft.defender.repair` can re-enable Defender; any other
 /// value is rejected.
@@ -216,25 +69,16 @@ const AV_DISABLE_REGISTRY_VALUES: &[&str] = &[
 
 /// Validate a process name for `CHECK_PROCESS`, `WAIT_FOR_PROCESS`, `STOP_PROCESS`, `KILL_PROCESS`.
 ///
-/// Permits spaces (for macOS app names like `Google Chrome`) and dots/hyphens/underscores
-/// (e.g. `chrome.exe`, `node-helper`), while rejecting empty strings, control chars,
-/// path separators, `..`, wildcards, and leading option dashes.
+/// Delegates to `justfixit_jfx::policy::validate_process_name`, rejecting regex
+/// metacharacters (`+ * ? [ ] ( ) ^ $ | \`), bare/trailing `.`, path separators, `..`,
+/// and leading option dashes.
 pub fn validate_process_name(raw: &str) -> Result<&str, String> {
-  let trimmed = raw.trim();
-  if trimmed.is_empty()
-    || trimmed.len() > 128
-    || trimmed.starts_with('-')
-    || trimmed.contains("..")
-    || !trimmed
-      .bytes()
-      .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b' '))
-  {
-    return Err(format!("invalid process name: {raw}"));
-  }
-  Ok(trimmed)
+  justfixit_jfx::policy::validate_process_name(raw)?;
+  Ok(raw.trim())
 }
 
 /// Normalize a process name for protection checks (lowercase, strip trailing `.exe`).
+#[cfg_attr(not(windows), allow(dead_code))]
 fn normalize_process_token(name: &str) -> String {
   let lower = name.trim().to_ascii_lowercase();
   lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
@@ -242,22 +86,23 @@ fn normalize_process_token(name: &str) -> String {
 
 /// Returns `true` if terminating this process would destabilize the OS or kill the agent itself.
 pub fn is_protected_process(name: &str) -> bool {
-  let norm = normalize_process_token(name);
-  PROTECTED_PROCESSES.contains(&norm.as_str())
+  justfixit_jfx::policy::is_critical_process(name)
 }
 
 /// Returns `true` if stopping or restarting this service would break core OS boot/security/agent.
 pub fn is_protected_service(name: &str) -> bool {
-  let lower = name.trim().to_ascii_lowercase();
-  PROTECTED_SERVICES.contains(&lower.as_str()) || command_whitelist::is_protected_systemd_unit(name)
+  justfixit_jfx::policy::is_critical_service(name)
 }
 
-/// Returns `true` if disabling this service is forbidden (includes core + AV/Defender services).
+/// Returns `true` if disabling this service is forbidden.
 pub fn is_protected_disable_service(name: &str) -> bool {
-  let lower = name.trim().to_ascii_lowercase();
-  PROTECTED_SERVICES.contains(&lower.as_str())
-    || PROTECTED_DISABLE_ONLY_SERVICES.contains(&lower.as_str())
-    || command_whitelist::is_protected_systemd_unit(name)
+  justfixit_jfx::policy::is_critical_service(name)
+}
+
+/// Returns `true` if this critical service may be stopped ONLY when unconditionally paired
+/// with `START_SERVICE` in both execution and rollback (`cryptsvc`, `wuauserv`).
+pub fn is_transient_stop_exempt_service(name: &str) -> bool {
+  justfixit_jfx::policy::is_transient_stop_exempt_service(name)
 }
 
 /// Match a `sysinfo::Process` name against a validated target process name.
@@ -875,7 +720,7 @@ fn normalized_path_matches_system_prefix(norm: &str) -> bool {
 /// Collapses `/./`, repeated `//`, and `..` segments lexically and also checks
 /// `std::fs::canonicalize` when the path exists on disk.
 pub fn is_system_permission_denied_path(raw: &str) -> bool {
-  if justfixit_jfx::platform::is_denied_path(raw) {
+  if justfixit_jfx::policy::is_denied_path(raw) || justfixit_jfx::platform::is_denied_path(raw) {
     return true;
   }
   let lex = lexical_normalize_path_lower(raw);
@@ -894,21 +739,7 @@ pub fn is_system_permission_denied_path(raw: &str) -> bool {
 /// Parse a strict Unix octal file permission mode (`0o0000..=0o0777`), explicitly
 /// rejecting setuid (`0o4000`), setgid (`0o2000`), and sticky (`0o1000`) bits.
 pub fn parse_safe_unix_mode(raw: &str) -> Result<u32, String> {
-  let trimmed = raw.trim();
-  if trimmed.len() < 3 || trimmed.len() > 4 || !trimmed.bytes().all(|b| (b'0'..=b'7').contains(&b))
-  {
-    return Err(format!(
-      "invalid Unix octal permission mode (expected 3-4 octal digits): {raw}"
-    ));
-  }
-  let mode = u32::from_str_radix(trimmed, 8)
-    .map_err(|_| format!("invalid Unix octal permission mode: {raw}"))?;
-  if mode > 0o0777 {
-    return Err(format!(
-      "refusing special permission bits (setuid/setgid/sticky) in mode: {raw}"
-    ));
-  }
-  Ok(mode)
+  justfixit_jfx::policy::validate_unix_octal_mode(raw)
 }
 
 /// Validate a Windows `icacls.exe /grant` permission specification (`<principal>:<rights>`).
@@ -1225,55 +1056,10 @@ pub fn parse_registry_path(raw: &str) -> Result<(RegistryHive, String), String> 
   Ok((hive, subkey))
 }
 
-/// Normalize `SYSTEM\CONTROLSET[0-9]{3}` -> `SYSTEM\CURRENTCONTROLSET` so Windows
-/// `ControlSet001`/`ControlSet002` aliases cannot bypass registry policy tables.
-fn normalize_registry_subkey_for_policy(subkey: &str) -> String {
-  let upper = subkey.to_ascii_uppercase();
-  if let Some(rest) = upper.strip_prefix("SYSTEM\\CONTROLSET") {
-    let bytes = rest.as_bytes();
-    if bytes.len() >= 3
-      && bytes[0].is_ascii_digit()
-      && bytes[1].is_ascii_digit()
-      && bytes[2].is_ascii_digit()
-      && (bytes.len() == 3 || bytes[3] == b'\\')
-    {
-      return format!("SYSTEM\\CURRENTCONTROLSET{}", &rest[3..]);
-    }
-  }
-  upper
-}
-
-fn reg_prefix_matches(upper_subkey: &str, prefix: &str) -> bool {
-  upper_subkey == prefix
-    || upper_subkey
-      .strip_prefix(prefix)
-      .is_some_and(|rest| rest.starts_with('\\'))
-}
-
 /// Returns `true` if the registry path accesses sensitive security/credential hives or keys.
 pub fn is_sensitive_registry_path(hive: RegistryHive, subkey: &str) -> bool {
-  let upper = normalize_registry_subkey_for_policy(subkey);
-  let hive_name = hive.short_name();
-  if SENSITIVE_REGISTRY_PREFIXES
-    .iter()
-    .any(|(h, pref)| *h == hive_name && reg_prefix_matches(&upper, pref))
-  {
-    return true;
-  }
-  if upper.contains("PROTECTED STORAGE SYSTEM PROVIDER") {
-    return true;
-  }
-  upper
-    .split('\\')
-    .any(|seg| matches!(seg, "CREDENTIALS" | "VAULT"))
-}
-
-fn is_protected_registry_mutation_target(hive: RegistryHive, subkey_or_full: &str) -> bool {
-  let upper = normalize_registry_subkey_for_policy(subkey_or_full);
-  let hive_name = hive.short_name();
-  PROTECTED_REGISTRY_MUTATION_PREFIXES
-    .iter()
-    .any(|(h, pref)| *h == hive_name && reg_prefix_matches(&upper, pref))
+  let full = format!("{}\\{}", hive.short_name(), subkey);
+  justfixit_jfx::policy::is_sensitive_registry_path(&full)
 }
 
 /// Validate a Windows registry path against sensitive and protected mutation policies.
@@ -1291,11 +1077,7 @@ pub fn validate_registry_operation_policy(
     ));
   }
   if is_mutation {
-    if is_protected_registry_mutation_target(hive, &subkey) {
-      return Err(format!(
-        "refusing mutation of protected Windows registry key: {raw_path}"
-      ));
-    }
+    justfixit_jfx::policy::validate_mutating_registry_target(raw_path, None, None, is_delete)?;
     let depth = subkey.split('\\').count();
     if is_delete && depth < 3 {
       return Err(format!(
@@ -1336,14 +1118,18 @@ pub fn parse_set_registry_spec(
     validate_windows_registry_token(raw_value, true, "value").map_err(|e| e.to_string())?;
 
   let spec = if let Some(kind) = parse_reg_value_kind(key_clean) {
-    let (hive, full_subkey) = validate_registry_operation_policy(raw_path, true, false)?;
+    let (hive, full_subkey) = validate_registry_operation_policy(raw_path, false, false)?;
     let (parent_subkey, value_name) = full_subkey.rsplit_once('\\').ok_or_else(|| {
       format!("typed SET_REGISTRY path must include parent key and value name: {raw_path}")
     })?;
     let val_clean = validate_windows_registry_token(value_name, false, "value name")
       .map_err(|e| e.to_string())?;
     let parent_full = format!("{}\\{parent_subkey}", hive.short_name());
-    let _ = validate_registry_operation_policy(&parent_full, true, false)?;
+    if parent_subkey.split('\\').count() < 2 {
+      return Err(format!(
+        "refusing top-level registry mutation on typed SET_REGISTRY parent: {parent_full}"
+      ));
+    }
     SetRegistrySpec {
       hive,
       subkey: parent_subkey.to_string(),
@@ -1352,7 +1138,10 @@ pub fn parse_set_registry_spec(
       data: value_clean.to_string(),
     }
   } else {
-    let (hive, subkey) = validate_registry_operation_policy(raw_path, true, false)?;
+    let (hive, subkey) = validate_registry_operation_policy(raw_path, false, false)?;
+    if subkey.split('\\').count() < 2 {
+      return Err(format!("refusing top-level registry mutation: {raw_path}"));
+    }
     SetRegistrySpec {
       hive,
       subkey,
@@ -1362,17 +1151,13 @@ pub fn parse_set_registry_spec(
     }
   };
 
-  // Validate combined `subkey\value_name` against sensitive & protected targets (blocks standard
-  // 3-arg writes like `SET_REGISTRY 'HKLM\...\Session Manager' 'BootExecute' 'evil'`).
-  let combined = format!("{}\\{}", spec.subkey, spec.value_name);
-  if is_sensitive_registry_path(spec.hive, &combined)
-    || is_protected_registry_mutation_target(spec.hive, &combined)
-  {
-    return Err(format!(
-      "refusing mutation of protected Windows registry value: {}\\{combined}",
-      spec.hive.short_name()
-    ));
-  }
+  let parent_full = format!("{}\\{}", spec.hive.short_name(), spec.subkey);
+  justfixit_jfx::policy::validate_mutating_registry_target(
+    &parent_full,
+    Some(&spec.value_name),
+    Some(&spec.data),
+    false,
+  )?;
 
   // Enforce Layer-1 AV-disable policy natively (mirrors `safety_policy.toml`): allow setting
   // `"0"` (re-enabling Defender in `com.microsoft.defender.repair`), reject any other value.
@@ -1567,38 +1352,47 @@ pub(crate) fn validate_persisted_registry_target(
   subkey: &str,
   value_name: &str,
   previous: Option<(u32, &[u8])>,
+  is_delete: bool,
 ) -> Result<(), String> {
   let clean_val =
     validate_windows_registry_token(value_name, false, "value name").map_err(|e| e.to_string())?;
-  let combined = format!("{subkey}\\{clean_val}");
-  if is_sensitive_registry_path(hive, &combined)
-    || is_protected_registry_mutation_target(hive, &combined)
-  {
+  let raw_target = format!("{}\\{}", hive.short_name(), subkey);
+  let depth = subkey.split('\\').count();
+  if is_delete && depth < 3 {
     return Err(format!(
-      "refusing persisted undo replay of protected Windows registry value: {}\\{combined}",
-      hive.short_name()
+      "refusing shallow persisted registry delete (depth {depth} < 3): {raw_target}"
+    ));
+  }
+  if depth < 2 {
+    return Err(format!(
+      "refusing top-level persisted registry mutation (depth {depth} < 2): {raw_target}"
     ));
   }
   let val_lower = clean_val.trim().to_ascii_lowercase();
-  if AV_DISABLE_REGISTRY_VALUES.contains(&val_lower.as_str())
-    && let Some((reg_type, bytes)) = previous
+  let is_av_disable_val = justfixit_jfx::policy::policy()
+    .map(|p| {
+      p.registry
+        .av_disable_values_allow_zero
+        .iter()
+        .any(|v| v == &val_lower)
+    })
+    .unwrap_or(false);
+  let write_value_str: Option<&str> = if is_av_disable_val && let Some((reg_type, bytes)) = previous
   {
     let is_safe_zero = match reg_type {
       4 => bytes.len() == 4 && bytes.iter().all(|&b| b == 0), // REG_DWORD == 0
       11 => bytes.len() == 8 && bytes.iter().all(|&b| b == 0), // REG_QWORD == 0
       1 | 2 => {
-        // REG_SZ / REG_EXPAND_SZ: UTF-16LE "0" (with optional NUL) or UTF-8 "0"
         if bytes.len().is_multiple_of(2) {
           let units: Vec<u16> = bytes
             .chunks_exact(2)
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
-          let decoded = String::from_utf16(&units)
+          String::from_utf16(&units)
             .unwrap_or_default()
             .trim_end_matches('\0')
             .trim()
-            .to_string();
-          decoded == "0"
+            == "0"
         } else {
           std::str::from_utf8(bytes)
             .ok()
@@ -1612,8 +1406,17 @@ pub(crate) fn validate_persisted_registry_target(
         "refusing persisted undo replay that disables antivirus/Defender via '{clean_val}'"
       ));
     }
-  }
-  Ok(())
+    Some("0")
+  } else {
+    None
+  };
+  justfixit_jfx::policy::validate_mutating_registry_target(
+    &raw_target,
+    Some(clean_val),
+    write_value_str,
+    is_delete,
+  )
+  .map(|_| ())
 }
 
 /// Validate a persisted `PersistedRegistryUndoEntry` cross-platform before replay
@@ -1633,7 +1436,7 @@ pub fn validate_persisted_registry_undo_entry(
     } => {
       let parsed_hive = RegistryHive::from_short_name(hive)
         .ok_or_else(|| format!("unknown registry hive in undo record: {hive}"))?;
-      validate_registry_operation_policy(&format!("{hive}\\{subkey}"), true, *created_new_key)?;
+      let (_, norm_subkey) = parse_registry_path(&format!("{hive}\\{subkey}"))?;
       match (previous_type, previous_bytes_hex) {
         (Some(code), Some(hex_str)) => {
           if *code > 11 {
@@ -1641,9 +1444,21 @@ pub fn validate_persisted_registry_undo_entry(
           }
           let bytes =
             decode_hex(hex_str).map_err(|e| format!("corrupt registry undo bytes: {e}"))?;
-          validate_persisted_registry_target(parsed_hive, subkey, value_name, Some((*code, &bytes)))
+          validate_persisted_registry_target(
+            parsed_hive,
+            &norm_subkey,
+            value_name,
+            Some((*code, &bytes)),
+            *created_new_key,
+          )
         }
-        (None, None) => validate_persisted_registry_target(parsed_hive, subkey, value_name, None),
+        (None, None) => validate_persisted_registry_target(
+          parsed_hive,
+          &norm_subkey,
+          value_name,
+          None,
+          *created_new_key,
+        ),
         _ => Err("inconsistent registry undo value metadata".to_string()),
       }
     }
@@ -1661,7 +1476,13 @@ pub fn validate_persisted_registry_undo_entry(
         }
         let bytes =
           decode_hex(hex_str).map_err(|e| format!("corrupt registry undo key bytes: {e}"))?;
-        validate_persisted_registry_target(parsed_hive, subkey, name, Some((*code, &bytes)))?;
+        validate_persisted_registry_target(
+          parsed_hive,
+          subkey,
+          name,
+          Some((*code, &bytes)),
+          false,
+        )?;
       }
       Ok(())
     }
@@ -2383,7 +2204,7 @@ pub mod windows_reg {
 
 #[cfg(windows)]
 pub mod windows_scm {
-  use super::{NativeWindowsOutcome, is_protected_service};
+  use super::{NativeWindowsOutcome, is_protected_service, is_transient_stop_exempt_service};
   use std::time::{Duration, Instant};
   use windows_service::service::{ServiceAccess, ServiceControlAccept, ServiceState};
   use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
@@ -2532,7 +2353,18 @@ pub mod windows_scm {
 
   /// Native Windows `STOP_SERVICE`: guards critical services, stops via SCM, and polls until `Stopped`.
   pub async fn stop_service_native(name: &str, timeout: Duration) -> NativeWindowsOutcome {
-    if is_protected_service(name) {
+    stop_service_native_for_plan(name, timeout, false).await
+  }
+
+  /// Plan-aware `STOP_SERVICE` allowing paired transient exempt services (`wuauserv`/`cryptsvc`)
+  /// only when the enclosing JFX plan unconditionally restores them.
+  pub(crate) async fn stop_service_native_for_plan(
+    name: &str,
+    timeout: Duration,
+    allow_transient_exempt: bool,
+  ) -> NativeWindowsOutcome {
+    let paired_allowed = allow_transient_exempt && is_transient_stop_exempt_service(name);
+    if is_protected_service(name) && !paired_allowed {
       return NativeWindowsOutcome::Err(format!(
         "refusing to stop protected system service '{name}'"
       ));
@@ -2691,8 +2523,8 @@ mod tests {
       assert!(is_protected_service(svc), "expected {svc} to be protected");
       assert!(is_protected_disable_service(svc));
     }
-    // Defender services may be stopped/restarted for repair, but NEVER disabled.
-    assert!(!is_protected_service("WinDefend"));
+    // Critical services (including WinDefend / WdNisSvc) must NEVER be stopped, restarted, or disabled.
+    assert!(is_protected_service("WinDefend"));
     assert!(is_protected_disable_service("WinDefend"));
     assert!(is_protected_disable_service("WdNisSvc"));
     assert!(!is_protected_disable_service("Spooler"));

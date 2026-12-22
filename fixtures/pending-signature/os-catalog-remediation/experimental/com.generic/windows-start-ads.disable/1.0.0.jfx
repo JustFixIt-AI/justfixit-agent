@@ -1,0 +1,164 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.windows-start-ads.disable",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Turn Off Start Menu Ads, Lock Screen Tips & Setup Nags",
+    "description": "Disables Windows promotional Start Menu app suggestions, lock screen tips and fun facts, Windows welcome-experience pop-ups, and the full-screen 'Finish setting up your device' nag prompt for the current user account.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "ads",
+      "tips",
+      "start-menu",
+      "lock-screen",
+      "nag-screen",
+      "windows-defaults",
+      "debloat"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338388Enabled' == '1'",
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SoftLandingEnabled' == '1'",
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement\\ScoobeSystemSettingEnabled' == '1'"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Disabling Windows Start Menu ads, tips, and setup nag prompts for current user'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338388Enabled' 'REG_DWORD' '0'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 2,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338389Enabled' 'REG_DWORD' '0'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SoftLandingEnabled' 'REG_DWORD' '0'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 4,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement\\ScoobeSystemSettingEnabled' 'REG_DWORD' '0'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 5,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338388Enabled' == '0' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 6,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338389Enabled' == '0' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 7,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SoftLandingEnabled' == '0' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 8,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement\\ScoobeSystemSettingEnabled' == '0' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 9,
+        "op": "LOG 'Windows tips, Start Menu suggestions, and setup nags disabled'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SoftLandingEnabled' == '0' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement\\ScoobeSystemSettingEnabled' == '0' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Promotional tips and setup nags are now turned off for your account.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338388Enabled' 'REG_DWORD' '1'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 2,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338389Enabled' 'REG_DWORD' '1'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SoftLandingEnabled' 'REG_DWORD' '1'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 4,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement\\ScoobeSystemSettingEnabled' 'REG_DWORD' '1'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Rollback complete - restored default Windows tips and suggestions settings'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338388Enabled' == '0'",
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SubscribedContent-338389Enabled' == '0'",
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SoftLandingEnabled' == '0'",
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement\\ScoobeSystemSettingEnabled' == '0'"
+    ],
+    "timeout_minutes": 2,
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\SoftLandingEnabled' == '0'",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

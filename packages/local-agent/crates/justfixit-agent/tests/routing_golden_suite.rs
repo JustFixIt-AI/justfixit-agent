@@ -110,8 +110,8 @@ fn scanner_referenced_packages_exist_in_catalog() {
   let structured_dir = fixtures_structured_dir();
   let catalog_ids = collect_catalog_package_ids(&[&packages_dir, &structured_dir]);
   assert!(
-    catalog_ids.len() >= 250,
-    "expected full signed JFX catalog (>=250 packages across fixtures/packages + fixtures/structured), found {}",
+    catalog_ids.len() >= 134,
+    "expected full signed OS JFX catalog (>=134 packages across fixtures/packages + fixtures/structured), found {}",
     catalog_ids.len()
   );
 

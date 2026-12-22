@@ -48,22 +48,27 @@ fn run_agent(args: &[&str]) -> (String, String, i32) {
   (stdout, stderr, code)
 }
 
-// The dns-flush fixture declares an OsType("macos") prerequisite, so this
-// test can only pass on macOS (prereqs are enforced even in dry-run).
+// The dns-flush fixture has a placeholder signature and declares an
+// OsType("macos") prerequisite, so on macOS it renders its plan cleanly but
+// fails closed as unverified (`valid: false`, non-zero exit, stderr warning).
 #[cfg(target_os = "macos")]
 #[test]
-fn fix_file_dry_run_produces_success_outcome() {
+fn fix_file_dry_run_untrusted_fixture_renders_plan_and_exits_nonzero() {
   let fixture = Path::new(FIXTURES_DIR).join("dns-flush-fix.json");
   let (stdout, stderr, code) = run_agent(&["--fix-file", fixture.to_str().unwrap(), "--dry-run"]);
 
-  // Should exit 0
   assert_eq!(
-    code, 0,
-    "expected exit code 0, got {}.\nstderr: {}",
+    code, 1,
+    "unverified package must exit non-zero, got {}.\nstderr: {}",
     code, stderr
   );
+  assert!(
+    stderr.contains("package signature NOT verified"),
+    "stderr should warn that the package signature was not verified.\nstderr: {}",
+    stderr
+  );
 
-  // stdout should be valid JSON dry-run preview report
+  // stdout should still be a valid JSON dry-run preview report
   let outcome: serde_json::Value = serde_json::from_str(&stdout).expect(&format!(
     "stdout should be valid JSON.\nstdout: {}\nstderr: {}",
     stdout, stderr
@@ -75,10 +80,122 @@ fn fix_file_dry_run_produces_success_outcome() {
     "expected dry_run mode.\nfull outcome: {}",
     serde_json::to_string_pretty(&outcome).unwrap()
   );
-  assert_eq!(outcome["valid"], true);
+  assert_eq!(outcome["signature_verified"], false);
+  assert_eq!(outcome["valid"], false);
   assert_eq!(outcome["steps_total"], 2);
   assert_eq!(outcome["validation_errors"], serde_json::json!([]));
   assert_eq!(outcome["plan"].as_array().map(Vec::len), Some(2));
+}
+
+#[test]
+fn fix_file_dry_run_verified_package_exits_zero() {
+  use ed25519_dalek::{Signer, SigningKey};
+  use std::fmt::Write as _;
+
+  let dir = tempfile::tempdir().expect("create tempdir");
+  let signing_key = SigningKey::from_bytes(&[0x42u8; 32]);
+  let mut pub_hex = String::with_capacity(64);
+  for b in signing_key.verifying_key().to_bytes() {
+    let _ = write!(pub_hex, "{b:02x}");
+  }
+
+  let mut raw = serde_json::json!({
+    "jfx_version": "1.0",
+    "package_id": "com.test.cli.dryrun.dns",
+    "version": "1.0.0",
+    "metadata": {
+      "name": "Flush DNS CLI Test",
+      "description": "Flushes DNS cache cleanly",
+      "author": "test-author",
+      "platform": ["macos", "windows", "linux"],
+      "category": "network",
+      "risk_level": "low",
+      "estimated_time_minutes": 1,
+      "requires_reboot": false,
+      "tags": ["dns"]
+    },
+    "diagnostics": {
+      "detection_rules": ["CHECK_DNS 'example.com'"],
+      "applies_when": "ANY"
+    },
+    "prerequisites": {},
+    "execution": {
+      "steps": [
+        { "step": 1, "action": "FLUSH_DNS", "on_fail": "ABORT" }
+      ]
+    },
+    "rollback": {
+      "steps": [
+        { "step": 1, "action": "LOG 'DNS cache flush needs no rollback'", "on_fail": "CONTINUE" }
+      ]
+    },
+    "verification": {
+      "success_criteria": ["CHECK_DNS 'example.com'"]
+    }
+  });
+  let content_hash = justfixit_jfx::recompute_content_hash(&raw).unwrap();
+  let mut sig_hex = String::with_capacity(128);
+  for b in signing_key.sign(content_hash.as_bytes()).to_bytes() {
+    let _ = write!(sig_hex, "{b:02x}");
+  }
+  raw["signatures"] = serde_json::json!({
+    "signature_format": "ed25519",
+    "content_hash": content_hash,
+    "platform": {
+      "signer": "test-signer",
+      "signature": sig_hex
+    }
+  });
+
+  let pkg_path = dir.path().join("dns.json");
+  std::fs::write(&pkg_path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+
+  let (stdout, stderr, code) = run_agent(&[
+    "--fix-file",
+    pkg_path.to_str().unwrap(),
+    "--dry-run",
+    "--trusted-key",
+    &pub_hex,
+  ]);
+  assert_eq!(
+    code, 0,
+    "verified package should exit 0, got {}.\nstderr: {}",
+    code, stderr
+  );
+  let outcome: serde_json::Value = serde_json::from_str(&stdout).expect(&format!(
+    "stdout should be valid JSON.\nstdout: {}\nstderr: {}",
+    stdout, stderr
+  ));
+  assert_eq!(outcome["mode"], "dry_run");
+  assert_eq!(outcome["signature_verified"], true);
+  assert_eq!(outcome["valid"], true);
+  assert_eq!(outcome["steps_total"], 1);
+  assert_eq!(outcome["validation_errors"], serde_json::json!([]));
+}
+
+#[test]
+fn fix_file_live_refuses_without_runtime_opt_in() {
+  let fixture = Path::new(FIXTURES_DIR).join("dns-flush-fix.json");
+  let bin = env!("CARGO_BIN_EXE_justfixit-agent");
+  let output = Command::new(bin)
+    .args(["--fix-file", fixture.to_str().unwrap()])
+    .env_remove("JUSTFIXIT_DEV_ALLOW_UNSIGNED_EXECUTE")
+    .env("RUST_LOG", "warn")
+    .output()
+    .expect("failed to execute justfixit-agent binary");
+
+  assert_ne!(
+    output.status.code(),
+    Some(0),
+    "live --fix-file must fail closed without explicit runtime opt-in"
+  );
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(
+    stderr.contains("JUSTFIXIT_DEV_ALLOW_UNSIGNED_EXECUTE=1")
+      || stderr.contains("disabled in release builds"),
+    "stderr should explain the refusal.\nstderr: {}",
+    stderr
+  );
 }
 
 #[test]

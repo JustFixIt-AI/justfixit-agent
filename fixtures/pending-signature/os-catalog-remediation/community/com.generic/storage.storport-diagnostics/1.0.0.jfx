@@ -1,0 +1,158 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.storage.storport-diagnostics",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Diagnose Storage Drivers & Online NTFS Health",
+    "description": "Performs strictly non-destructive storage diagnostics when partition or volume manager driver keys show anomalies by inspecting vds and defragsvc services, querying read-only NTFS dirty bit status (chkntfs C:), and running online chkdsk /scan without modifying BootExecute.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "disk",
+    "risk_level": "low",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "storage",
+      "storport",
+      "nvme",
+      "ahci",
+      "chkdsk",
+      "ntfs",
+      "diagnostics",
+      "windows"
+    ],
+    "tier": "community",
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\partmgr' == false",
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\volmgr' == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK free 'C:' 1"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: checking system volume free space and storage controller registry keys'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_DISK free 'C:' 2",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\stornvme'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\storahci'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Inspecting storage services (vds, defragsvc) and controller driver keys'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'vds'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'defragsvc'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Phase 2: Querying NTFS dirty bit via read-only chkntfs and running online chkdsk /scan'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "RUN_SYSTEM_TOOL 'chkntfs' 'C:'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 6,
+        "op": "RUN_SYSTEM_TOOL 'chkdsk' 'C: /scan'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 7,
+        "op": "VERIFY CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\volmgr' == true ON_FAIL ABORT",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Storage driver and online NTFS diagnostics completed without altering BootExecute.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_DISK free 'C:' 1 == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Post-flight: online storage diagnostics finished without destructive changes.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_DISK free 'C:' 1",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'chkntfs' 'C:'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Rollback complete: read-only storage diagnostics made no BootExecute or chkntfs exclusion changes.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\partmgr' == true",
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\volmgr' == true",
+      "CHECK_SERVICE status 'EventLog' == 'running'"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\volmgr' == true",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'EventLog' == 'running'",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 10
+  }
+}

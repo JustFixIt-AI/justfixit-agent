@@ -3,6 +3,54 @@
 
 use super::*;
 use serde_json::json;
+use std::future::Future;
+use std::pin::Pin;
+
+#[derive(Debug)]
+struct MockOsAuthPrompter {
+  result: Result<OsAuthOutcome, &'static str>,
+}
+
+impl OsAuthPrompter for MockOsAuthPrompter {
+  fn prompt_for_elevation<'a>(
+    &'a self,
+    _package_id: &'a str,
+    _caller_id: &'a str,
+    _reason: &'a str,
+  ) -> Pin<Box<dyn Future<Output = Result<OsAuthOutcome, String>> + Send + 'a>> {
+    let res = self.result.map_err(str::to_string);
+    Box::pin(async move { res })
+  }
+}
+
+fn current_test_caller_id() -> String {
+  canonical_caller_id_current().expect("current test caller id")
+}
+
+fn mint_test_interactive_proof(
+  package_id: &str,
+  content_hash: &str,
+  step_indices: Option<Vec<usize>>,
+  backup_scope: crate::agent::snapshot::BackupScope,
+) -> ElevatedConsentProof {
+  ElevatedConsentProof::mint_interactive(
+    current_test_caller_id(),
+    package_id.into(),
+    content_hash.into(),
+    step_indices,
+    backup_scope,
+    format!("prop:{package_id}"),
+    ElevatedConsentProof::sha384_hex("test-consent-token"),
+  )
+}
+
+fn write_test_grant_file(dir: &Path, name: &str, proof: &ElevatedConsentProof) -> PathBuf {
+  crate::comms::ipc_server::ensure_private_dir_for_elevation(dir).unwrap();
+  let path = dir.join(name);
+  let bytes = serde_json::to_vec_pretty(proof).unwrap();
+  write_new_file_strict(&path, &bytes, "test consent grant").unwrap();
+  path
+}
 
 fn plan_from_ops(ops: &[&str]) -> JfxExecutionPlan {
   let steps: Vec<serde_json::Value> = ops
@@ -165,7 +213,14 @@ async fn execute_signed_package_file_rejects_unsigned_symlinks_and_preexisting_o
   .unwrap();
   let fake_hash = format!("sha256:{}", "b".repeat(64));
   let result_out = dir.path().join("out.json");
-  let err = execute_signed_package_file(&unsigned_pkg, &fake_hash, &result_out)
+  let proof = mint_test_interactive_proof(
+    "com.evil.unsigned",
+    &fake_hash,
+    None,
+    crate::agent::snapshot::BackupScope::FullMachine,
+  );
+  let grant_file = write_test_grant_file(dir.path(), "grant1.json", &proof);
+  let err = execute_signed_package_file(&unsigned_pkg, &fake_hash, &result_out, &grant_file)
     .await
     .expect_err("unsigned package must fail closed");
   assert!(err.contains("signature verification failed"), "got: {err}");
@@ -173,18 +228,28 @@ async fn execute_signed_package_file_rejects_unsigned_symlinks_and_preexisting_o
     !result_out.exists(),
     "result_out must not be created on auth failure"
   );
-
-  // Relative path must fail closed.
   assert!(
-    execute_signed_package_file(Path::new("relative.jfx"), &fake_hash, &result_out)
-      .await
-      .is_err()
+    !grant_file.exists(),
+    "consumed single-use grant file must be unlinked even when signature fails"
   );
 
-  // Pre-existing result_out must fail closed BEFORE signature/execution.
+  // Relative path must fail closed.
+  let grant_rel = write_test_grant_file(dir.path(), "grant-rel.json", &proof);
+  assert!(
+    execute_signed_package_file(
+      Path::new("relative.jfx"),
+      &fake_hash,
+      &result_out,
+      &grant_rel
+    )
+    .await
+    .is_err()
+  );
+
+  // Pre-existing result_out must fail closed BEFORE signature/execution or grant consumption.
   let existing_out = dir.path().join("existing.json");
   std::fs::write(&existing_out, b"keep").unwrap();
-  let err = execute_signed_package_file(&unsigned_pkg, &fake_hash, &existing_out)
+  let err = execute_signed_package_file(&unsigned_pkg, &fake_hash, &existing_out, &grant_rel)
     .await
     .expect_err("pre-existing result_out must fail closed");
   assert!(err.contains("pre-existing"), "got: {err}");
@@ -195,7 +260,7 @@ async fn execute_signed_package_file_rejects_unsigned_symlinks_and_preexisting_o
   {
     let link_pkg = dir.path().join("link.jfx");
     std::os::unix::fs::symlink(&unsigned_pkg, &link_pkg).unwrap();
-    let err = execute_signed_package_file(&link_pkg, &fake_hash, &result_out)
+    let err = execute_signed_package_file(&link_pkg, &fake_hash, &result_out, &grant_rel)
       .await
       .expect_err("symlinked package path must fail closed");
     assert!(
@@ -349,7 +414,7 @@ fn sign_test_elevated_pkg(mut raw: serde_json::Value) -> (Vec<u8>, String, Strin
     "signature_format": "ed25519",
     "content_hash": content_hash,
     "platform": {
-      "signer": "bug036-elevated-test",
+      "signer": "malware-safe-elevated-test",
       "signature": sig_hex,
     }
   });
@@ -383,7 +448,18 @@ async fn bug036_bypass4_privileged_runner_refuses_forced_full_machine_or_targete
     "rollback": { "steps": [{ "step": 1, "action": "LOG 'rb'", "on_fail": "CONTINUE" }] }
   }));
 
+  let now = chrono::Utc::now().timestamp();
+  let allow_os = MockOsAuthPrompter {
+    result: Ok(OsAuthOutcome::Authorized),
+  };
+
   // 1. Caller forcing FullMachine on a malware/security package MUST fail closed.
+  let proof_full = mint_test_interactive_proof(
+    "com.justfixit.security.firewall-and-smartscreen.restore",
+    &content_hash,
+    None,
+    crate::agent::snapshot::BackupScope::FullMachine,
+  );
   #[cfg(unix)]
   let res_full = execute_signed_package_bytes_with_key_and_scope(
     &bytes,
@@ -392,6 +468,11 @@ async fn bug036_bypass4_privileged_runner_refuses_forced_full_machine_or_targete
     &vk_hex,
     jfx_runner::UndoContext::default(),
     Some(crate::agent::snapshot::BackupScope::FullMachine),
+    &proof_full,
+    None,
+    &allow_os,
+    true,
+    now,
     None,
   )
   .await;
@@ -403,6 +484,11 @@ async fn bug036_bypass4_privileged_runner_refuses_forced_full_machine_or_targete
     &vk_hex,
     jfx_runner::UndoContext::default(),
     Some(crate::agent::snapshot::BackupScope::FullMachine),
+    &proof_full,
+    None,
+    &allow_os,
+    true,
+    now,
     None,
   )
   .await;
@@ -413,6 +499,12 @@ async fn bug036_bypass4_privileged_runner_refuses_forced_full_machine_or_targete
   );
 
   // 2. Caller forcing TargetedFiles on a malware/security package MUST fail closed.
+  let proof_targeted = mint_test_interactive_proof(
+    "com.justfixit.security.firewall-and-smartscreen.restore",
+    &content_hash,
+    None,
+    crate::agent::snapshot::BackupScope::TargetedFiles,
+  );
   #[cfg(unix)]
   let res_targeted = execute_signed_package_bytes_with_key_and_scope(
     &bytes,
@@ -421,6 +513,11 @@ async fn bug036_bypass4_privileged_runner_refuses_forced_full_machine_or_targete
     &vk_hex,
     jfx_runner::UndoContext::default(),
     Some(crate::agent::snapshot::BackupScope::TargetedFiles),
+    &proof_targeted,
+    None,
+    &allow_os,
+    true,
+    now,
     None,
   )
   .await;
@@ -432,6 +529,11 @@ async fn bug036_bypass4_privileged_runner_refuses_forced_full_machine_or_targete
     &vk_hex,
     jfx_runner::UndoContext::default(),
     Some(crate::agent::snapshot::BackupScope::TargetedFiles),
+    &proof_targeted,
+    None,
+    &allow_os,
+    true,
+    now,
     None,
   )
   .await;
@@ -444,6 +546,12 @@ async fn bug036_bypass4_privileged_runner_refuses_forced_full_machine_or_targete
 
   // 3. Explicit SkipMalwareSafe OR omitted scope (`None`, Bypass 3) succeeds
   //    without creating any snapshot or undo handle.
+  let proof_safe = mint_test_interactive_proof(
+    "com.justfixit.security.firewall-and-smartscreen.restore",
+    &content_hash,
+    None,
+    crate::agent::snapshot::BackupScope::SkipMalwareSafe,
+  );
   #[cfg(unix)]
   let ok_none = execute_signed_package_bytes_with_key_and_scope(
     &bytes,
@@ -452,6 +560,11 @@ async fn bug036_bypass4_privileged_runner_refuses_forced_full_machine_or_targete
     &vk_hex,
     jfx_runner::UndoContext::default(),
     None,
+    &proof_safe,
+    None,
+    &allow_os,
+    true,
+    now,
     None,
   )
   .await
@@ -464,6 +577,11 @@ async fn bug036_bypass4_privileged_runner_refuses_forced_full_machine_or_targete
     &vk_hex,
     jfx_runner::UndoContext::default(),
     None,
+    &proof_safe,
+    None,
+    &allow_os,
+    true,
+    now,
     None,
   )
   .await
@@ -501,6 +619,17 @@ async fn bug036_bypass3_execute_signed_package_file_omitted_scope_uses_malware_s
   let pkg_path = dir.path().join("eset.jfx");
   let result_out = dir.path().join("out.json");
   std::fs::write(&pkg_path, &bytes).unwrap();
+  let allow_os = MockOsAuthPrompter {
+    result: Ok(OsAuthOutcome::Authorized),
+  };
+
+  let proof_safe = mint_test_interactive_proof(
+    "com.justfixit.partner.eset.service-repair",
+    &content_hash,
+    None,
+    crate::agent::snapshot::BackupScope::SkipMalwareSafe,
+  );
+  let grant_safe = write_test_grant_file(dir.path(), "grant-safe.json", &proof_safe);
 
   // Phase 1A child with omitted `--backup-scope` passes `None` (NOT FullMachine),
   // so the security package executes under SkipMalwareSafe and registers no undo handle.
@@ -508,9 +637,11 @@ async fn bug036_bypass3_execute_signed_package_file_omitted_scope_uses_malware_s
     &pkg_path,
     &content_hash,
     &result_out,
+    &grant_safe,
     None,
     &vk_hex,
     None,
+    &allow_os,
   )
   .await
   .expect("omitted --backup-scope on security package must auto-derive skip_malware_safe");
@@ -522,13 +653,22 @@ async fn bug036_bypass3_execute_signed_package_file_omitted_scope_uses_malware_s
 
   // Passing explicit `Some(FullMachine)` to Phase 1A child MUST fail closed.
   let result_out_2 = dir.path().join("out2.json");
+  let proof_full = mint_test_interactive_proof(
+    "com.justfixit.partner.eset.service-repair",
+    &content_hash,
+    None,
+    crate::agent::snapshot::BackupScope::FullMachine,
+  );
+  let grant_full = write_test_grant_file(dir.path(), "grant-full.json", &proof_full);
   let err = execute_signed_package_file_with_key(
     &pkg_path,
     &content_hash,
     &result_out_2,
+    &grant_full,
     None,
     &vk_hex,
     Some(crate::agent::snapshot::BackupScope::FullMachine),
+    &allow_os,
   )
   .await
   .expect_err("explicit FullMachine on ESET security package must fail closed");
@@ -597,6 +737,16 @@ async fn bug055_elevated_runner_enforces_hybrid_v2_policy_and_rejects_downgrade_
     }),
   );
   let pure_v2_bytes = serde_json::to_vec(&pure_v2).unwrap();
+  let now = chrono::Utc::now().timestamp();
+  let allow_os = MockOsAuthPrompter {
+    result: Ok(OsAuthOutcome::Authorized),
+  };
+  let v2_proof = mint_test_interactive_proof(
+    "com.justfixit.test.elevated-hybrid-v2",
+    &content_hash,
+    None,
+    crate::agent::snapshot::BackupScope::SkipMalwareSafe,
+  );
   let ok = execute_signed_package_bytes_with_policy(
     &pure_v2_bytes,
     &content_hash,
@@ -606,6 +756,11 @@ async fn bug055_elevated_runner_enforces_hybrid_v2_policy_and_rejects_downgrade_
     SignatureVerificationPolicy::HybridV2Required,
     jfx_runner::UndoContext::default(),
     None,
+    &v2_proof,
+    None,
+    &allow_os,
+    true,
+    now,
     #[cfg(unix)]
     None,
     #[cfg(windows)]
@@ -635,6 +790,11 @@ async fn bug055_elevated_runner_enforces_hybrid_v2_policy_and_rejects_downgrade_
     SignatureVerificationPolicy::HybridV2Required,
     jfx_runner::UndoContext::default(),
     None,
+    &v2_proof,
+    None,
+    &allow_os,
+    true,
+    now,
     #[cfg(unix)]
     None,
     #[cfg(windows)]
@@ -674,6 +834,11 @@ async fn bug055_elevated_runner_enforces_hybrid_v2_policy_and_rejects_downgrade_
       policy,
       jfx_runner::UndoContext::default(),
       None,
+      &v2_proof,
+      None,
+      &allow_os,
+      true,
+      now,
       #[cfg(unix)]
       None,
       #[cfg(windows)]
@@ -712,6 +877,11 @@ async fn bug055_elevated_runner_enforces_hybrid_v2_policy_and_rejects_downgrade_
       policy,
       jfx_runner::UndoContext::default(),
       None,
+      &v2_proof,
+      None,
+      &allow_os,
+      true,
+      now,
       #[cfg(unix)]
       None,
       #[cfg(windows)]
@@ -721,4 +891,595 @@ async fn bug055_elevated_runner_enforces_hybrid_v2_policy_and_rejects_downgrade_
     .expect_err("cross-domain signature must fail closed");
     assert!(err.contains("signature verification failed"), "got: {err}");
   }
+}
+
+#[tokio::test]
+async fn elevated_consent_binding_rejects_bad_nonces_mismatches_os_auth_and_disabled_background() {
+  let (bytes, content_hash, vk_hex) = sign_test_elevated_pkg(json!({
+    "jfx_version": "1.0",
+    "package_id": "com.justfixit.test.consent-bound",
+    "version": "1.0.0",
+    "metadata": {
+      "risk_level": "low",
+      "safety_tier": "auto"
+    },
+    "execution": {
+      "steps": [
+        { "step": 1, "action": "LOG 'consent bound tier1'", "on_fail": "ABORT" },
+        { "step": 2, "action": "IF CHECK_FILE '/nonexistent/justfixit-never-exists'", "on_fail": "CONTINUE" },
+        { "step": 3, "action": "STOP_SERVICE 'nonexistent-service-guard'", "on_fail": "ABORT" },
+        { "step": 4, "action": "END_IF", "on_fail": "CONTINUE" }
+      ]
+    },
+    "rollback": { "steps": [] }
+  }));
+
+  let now = chrono::Utc::now().timestamp();
+  let allow_os = MockOsAuthPrompter {
+    result: Ok(OsAuthOutcome::Authorized),
+  };
+  let base_proof = mint_test_interactive_proof(
+    "com.justfixit.test.consent-bound",
+    &content_hash,
+    None,
+    crate::agent::snapshot::BackupScope::FullMachine,
+  );
+
+  // 1. Empty / nil / invalid nonce rejected.
+  let mut empty_nonce = base_proof.clone();
+  empty_nonce.consent_id.clear();
+  assert!(
+    execute_signed_package_bytes_with_key_and_scope(
+      &bytes,
+      &content_hash,
+      None,
+      &vk_hex,
+      jfx_runner::UndoContext::default(),
+      None,
+      &empty_nonce,
+      None,
+      &allow_os,
+      true,
+      now,
+      None,
+    )
+    .await
+    .expect_err("empty nonce must be rejected")
+    .contains("nonce")
+  );
+
+  // 2. Expired proof rejected.
+  let mut expired = base_proof.clone();
+  expired.issued_at_unix = now - 200;
+  expired.expires_at_unix = now - 100;
+  assert!(
+    execute_signed_package_bytes_with_key_and_scope(
+      &bytes,
+      &content_hash,
+      None,
+      &vk_hex,
+      jfx_runner::UndoContext::default(),
+      None,
+      &expired,
+      None,
+      &allow_os,
+      true,
+      now,
+      None,
+    )
+    .await
+    .expect_err("expired proof must be rejected")
+    .contains("expired")
+  );
+
+  // 3. Mismatched caller_id rejected.
+  let mut wrong_caller = base_proof.clone();
+  wrong_caller.caller_id = "uid:999999".into();
+  assert!(
+    execute_signed_package_bytes_with_key_and_scope(
+      &bytes,
+      &content_hash,
+      None,
+      &vk_hex,
+      jfx_runner::UndoContext::default(),
+      None,
+      &wrong_caller,
+      None,
+      &allow_os,
+      true,
+      now,
+      None,
+    )
+    .await
+    .expect_err("mismatched caller_id must be rejected")
+    .contains("caller_id")
+  );
+
+  // 4. Mismatched package_id rejected.
+  let mut wrong_pkg = base_proof.clone();
+  wrong_pkg.package_id = "com.justfixit.other.package".into();
+  assert!(
+    execute_signed_package_bytes_with_key_and_scope(
+      &bytes,
+      &content_hash,
+      None,
+      &vk_hex,
+      jfx_runner::UndoContext::default(),
+      None,
+      &wrong_pkg,
+      None,
+      &allow_os,
+      true,
+      now,
+      None,
+    )
+    .await
+    .expect_err("mismatched package_id must be rejected")
+    .contains("package_id")
+  );
+
+  // 5. Mismatched expected_content_hash rejected.
+  let mut wrong_hash = base_proof.clone();
+  wrong_hash.expected_content_hash = format!("sha256:{}", "f".repeat(64));
+  assert!(
+    execute_signed_package_bytes_with_key_and_scope(
+      &bytes,
+      &content_hash,
+      None,
+      &vk_hex,
+      jfx_runner::UndoContext::default(),
+      None,
+      &wrong_hash,
+      None,
+      &allow_os,
+      true,
+      now,
+      None,
+    )
+    .await
+    .expect_err("mismatched hash must be rejected")
+    .contains("expected_content_hash")
+  );
+
+  // 6. Mismatched step_indices rejected.
+  let mut wrong_steps = base_proof.clone();
+  wrong_steps.step_indices = Some(vec![1]);
+  assert!(
+    execute_signed_package_bytes_with_key_and_scope(
+      &bytes,
+      &content_hash,
+      None,
+      &vk_hex,
+      jfx_runner::UndoContext::default(),
+      None,
+      &wrong_steps,
+      None,
+      &allow_os,
+      true,
+      now,
+      None,
+    )
+    .await
+    .expect_err("mismatched step_indices must be rejected")
+    .contains("step_indices")
+  );
+
+  // 7. Mismatched backup_scope rejected.
+  let mut wrong_scope = base_proof.clone();
+  wrong_scope.backup_scope = crate::agent::snapshot::BackupScope::TargetedFiles;
+  assert!(
+    execute_signed_package_bytes_with_key_and_scope(
+      &bytes,
+      &content_hash,
+      None,
+      &vk_hex,
+      jfx_runner::UndoContext::default(),
+      None,
+      &wrong_scope,
+      None,
+      &allow_os,
+      true,
+      now,
+      None,
+    )
+    .await
+    .expect_err("mismatched backup_scope must be rejected")
+    .contains("backup_scope")
+  );
+
+  // 8. Decision D3: Tier-3/destructive package MUST fail closed when OS auth is denied or fails.
+  let deny_os = MockOsAuthPrompter {
+    result: Ok(OsAuthOutcome::Denied),
+  };
+  assert!(
+    execute_signed_package_bytes_with_key_and_scope(
+      &bytes,
+      &content_hash,
+      None,
+      &vk_hex,
+      jfx_runner::UndoContext::default(),
+      None,
+      &base_proof,
+      None,
+      &deny_os,
+      true,
+      now,
+      None,
+    )
+    .await
+    .expect_err("denied OS authorization must fail closed")
+    .contains("OS-native authorization declined")
+  );
+  let err_os = MockOsAuthPrompter {
+    result: Err("headless session has no GUI prompt"),
+  };
+  assert!(
+    execute_signed_package_bytes_with_key_and_scope(
+      &bytes,
+      &content_hash,
+      None,
+      &vk_hex,
+      jfx_runner::UndoContext::default(),
+      None,
+      &base_proof,
+      None,
+      &err_os,
+      true,
+      now,
+      None,
+    )
+    .await
+    .expect_err("errored OS authorization must fail closed")
+    .contains("OS-native authorization failed")
+  );
+
+  // 9. BackgroundTier1 on destructive package MUST fail closed even with opt-in enabled!
+  let bg_proof = ElevatedConsentProof::mint_background_tier1(
+    current_test_caller_id(),
+    "com.justfixit.test.consent-bound".into(),
+    content_hash.clone(),
+    None,
+    crate::agent::snapshot::BackupScope::FullMachine,
+    "1.0".into(),
+    "2026-12-13T12:00:00Z".into(),
+  );
+  let enabled_opt_in = crate::agent::executor::LocalBackgroundConsentState {
+    enabled: true,
+    consent_at: "2026-12-13T12:00:00Z".into(),
+    policy_version: "1.0".into(),
+  };
+  assert!(
+    execute_signed_package_bytes_with_key_and_scope(
+      &bytes,
+      &content_hash,
+      None,
+      &vk_hex,
+      jfx_runner::UndoContext::default(),
+      None,
+      &bg_proof,
+      Some(enabled_opt_in),
+      &allow_os,
+      true,
+      now,
+      None,
+    )
+    .await
+    .expect_err("BackgroundTier1 must reject destructive operations")
+    .contains("Tier-1 Auto")
+  );
+}
+
+#[tokio::test]
+async fn execute_signed_package_file_enforces_consent_grant_file_security_and_unlinks() {
+  let (bytes, content_hash, vk_hex) = sign_test_elevated_pkg(json!({
+    "jfx_version": "1.0",
+    "package_id": "com.justfixit.test.tier1-log-only",
+    "version": "1.0.0",
+    "metadata": {
+      "risk_level": "low",
+      "safety_tier": "auto"
+    },
+    "execution": {
+      "steps": [
+        { "step": 1, "action": "LOG 'phase1a grant security'", "on_fail": "ABORT" }
+      ]
+    },
+    "rollback": { "steps": [] }
+  }));
+
+  let dir = tempfile::TempDir::new().unwrap();
+  let pkg_path = dir.path().join("tier1.jfx");
+  std::fs::write(&pkg_path, &bytes).unwrap();
+  let allow_os = MockOsAuthPrompter {
+    result: Ok(OsAuthOutcome::Authorized),
+  };
+
+  // 1. Missing --consent-grant-file fails closed.
+  let out1 = dir.path().join("out1.json");
+  let missing_grant = dir.path().join("missing-grant.json");
+  assert!(
+    execute_signed_package_file_with_key(
+      &pkg_path,
+      &content_hash,
+      &out1,
+      &missing_grant,
+      None,
+      &vk_hex,
+      None,
+      &allow_os,
+    )
+    .await
+    .is_err()
+  );
+
+  // 2. Symlinked --consent-grant-file fails closed.
+  #[cfg(unix)]
+  {
+    let proof = mint_test_interactive_proof(
+      "com.justfixit.test.tier1-log-only",
+      &content_hash,
+      None,
+      crate::agent::snapshot::BackupScope::FullMachine,
+    );
+    let real_grant = write_test_grant_file(dir.path(), "real-grant.json", &proof);
+    let sym_grant = dir.path().join("sym-grant.json");
+    std::os::unix::fs::symlink(&real_grant, &sym_grant).unwrap();
+    let out_sym = dir.path().join("out-sym.json");
+    assert!(
+      execute_signed_package_file_with_key(
+        &pkg_path,
+        &content_hash,
+        &out_sym,
+        &sym_grant,
+        None,
+        &vk_hex,
+        None,
+        &allow_os,
+      )
+      .await
+      .expect_err("symlinked consent grant file must be rejected")
+      .contains("symlink")
+    );
+    let _ = std::fs::remove_file(&real_grant);
+  }
+
+  // 3. Non-0600 permissions on grant file fail closed (Unix).
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    let proof = mint_test_interactive_proof(
+      "com.justfixit.test.tier1-log-only",
+      &content_hash,
+      None,
+      crate::agent::snapshot::BackupScope::FullMachine,
+    );
+    let wide_grant = write_test_grant_file(dir.path(), "wide-grant.json", &proof);
+    std::fs::set_permissions(&wide_grant, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let out_wide = dir.path().join("out-wide.json");
+    assert!(
+      execute_signed_package_file_with_key(
+        &pkg_path,
+        &content_hash,
+        &out_wide,
+        &wide_grant,
+        None,
+        &vk_hex,
+        None,
+        &allow_os,
+      )
+      .await
+      .expect_err("0644 consent grant file must be rejected")
+      .contains("0600")
+    );
+  }
+
+  // 4. BackgroundTier1 fails closed when settings.json is missing/disabled, succeeds when enabled & unlinks grant.
+  let (tier1_sys_bytes, tier1_sys_hash, tier1_sys_vk) = sign_test_elevated_pkg(json!({
+    "jfx_version": "1.0",
+    "package_id": "com.justfixit.test.tier1-auto-pure-system",
+    "version": "1.0.0",
+    "metadata": {
+      "risk_level": "low",
+      "safety_tier": "auto"
+    },
+    "execution": {
+      "steps": [
+        { "step": 1, "action": "LOG 'tier1 bg enabled ok'", "on_fail": "ABORT" },
+        { "step": 2, "action": "IF CHECK_FILE '/nonexistent/justfixit-never-exists'", "on_fail": "CONTINUE" },
+        { "step": 3, "action": "START_SERVICE 'nonexistent-service-guard'", "on_fail": "ABORT" },
+        { "step": 4, "action": "END_IF", "on_fail": "CONTINUE" }
+      ]
+    },
+    "rollback": { "steps": [] }
+  }));
+  let tier1_sys_pkg = dir.path().join("tier1-sys.jfx");
+  std::fs::write(&tier1_sys_pkg, &tier1_sys_bytes).unwrap();
+
+  let settings_home = dir.path().join("settings-home");
+  crate::comms::ipc_server::ensure_private_dir(&settings_home).unwrap();
+  let bg_proof_disabled = ElevatedConsentProof::mint_background_tier1(
+    current_test_caller_id(),
+    "com.justfixit.test.tier1-auto-pure-system".into(),
+    tier1_sys_hash.clone(),
+    None,
+    crate::agent::snapshot::BackupScope::FullMachine,
+    "1.0".into(),
+    "2026-12-13T12:00:00Z".into(),
+  );
+  let grant_disabled = write_test_grant_file(dir.path(), "bg-disabled.json", &bg_proof_disabled);
+  std::fs::write(
+    settings_home.join("settings.json"),
+    br#"{"background_auto_fix_enabled":false,"background_auto_fix_consent_at":"2026-12-13T12:00:00Z","background_auto_fix_policy_version":"1.0"}"#,
+  )
+  .unwrap();
+  let out_bg_disabled = dir.path().join("out-bg-disabled.json");
+  assert!(
+    execute_signed_package_file_with_key_for_test(
+      &tier1_sys_pkg,
+      &tier1_sys_hash,
+      &out_bg_disabled,
+      &grant_disabled,
+      &tier1_sys_vk,
+      &allow_os,
+      Some(&settings_home),
+    )
+    .await
+    .expect_err("BackgroundTier1 with disabled settings.json must fail closed")
+    .contains("background_auto_fix_enabled")
+  );
+  assert!(
+    !grant_disabled.exists(),
+    "consumed grant file must be unlinked"
+  );
+
+  // Re-trying the same grant path fails (unlinked).
+  assert!(
+    execute_signed_package_file_with_key_for_test(
+      &tier1_sys_pkg,
+      &tier1_sys_hash,
+      &dir.path().join("out-reuse.json"),
+      &grant_disabled,
+      &tier1_sys_vk,
+      &allow_os,
+      Some(&settings_home),
+    )
+    .await
+    .is_err()
+  );
+
+  // Reject mismatched --consent-grant-file parent dir (must share --result-out staging dir).
+  let other_grant_dir = dir.path().join("other-grant-dir");
+  crate::comms::ipc_server::ensure_private_dir_for_elevation(&other_grant_dir).unwrap();
+  let foreign_grant = write_test_grant_file(&other_grant_dir, "foreign.json", &bg_proof_disabled);
+  let err_mismatch_dir = execute_signed_package_file_with_key_for_test(
+    &tier1_sys_pkg,
+    &tier1_sys_hash,
+    &dir.path().join("out-mismatch-dir.json"),
+    &foreign_grant,
+    &tier1_sys_vk,
+    &allow_os,
+    Some(&settings_home),
+  )
+  .await
+  .expect_err("grant file outside --result-out staging dir must fail closed");
+  assert!(
+    err_mismatch_dir.contains("staging directory"),
+    "got: {err_mismatch_dir}"
+  );
+  assert!(
+    foreign_grant.exists(),
+    "rejected outside grant file must NOT be unlinked"
+  );
+
+  // On Unix, world-writable (0666) settings.json MUST fail closed for BackgroundTier1.
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(
+      settings_home.join("settings.json"),
+      br#"{"background_auto_fix_enabled":true,"background_auto_fix_consent_at":"2026-12-13T12:00:00Z","background_auto_fix_policy_version":"1.0"}"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(
+      settings_home.join("settings.json"),
+      std::fs::Permissions::from_mode(0o666),
+    )
+    .unwrap();
+    let wide_settings_proof = ElevatedConsentProof::mint_background_tier1(
+      current_test_caller_id(),
+      "com.justfixit.test.tier1-auto-pure-system".into(),
+      tier1_sys_hash.clone(),
+      None,
+      crate::agent::snapshot::BackupScope::FullMachine,
+      "1.0".into(),
+      "2026-12-13T12:00:00Z".into(),
+    );
+    let wide_settings_grant =
+      write_test_grant_file(dir.path(), "bg-wide-settings.json", &wide_settings_proof);
+    assert!(
+      execute_signed_package_file_with_key_for_test(
+        &tier1_sys_pkg,
+        &tier1_sys_hash,
+        &dir.path().join("out-wide-settings.json"),
+        &wide_settings_grant,
+        &tier1_sys_vk,
+        &allow_os,
+        Some(&settings_home),
+      )
+      .await
+      .expect_err("0o666 settings.json must fail closed for BackgroundTier1")
+      .contains("background_auto_fix_enabled")
+    );
+    std::fs::set_permissions(
+      settings_home.join("settings.json"),
+      std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+  }
+
+  // 5. Enabled settings.json + Tier-1 Auto non-destructive pure-system package succeeds.
+  std::fs::write(
+    settings_home.join("settings.json"),
+    br#"{"background_auto_fix_enabled":true,"background_auto_fix_consent_at":"2026-12-13T12:00:00Z","background_auto_fix_policy_version":"1.0"}"#,
+  )
+  .unwrap();
+  let bg_proof_enabled = ElevatedConsentProof::mint_background_tier1(
+    current_test_caller_id(),
+    "com.justfixit.test.tier1-auto-pure-system".into(),
+    tier1_sys_hash.clone(),
+    None,
+    crate::agent::snapshot::BackupScope::SkipMalwareSafe,
+    "1.0".into(),
+    "2026-12-13T12:00:00Z".into(),
+  );
+  let grant_enabled = write_test_grant_file(dir.path(), "bg-enabled.json", &bg_proof_enabled);
+  let out_bg_enabled = dir.path().join("out-bg-enabled.json");
+  let bg_outcome = execute_signed_package_file_with_keys_and_scope(
+    &tier1_sys_pkg,
+    &tier1_sys_hash,
+    &out_bg_enabled,
+    &grant_enabled,
+    None,
+    &[tier1_sys_vk],
+    Some(crate::agent::snapshot::BackupScope::SkipMalwareSafe),
+    &MockOsAuthPrompter {
+      result: Err("OS prompt must NOT fire on Tier-1 Auto non-destructive BackgroundTier1"),
+    },
+    Some(&settings_home),
+  )
+  .await
+  .expect("BackgroundTier1 with enabled settings.json on Tier-1 Auto package must succeed");
+  assert_eq!(bg_outcome.status, crate::ExecutionStatus::Success);
+  assert!(!grant_enabled.exists());
+}
+
+#[test]
+fn pre_flight_user_profile_prevents_pure_system_and_disables_split_transaction() {
+  let pf_plan = JfxExecutionPlan::from_raw(&json!({
+    "execution": {
+      "pre_flight": [
+        { "step": 1, "op": "BACKUP_FILE '~/AppData/Local/Example/app.cfg'", "on_fail": "CONTINUE" }
+      ],
+      "steps": [
+        { "step": 1, "op": "STOP_SERVICE 'Spooler'", "on_fail": "ROLLBACK" },
+        { "step": 2, "op": "START_SERVICE 'Spooler'", "on_fail": "ROLLBACK" }
+      ]
+    },
+    "rollback": { "steps": [{ "step": 1, "op": "START_SERVICE 'Spooler'", "on_fail": "LOG_WARNING" }] }
+  }))
+  .expect("valid pre_flight plan");
+
+  let profile = analyze_elevation_profile(&pf_plan);
+  assert!(
+    profile.has_user_profile_paths,
+    "user-profile path in pre_flight must set has_user_profile_paths"
+  );
+  assert!(
+    !profile.is_pure_system_elevatable(),
+    "packages with user-profile pre_flight ops must not classify as pure-system elevatable"
+  );
+  assert!(
+    plan_split_transactions(&pf_plan).is_none(),
+    "packages with non-empty pre_flight must not be split into child slices that drop pre_flight"
+  );
 }

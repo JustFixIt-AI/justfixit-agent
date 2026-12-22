@@ -128,10 +128,30 @@ pub fn load_cached_verified_package_with_keys_and_hash(
   fix_package_id: &str,
   trusted_keys: &[String],
 ) -> Result<(VerifiedPackage, String), FixFlowError> {
-  let (v2_keys, policy) = crate::cache::resolve_hybrid_v2_trust_config();
-  load_cached_verified_package_with_policy_and_hash(
+  load_cached_verified_package_versioned_with_keys_and_hash(
     cache,
     fix_package_id,
+    None,
+    trusted_keys,
+  )
+}
+
+/// Version-aware variant of [`load_cached_verified_package_with_keys_and_hash`].
+///
+/// When `expected_version` is `Some(ver)`, loads that exact version from the
+/// active cache and verifies that the cryptographically signed package version
+/// matches `ver` fail-closed.
+pub fn load_cached_verified_package_versioned_with_keys_and_hash(
+  cache: &PackageCache,
+  fix_package_id: &str,
+  expected_version: Option<&str>,
+  trusted_keys: &[String],
+) -> Result<(VerifiedPackage, String), FixFlowError> {
+  let (v2_keys, policy) = crate::cache::resolve_hybrid_v2_trust_config();
+  load_cached_verified_package_versioned_with_policy_and_hash(
+    cache,
+    fix_package_id,
+    expected_version,
     trusted_keys,
     &v2_keys,
     policy,
@@ -151,19 +171,41 @@ pub fn load_cached_verified_package_with_policy_and_hash(
   v2_trusted_keys: &[justfixit_jfx::HybridPublicKeyV2],
   policy: justfixit_jfx::SignatureVerificationPolicy,
 ) -> Result<(VerifiedPackage, String), FixFlowError> {
+  load_cached_verified_package_versioned_with_policy_and_hash(
+    cache,
+    fix_package_id,
+    None,
+    v1_trusted_keys,
+    v2_trusted_keys,
+    policy,
+  )
+}
+
+/// Version-aware variant of [`load_cached_verified_package_with_policy_and_hash`].
+///
+/// When `expected_version` is `Some(ver)`, enforces both cache version lookup
+/// and signed inner `version == ver` matching before returning the verified
+/// package and its raw SHA-256 hex digest.
+pub fn load_cached_verified_package_versioned_with_policy_and_hash(
+  cache: &PackageCache,
+  fix_package_id: &str,
+  expected_version: Option<&str>,
+  v1_trusted_keys: &[String],
+  v2_trusted_keys: &[justfixit_jfx::HybridPublicKeyV2],
+  policy: justfixit_jfx::SignatureVerificationPolicy,
+) -> Result<(VerifiedPackage, String), FixFlowError> {
   let has_v1 = v1_trusted_keys.iter().any(|k| !k.trim().is_empty());
   let has_v2 = !v2_trusted_keys.is_empty();
   if !has_v1 && !has_v2 {
     return Err(FixFlowError::NoTrustedKey);
   }
 
-  let bytes =
-    cache
-      .load_by_id(fix_package_id, None)
-      .map_err(|source| FixFlowError::CacheLookup {
-        id: fix_package_id.to_string(),
-        source,
-      })?;
+  let bytes = cache
+    .load_by_id(fix_package_id, expected_version)
+    .map_err(|source| FixFlowError::CacheLookup {
+      id: fix_package_id.to_string(),
+      source,
+    })?;
 
   use sha2::{Digest, Sha256};
   let sha256_hex = format!("{:x}", Sha256::digest(&bytes));
@@ -184,6 +226,17 @@ pub fn load_cached_verified_package_with_policy_and_hash(
       ),
     });
   }
+  if let Some(ver) = expected_version
+    && loaded.version != ver
+  {
+    return Err(FixFlowError::SignatureRejected {
+      id: fix_package_id.to_string(),
+      reason: format!(
+        "signed version '{}' does not match requested '{}'",
+        loaded.version, ver
+      ),
+    });
+  }
 
   let has_wire_steps = loaded
     .raw
@@ -201,6 +254,17 @@ pub fn load_cached_verified_package_with_policy_and_hash(
       id: fix_package_id.to_string(),
       reason: e.to_string(),
     })?;
+  if let Some(ver) = expected_version
+    && legacy.version != ver
+  {
+    return Err(FixFlowError::SignatureRejected {
+      id: fix_package_id.to_string(),
+      reason: format!(
+        "legacy package version '{}' does not match requested '{}'",
+        legacy.version, ver
+      ),
+    });
+  }
   Ok((VerifiedPackage::Legacy(legacy), sha256_hex))
 }
 
@@ -278,7 +342,7 @@ pub struct BackupScopeContext<'a> {
 /// routing and Ed25519 verification from the signed package's own metadata
 /// unioned with `context`, preventing pre-routing callers from
 /// freezing `TargetedFiles` on malware/security or deep-system packages.
-fn resolve_gates_for_verified_package(
+pub(crate) fn resolve_gates_for_verified_package(
   verified: &VerifiedPackage,
   gates: &ExecutionGates,
   context: Option<&BackupScopeContext<'_>>,
@@ -321,19 +385,17 @@ fn decode_ed25519_pubkey_hex(hex_str: &str) -> Option<[u8; 32]> {
   bytes.try_into().ok()
 }
 
-/// Execute a cached certified package verified against one or more trusted
-/// Ed25519 keys (primary + validated rotation keys), resolving
-/// `BackupScope` from verified signed package metadata unioned with `context`
-/// whenever `gates.explicit_backup_scope()` is `None`.
-pub async fn execute_cached_package_with_keys_and_context(
-  cache: &PackageCache,
-  fix_package_id: &str,
+/// Execute an already-verified [`VerifiedPackage`] through the single gated
+/// entry point (kill switch + consent + whitelist + snapshot + auto-rollback),
+/// resolving `BackupScope` from verified signed package metadata unioned with
+/// `context` whenever `gates.explicit_backup_scope()` is `None`.
+pub async fn execute_verified_package_with_keys_and_context(
+  verified: VerifiedPackage,
   trusted_keys: &[String],
   gates: &ExecutionGates,
   context: Option<&BackupScopeContext<'_>>,
   dry_run: bool,
 ) -> Result<(crate::ExecutionOutcome, crate::agent::snapshot::BackupScope), FixFlowError> {
-  let verified = load_cached_verified_package_with_keys(cache, fix_package_id, trusted_keys)?;
   let (resolved_gates, resolved_scope) =
     resolve_gates_for_verified_package(&verified, gates, context);
   let outcome = match verified {
@@ -363,6 +425,23 @@ pub async fn execute_cached_package_with_keys_and_context(
     }
   };
   Ok((outcome, resolved_scope))
+}
+
+/// Execute a cached certified package verified against one or more trusted
+/// Ed25519 keys (primary + validated rotation keys), resolving
+/// `BackupScope` from verified signed package metadata unioned with `context`
+/// whenever `gates.explicit_backup_scope()` is `None`.
+pub async fn execute_cached_package_with_keys_and_context(
+  cache: &PackageCache,
+  fix_package_id: &str,
+  trusted_keys: &[String],
+  gates: &ExecutionGates,
+  context: Option<&BackupScopeContext<'_>>,
+  dry_run: bool,
+) -> Result<(crate::ExecutionOutcome, crate::agent::snapshot::BackupScope), FixFlowError> {
+  let verified = load_cached_verified_package_with_keys(cache, fix_package_id, trusted_keys)?;
+  execute_verified_package_with_keys_and_context(verified, trusted_keys, gates, context, dry_run)
+    .await
 }
 
 /// Execute a cached certified package verified against one or more trusted

@@ -117,6 +117,7 @@ impl SafetyChecker for BlockSafety {
 fn make_plan(steps: Vec<JfxStep>) -> JfxExecutionPlan {
   JfxExecutionPlan {
     package_id: "test-pkg".into(),
+    pre_flight: vec![],
     steps,
     rollback_steps: vec![],
     verify_criteria: vec![],

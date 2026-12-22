@@ -1,19 +1,25 @@
-# Reviewed gitleaks findings for JustFixIt-AI/justfixit-agent.
-# One entry per finding as repo-relative "path:rule:line" (line-pinned on purpose:
-# if a line moves or changes, the finding reappears and must be re-reviewed).
-# Never add an entry for a real credential; remove real credentials from source instead.
+# Reviewed gitleaks findings in the curated export (#85). One entry per finding,
+# as tree-relative "path:rule:line". Line-pinned on purpose: if a line moves or
+# changes, the finding reappears and must be reviewed again. Never add an entry
+# for a real credential; remove the credential from the source instead.
 #
-# Synthetic placeholder env var names in provider unit tests ("NONEXISTENT_KEY_FOR_TEST_12345")
+# Test placeholder API key in MCP test helpers (contains "test" and "1234")
+packages/mcp-server/tests/helpers.ts:generic-api-key:13
+# Placeholder keys in provider unit tests (all "...TEST...1234" style)
 packages/local-agent/crates/justfixit-agent/src/llm/providers/openai_compatible.rs:generic-api-key:666
 packages/local-agent/crates/justfixit-agent/src/llm/providers/openai_compatible.rs:generic-api-key:683
 packages/local-agent/crates/justfixit-agent/src/llm/providers/openai_compatible.rs:generic-api-key:704
 # Deterministic Ed25519 signature golden vector over synthetic [0x11u8; 32] test key
-packages/local-agent/crates/justfixit-desktop/src-tauri/src/remote_config.rs:generic-api-key:942
-# Synthetic GitHub-token-shaped & PEM strings that log redactor unit tests must redact
+packages/local-agent/crates/justfixit-desktop/src-tauri/src/remote_config.rs:generic-api-key:1022
+# TypeScript type annotations referencing the HybridPrivateKeyV2 interface name (not key material)
+packages/jfx-lang/src/signature-contract.ts:generic-api-key:325
+packages/signing/src/hybrid-v2.ts:generic-api-key:130
+packages/signing/src/hybrid-v2.ts:generic-api-key:547
+# Synthetic GitHub-token-shaped & PEM strings that the log redactor tests must redact (ABCDef...1234 / fake 32-char PEM patterns)
 packages/local-agent/crates/justfixit-agent/src/logging/redact.rs:github-pat:473
 packages/local-agent/crates/justfixit-agent/src/logging/redact.rs:github-pat:618
 packages/local-agent/crates/justfixit-agent/src/logging/redact.rs:private-key:625
-# Synthetic secret patterns that sensitive-data detector unit tests must detect
-packages/local-agent/crates/justfixit-agent/src/privacy/sensitive_detector.rs:generic-api-key:286
-packages/local-agent/crates/justfixit-agent/src/privacy/sensitive_detector.rs:private-key:336
-packages/local-agent/crates/justfixit-agent/src/privacy/sensitive_detector.rs:slack-bot-token:382
+# Synthetic secrets the sensitive-data detector tests must detect (alphabet runs, 17-char fake key body)
+packages/local-agent/crates/justfixit-agent/src/privacy/sensitive_detector.rs:generic-api-key:361
+packages/local-agent/crates/justfixit-agent/src/privacy/sensitive_detector.rs:private-key:411
+packages/local-agent/crates/justfixit-agent/src/privacy/sensitive_detector.rs:slack-bot-token:457

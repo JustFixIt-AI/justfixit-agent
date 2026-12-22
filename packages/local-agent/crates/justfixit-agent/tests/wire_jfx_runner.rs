@@ -643,8 +643,48 @@ async fn all_core_catalog_verification_criteria_pass_static_verify_preflight() {
 #[tokio::test]
 async fn elevated_signed_package_runner_round_trips_and_blocks_substitution_and_user_profile() {
   use ed25519_dalek::{Signer, SigningKey};
-  use justfixit_agent::agent::elevated_runner::execute_signed_package_file_with_key_for_test;
+  use justfixit_agent::agent::elevated_runner::{
+    OsAuthOutcome, OsAuthPrompter, execute_signed_package_file_with_key_for_test,
+    write_consent_grant_receipt,
+  };
+  use justfixit_agent::agent::helper_ipc::ElevatedConsentProof;
+  use justfixit_agent::agent::snapshot::BackupScope;
   use justfixit_agent::{ExecutionOutcome, ExecutionStatus};
+  use std::future::Future;
+  use std::pin::Pin;
+
+  #[derive(Debug)]
+  struct AllowOsAuth;
+  impl OsAuthPrompter for AllowOsAuth {
+    fn prompt_for_elevation<'a>(
+      &'a self,
+      _package_id: &'a str,
+      _caller_id: &'a str,
+      _reason: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<OsAuthOutcome, String>> + Send + 'a>> {
+      Box::pin(async { Ok(OsAuthOutcome::Authorized) })
+    }
+  }
+
+  fn test_caller_id() -> String {
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::MetadataExt;
+      let tmp = tempfile::TempDir::new().unwrap();
+      let uid = std::fs::metadata(tmp.path()).unwrap().uid();
+      format!("uid:{uid}")
+    }
+    #[cfg(windows)]
+    {
+      let sid = justfixit_agent::fix::privilege::PrivilegeEscalation::current_user_sid()
+        .expect("current windows user SID");
+      format!("sid:{sid}")
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+      "sid:S-1-5-21-1000".to_string()
+    }
+  }
 
   fn to_hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
@@ -689,21 +729,39 @@ async fn elevated_signed_package_runner_round_trips_and_blocks_substitution_and_
   }));
 
   let dir = tempfile::TempDir::new().unwrap();
+  let grants_home = dir.path().join("grants-home");
+  let staging_dir = grants_home.join("consent-grants");
   let pkg_path = dir.path().join("signed.jfx");
-  let result_out = dir.path().join("outcome.json");
+  let result_out = staging_dir.join("outcome.json");
   std::fs::write(&pkg_path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+  let allow_os = AllowOsAuth;
 
-  // 1. Happy path with exact expected_content_hash succeeds and writes outcome JSON.
+  let proof1 = ElevatedConsentProof::mint_interactive(
+    test_caller_id(),
+    "com.justfixit.test.elevated-roundtrip".into(),
+    content_hash.clone(),
+    None,
+    BackupScope::FullMachine,
+    "prop-roundtrip".into(),
+    ElevatedConsentProof::sha384_hex("tok1"),
+  );
+  let grant1 = write_consent_grant_receipt(&grants_home, &proof1).unwrap();
+
+  // 1. Happy path with exact expected_content_hash + valid consent grant succeeds and writes outcome JSON.
   let outcome = execute_signed_package_file_with_key_for_test(
     &pkg_path,
     &content_hash,
     &result_out,
+    &grant1,
     &verifying_key_hex,
+    &allow_os,
+    None,
   )
   .await
   .expect("valid pure-system signed package must execute cleanly");
   assert_eq!(outcome.status, ExecutionStatus::Success);
   assert!(outcome.steps_completed >= 1);
+  assert!(!grant1.exists(), "single-use grant file must be unlinked");
 
   let disk_outcome: ExecutionOutcome =
     serde_json::from_slice(&std::fs::read(&result_out).unwrap()).unwrap();
@@ -712,12 +770,25 @@ async fn elevated_signed_package_runner_round_trips_and_blocks_substitution_and_
   // 2. Package-substitution TOCTOU: another validly signed package with a
   //    different content_hash must be rejected before execution.
   let wrong_hash = format!("sha256:{}", "0".repeat(64));
-  let sub_out = dir.path().join("substituted_out.json");
+  let sub_out = staging_dir.join("substituted_out.json");
+  let proof2 = ElevatedConsentProof::mint_interactive(
+    test_caller_id(),
+    "com.justfixit.test.elevated-roundtrip".into(),
+    wrong_hash.clone(),
+    None,
+    BackupScope::FullMachine,
+    "prop-sub".into(),
+    ElevatedConsentProof::sha384_hex("tok2"),
+  );
+  let grant2 = write_consent_grant_receipt(&grants_home, &proof2).unwrap();
   let err = execute_signed_package_file_with_key_for_test(
     &pkg_path,
     &wrong_hash,
     &sub_out,
+    &grant2,
     &verifying_key_hex,
+    &allow_os,
+    None,
   )
   .await
   .expect_err("package with mismatched expected_content_hash must fail closed");
@@ -738,12 +809,23 @@ async fn elevated_signed_package_runner_round_trips_and_blocks_substitution_and_
     "rollback": { "steps": [] }
   }));
   let user_pkg = dir.path().join("user_signed.jfx");
-  let user_out = dir.path().join("user_out.json");
+  let user_out = staging_dir.join("user_out.json");
   std::fs::write(&user_pkg, serde_json::to_vec_pretty(&user_raw).unwrap()).unwrap();
-  let err =
-    execute_signed_package_file_with_key_for_test(&user_pkg, &user_hash, &user_out, &user_vk)
-      .await
-      .expect_err("user-profile package must never execute in elevated child");
+  let proof3 = ElevatedConsentProof::mint_interactive(
+    test_caller_id(),
+    "com.justfixit.test.user-profile-blocked".into(),
+    user_hash.clone(),
+    None,
+    BackupScope::FullMachine,
+    "prop-user".into(),
+    ElevatedConsentProof::sha384_hex("tok3"),
+  );
+  let grant3 = write_consent_grant_receipt(&grants_home, &proof3).unwrap();
+  let err = execute_signed_package_file_with_key_for_test(
+    &user_pkg, &user_hash, &user_out, &grant3, &user_vk, &allow_os, None,
+  )
+  .await
+  .expect_err("user-profile package must never execute in elevated child");
   assert!(err.contains("not pure-system elevatable"), "got: {err}");
   assert!(!user_out.exists());
 
@@ -751,17 +833,30 @@ async fn elevated_signed_package_runner_round_trips_and_blocks_substitution_and_
   let mut tampered = raw;
   tampered["execution"]["steps"][0]["action"] = json!("LOG 'tampered payload'");
   let tampered_path = dir.path().join("tampered.jfx");
-  let tampered_out = dir.path().join("tampered_out.json");
+  let tampered_out = staging_dir.join("tampered_out.json");
   std::fs::write(
     &tampered_path,
     serde_json::to_vec_pretty(&tampered).unwrap(),
   )
   .unwrap();
+  let proof4 = ElevatedConsentProof::mint_interactive(
+    test_caller_id(),
+    "com.justfixit.test.elevated-roundtrip".into(),
+    content_hash.clone(),
+    None,
+    BackupScope::FullMachine,
+    "prop-tampered".into(),
+    ElevatedConsentProof::sha384_hex("tok4"),
+  );
+  let grant4 = write_consent_grant_receipt(&grants_home, &proof4).unwrap();
   let err = execute_signed_package_file_with_key_for_test(
     &tampered_path,
     &content_hash,
     &tampered_out,
+    &grant4,
     &verifying_key_hex,
+    &allow_os,
+    None,
   )
   .await
   .expect_err("tampered package must fail closed");
@@ -783,12 +878,7 @@ fn walk_structured_jfx(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>)
   }
 }
 
-fn is_minecraft_fixture(rel: &str) -> bool {
-  rel.starts_with("experimental/com.minecraft/")
-    || rel.starts_with("community/io.justfixit.gaming/minecraft-")
-}
-
-/// Phase 3 100% Wire Runner Gate: EVERY non-Minecraft fixture in
+/// Phase 3 100% Wire Runner Gate: EVERY fixture in
 /// `fixtures/structured/` targeting the current host OS MUST pass full
 /// `execute_wire_package_gated(..., dry_run = true)` (command whitelist,
 /// DeniedPathsConfig, safety policy, rollback preflight, and VERIFY preflight).
@@ -825,9 +915,6 @@ async fn all_non_minecraft_host_catalog_fixtures_pass_wire_runner_dry_run_and_ve
       .unwrap_or(&path)
       .to_string_lossy()
       .replace('\\', "/");
-    if is_minecraft_fixture(&rel) {
-      continue;
-    }
     let bytes = std::fs::read(&path).unwrap();
     let loaded = match justfixit_jfx::load_verified(&bytes, &trusted_pub) {
       Ok(p) => p,
@@ -1006,13 +1093,54 @@ mod helper_ipc_harness {
     pub(super) _dir: tempfile::TempDir,
     pub(super) endpoint: String,
     pub(super) undo_dir: PathBuf,
+    pub(super) grants_base: PathBuf,
     pub(super) client: HelperClient,
     shutdown_tx: watch::Sender<bool>,
     server_task: tokio::task::JoinHandle<Result<(), String>>,
   }
 
+  #[derive(Debug)]
+  pub(super) struct MockHelperOsAuth(
+    pub(super) Result<justfixit_agent::agent::elevated_runner::OsAuthOutcome, &'static str>,
+  );
+
+  impl justfixit_agent::agent::elevated_runner::OsAuthPrompter for MockHelperOsAuth {
+    fn prompt_for_elevation<'a>(
+      &'a self,
+      _package_id: &'a str,
+      _caller_id: &'a str,
+      _reason: &'a str,
+    ) -> std::pin::Pin<
+      Box<
+        dyn Future<Output = Result<justfixit_agent::agent::elevated_runner::OsAuthOutcome, String>>
+          + Send
+          + 'a,
+      >,
+    > {
+      let res = self.0.map_err(str::to_string);
+      Box::pin(async move { res })
+    }
+  }
+
   impl RunningHelper {
     pub(super) async fn start(vk_hex: Option<String>, limits: HelperRuntimeLimits) -> Self {
+      Self::start_with_os_auth(
+        vk_hex,
+        limits,
+        Some(std::sync::Arc::new(MockHelperOsAuth(Ok(
+          justfixit_agent::agent::elevated_runner::OsAuthOutcome::Authorized,
+        )))),
+      )
+      .await
+    }
+
+    pub(super) async fn start_with_os_auth(
+      vk_hex: Option<String>,
+      limits: HelperRuntimeLimits,
+      os_auth_prompter_override: Option<
+        std::sync::Arc<dyn justfixit_agent::agent::elevated_runner::OsAuthPrompter>,
+      >,
+    ) -> Self {
       let dir = tempfile::TempDir::new().unwrap();
       #[cfg(unix)]
       let endpoint = dir
@@ -1025,12 +1153,15 @@ mod helper_ipc_harness {
 
       let undo_dir = dir.path().join("undo-store");
       std::fs::create_dir_all(&undo_dir).unwrap();
+      let grants_base = dir.path().join("grants-home");
 
       let (shutdown_tx, shutdown_rx) = watch::channel(false);
       let server_cfg = HelperServerConfig {
         endpoint: endpoint.clone(),
         undo_base_dir: undo_dir.clone(),
         trusted_key_override: vk_hex,
+        os_auth_prompter_override,
+        consent_grants_base_dir_override: Some(grants_base.clone()),
         production_mode: false,
         limits: limits.clone(),
       };
@@ -1053,10 +1184,45 @@ mod helper_ipc_harness {
         _dir: dir,
         endpoint,
         undo_dir,
+        grants_base,
         client,
         shutdown_tx,
         server_task,
       }
+    }
+
+    pub(super) fn mint_and_persist_interactive_proof(
+      &self,
+      package_id: &str,
+      content_hash: &str,
+      step_indices: Option<Vec<usize>>,
+    ) -> justfixit_agent::agent::helper_ipc::ElevatedConsentProof {
+      use justfixit_agent::agent::elevated_runner::write_consent_grant_receipt;
+      use justfixit_agent::agent::helper_ipc::ElevatedConsentProof;
+      use justfixit_agent::agent::snapshot::BackupScope;
+
+      #[cfg(unix)]
+      let caller_id = {
+        use std::os::unix::fs::MetadataExt;
+        let uid = std::fs::metadata(&self.undo_dir).unwrap().uid();
+        format!("uid:{uid}")
+      };
+      #[cfg(not(unix))]
+      let caller_id = justfixit_agent::fix::privilege::PrivilegeEscalation::current_user_sid()
+        .map(|s| format!("sid:{s}"))
+        .unwrap_or_else(|_| "sid:S-1-5-21-1000".to_string());
+
+      let proof = ElevatedConsentProof::mint_interactive(
+        caller_id,
+        package_id.into(),
+        content_hash.into(),
+        step_indices,
+        BackupScope::FullMachine,
+        format!("prop:{package_id}"),
+        ElevatedConsentProof::sha384_hex("helper-consent-token"),
+      );
+      write_consent_grant_receipt(&self.grants_base, &proof).unwrap();
+      proof
     }
 
     pub(super) async fn stop(self) {
@@ -1099,14 +1265,33 @@ async fn helper_executes_signed_pure_system_package_and_rolls_back_own_sys_handl
   }));
 
   let helper = RunningHelper::start(Some(vk_hex), HelperRuntimeLimits::default()).await;
+  let (supports_scope, requires_consent) = helper
+    .client
+    .probe_capabilities()
+    .await
+    .expect("helper health probe must succeed");
+  assert!(supports_scope && requires_consent);
 
+  let proof = helper.mint_and_persist_interactive_proof(
+    "com.justfixit.test.helper-roundtrip",
+    &content_hash,
+    None,
+  );
   let outcome = helper
     .client
-    .execute_signed_package(pkg_json.clone(), content_hash.clone(), None)
+    .execute_signed_package(pkg_json.clone(), content_hash.clone(), None, proof.clone())
     .await
     .expect("valid signed pure-system package must execute cleanly");
   assert_eq!(outcome.status, ExecutionStatus::Success);
   assert!(outcome.steps_completed >= 1);
+
+  // Replaying the same consent proof nonce MUST fail closed.
+  let replay_err = helper
+    .client
+    .execute_signed_package(pkg_json.clone(), content_hash.clone(), None, proof)
+    .await
+    .expect_err("replayed consent proof must be rejected fail-closed");
+  assert!(replay_err.contains("replay"), "got: {replay_err}");
 
   let sys_handle = outcome
     .undo_handle
@@ -1130,9 +1315,14 @@ async fn helper_executes_signed_pure_system_package_and_rolls_back_own_sys_handl
   );
 
   // Pure-system packages MUST reject arbitrary step slices.
+  let slice_proof = helper.mint_and_persist_interactive_proof(
+    "com.justfixit.test.helper-roundtrip",
+    &content_hash,
+    Some(vec![1]),
+  );
   let err = helper
     .client
-    .execute_signed_package(pkg_json, content_hash, Some(vec![1]))
+    .execute_signed_package(pkg_json, content_hash, Some(vec![1]), slice_proof)
     .await
     .expect_err("step_indices slice on pure-system package must be rejected");
   assert!(
@@ -1166,17 +1356,30 @@ async fn helper_rejects_hash_mismatch_and_tampered_signature_fail_closed() {
   let helper = RunningHelper::start(Some(vk_hex), HelperRuntimeLimits::default()).await;
 
   let wrong_hash = format!("sha256:{}", "0".repeat(64));
+  let proof_wrong_hash = helper.mint_and_persist_interactive_proof(
+    "com.justfixit.test.helper-integrity",
+    &wrong_hash,
+    None,
+  );
   let err = helper
     .client
-    .execute_signed_package(pkg_json.clone(), wrong_hash, None)
+    .execute_signed_package(pkg_json.clone(), wrong_hash, None, proof_wrong_hash)
     .await
     .expect_err("hash mismatch must fail closed");
-  assert!(err.contains("expected-content-hash"), "got: {err}");
+  assert!(
+    err.contains("expected-content-hash") || err.contains("package substitution"),
+    "got: {err}"
+  );
 
   let tampered = pkg_json.replace("helper integrity", "tampered payload");
+  let proof_tampered = helper.mint_and_persist_interactive_proof(
+    "com.justfixit.test.helper-integrity",
+    &content_hash,
+    None,
+  );
   let err = helper
     .client
-    .execute_signed_package(tampered, content_hash, None)
+    .execute_signed_package(tampered, content_hash, None, proof_tampered)
     .await
     .expect_err("tampered package must fail closed");
   assert!(err.contains("signature verification failed"), "got: {err}");
@@ -1207,19 +1410,27 @@ async fn helper_rejects_cherry_picked_slice_and_executes_exact_system_batch() {
 
   let helper = RunningHelper::start(Some(vk_hex), HelperRuntimeLimits::default()).await;
 
+  let p1 =
+    helper.mint_and_persist_interactive_proof("com.justfixit.test.helper-mixed", &mixed_hash, None);
   let err = helper
     .client
-    .execute_signed_package(mixed_json.clone(), mixed_hash.clone(), None)
+    .execute_signed_package(mixed_json.clone(), mixed_hash.clone(), None, p1)
     .await
     .expect_err("full mixed package must be rejected by helper");
   assert!(err.contains("not pure-system elevatable"), "got: {err}");
 
+  let p2 = helper.mint_and_persist_interactive_proof(
+    "com.justfixit.test.helper-mixed",
+    &mixed_hash,
+    Some(vec![1, 2, 3, 4]),
+  );
   let err = helper
     .client
     .execute_signed_package(
       mixed_json.clone(),
       mixed_hash.clone(),
       Some(vec![1, 2, 3, 4]),
+      p2,
     )
     .await
     .expect_err("slice containing user-profile step must be rejected");
@@ -1229,9 +1440,14 @@ async fn helper_rejects_cherry_picked_slice_and_executes_exact_system_batch() {
   );
 
   // Guard-bypassing cherry-pick `[3]` (omitting IF guard at step 2) MUST be rejected.
+  let p3 = helper.mint_and_persist_interactive_proof(
+    "com.justfixit.test.helper-mixed",
+    &mixed_hash,
+    Some(vec![3]),
+  );
   let err = helper
     .client
-    .execute_signed_package(mixed_json.clone(), mixed_hash.clone(), Some(vec![3]))
+    .execute_signed_package(mixed_json.clone(), mixed_hash.clone(), Some(vec![3]), p3)
     .await
     .expect_err("cherry-picked slice bypassing IF guard must be rejected");
   assert!(
@@ -1239,14 +1455,150 @@ async fn helper_rejects_cherry_picked_slice_and_executes_exact_system_batch() {
     "got: {err}"
   );
 
+  let p4 = helper.mint_and_persist_interactive_proof(
+    "com.justfixit.test.helper-mixed",
+    &mixed_hash,
+    Some(vec![2, 3, 4]),
+  );
   let slice_out = helper
     .client
-    .execute_signed_package(mixed_json, mixed_hash, Some(vec![2, 3, 4]))
+    .execute_signed_package(mixed_json, mixed_hash, Some(vec![2, 3, 4]), p4)
     .await
     .expect("exact canonical SystemBatch slice of mixed signed package must succeed");
   assert_eq!(slice_out.status, ExecutionStatus::Success);
 
   helper.stop().await;
+}
+
+#[tokio::test]
+async fn helper_enforces_tier3_os_auth_and_background_tier1_settings_opt_in() {
+  use helper_ipc_harness::{MockHelperOsAuth, RunningHelper, sign_pkg};
+  use justfixit_agent::ExecutionStatus;
+  use justfixit_agent::agent::elevated_runner::{OsAuthOutcome, write_consent_grant_receipt};
+  use justfixit_agent::agent::helper_ipc::{ElevatedConsentProof, HelperRuntimeLimits};
+  use justfixit_agent::agent::snapshot::BackupScope;
+
+  let (tier3_json, tier3_hash, tier3_vk) = sign_pkg(json!({
+    "jfx_version": "1.0",
+    "package_id": "com.justfixit.test.helper-tier3-deny",
+    "version": "1.0.0",
+    "execution": {
+      "steps": [
+        { "step": 1, "op": "LOG 'tier3 d3 check'", "on_fail": "ABORT" },
+        { "step": 2, "op": "IF CHECK_FILE '/nonexistent/justfixit-helper-guard'", "on_fail": "CONTINUE" },
+        { "step": 3, "op": "STOP_SERVICE 'nonexistent-service-guard'", "on_fail": "ABORT" },
+        { "step": 4, "op": "END_IF", "on_fail": "CONTINUE" }
+      ]
+    },
+    "rollback": { "steps": [] }
+  }));
+
+  let deny_helper = RunningHelper::start_with_os_auth(
+    Some(tier3_vk),
+    HelperRuntimeLimits::default(),
+    Some(std::sync::Arc::new(MockHelperOsAuth(Ok(
+      OsAuthOutcome::Denied,
+    )))),
+  )
+  .await;
+  let deny_proof = deny_helper.mint_and_persist_interactive_proof(
+    "com.justfixit.test.helper-tier3-deny",
+    &tier3_hash,
+    None,
+  );
+  let err = deny_helper
+    .client
+    .execute_signed_package(tier3_json, tier3_hash, None, deny_proof)
+    .await
+    .expect_err("declined OS-native authorization must fail closed over helper IPC");
+  assert!(
+    err.contains("OS-native authorization declined"),
+    "got: {err}"
+  );
+  deny_helper.stop().await;
+
+  let (bg_json, bg_hash, bg_vk) = sign_pkg(json!({
+    "jfx_version": "1.0",
+    "package_id": "com.justfixit.test.helper-bg-tier1",
+    "version": "1.0.0",
+    "metadata": {
+      "risk_level": "low",
+      "safety_tier": "auto"
+    },
+    "execution": {
+      "steps": [
+        { "step": 1, "op": "LOG 'bg tier1 check'", "on_fail": "ABORT" },
+        { "step": 2, "op": "IF CHECK_FILE '/nonexistent/justfixit-helper-guard'", "on_fail": "CONTINUE" },
+        { "step": 3, "op": "START_SERVICE 'nonexistent-service-guard'", "on_fail": "ABORT" },
+        { "step": 4, "op": "END_IF", "on_fail": "CONTINUE" }
+      ]
+    },
+    "rollback": { "steps": [] }
+  }));
+  let bg_helper = RunningHelper::start_with_os_auth(
+    Some(bg_vk),
+    HelperRuntimeLimits::default(),
+    Some(std::sync::Arc::new(MockHelperOsAuth(Err(
+      "OS prompt must not run for Tier-1 Auto BackgroundTier1",
+    )))),
+  )
+  .await;
+
+  #[cfg(unix)]
+  let caller_id = {
+    use std::os::unix::fs::MetadataExt;
+    format!(
+      "uid:{}",
+      std::fs::metadata(&bg_helper.undo_dir).unwrap().uid()
+    )
+  };
+  #[cfg(not(unix))]
+  let caller_id = justfixit_agent::fix::privilege::PrivilegeEscalation::current_user_sid()
+    .map(|s| format!("sid:{s}"))
+    .unwrap_or_else(|_| "sid:S-1-5-21-1000".to_string());
+
+  let bg_proof_off = ElevatedConsentProof::mint_background_tier1(
+    caller_id.clone(),
+    "com.justfixit.test.helper-bg-tier1".into(),
+    bg_hash.clone(),
+    None,
+    BackupScope::FullMachine,
+    "1.0".into(),
+    "2026-12-13T12:00:00Z".into(),
+  );
+  write_consent_grant_receipt(&bg_helper.grants_base, &bg_proof_off).unwrap();
+  let err_off = bg_helper
+    .client
+    .execute_signed_package(bg_json.clone(), bg_hash.clone(), None, bg_proof_off)
+    .await
+    .expect_err("BackgroundTier1 with missing settings.json must fail closed");
+  assert!(
+    err_off.contains("background_auto_fix_enabled"),
+    "got: {err_off}"
+  );
+
+  std::fs::write(
+    bg_helper.grants_base.join("settings.json"),
+    br#"{"background_auto_fix_enabled":true,"background_auto_fix_consent_at":"2026-12-13T12:00:00Z","background_auto_fix_policy_version":"1.0"}"#,
+  )
+  .unwrap();
+  let bg_proof_on = ElevatedConsentProof::mint_background_tier1(
+    caller_id,
+    "com.justfixit.test.helper-bg-tier1".into(),
+    bg_hash.clone(),
+    None,
+    BackupScope::FullMachine,
+    "1.0".into(),
+    "2026-12-13T12:00:00Z".into(),
+  );
+  write_consent_grant_receipt(&bg_helper.grants_base, &bg_proof_on).unwrap();
+  let ok_bg = bg_helper
+    .client
+    .execute_signed_package(bg_json, bg_hash, None, bg_proof_on)
+    .await
+    .expect("BackgroundTier1 with enabled settings.json must succeed");
+  assert_eq!(ok_bg.status, ExecutionStatus::Success);
+  bg_helper.stop().await;
 }
 
 #[tokio::test]
@@ -1323,6 +1675,8 @@ async fn helper_enforces_read_timeout_per_caller_cap_and_config_validation() {
     endpoint: "/nonexistent/ignored.sock".into(),
     undo_base_dir: std::path::PathBuf::from("/nonexistent/undo"),
     trusted_key_override: None,
+    os_auth_prompter_override: None,
+    consent_grants_base_dir_override: None,
     production_mode: false,
     limits: bad_limits,
   };

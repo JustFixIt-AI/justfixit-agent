@@ -45,7 +45,39 @@ fn valid_minimal_package_passes() {
 }
 
 #[test]
-fn valid_cross_platform_package_passes() {
+fn valid_multi_platform_package_passes() {
+  let pkg = json!({
+      "metadata": {
+          "name": "restart-printer",
+          "description": "Restart the printer spooler service",
+          "platform": ["windows", "macos", "linux"],
+          "category": "printer",
+          "risk_level": "low"
+      },
+      "execution": {
+          "steps": [
+              {"step": 1, "op": "RESTART_SERVICE Spooler", "on_fail": "ROLLBACK"}
+          ]
+      },
+      "rollback": {
+          "steps": [
+              {"step": 1, "op": "START_SERVICE Spooler", "on_fail": "ABORT"}
+          ]
+      },
+      "verification": {
+          "success_criteria": ["CHECK_SERVICE Spooler"]
+      }
+  });
+  let result = validate_package(&pkg).unwrap();
+  assert!(
+    result.is_valid,
+    "Multi-platform package should pass. Errors: {:?}",
+    result.errors
+  );
+}
+
+#[test]
+fn cross_platform_literal_is_rejected() {
   let pkg = json!({
       "metadata": {
           "name": "restart-printer",
@@ -70,8 +102,15 @@ fn valid_cross_platform_package_passes() {
   });
   let result = validate_package(&pkg).unwrap();
   assert!(
-    result.is_valid,
-    "Cross-platform package should pass. Errors: {:?}",
+    !result.is_valid,
+    "Non-canonical 'cross-platform' string must be rejected"
+  );
+  assert!(
+    result
+      .errors
+      .iter()
+      .any(|e| e.message.contains("invalid platform")),
+    "Errors: {:?}",
     result.errors
   );
 }
@@ -258,4 +297,43 @@ fn verify_key_instead_of_verification_passes() {
   });
   let result = validate_package(&pkg).unwrap();
   assert!(result.is_valid, "Errors: {:?}", result.errors);
+}
+
+// ---------------------------------------------------------------------------
+// Empty rollback: cases the TypeScript validator must agree on
+// ---------------------------------------------------------------------------
+
+#[test]
+fn public_authoring_example_passes() {
+  let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    .join("../../../../docs/public/examples/preview.jfx.json");
+  let pkg: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+  let result = validate_package(&pkg).unwrap();
+  assert!(result.is_valid, "errors: {:?}", result.errors);
+}
+
+#[test]
+fn empty_rollback_with_destructive_step_is_rejected() {
+  for op in [
+    "DELETE_FILE '/tmp/justfixit-example.log'",
+    "INSTALL_PACKAGE 'Example.Tool'",
+  ] {
+    let pkg = json!({
+        "metadata": {
+            "name": "example",
+            "description": "Empty rollback with a destructive step",
+            "platform": ["macos"],
+            "category": "other"
+        },
+        "execution": { "steps": [{"step": 1, "op": op, "on_fail": "ABORT"}] },
+        "rollback": { "steps": [] },
+        "verification": { "success_criteria": [] }
+    });
+    let result = validate_package(&pkg).unwrap();
+    assert!(
+      result.errors.iter().any(|e| e.path == "$.rollback.steps"),
+      "{op}: {:?}",
+      result.errors
+    );
+  }
 }

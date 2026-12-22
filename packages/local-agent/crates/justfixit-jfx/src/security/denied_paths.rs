@@ -16,76 +16,19 @@ pub struct DeniedPathsConfig {
 
 impl Default for DeniedPathsConfig {
   fn default() -> Self {
+    if let Ok(pol) = crate::policy::policy() {
+      return Self {
+        denied_paths: pol.denied_write_paths.clone(),
+        denied_read_paths: pol.denied_read_paths.clone(),
+        denied_read_extensions: pol.denied_read_extensions.clone(),
+        denied_read_filenames: pol.denied_read_filenames.clone(),
+      };
+    }
     Self {
-      denied_paths: vec![
-        "/".into(),
-        "/System".into(),
-        "/usr".into(),
-        "/bin".into(),
-        "/sbin".into(),
-        "/Library/Apple".into(),
-        "/var/db".into(),
-        "/etc/shadow".into(),
-        "/etc/passwd".into(),
-        "/etc/sudoers".into(),
-        "/boot".into(),
-        "/boot/grub".into(),
-        "/boot/efi".into(),
-        "/System/Library".into(),
-        r"C:\Windows".into(),
-        r"C:\Program Files".into(),
-        r"C:\Windows\System32\config\SAM".into(),
-        r"C:\Windows\System32\config\SYSTEM".into(),
-        r"C:\Windows\System32\config\SECURITY".into(),
-        r"C:\bootmgr".into(),
-        r"C:\Boot".into(),
-      ],
-      denied_read_paths: vec![
-        ".ssh".into(),
-        ".gnupg".into(),
-        "Keychain".into(),
-        "Keychains".into(),
-        ".aws".into(),
-        ".azure".into(),
-        ".gcloud".into(),
-        "~/.ssh".into(),
-        "/root/.ssh".into(),
-        "~/.gnupg".into(),
-        "~/.aws/credentials".into(),
-        "~/.aws/config".into(),
-        "~/.config/gcloud".into(),
-        "~/.kube/config".into(),
-        "~/.docker/config.json".into(),
-        "~/Library/Keychains".into(),
-        "/Library/Keychains".into(),
-        r"C:\Users\*\AppData\Local\Microsoft\Credentials".into(),
-        r"C:\Users\*\AppData\Roaming\Microsoft\Credentials".into(),
-        r"C:\Users\*\.ssh".into(),
-        r"C:\Users\*\.aws\credentials".into(),
-      ],
-      denied_read_extensions: vec![
-        ".pem".into(),
-        ".key".into(),
-        ".p12".into(),
-        ".pfx".into(),
-        ".jks".into(),
-        ".keystore".into(),
-        ".keychain".into(),
-        ".keychain-db".into(),
-        ".env".into(),
-      ],
-      denied_read_filenames: vec![
-        ".env".into(),
-        "credentials.json".into(),
-        "id_rsa".into(),
-        "id_ed25519".into(),
-        "id_ecdsa".into(),
-        "id_dsa".into(),
-        "service-account.json".into(),
-        ".netrc".into(),
-        ".npmrc".into(),
-        ".pypirc".into(),
-      ],
+      denied_paths: vec!["/".into()],
+      denied_read_paths: vec!["~/.ssh".into()],
+      denied_read_extensions: vec![".env".into(), ".pem".into(), ".key".into()],
+      denied_read_filenames: vec![".env".into(), "id_rsa".into()],
     }
   }
 }
@@ -166,8 +109,13 @@ impl DeniedPathsConfig {
   }
 
   /// Check if a path is on the base deny list (applies to all operations).
-  /// Resolves `..` segments lexically and follows symlinks when the path exists on disk.
+  /// Delegates to `crate::policy::is_denied_path` (fixed-point alias unwrapping + syntax gates)
+  /// and also enforces custom TOML patterns + symlink resolution.
   pub fn is_denied_path(&self, path: &str) -> bool {
+    if crate::policy::is_denied_path(path) {
+      return true;
+    }
+
     let normalized = normalize_path(path);
     let rooted_traversal = (path.contains("..")
       && !normalized.starts_with('/')
@@ -187,6 +135,9 @@ impl DeniedPathsConfig {
 
     // If the path exists, resolve symlinks and re-check
     if let Some(resolved) = resolve_symlinks_if_exists(path) {
+      if crate::policy::is_denied_path(&resolved) {
+        return true;
+      }
       let resolved_norm = normalize_path(&resolved);
       if resolved_norm != normalized {
         for denied in &self.denied_paths {
@@ -205,7 +156,7 @@ impl DeniedPathsConfig {
   /// This includes both base denied paths AND read-specific deny patterns.
   /// Resolves symlinks when the path exists on disk.
   pub fn is_denied_read(&self, path: &str) -> bool {
-    if self.is_denied_path(path) {
+    if self.is_denied_path(path) || crate::policy::is_sensitive_read_path(path) {
       return true;
     }
 
@@ -217,6 +168,9 @@ impl DeniedPathsConfig {
 
     // If the path exists, resolve symlinks and re-check read patterns
     if let Some(resolved) = resolve_symlinks_if_exists(path) {
+      if crate::policy::is_sensitive_read_path(&resolved) {
+        return true;
+      }
       let resolved_norm = normalize_path(&resolved);
       if resolved_norm != normalized {
         if self.check_read_deny_patterns(&resolved_norm) {
@@ -316,6 +270,9 @@ impl DeniedPathsConfig {
   /// Enforces relative `..` rooted-traversal and symlink resolution checks.
   /// Used strictly for stat-only checks (`CHECK_DISK`, `CHECK_FILE`).
   pub fn is_sensitive_stat_path(&self, token: &str) -> bool {
+    if crate::policy::is_sensitive_stat_path(token) {
+      return true;
+    }
     let normalized = normalize_path(token);
     if self.check_read_deny_patterns(&normalized) || Self::is_credential_system_path(&normalized) {
       return true;
@@ -328,6 +285,9 @@ impl DeniedPathsConfig {
       }
     }
     if let Some(resolved) = resolve_symlinks_if_exists(token) {
+      if crate::policy::is_sensitive_stat_path(&resolved) {
+        return true;
+      }
       let resolved_norm = normalize_path(&resolved);
       if resolved_norm != normalized
         && (self.check_read_deny_patterns(&resolved_norm)
@@ -501,6 +461,33 @@ fn resolve_dot_segments(path: &str) -> String {
   }
 }
 
+/// Strip only the OS-added Win32 verbatim wrapper returned by `std::fs::canonicalize`
+/// on Windows (`\\?\C:\...` -> `C:\...`, `\\?\UNC\host\share` -> `\\host\share`) while
+/// leaving device/volume namespaces (`\\?\Volume{...}`, `\\.\...`) untouched so they still
+/// fail closed in `crate::policy::analyze_path`.
+fn strip_canonicalize_verbatim_prefix(path: &Path) -> String {
+  let lossy = path.to_string_lossy();
+  if let Some(rest) = lossy
+    .strip_prefix(r"\\?\UNC\")
+    .or_else(|| lossy.strip_prefix(r"\\?\unc\"))
+    .or_else(|| lossy.strip_prefix("//?/UNC/"))
+    .or_else(|| lossy.strip_prefix("//?/unc/"))
+  {
+    return format!(r"\\{rest}");
+  }
+  if let Some(rest) = lossy
+    .strip_prefix(r"\\?\")
+    .or_else(|| lossy.strip_prefix("//?/"))
+  {
+    let b = rest.as_bytes();
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+    {
+      return rest.to_string();
+    }
+  }
+  lossy.into_owned()
+}
+
 /// Attempt to resolve symlinks for a path or its nearest existing ancestor (#191).
 ///
 /// Catches chained/dangling direct symlinks (`/tmp/link1 -> link2 -> /etc/shadow`)
@@ -512,7 +499,7 @@ fn resolve_symlinks_if_exists(path: &str) -> Option<String> {
   // Follow direct symlinks iteratively (handles dangling chains & relative targets)
   for _ in 0..8 {
     if let Ok(resolved) = std::fs::canonicalize(&current) {
-      return Some(resolved.to_string_lossy().to_string());
+      return Some(strip_canonicalize_verbatim_prefix(&resolved));
     }
     match std::fs::read_link(&current) {
       Ok(target) => {
@@ -544,13 +531,13 @@ fn resolve_symlinks_if_exists(path: &str) -> Option<String> {
       for comp in tail_components.into_iter().rev() {
         resolved_parent.push(comp);
       }
-      return Some(resolved_parent.to_string_lossy().to_string());
+      return Some(strip_canonicalize_verbatim_prefix(&resolved_parent));
     }
     cur = parent;
   }
 
   if current.to_string_lossy() != expanded {
-    return Some(current.to_string_lossy().to_string());
+    return Some(strip_canonicalize_verbatim_prefix(&current));
   }
 
   None
@@ -897,8 +884,8 @@ mod tests {
   }
 
   #[test]
-  fn jfx_security_unicode_path_allowed() {
-    assert!(!config().is_denied_path("/Users/用户/Desktop/文件.txt"));
+  fn jfx_security_unicode_path_denied() {
+    assert!(config().is_denied_path("/Users/用户/Desktop/文件.txt"));
   }
 
   #[test]
@@ -908,8 +895,8 @@ mod tests {
   }
 
   #[test]
-  fn jfx_security_empty_path_not_denied() {
-    assert!(!config().is_denied_path(""));
+  fn jfx_security_empty_path_denied() {
+    assert!(config().is_denied_path(""));
   }
 
   // ─── Operation string scanning ──────────────────────────────
@@ -1035,9 +1022,9 @@ filenames = ["master.key"]
   }
 
   #[test]
-  fn adversarial_path_traversal_safe_still_works() {
-    // After resolving .., this is /home/user/file.txt — should be allowed
-    assert!(!config().is_denied_path("/home/user/subdir/../file.txt"));
+  fn adversarial_path_traversal_all_dotdot_rejected() {
+    // Lexically all `..` traversal segments are denied fail-closed
+    assert!(config().is_denied_path("/home/user/subdir/../file.txt"));
   }
 
   #[test]
@@ -1180,5 +1167,33 @@ filenames = ["master.key"]
     assert!(cfg.operation_references_denied_read("READ_FILE_CONTENT .ssh/id_rsa"));
     assert!(cfg.operation_references_denied_read("READ_FILE_CONTENT ../../etc/shadow"));
     assert!(cfg.operation_references_denied_read("READ_FILE_CONTENT -f/etc/shadow"));
+  }
+
+  #[test]
+  fn strip_canonicalize_verbatim_prefix_handles_drives_unc_and_devices() {
+    let benign =
+      strip_canonicalize_verbatim_prefix(Path::new(r"\\?\C:\Users\alice\Desktop\file.txt"));
+    assert_eq!(benign, r"C:\Users\alice\Desktop\file.txt");
+    assert!(!crate::policy::is_denied_path(&benign));
+
+    let win_sys = strip_canonicalize_verbatim_prefix(Path::new(r"\\?\C:\Windows\System32\cmd.exe"));
+    assert_eq!(win_sys, r"C:\Windows\System32\cmd.exe");
+    assert!(crate::policy::is_denied_path(&win_sys));
+
+    let unc = strip_canonicalize_verbatim_prefix(Path::new(r"\\?\UNC\server\c$\Windows"));
+    assert_eq!(unc, r"\\server\c$\Windows");
+    assert!(crate::policy::is_denied_path(&unc));
+
+    let vol = strip_canonicalize_verbatim_prefix(Path::new(
+      r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\Windows",
+    ));
+    assert_eq!(
+      vol,
+      r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\Windows"
+    );
+    assert!(crate::policy::is_denied_path(&vol));
+
+    // User-supplied verbatim paths are still checked raw before symlink resolution and rejected.
+    assert!(config().is_denied_path(r"\\?\C:\Users\alice\Desktop\file.txt"));
   }
 }

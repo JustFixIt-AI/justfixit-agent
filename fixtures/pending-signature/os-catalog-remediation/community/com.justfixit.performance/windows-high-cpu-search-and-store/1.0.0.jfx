@@ -1,0 +1,111 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.performance.windows-high-cpu-search-and-store",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix High CPU & 100% Disk Usage from Search Indexer & Store Cache",
+    "description": "Resolves sudden 100% disk or high CPU spikes on Windows caused by a stuck Windows Search Indexer (WSearch), SysMain prefetching loop, or corrupt Microsoft Store cache. Safely restarts WSearch and SysMain, resets Store cache via wsreset, and clears temp files.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "slow-pc",
+      "high-cpu",
+      "disk-usage",
+      "wsearch",
+      "sysmain",
+      "performance",
+      "windows"
+    ],
+    "tier": "community",
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_SERVICE 'InstallService' == 'stopped'",
+      "CHECK_DISK free 'C:' 10 == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Restarting Windows Search Indexer and SysMain services to clear CPU/disk spike'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RESTART_SERVICE 'WSearch'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 3,
+        "op": "RESTART_SERVICE 'SysMain'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 4,
+        "op": "RUN_SYSTEM_TOOL 'wsreset'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 5,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Search Indexer, SysMain, and Store cache refreshed cleanly.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'WSearch'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'SysMain'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Ensured WSearch and SysMain services remain started.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE 'WSearch' == 'running'",
+      "CHECK_SERVICE 'SysMain' == 'running'"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_SERVICE 'WSearch' == 'running'",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

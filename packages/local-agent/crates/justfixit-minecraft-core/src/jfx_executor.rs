@@ -403,6 +403,10 @@ pub struct JfxExecutor<'a> {
   claimed: std::collections::HashSet<String>,
   /// Which phase is running; artifact names are claimed only in `Main`.
   phase: Phase,
+  /// Virtual files created by earlier `Main` steps during dry-run.
+  dry_run_virtual_files: std::collections::HashSet<String>,
+  /// Files deleted/moved away by earlier `Main` steps during dry-run.
+  dry_run_deleted_files: std::collections::HashSet<String>,
 }
 
 /// Executor phase, as far as artifact-name claiming cares.
@@ -433,6 +437,8 @@ impl<'a> JfxExecutor<'a> {
       path_redirects: Vec::new(),
       claimed: std::collections::HashSet::new(),
       phase: Phase::Other,
+      dry_run_virtual_files: std::collections::HashSet::new(),
+      dry_run_deleted_files: std::collections::HashSet::new(),
     }
   }
 
@@ -690,6 +696,8 @@ impl<'a> JfxExecutor<'a> {
 
   fn run_main_steps(&mut self, steps: &[JfxStep]) -> Result<(), JfxError> {
     self.phase = Phase::Main;
+    self.dry_run_virtual_files.clear();
+    self.dry_run_deleted_files.clear();
     let result = self.run_main_steps_inner(steps);
     self.phase = Phase::Other;
     result
@@ -813,10 +821,14 @@ impl<'a> JfxExecutor<'a> {
       return Ok(());
     }
 
-    // Dry run: log but don't execute — unless the op is read-only (pure
+    // Dry run: validate file-op sources in Main phase to match real execution,
+    // then log without mutating disk — unless the op is read-only (pure
     // detection/computation), in which case it always runs for real so
     // later steps that reference its captured `$variable` still resolve.
     if self.dry_run && !spec.read_only {
+      if self.phase == Phase::Main {
+        self.validate_and_track_dry_run_step(&step.op, &resolved_args)?;
+      }
       let guide_msg = render_guide_template(spec.guide_template, &resolved_args);
       self.execution_log.push(StepLog {
         step: step.step,
@@ -884,6 +896,62 @@ impl<'a> JfxExecutor<'a> {
   // -----------------------------------------------------------------------
   // Helpers
   // -----------------------------------------------------------------------
+
+  /// Match real execution's source-existence checks for `BACKUP_FILE`,
+  /// `COPY_FILE`, and `MOVE_FILE` during `Main` dry-run so missing-source
+  /// failures are never masked by dry-run skipping.
+  fn validate_and_track_dry_run_step(
+    &mut self,
+    op: &str,
+    resolved_args: &HashMap<String, String>,
+  ) -> Result<(), JfxError> {
+    match op {
+      "BACKUP_FILE" | "COPY_FILE" => {
+        if let Some(source) = resolved_args.get("source") {
+          let exists = (self.fs.path_exists(source)
+            && !self.dry_run_deleted_files.contains(source))
+            || self.dry_run_virtual_files.contains(source);
+          if !exists {
+            return Err(JfxError::Io(format!("source file not found: {source}")));
+          }
+        }
+        if let Some(dest) = resolved_args.get("dest") {
+          self.dry_run_deleted_files.remove(dest);
+          self.dry_run_virtual_files.insert(dest.clone());
+        }
+      }
+      "MOVE_FILE" => {
+        if let Some(source) = resolved_args.get("source") {
+          let exists = (self.fs.path_exists(source)
+            && !self.dry_run_deleted_files.contains(source))
+            || self.dry_run_virtual_files.contains(source);
+          if !exists {
+            return Err(JfxError::Io(format!("source file not found: {source}")));
+          }
+          self.dry_run_virtual_files.remove(source);
+          self.dry_run_deleted_files.insert(source.clone());
+        }
+        if let Some(dest) = resolved_args.get("dest") {
+          self.dry_run_deleted_files.remove(dest);
+          self.dry_run_virtual_files.insert(dest.clone());
+        }
+      }
+      "WRITE_FILE" => {
+        if let Some(path) = resolved_args.get("path") {
+          self.dry_run_deleted_files.remove(path);
+          self.dry_run_virtual_files.insert(path.clone());
+        }
+      }
+      "DELETE_FILE" => {
+        if let Some(path) = resolved_args.get("path") {
+          self.dry_run_virtual_files.remove(path);
+          self.dry_run_deleted_files.insert(path.clone());
+        }
+      }
+      _ => {}
+    }
+    Ok(())
+  }
 
   /// Rewrite `path` (or anything under it) through this run's redirects.
   fn apply_redirects(&self, path: &str) -> String {
@@ -1589,5 +1657,121 @@ mod tests {
       )
       .is_ok()
     );
+  }
+
+  #[test]
+  fn dry_run_validates_backup_copy_and_move_source_existence() {
+    use crate::test_support::{NativeArchive, NativeFs};
+    use tempfile::TempDir;
+
+    let tmp = TempDir::new().expect("temp dir");
+    let root = tmp.path().display().to_string();
+    let fs = NativeFs;
+    let ar = NativeArchive;
+
+    let pkg_missing = JfxPackageSpec {
+      jfx_version: "1.0".to_string(),
+      package_id: "test.missing.source".to_string(),
+      version: "1.0.0".to_string(),
+      metadata: serde_json::json!({}),
+      signatures: serde_json::json!({}),
+      pre_flight: vec![],
+      steps: vec![JfxStep {
+        step: 1,
+        op: "BACKUP_FILE".to_string(),
+        args: HashMap::from([
+          ("source".to_string(), format!("{root}/does-not-exist.jar")),
+          ("dest".to_string(), format!("{root}/does-not-exist.jar.bak")),
+        ]),
+        capture: None,
+        on_fail: OnFail::Abort,
+      }],
+      post_flight: vec![],
+      rollback: vec![JfxStep {
+        step: 1,
+        op: "LOG".to_string(),
+        args: HashMap::from([("message".to_string(), "rollback".to_string())]),
+        capture: None,
+        on_fail: OnFail::Continue,
+      }],
+      verification: vec![],
+    };
+
+    let dry = JfxExecutor::new(&fs, &ar, &root, 8 * 1024 * 1024 * 1024)
+      .with_dry_run(true)
+      .execute(&pkg_missing);
+    assert!(
+      !dry.success,
+      "dry-run must fail when BACKUP_FILE source is missing"
+    );
+    assert!(
+      dry
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("source file not found"),
+      "{dry:?}"
+    );
+
+    let real = JfxExecutor::new(&fs, &ar, &root, 8 * 1024 * 1024 * 1024)
+      .with_dry_run(false)
+      .execute(&pkg_missing);
+    assert!(!real.success);
+    assert!(
+      real
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("source file not found"),
+      "{real:?}"
+    );
+
+    // Earlier virtual WRITE_FILE makes subsequent COPY_FILE valid in dry-run.
+    let pkg_virtual = JfxPackageSpec {
+      jfx_version: "1.0".to_string(),
+      package_id: "test.virtual.source".to_string(),
+      version: "1.0.0".to_string(),
+      metadata: serde_json::json!({}),
+      signatures: serde_json::json!({}),
+      pre_flight: vec![],
+      steps: vec![
+        JfxStep {
+          step: 1,
+          op: "WRITE_FILE".to_string(),
+          args: HashMap::from([
+            ("path".to_string(), format!("{root}/generated.txt")),
+            ("content".to_string(), "ok".to_string()),
+          ]),
+          capture: None,
+          on_fail: OnFail::Rollback,
+        },
+        JfxStep {
+          step: 2,
+          op: "COPY_FILE".to_string(),
+          args: HashMap::from([
+            ("source".to_string(), format!("{root}/generated.txt")),
+            ("dest".to_string(), format!("{root}/copied.txt")),
+          ]),
+          capture: None,
+          on_fail: OnFail::Rollback,
+        },
+      ],
+      post_flight: vec![],
+      rollback: vec![JfxStep {
+        step: 1,
+        op: "LOG".to_string(),
+        args: HashMap::from([("message".to_string(), "rollback".to_string())]),
+        capture: None,
+        on_fail: OnFail::Continue,
+      }],
+      verification: vec![],
+    };
+
+    let virtual_dry = JfxExecutor::new(&fs, &ar, &root, 8 * 1024 * 1024 * 1024)
+      .with_dry_run(true)
+      .execute(&pkg_virtual);
+    assert!(virtual_dry.success, "{virtual_dry:?}");
+    assert!(!tmp.path().join("generated.txt").exists());
+    assert!(!tmp.path().join("copied.txt").exists());
   }
 }

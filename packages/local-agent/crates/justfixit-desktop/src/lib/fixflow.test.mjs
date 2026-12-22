@@ -6,13 +6,17 @@ import {
   STILL_THERE_FALLBACK,
   approveArgs,
   backupRollbackExplanation,
+  backupScopeLabel,
   defaultBackupScope,
+  executeBatchFixAll,
   fixAllCandidates,
   fixSourceLabel,
   noFixReason,
+  parseFixProgressEvent,
   proposalIsActionable,
   proposeArgs,
-  runFixAll,
+  proposeBatchFixAll,
+  selectedBatchPlans,
   verificationOf,
   withExecutionResult,
   withNoFix,
@@ -73,22 +77,45 @@ test("Fix All counts only problems that can still be fixed", () => {
   assert.equal(fixAllCandidates([problem("x", { actionable: false })]).length, 0);
 });
 
-function driver(problems, nonActionable) {
+function driver(problems, { nonActionable = [], failPropose = [] } = {}) {
   const calls = [];
   const d = {
     problems,
     proposal: null,
     async proposeFix(id) {
       calls.push(`propose:${id}`);
+      if (failPropose.includes(id)) {
+        d.problems = d.problems.map((p) => (p.id === id ? { ...p, fix_error: `propose failed: ${id}` } : p));
+        d.proposal = null;
+        return null;
+      }
       if (nonActionable.includes(id)) {
         d.problems = d.problems.map((p) => (p.id === id ? withNoFix(p, {}) : p));
         d.proposal = null;
-      } else {
-        d.proposal = { consent_token: `t-${id}` };
+        return null;
       }
+      const prop = {
+        issue_id: id,
+        summary: `Fix ${id}`,
+        steps: [{ description: `Step for ${id}`, requires_admin: false }],
+        risk_level: "low",
+        requires_admin: false,
+        diagnosis: `Diagnosis ${id}`,
+        confidence: 0.9,
+        source: "jfx_package",
+        fix_package_id: `com.justfixit.pkg.${id}`,
+        consent_token: `t-${id}`,
+        backup_recommendation: {
+          recommended_scope: id === "sec" ? "skip_malware_safe" : "targeted_files",
+          malware_risk: id === "sec",
+          reason: "test",
+        },
+      };
+      d.proposal = prop;
+      return prop;
     },
-    async approveAndExecute(id) {
-      calls.push(`approve:${id}`);
+    async approveAndExecute(id, backupScope, explicitProposal) {
+      calls.push(`approve:${id}:${explicitProposal?.consent_token ?? "none"}:${backupScope ?? "default"}`);
       d.problems = d.problems.map((p) => (p.id === id ? { ...p, fixed: true } : p));
       d.proposal = null;
     },
@@ -96,54 +123,121 @@ function driver(problems, nonActionable) {
   return { d, calls };
 }
 
-test("Fix All never approves a problem the agent says has no fix", async () => {
-  const { d, calls } = driver([problem("a"), problem("b"), problem("c", { actionable: false })], ["b"]);
-  await runFixAll(d);
-  assert.deepEqual(calls, ["propose:a", "approve:a", "propose:b"]);
-  assert.equal(d.problems.find((p) => p.id === "b").actionable, false);
-  assert.equal(d.problems.find((p) => p.id === "b").fixed, undefined);
+test("proposeBatchFixAll pre-proposes all candidates, starts unchecked, and isolates partial failures", async () => {
+  const { d, calls } = driver(
+    [problem("a"), problem("b"), problem("sec"), problem("c", { actionable: false }), problem("err")],
+    { nonActionable: ["b"], failPropose: ["err"] },
+  );
+  const plans = await proposeBatchFixAll(d);
+  assert.deepEqual(calls, ["propose:a", "propose:b", "propose:sec", "propose:err"]);
+  assert.equal(plans.length, 4);
+  assert.equal(plans.every((p) => p.selected === false), true);
+  assert.equal(plans[0].status, "ready");
+  assert.equal(plans[0].proposal?.consent_token, "t-a");
+  assert.equal(plans[0].backupScope, "targeted_files");
+  assert.equal(plans[1].status, "no_fix");
+  assert.equal(plans[2].status, "ready");
+  assert.equal(plans[2].backupScope, "skip_malware_safe");
+  assert.equal(plans[3].status, "failed");
+  assert.match(plans[3].error ?? "", /propose failed: err/);
 });
 
-test("Fix All does not reuse a stale proposal when a later proposal fails", async () => {
-  const { d, calls } = driver([problem("a"), problem("b")], []);
-  const propose = d.proposeFix;
-  d.proposeFix = async (id) => {
+test("proposeBatchFixAll captures thrown errors as failed items without blocking others", async () => {
+  const { d } = driver([problem("a"), problem("b")]);
+  const orig = d.proposeFix;
+  d.proposeFix = async (id, opts) => {
+    if (id === "a") throw new Error("agent timeout");
+    return orig(id, opts);
+  };
+  const plans = await proposeBatchFixAll(d);
+  assert.equal(plans[0].status, "failed");
+  assert.equal(plans[0].error, "agent timeout");
+  assert.equal(plans[1].status, "ready");
+  assert.equal(plans[1].proposal?.consent_token, "t-b");
+});
+
+test("proposeBatchFixAll does not reuse a stale proposal when a later proposal fails", async () => {
+  const { d } = driver([problem("a"), problem("b")]);
+  const orig = d.proposeFix;
+  d.proposeFix = async (id, opts) => {
     if (id === "b") {
-      calls.push("propose:b");
       d.proposal = null;
-      return;
+      return null;
     }
-    await propose(id);
+    return orig(id, opts);
   };
-  await runFixAll(d);
-  assert.deepEqual(calls, ["propose:a", "approve:a", "propose:b"]);
+  const plans = await proposeBatchFixAll(d);
+  assert.equal(plans[0].status, "ready");
+  assert.equal(plans[1].status, "failed");
+  assert.equal(plans[1].proposal, null);
 });
 
-test("Fix All stops before remaining items when aborted via signal", async () => {
-  const controller = new AbortController();
-  const { d, calls } = driver([problem("a"), problem("b"), problem("c")], []);
-  const origApprove = d.approveAndExecute;
-  d.approveAndExecute = async (id) => {
-    await origApprove(id);
-    if (id === "a") controller.abort();
-  };
-  await runFixAll(d, { signal: controller.signal });
-  assert.deepEqual(calls, ["propose:a", "approve:a"]);
-  assert.equal(d.problems.find((p) => p.id === "a").fixed, true);
-  assert.equal(d.problems.find((p) => p.id === "b").fixed, undefined);
-});
+test("executeBatchFixAll runs only checked ready items with pre-reviewed consent tokens", async () => {
+  const { d, calls } = driver([problem("a"), problem("sec"), problem("b")], { nonActionable: ["b"] });
+  const plans = await proposeBatchFixAll(d);
+  plans[1].selected = true; // check only "sec", leave "a" unchecked
+  assert.deepEqual(selectedBatchPlans(plans).map((p) => p.problem.id), ["sec"]);
 
-test("Fix All stops between propose and approve if aborted while proposing", async () => {
-  const controller = new AbortController();
-  const { d, calls } = driver([problem("a"), problem("b")], []);
-  const origPropose = d.proposeFix;
-  d.proposeFix = async (id) => {
-    await origPropose(id);
-    controller.abort();
-  };
-  await runFixAll(d, { signal: controller.signal });
-  assert.deepEqual(calls, ["propose:a"]);
+  await executeBatchFixAll(d, plans);
+  assert.deepEqual(calls, [
+    "propose:a",
+    "propose:sec",
+    "propose:b",
+    "approve:sec:t-sec:skip_malware_safe",
+  ]);
   assert.equal(d.problems.find((p) => p.id === "a").fixed, undefined);
+  assert.equal(d.problems.find((p) => p.id === "sec").fixed, true);
+});
+
+test("proposeBatchFixAll and executeBatchFixAll honor AbortSignal", async () => {
+  const proposeAbort = new AbortController();
+  const { d: d1, calls: c1 } = driver([problem("a"), problem("b")]);
+  const origPropose = d1.proposeFix;
+  d1.proposeFix = async (id, opts) => {
+    const res = await origPropose(id, opts);
+    proposeAbort.abort();
+    return res;
+  };
+  const partialPlans = await proposeBatchFixAll(d1, { signal: proposeAbort.signal });
+  assert.deepEqual(c1, ["propose:a"]);
+  assert.equal(partialPlans.length, 0);
+
+  const execAbort = new AbortController();
+  const { d: d2, calls: c2 } = driver([problem("a"), problem("sec")]);
+  const plans2 = await proposeBatchFixAll(d2);
+  for (const p of plans2) p.selected = true;
+  const origApprove = d2.approveAndExecute;
+  d2.approveAndExecute = async (id, scope, prop) => {
+    await origApprove(id, scope, prop);
+    if (id === "a") execAbort.abort();
+  };
+  await executeBatchFixAll(d2, plans2, { signal: execAbort.signal });
+  assert.deepEqual(c2, ["propose:a", "propose:sec", "approve:a:t-a:targeted_files"]);
+});
+
+test("parseFixProgressEvent filters by problem_id and rejects invalid step counts", () => {
+  assert.equal(parseFixProgressEvent(null, "p1"), null);
+  assert.equal(parseFixProgressEvent({ problem_id: "p2", step_current: 1, step_total: 2 }, "p1"), null);
+  assert.deepEqual(
+    parseFixProgressEvent(
+      { problem_id: "p1", stage: "running", label: "Applying fix...", step_current: null, step_total: null },
+      "p1",
+    ),
+    { stepCurrent: 0, stepTotal: 0, label: "Applying fix...", stage: "running" },
+  );
+  assert.deepEqual(
+    parseFixProgressEvent(
+      { problem_id: "p1", stage: "running", label: "Flushing cache", step_current: 2, step_total: 3 },
+      "p1",
+    ),
+    { stepCurrent: 2, stepTotal: 3, label: "Flushing cache", stage: "running" },
+  );
+  // Out-of-bounds step_current > step_total falls back safely to 0/0
+  assert.deepEqual(
+    parseFixProgressEvent({ problem_id: "p1", step_current: 5, step_total: 3 }, "p1"),
+    { stepCurrent: 0, stepTotal: 0, label: undefined, stage: undefined },
+  );
+  assert.equal(backupScopeLabel("skip_malware_safe"), "Don't back up (malware-safe)");
 });
 
 test("verification maps the new field and the older boolean", () => {

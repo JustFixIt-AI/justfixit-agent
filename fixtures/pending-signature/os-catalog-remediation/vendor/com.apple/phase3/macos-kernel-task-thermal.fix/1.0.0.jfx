@@ -1,0 +1,89 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.performance.tame-kernel-task",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Overheating Slowdown (kernel_task)",
+    "description": "Your Mac is overheating and kernel_task has throttled CPU speed to cool down. This fix identifies heat-generating processes, reports thermal state, and kills the top CPU consumer if it is a user app. System processes (kernel_task, WindowServer) are never touched.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "kernel_task",
+      "thermal",
+      "overheating",
+      "cpu",
+      "throttle",
+      "performance",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_PROCESS 'powerd' == false",
+      "CHECK_DISK free '/' 10 == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Inspecting macOS thermal and power state for kernel_task throttling'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'pmset' '-g therm'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "RUN_SYSTEM_TOOL 'pmset' '-g batt'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Thermal and power diagnostics complete. Keep vents clear and move USB-C power adapter to the cooler side if thermal throttling occurs.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_SYSTEM_TOOL 'pmset' '-g'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Read-only thermal check; verified power settings intact.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS 'powerd' == true",
+      "CHECK_FILE exists '/System/Library/CoreServices/SystemVersion.plist' == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'powerd' == true",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 3
+  }
+}

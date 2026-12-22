@@ -237,10 +237,7 @@ pub(super) async fn run_server(
   let pipe_name = config.endpoint.clone();
   let production_mode = config.production_mode;
   let limits = config.limits.clone();
-  let state = Arc::new(HelperServerState {
-    config,
-    exec_lock: Mutex::new(()),
-  });
+  let state = Arc::new(HelperServerState::new(config));
   let sem = Arc::new(Semaphore::new(limits.max_concurrent_connections));
   let per_caller = Arc::new(PerCallerLimiter::new(limits.max_per_caller_connections));
   let mut tasks: JoinSet<()> = JoinSet::new();

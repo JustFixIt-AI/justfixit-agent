@@ -10,7 +10,7 @@ use super::parser::parse_operation;
 use crate::security::DeniedPathsConfig;
 use crate::security::{validate_path_ascii, validate_path_length};
 
-const VALID_PLATFORMS: &[&str] = &["macos", "windows", "linux", "cross-platform"];
+const VALID_PLATFORMS: &[&str] = &["macos", "windows", "linux"];
 
 /// Maximum number of execution steps allowed in a single JFX package.
 pub const MAX_STEPS: usize = 10_000;
@@ -18,20 +18,42 @@ pub const MAX_STEPS: usize = 10_000;
 /// Maximum length of a single operation string (bytes).
 pub const MAX_OPERATION_LENGTH: usize = 65_536;
 
+/// Known `metadata.category` values — kept in 1:1 parity with the `category`
+/// enum in `packages/jfx-lang/src/schema/jfx-package.schema.json`. A value
+/// outside this list emits a warning here and an error in the TypeScript
+/// validator.
 const VALID_CATEGORIES: &[&str] = &[
   "software-repair",
   "system-update",
   "network",
   "disk",
+  "storage",
   "performance",
   "driver",
   "security",
   "printer",
+  "printing",
   "browser",
+  "audio",
+  "display",
+  "apps",
+  "application",
+  "system",
+  "software",
+  "hardware",
+  "gaming",
+  "privacy",
+  "power",
+  "peripherals",
+  "update",
+  "updates",
+  "maintenance",
   "other",
 ];
 
 const VALID_RISK_LEVELS: &[&str] = &["low", "medium", "high", "critical"];
+
+const SIGNATURE_BLOCK_FIELDS: &[&str] = &["signer", "signature", "certificate"];
 
 const VALID_ON_FAIL: &[&str] = &[
   "CONTINUE",
@@ -88,6 +110,10 @@ pub fn validate_package(json: &Value) -> Result<ValidationResult, ValidatorError
     });
   }
 
+  if let Some(signatures) = obj.get("signatures") {
+    validate_signature_blocks(signatures, &mut errors);
+  }
+
   // Required: execution OR steps (accept both key names)
   let execution = obj.get("execution").or_else(|| obj.get("steps"));
   if let Some(exec) = execution {
@@ -141,31 +167,32 @@ pub fn validate_package(json: &Value) -> Result<ValidationResult, ValidatorError
   let security = DeniedPathsConfig::default();
 
   // Pre-compute whether every `STOP_SERVICE 'cryptsvc'` in execution appears
-  // strictly before an unconditional (`if_depth == 0`) `START_SERVICE` /
-  // `RESTART_SERVICE 'cryptsvc'`, AND `rollback` has at least one unconditional
-  // `START_SERVICE` / `RESTART_SERVICE 'cryptsvc'`. Rollback itself is NEVER
-  // permitted to stop `cryptsvc` (`has_cryptsvc_restore = false`).
-  let has_cryptsvc_restore =
-    execution.is_some_and(|exec| cryptsvc_stop_pairing_is_valid(exec, obj.get("rollback")));
+  // Verify ordered, unconditional transient service restoration across `execution`
+  // and `rollback` for exempt services (`cryptsvc`, `wuauserv`).
+  // Rollback itself is NEVER permitted to stop/disable/restart transient-exempt services.
+  let empty_restore: std::collections::HashSet<String> = std::collections::HashSet::new();
+  let allowed_transient_stops = execution
+    .map(|exec| allowed_transient_stop_services(exec, obj.get("rollback")))
+    .unwrap_or_default();
 
   // Validate all operation strings in execution steps
   if let Some(exec) = execution {
     validate_operations_in_execution(
       exec,
       &security,
-      has_cryptsvc_restore,
+      &allowed_transient_stops,
       &mut errors,
       &mut warnings,
     );
   }
 
-  // Validate rollback operations (rollback must never stop `cryptsvc`).
+  // Validate rollback operations (rollback must never stop transient-exempt services).
   if let Some(rollback) = obj.get("rollback") {
     validate_operations_in_section(
       rollback,
       "$.rollback",
       &security,
-      false,
+      &empty_restore,
       &mut errors,
       &mut warnings,
     );
@@ -329,6 +356,17 @@ fn validate_metadata(
     }
   }
 
+  // Optional SPDX license identifier (docs/public/CATALOG_LICENSE_POLICY.md)
+  if let Some(license) = obj.get("license")
+    && !license.as_str().is_some_and(is_spdx_identifier)
+  {
+    errors.push(ValidationError {
+      path: "$.metadata.license".into(),
+      message: "license must be an SPDX identifier string (e.g. 'CC-BY-SA-4.0') when present"
+        .into(),
+    });
+  }
+
   // Validate risk_level if present
   if let Some(risk) = obj.get("risk_level") {
     if let Some(s) = risk.as_str() {
@@ -338,6 +376,35 @@ fn validate_metadata(
           message: format!(
             "invalid risk_level '{s}', must be one of: {}",
             VALID_RISK_LEVELS.join(", ")
+          ),
+        });
+      }
+    }
+  }
+}
+
+fn is_spdx_identifier(s: &str) -> bool {
+  s.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+    && s
+      .chars()
+      .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'))
+}
+
+/// `docs/architecture/SIGNATURE_CONTRACT.md` §1.5: a vendor/platform signature
+/// object carries only `signer`, `signature`, and `certificate`. Anything else
+/// sits outside the signed content and is rejected.
+fn validate_signature_blocks(signatures: &Value, errors: &mut Vec<ValidationError>) {
+  for role in ["vendor", "platform"] {
+    let Some(block) = signatures.get(role).and_then(Value::as_object) else {
+      continue;
+    };
+    for key in block.keys() {
+      if !SIGNATURE_BLOCK_FIELDS.contains(&key.as_str()) {
+        errors.push(ValidationError {
+          path: format!("$.signatures.{role}.{key}"),
+          message: format!(
+            "unknown signature field '{key}'; allowed: {}",
+            SIGNATURE_BLOCK_FIELDS.join(", ")
           ),
         });
       }
@@ -428,13 +495,13 @@ fn validate_rollback(rollback: &Value, errors: &mut Vec<ValidationError>) {
 }
 
 /// Allowed `provenance.source` and `provenance.generated_by` enum values.
-const VALID_PROVENANCE_SOURCES: &[&str] = &["pipeline", "human"];
+const VALID_PROVENANCE_SOURCES: &[&str] = &["pipeline", "human", "converted"];
 
 /// Validate an optional top-level `provenance` block fail-closed.
 ///
 /// Absence or `null` is valid. When present, `provenance` must be an object,
 /// must not carry internal host metadata (`worker_host`), and must declare a
-/// strictly allowlisted `source` or `generated_by` (`"pipeline"` or `"human"`).
+/// strictly allowlisted `source` or `generated_by` (`"pipeline"`, `"human"`, or `"converted"`).
 fn validate_provenance(provenance: &Value, errors: &mut Vec<ValidationError>) {
   if provenance.is_null() {
     return;
@@ -499,16 +566,23 @@ fn validate_provenance(provenance: &Value, errors: &mut Vec<ValidationError>) {
   }
 }
 
-/// Verify ordered, unconditional `cryptsvc` restoration across `execution` and
-/// `rollback`:
+/// Verify ordered, unconditional transient service restoration across `execution`
+/// and `rollback` for each exempt service (`cryptsvc`, `wuauserv`):
 /// 1. `rollback` MUST contain at least one unconditional (`if_depth == 0`)
-///    `START_SERVICE 'cryptsvc'` or `RESTART_SERVICE 'cryptsvc'`.
-/// 2. In `execution` (`pre_flight` -> `steps` -> `post_flight`), EVERY
-///    `STOP_SERVICE 'cryptsvc'` MUST be followed by a subsequent unconditional
-///    (`if_depth == 0`) `START_SERVICE 'cryptsvc'` or `RESTART_SERVICE 'cryptsvc'`.
-fn cryptsvc_stop_pairing_is_valid(exec: &Value, rollback: Option<&Value>) -> bool {
+///    `START_SERVICE '<svc>'` and MUST NOT stop, disable, or restart it.
+/// 2. In `execution`, EVERY `STOP_SERVICE '<svc>'` MUST be followed by a
+///    subsequent unconditional (`if_depth == 0`) `START_SERVICE '<svc>'`.
+fn service_transient_stop_pairing_is_valid(
+  exec: &Value,
+  rollback: Option<&Value>,
+  target_norm: &str,
+) -> bool {
   let Some(rb) = rollback else {
     return false;
+  };
+  let matches_target = |raw: &str| {
+    crate::platform::is_transient_stop_exempt_service(raw)
+      && crate::policy::normalize_service_name(raw) == target_norm
   };
 
   let mut rb_if_depth = 0usize;
@@ -520,9 +594,15 @@ fn cryptsvc_stop_pairing_is_valid(exec: &Value, rollback: Option<&Value>) -> boo
     match &parsed.operation {
       crate::operations::JfxOperation::If { .. } => rb_if_depth += 1,
       crate::operations::JfxOperation::EndIf => rb_if_depth = rb_if_depth.saturating_sub(1),
-      crate::operations::JfxOperation::StartService { name }
+      crate::operations::JfxOperation::StopService { name }
+      | crate::operations::JfxOperation::DisableService { name }
       | crate::operations::JfxOperation::RestartService { name }
-        if rb_if_depth == 0 && crate::platform::is_transient_stop_exempt_service(name) =>
+        if matches_target(name) =>
+      {
+        return false;
+      }
+      crate::operations::JfxOperation::StartService { name }
+        if rb_if_depth == 0 && matches_target(name) =>
       {
         rb_restores_unconditionally = true;
       }
@@ -534,6 +614,7 @@ fn cryptsvc_stop_pairing_is_valid(exec: &Value, rollback: Option<&Value>) -> boo
   }
 
   let mut exec_if_depth = 0usize;
+  let mut has_stop = false;
   let mut unrestored_stop = false;
   for raw_op in collect_operation_strings(exec) {
     let Ok(parsed) = parse_operation(&raw_op) else {
@@ -542,14 +623,12 @@ fn cryptsvc_stop_pairing_is_valid(exec: &Value, rollback: Option<&Value>) -> boo
     match &parsed.operation {
       crate::operations::JfxOperation::If { .. } => exec_if_depth += 1,
       crate::operations::JfxOperation::EndIf => exec_if_depth = exec_if_depth.saturating_sub(1),
-      crate::operations::JfxOperation::StopService { name }
-        if crate::platform::is_transient_stop_exempt_service(name) =>
-      {
+      crate::operations::JfxOperation::StopService { name } if matches_target(name) => {
+        has_stop = true;
         unrestored_stop = true;
       }
       crate::operations::JfxOperation::StartService { name }
-      | crate::operations::JfxOperation::RestartService { name }
-        if exec_if_depth == 0 && crate::platform::is_transient_stop_exempt_service(name) =>
+        if exec_if_depth == 0 && matches_target(name) =>
       {
         unrestored_stop = false;
       }
@@ -557,7 +636,22 @@ fn cryptsvc_stop_pairing_is_valid(exec: &Value, rollback: Option<&Value>) -> boo
     }
   }
 
-  !unrestored_stop
+  has_stop && !unrestored_stop
+}
+
+fn allowed_transient_stop_services(
+  exec: &Value,
+  rollback: Option<&Value>,
+) -> std::collections::HashSet<String> {
+  let mut allowed = std::collections::HashSet::new();
+  if let Ok(pol) = crate::policy::policy() {
+    for svc in &pol.services.transient_stop_exempt_services {
+      if service_transient_stop_pairing_is_valid(exec, rollback, svc) {
+        allowed.insert(svc.clone());
+      }
+    }
+  }
+  allowed
 }
 
 /// Validate a step object's optional `on_fail` field as a hard error when invalid.
@@ -594,7 +688,7 @@ fn extract_operation_string(step: &Value) -> Option<&str> {
 fn validate_operations_in_execution(
   exec: &Value,
   security: &DeniedPathsConfig,
-  has_cryptsvc_restore: bool,
+  allowed_transient_stops: &std::collections::HashSet<String>,
   errors: &mut Vec<ValidationError>,
   _warnings: &mut Vec<String>,
 ) {
@@ -605,10 +699,10 @@ fn validate_operations_in_execution(
         for (i, step) in arr.iter().enumerate() {
           let step_path = format!("$.execution.pre_flight[{i}]");
           if let Some(s) = step.as_str() {
-            validate_single_operation(s, &step_path, security, has_cryptsvc_restore, errors);
+            validate_single_operation(s, &step_path, security, allowed_transient_stops, errors);
             check_wildcard_delete(s, &step_path, errors);
           } else if let Some(op) = extract_operation_string(step) {
-            validate_single_operation(op, &step_path, security, has_cryptsvc_restore, errors);
+            validate_single_operation(op, &step_path, security, allowed_transient_stops, errors);
             check_wildcard_delete(op, &step_path, errors);
           }
           if step.is_object() {
@@ -623,10 +717,10 @@ fn validate_operations_in_execution(
       for (i, step) in steps.iter().enumerate() {
         let step_path = format!("$.execution.steps[{i}]");
         if let Some(s) = step.as_str() {
-          validate_single_operation(s, &step_path, security, has_cryptsvc_restore, errors);
+          validate_single_operation(s, &step_path, security, allowed_transient_stops, errors);
           check_wildcard_delete(s, &step_path, errors);
         } else if let Some(op) = extract_operation_string(step) {
-          validate_single_operation(op, &step_path, security, has_cryptsvc_restore, errors);
+          validate_single_operation(op, &step_path, security, allowed_transient_stops, errors);
           check_wildcard_delete(op, &step_path, errors);
         }
 
@@ -652,10 +746,10 @@ fn validate_operations_in_execution(
         for (i, step) in arr.iter().enumerate() {
           let step_path = format!("$.execution.post_flight[{i}]");
           if let Some(s) = step.as_str() {
-            validate_single_operation(s, &step_path, security, has_cryptsvc_restore, errors);
+            validate_single_operation(s, &step_path, security, allowed_transient_stops, errors);
             check_wildcard_delete(s, &step_path, errors);
           } else if let Some(op) = extract_operation_string(step) {
-            validate_single_operation(op, &step_path, security, has_cryptsvc_restore, errors);
+            validate_single_operation(op, &step_path, security, allowed_transient_stops, errors);
             check_wildcard_delete(op, &step_path, errors);
           }
           if step.is_object() {
@@ -668,10 +762,10 @@ fn validate_operations_in_execution(
     for (i, step) in arr.iter().enumerate() {
       let step_path = format!("$.steps[{i}]");
       if let Some(s) = step.as_str() {
-        validate_single_operation(s, &step_path, security, has_cryptsvc_restore, errors);
+        validate_single_operation(s, &step_path, security, allowed_transient_stops, errors);
         check_wildcard_delete(s, &step_path, errors);
       } else if let Some(op) = extract_operation_string(step) {
-        validate_single_operation(op, &step_path, security, has_cryptsvc_restore, errors);
+        validate_single_operation(op, &step_path, security, allowed_transient_stops, errors);
         check_wildcard_delete(op, &step_path, errors);
       }
       if let Some(verify_str) = step.get("verify").and_then(|v| v.as_str()) {
@@ -688,7 +782,7 @@ fn validate_operations_in_section(
   section: &Value,
   path_prefix: &str,
   security: &DeniedPathsConfig,
-  has_cryptsvc_restore: bool,
+  allowed_transient_stops: &std::collections::HashSet<String>,
   errors: &mut Vec<ValidationError>,
   _warnings: &mut Vec<String>,
 ) {
@@ -697,10 +791,10 @@ fn validate_operations_in_section(
       for (i, step) in steps.iter().enumerate() {
         let step_path = format!("{path_prefix}.steps[{i}]");
         if let Some(s) = step.as_str() {
-          validate_single_operation(s, &step_path, security, has_cryptsvc_restore, errors);
+          validate_single_operation(s, &step_path, security, allowed_transient_stops, errors);
           check_wildcard_delete(s, &step_path, errors);
         } else if let Some(op) = extract_operation_string(step) {
-          validate_single_operation(op, &step_path, security, has_cryptsvc_restore, errors);
+          validate_single_operation(op, &step_path, security, allowed_transient_stops, errors);
           check_wildcard_delete(op, &step_path, errors);
         }
         if step.is_object() {
@@ -712,10 +806,10 @@ fn validate_operations_in_section(
     for (i, step) in arr.iter().enumerate() {
       let step_path = format!("{path_prefix}[{i}]");
       if let Some(s) = step.as_str() {
-        validate_single_operation(s, &step_path, security, has_cryptsvc_restore, errors);
+        validate_single_operation(s, &step_path, security, allowed_transient_stops, errors);
         check_wildcard_delete(s, &step_path, errors);
       } else if let Some(op) = extract_operation_string(step) {
-        validate_single_operation(op, &step_path, security, has_cryptsvc_restore, errors);
+        validate_single_operation(op, &step_path, security, allowed_transient_stops, errors);
         check_wildcard_delete(op, &step_path, errors);
       }
       if step.is_object() {
@@ -862,6 +956,24 @@ const fn is_stat_only_check(op: &crate::operations::JfxOperation) -> bool {
     op,
     crate::operations::JfxOperation::CheckDisk { .. }
       | crate::operations::JfxOperation::CheckFile { .. }
+      | crate::operations::JfxOperation::CheckPermission { .. }
+  )
+}
+
+const fn is_filesystem_path_op(op: &crate::operations::JfxOperation) -> bool {
+  use crate::operations::JfxOperation;
+  matches!(
+    op,
+    JfxOperation::DeleteFile { .. }
+      | JfxOperation::CopyFile { .. }
+      | JfxOperation::MoveFile { .. }
+      | JfxOperation::BackupFile { .. }
+      | JfxOperation::RestoreFile { .. }
+      | JfxOperation::CreateDirectory { .. }
+      | JfxOperation::ModifyConfig { .. }
+      | JfxOperation::SetPermissions { .. }
+      | JfxOperation::SetPermission { .. }
+      | JfxOperation::ReadFileContent { .. }
   )
 }
 
@@ -869,7 +981,7 @@ fn validate_single_operation(
   op_str: &str,
   path: &str,
   security: &DeniedPathsConfig,
-  has_cryptsvc_restore: bool,
+  allowed_transient_stops: &std::collections::HashSet<String>,
   errors: &mut Vec<ValidationError>,
 ) {
   // Check operation string length
@@ -919,129 +1031,7 @@ fn validate_single_operation(
     }
   }
 
-  // Enforce per-tool allowlists and critical OS service/process/registry denylists.
-  match &parsed.operation {
-    crate::operations::JfxOperation::RunSystemTool { tool, args } => {
-      match crate::platform::validate_system_tool(tool) {
-        Ok(canonical) => {
-          if let Err(e) = crate::platform::validate_system_tool_invocation(canonical, args) {
-            errors.push(ValidationError {
-              path: path.to_string(),
-              message: format!("{e}"),
-            });
-          }
-        }
-        Err(e) => {
-          errors.push(ValidationError {
-            path: path.to_string(),
-            message: format!("{e}"),
-          });
-          if let Err(arg_err) = crate::platform::validate_system_tool_args(args) {
-            errors.push(ValidationError {
-              path: path.to_string(),
-              message: format!("{arg_err}"),
-            });
-          }
-        }
-      }
-    }
-    crate::operations::JfxOperation::DeleteFile { path: target } => {
-      if target.contains('*') || target.contains('?') {
-        errors.push(ValidationError {
-          path: path.to_string(),
-          message: format!("DELETE_FILE wildcard characters ('*' or '?') are forbidden: {target}"),
-        });
-      }
-    }
-    crate::operations::JfxOperation::StartService { name }
-    | crate::operations::JfxOperation::RestartService { name }
-    | crate::operations::JfxOperation::EnableService { name } => {
-      if crate::platform::is_forbidden_systemd_target(name) {
-        errors.push(ValidationError {
-          path: path.to_string(),
-          message: format!(
-            "{} on forbidden systemd target '{name}' is forbidden",
-            parsed.operation.operation_name()
-          ),
-        });
-      }
-    }
-    crate::operations::JfxOperation::StopService { name } => {
-      if crate::platform::is_forbidden_systemd_target(name) {
-        errors.push(ValidationError {
-          path: path.to_string(),
-          message: format!("STOP_SERVICE on forbidden systemd target '{name}' is forbidden"),
-        });
-      } else if crate::platform::is_protected_systemd_unit(name) {
-        let allowed_transient =
-          crate::platform::is_transient_stop_exempt_service(name) && has_cryptsvc_restore;
-        if !allowed_transient {
-          errors.push(ValidationError {
-            path: path.to_string(),
-            message: format!("STOP_SERVICE on critical service '{name}' is forbidden"),
-          });
-        }
-      }
-    }
-    crate::operations::JfxOperation::DisableService { name } => {
-      if crate::platform::is_forbidden_systemd_target(name) {
-        errors.push(ValidationError {
-          path: path.to_string(),
-          message: format!("DISABLE_SERVICE on forbidden systemd target '{name}' is forbidden"),
-        });
-      } else if crate::platform::is_protected_systemd_unit(name) {
-        errors.push(ValidationError {
-          path: path.to_string(),
-          message: format!("DISABLE_SERVICE on critical service '{name}' is forbidden"),
-        });
-      }
-    }
-    crate::operations::JfxOperation::KillProcess { name }
-    | crate::operations::JfxOperation::StopProcess { name } => {
-      if crate::platform::is_critical_process(name) {
-        errors.push(ValidationError {
-          path: path.to_string(),
-          message: format!(
-            "{} on critical process '{name}' is forbidden",
-            parsed.operation.operation_name()
-          ),
-        });
-      }
-    }
-    crate::operations::JfxOperation::SetRegistry {
-      path: reg_path,
-      key,
-      ..
-    } => {
-      if let Err(e) = crate::platform::validate_set_registry_target(reg_path, key) {
-        errors.push(ValidationError {
-          path: path.to_string(),
-          message: format!("{e}"),
-        });
-      }
-    }
-    crate::operations::JfxOperation::DeleteRegistry { path: reg_path } => {
-      if let Err(e) = crate::platform::validate_delete_registry_target(reg_path) {
-        errors.push(ValidationError {
-          path: path.to_string(),
-          message: format!("{e}"),
-        });
-      }
-    }
-    crate::operations::JfxOperation::Wait { seconds }
-      if !(crate::parser::MIN_WAIT_SECONDS..=crate::parser::MAX_WAIT_SECONDS).contains(seconds) =>
-    {
-      errors.push(ValidationError {
-        path: path.to_string(),
-        message: format!(
-          "WAIT duration {seconds}s out of allowed range ({}..={}s)",
-          crate::parser::MIN_WAIT_SECONDS,
-          crate::parser::MAX_WAIT_SECONDS
-        ),
-      });
-    }
-    _ => {}
-  }
+  validate_operation_policy(&parsed.operation, path, allowed_transient_stops, errors);
 
   // Enforce read-only condition/criteria in IF and VERIFY (#188)
   match &parsed.operation {
@@ -1062,72 +1052,260 @@ fn validate_single_operation(
         message: format!("operation references sensitive/denied read path: {op_str}"),
       });
     }
-  } else if security.operation_references_denied_path(op_str) {
-    errors.push(ValidationError {
-      path: path.to_string(),
-      message: format!("operation references denied path: {op_str}"),
-    });
-  } else if security.operation_references_denied_read(op_str) {
-    errors.push(ValidationError {
-      path: path.to_string(),
-      message: format!("operation references sensitive/denied read path: {op_str}"),
-    });
-  }
-}
-
-/// Return `true` iff `s` is a valid `$var_name` identifier reference.
-fn is_valid_var_ref(s: &str) -> bool {
-  let Some(name) = s.strip_prefix('$') else {
-    return false;
-  };
-  let mut bytes = name.bytes();
-  let Some(first) = bytes.next() else {
-    return false;
-  };
-  (first.is_ascii_alphabetic() || first == b'_')
-    && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
-
-/// Validate a literal RHS operand in a condition comparison (`==`, `!=`, `in [...]`).
-fn is_safe_condition_rhs(rhs: &str) -> bool {
-  !rhs.is_empty()
-    && rhs.is_ascii()
-    && !rhs.chars().any(char::is_control)
-    && !rhs
-      .chars()
-      .any(|c| matches!(c, ';' | '|' | '&' | '$' | '`' | '<' | '>' | '(' | ')'))
-}
-
-/// Strip a safe trailing comparison suffix (`== val`, `!= val`, `in [...]`)
-/// from a read-only diagnostic predicate expression so the LHS operation can be
-/// parsed and validated strictly.
-fn split_condition_predicate(expr: &str) -> Result<&str, &'static str> {
-  for op in [" == ", " != "] {
-    if let Some((lhs, rhs)) = expr.split_once(op) {
-      let rhs = rhs.trim();
-      if !is_safe_condition_rhs(rhs) {
-        return Err("unsafe or empty comparison right-hand side");
-      }
-      return Ok(lhs.trim());
+  } else if is_filesystem_path_op(&parsed.operation) {
+    if security.operation_references_denied_path(op_str) {
+      push_err(
+        errors,
+        path,
+        format!("operation references denied path: {op_str}"),
+      );
+    } else if security.operation_references_denied_read(op_str) {
+      push_err(
+        errors,
+        path,
+        format!("operation references sensitive/denied read path: {op_str}"),
+      );
     }
   }
-  for op in [" in ", " IN "] {
-    if let Some((lhs, rhs)) = expr.split_once(op) {
-      let rhs = rhs.trim();
-      if !rhs.starts_with('[') || !rhs.ends_with(']') || !is_safe_condition_rhs(rhs) {
-        return Err("unsafe or malformed `in [...]` list");
+}
+
+fn push_err(errors: &mut Vec<ValidationError>, path: &str, message: String) {
+  errors.push(ValidationError {
+    path: path.to_string(),
+    message,
+  });
+}
+
+fn validate_operation_policy(
+  op: &crate::operations::JfxOperation,
+  path: &str,
+  allowed_transient_stops: &std::collections::HashSet<String>,
+  errors: &mut Vec<ValidationError>,
+) {
+  use crate::operations::JfxOperation;
+  let op_name = op.operation_name();
+  match op {
+    JfxOperation::RunSystemTool { tool, args } => {
+      match crate::platform::validate_system_tool(tool) {
+        Ok(canonical) => {
+          if let Err(e) = crate::platform::validate_system_tool_invocation(canonical, args) {
+            push_err(errors, path, e.to_string());
+          }
+        }
+        Err(e) => {
+          push_err(errors, path, e.to_string());
+          if let Err(arg_err) = crate::platform::validate_system_tool_args(args) {
+            push_err(errors, path, arg_err.to_string());
+          }
+        }
       }
-      return Ok(lhs.trim());
     }
+    JfxOperation::DeleteFile { path: target } => {
+      if target.contains('*') || target.contains('?') {
+        push_err(
+          errors,
+          path,
+          format!("DELETE_FILE wildcard characters ('*' or '?') are forbidden: {target}"),
+        );
+      }
+      if let Err(e) = crate::policy::validate_mutating_path_arg(target) {
+        push_err(errors, path, format!("DELETE_FILE path rejected: {e}"));
+      }
+    }
+    JfxOperation::CopyFile { source, dest } | JfxOperation::MoveFile { source, dest } => {
+      for p in [source, dest] {
+        if let Err(e) = crate::policy::validate_mutating_path_arg(p) {
+          push_err(errors, path, format!("{op_name} path rejected: {e}"));
+        }
+      }
+    }
+    JfxOperation::BackupFile { path: target, dest }
+    | JfxOperation::RestoreFile { path: target, dest } => {
+      if let Err(e) = crate::policy::validate_mutating_path_arg(target) {
+        push_err(errors, path, format!("{op_name} path rejected: {e}"));
+      }
+      if let Some(d) = dest.as_deref() {
+        if let Err(e) = crate::policy::validate_mutating_path_arg(d) {
+          push_err(errors, path, format!("{op_name} path rejected: {e}"));
+        }
+      }
+    }
+    JfxOperation::CreateDirectory { path: target }
+    | JfxOperation::ModifyConfig { path: target, .. } => {
+      if let Err(e) = crate::policy::validate_mutating_path_arg(target) {
+        push_err(errors, path, format!("{op_name} path rejected: {e}"));
+      }
+    }
+    JfxOperation::SetPermissions { path: target, mode }
+    | JfxOperation::SetPermission { path: target, mode } => {
+      if let Err(e) = crate::policy::validate_mutating_path_arg(target) {
+        push_err(errors, path, format!("{op_name} path rejected: {e}"));
+      }
+      if let Err(e) = crate::policy::validate_unix_octal_mode(mode) {
+        push_err(errors, path, format!("{op_name}: {e}"));
+      }
+    }
+    JfxOperation::ReadFileContent { path: target } => {
+      if let Err(e) = crate::policy::validate_read_content_path_arg(target) {
+        push_err(
+          errors,
+          path,
+          format!("READ_FILE_CONTENT path rejected: {e}"),
+        );
+      }
+    }
+    JfxOperation::CheckFile { path: target } | JfxOperation::CheckPermission { path: target } => {
+      if let Err(e) = crate::policy::validate_readonly_path_arg(target) {
+        push_err(errors, path, format!("{op_name} path rejected: {e}"));
+      }
+    }
+    JfxOperation::CheckService { name } => {
+      if let Err(e) = crate::policy::validate_service_operand(name) {
+        push_err(errors, path, format!("CHECK_SERVICE: {e}"));
+      }
+    }
+    JfxOperation::StartService { name } | JfxOperation::EnableService { name } => {
+      if let Err(e) = crate::policy::validate_service_operand(name) {
+        push_err(errors, path, format!("{op_name}: {e}"));
+      } else if crate::platform::is_forbidden_systemd_target(name) {
+        push_err(
+          errors,
+          path,
+          format!("{op_name} on forbidden systemd target '{name}' is forbidden"),
+        );
+      }
+    }
+    JfxOperation::RestartService { name } | JfxOperation::DisableService { name } => {
+      if let Err(e) = crate::policy::validate_service_operand(name) {
+        push_err(errors, path, format!("{op_name}: {e}"));
+      } else if crate::platform::is_forbidden_systemd_target(name) {
+        push_err(
+          errors,
+          path,
+          format!("{op_name} on forbidden systemd target '{name}' is forbidden"),
+        );
+      } else if crate::platform::is_protected_systemd_unit(name) {
+        push_err(
+          errors,
+          path,
+          format!("{op_name} on critical service '{name}' is forbidden"),
+        );
+      }
+    }
+    JfxOperation::StopService { name } => {
+      if let Err(e) = crate::policy::validate_service_operand(name) {
+        push_err(errors, path, format!("STOP_SERVICE: {e}"));
+      } else if crate::platform::is_forbidden_systemd_target(name) {
+        push_err(
+          errors,
+          path,
+          format!("STOP_SERVICE on forbidden systemd target '{name}' is forbidden"),
+        );
+      } else if crate::platform::is_protected_systemd_unit(name) {
+        let norm_svc = crate::policy::normalize_service_name(name);
+        let allowed_transient = crate::platform::is_transient_stop_exempt_service(name)
+          && allowed_transient_stops.contains(&norm_svc);
+        if !allowed_transient {
+          push_err(
+            errors,
+            path,
+            format!("STOP_SERVICE on critical service '{name}' is forbidden"),
+          );
+        }
+      }
+    }
+    JfxOperation::KillProcess { name } | JfxOperation::StopProcess { name } => {
+      if let Err(e) = crate::policy::validate_process_name(name) {
+        push_err(errors, path, format!("{op_name}: {e}"));
+      } else if crate::platform::is_critical_process(name) {
+        push_err(
+          errors,
+          path,
+          format!("{op_name} on critical process '{name}' is forbidden"),
+        );
+      }
+    }
+    JfxOperation::CheckProcess { name } | JfxOperation::WaitForProcess { name, .. } => {
+      if let Err(e) = crate::policy::validate_process_name(name) {
+        push_err(errors, path, format!("{op_name}: {e}"));
+      }
+    }
+    JfxOperation::InstallPackage { name, version }
+    | JfxOperation::UpdatePackage { name, version } => {
+      if let Err(e) = crate::policy::validate_package_operand(name) {
+        push_err(errors, path, format!("{op_name}: {e}"));
+      }
+      if let Some(ver) = version.as_deref() {
+        if let Err(e) = crate::policy::validate_package_version_operand(ver) {
+          push_err(errors, path, format!("{op_name}: {e}"));
+        }
+      }
+    }
+    JfxOperation::UninstallPackage { name } | JfxOperation::RepairPackage { name } => {
+      if let Err(e) = crate::policy::validate_package_operand(name) {
+        push_err(errors, path, format!("{op_name}: {e}"));
+      }
+    }
+    JfxOperation::SetRegistry { .. }
+    | JfxOperation::DeleteRegistry { .. }
+    | JfxOperation::ReadRegistry { .. }
+    | JfxOperation::CheckRegistry { .. } => validate_registry_op_policy(op, path, errors),
+    JfxOperation::Wait { seconds }
+      if !(crate::parser::MIN_WAIT_SECONDS..=crate::parser::MAX_WAIT_SECONDS).contains(seconds) =>
+    {
+      push_err(
+        errors,
+        path,
+        format!(
+          "WAIT duration {seconds}s out of allowed range ({}..={}s)",
+          crate::parser::MIN_WAIT_SECONDS,
+          crate::parser::MAX_WAIT_SECONDS
+        ),
+      );
+    }
+    _ => {}
   }
-  Ok(expr)
+}
+
+fn validate_registry_op_policy(
+  op: &crate::operations::JfxOperation,
+  path: &str,
+  errors: &mut Vec<ValidationError>,
+) {
+  use crate::operations::JfxOperation;
+  match op {
+    JfxOperation::SetRegistry {
+      path: reg_path,
+      key,
+      value,
+    } => {
+      if let Err(e) =
+        crate::policy::validate_mutating_registry_target(reg_path, Some(key), Some(value), false)
+      {
+        push_err(errors, path, e);
+      }
+    }
+    JfxOperation::DeleteRegistry { path: reg_path } => {
+      if let Err(e) = crate::platform::validate_delete_registry_target(reg_path) {
+        push_err(errors, path, e.to_string());
+      }
+    }
+    JfxOperation::ReadRegistry { path: reg_path }
+    | JfxOperation::CheckRegistry { path: reg_path } => {
+      if let Err(e) = crate::platform::validate_windows_registry_path(reg_path) {
+        push_err(errors, path, e.to_string());
+      }
+    }
+    _ => {}
+  }
 }
 
 /// Validate an `IF` condition, `VERIFY` criterion, or `step.verify` string.
 ///
-/// Permits strict `$var` existence checks, `$var == value` comparisons, or a valid
-/// **read-only** JFX diagnostic operation (`operations::is_read_only`), optionally
-/// followed by a safe comparison predicate (`==`, `!=`, `in [...]`).
+/// Permits strict `$var` existence checks, `$var` comparison predicates
+/// (`==`, `!=`, `in`, `not in`, `>`, `>=`, `<`, `<=`), or a valid **read-only**
+/// JFX diagnostic operation (`operations::is_read_only`), optionally followed
+/// by a safe comparison predicate.
 /// Mutating or privileged operations are hard-rejected (#188).
 fn validate_condition_expression(
   expr: &str,
@@ -1152,21 +1330,9 @@ fn validate_condition_expression(
     });
     return;
   }
-  if is_valid_var_ref(trimmed) {
-    return;
-  }
-  for op in ["==", "!="] {
-    if let Some((lhs, rhs)) = trimmed.split_once(op) {
-      let lhs = lhs.trim();
-      let rhs = rhs.trim();
-      if is_valid_var_ref(lhs) && is_safe_condition_rhs(rhs) {
-        return;
-      }
-    }
-  }
 
-  let op_part = match split_condition_predicate(trimmed) {
-    Ok(lhs) => lhs,
+  let parsed_pred = match crate::predicate::parse_condition_predicate(trimmed) {
+    Ok(p) => p,
     Err(reason) => {
       errors.push(ValidationError {
         path: path.to_string(),
@@ -1175,6 +1341,11 @@ fn validate_condition_expression(
       return;
     }
   };
+
+  let op_part = parsed_pred.lhs.as_str();
+  if crate::predicate::is_valid_var_ref(op_part) {
+    return;
+  }
 
   for token in crate::security::denied_paths::extract_path_tokens(op_part) {
     if let Err(e) = validate_path_ascii(&token) {
@@ -1206,15 +1377,62 @@ fn validate_condition_expression(
       let stat_only = is_stat_only_check(&parsed.operation);
       let hits_denied = if stat_only {
         security.operation_references_sensitive_stat(op_part)
-      } else {
+      } else if is_filesystem_path_op(&parsed.operation) {
         security.operation_references_denied_path(op_part)
           || security.operation_references_denied_read(op_part)
+      } else {
+        false
       };
       if hits_denied {
         errors.push(ValidationError {
           path: path.to_string(),
           message: format!("condition/verify references denied path: {trimmed}"),
         });
+      }
+      match &parsed.operation {
+        crate::operations::JfxOperation::CheckFile { path: target }
+        | crate::operations::JfxOperation::CheckPermission { path: target } => {
+          if let Err(e) = crate::policy::validate_readonly_path_arg(target) {
+            errors.push(ValidationError {
+              path: path.to_string(),
+              message: format!("condition/verify path rejected: {e}"),
+            });
+          }
+        }
+        crate::operations::JfxOperation::ReadFileContent { path: target } => {
+          if let Err(e) = crate::policy::validate_read_content_path_arg(target) {
+            errors.push(ValidationError {
+              path: path.to_string(),
+              message: format!("condition/verify content read rejected: {e}"),
+            });
+          }
+        }
+        crate::operations::JfxOperation::CheckRegistry { path: reg_path }
+        | crate::operations::JfxOperation::ReadRegistry { path: reg_path } => {
+          if let Err(e) = crate::platform::validate_windows_registry_path(reg_path) {
+            errors.push(ValidationError {
+              path: path.to_string(),
+              message: format!("condition/verify registry rejected: {e}"),
+            });
+          }
+        }
+        crate::operations::JfxOperation::CheckService { name } => {
+          if let Err(e) = crate::policy::validate_service_operand(name) {
+            errors.push(ValidationError {
+              path: path.to_string(),
+              message: format!("condition/verify service rejected: {e}"),
+            });
+          }
+        }
+        crate::operations::JfxOperation::CheckProcess { name } => {
+          if let Err(e) = crate::policy::validate_process_name(name) {
+            errors.push(ValidationError {
+              path: path.to_string(),
+              message: format!("condition/verify process rejected: {e}"),
+            });
+          }
+        }
+        _ => {}
       }
     }
     Err(e) => {
@@ -1492,9 +1710,39 @@ mod tests {
   }
 
   #[test]
-  fn jfx_validator_cross_platform_accepted() {
+  fn jfx_validator_cross_platform_rejected() {
     let mut pkg = valid_package();
     pkg["metadata"]["platform"] = json!("cross-platform");
+    let result = validate_package(&pkg).unwrap();
+    assert!(
+      !result.is_valid,
+      "cross-platform string must be rejected to match TS validator and jfx-validate"
+    );
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("invalid platform")),
+      "errors: {:?}",
+      result.errors
+    );
+
+    let mut arr_pkg = valid_package();
+    arr_pkg["metadata"]["platform"] = json!(["cross-platform"]);
+    let arr_result = validate_package(&arr_pkg).unwrap();
+    assert!(!arr_result.is_valid);
+    assert!(
+      arr_result
+        .errors
+        .iter()
+        .any(|e| e.message.contains("invalid platform"))
+    );
+  }
+
+  #[test]
+  fn jfx_validator_all_three_valid_platforms_accepted() {
+    let mut pkg = valid_package();
+    pkg["metadata"]["platform"] = json!(["windows", "macos", "linux"]);
     let result = validate_package(&pkg).unwrap();
     assert!(result.is_valid, "errors: {:?}", result.errors);
   }
@@ -2460,7 +2708,7 @@ mod tests {
       );
     }
 
-    // Provenance validation: allow source="pipeline" | "human", reject worker_host & disallowed source
+    // Provenance validation: allow source="pipeline" | "human" | "converted", reject worker_host & disallowed source
     let mut pkg_ok_prov = valid_package();
     pkg_ok_prov["provenance"] =
       json!({ "source": "pipeline", "generated_at": "2026-12-11T00:00:00Z" });
@@ -2469,6 +2717,10 @@ mod tests {
     let mut pkg_human_prov = valid_package();
     pkg_human_prov["provenance"] = json!({ "source": "human" });
     assert!(validate_package(&pkg_human_prov).unwrap().is_valid);
+
+    let mut pkg_converted_prov = valid_package();
+    pkg_converted_prov["provenance"] = json!({ "generated_by": "converted" });
+    assert!(validate_package(&pkg_converted_prov).unwrap().is_valid);
 
     let mut pkg_host_prov = valid_package();
     pkg_host_prov["provenance"] = json!({ "source": "pipeline", "worker_host": "internal-node-1" });
@@ -2614,5 +2866,99 @@ mod tests {
       !validate_package(&bad_on_fail_obj).unwrap().is_valid,
       "invalid on_fail on step object without op must still be rejected"
     );
+  }
+
+  #[test]
+  fn jfx_validator_accepts_spdx_metadata_license() {
+    for license in ["CC-BY-SA-4.0", "Apache-2.0"] {
+      let mut pkg = valid_package();
+      pkg["metadata"]["license"] = json!(license);
+      let result = validate_package(&pkg).unwrap();
+      assert!(result.is_valid, "errors: {:?}", result.errors);
+    }
+  }
+
+  #[test]
+  fn jfx_validator_rejects_malformed_metadata_license() {
+    for license in [json!(""), json!("CC BY-SA 4.0"), json!(42)] {
+      let mut pkg = valid_package();
+      pkg["metadata"]["license"] = license;
+      let result = validate_package(&pkg).unwrap();
+      assert!(result.errors.iter().any(|e| e.path == "$.metadata.license"));
+    }
+  }
+
+  #[test]
+  fn jfx_validator_rejects_unknown_signature_block_field() {
+    let mut pkg = valid_package();
+    pkg["signatures"]["vendor"] = json!({
+      "signer": "local-dev",
+      "signature": "ab".repeat(64),
+      "timestamp": "2026-12-10T00:00:00.000Z"
+    });
+    let result = validate_package(&pkg).unwrap();
+    assert!(
+      result
+        .errors
+        .iter()
+        .any(|e| e.path == "$.signatures.vendor.timestamp")
+    );
+
+    pkg["signatures"]["vendor"] = json!({
+      "signer": "local-dev",
+      "signature": "ab".repeat(64),
+      "certificate": ""
+    });
+    let result = validate_package(&pkg).unwrap();
+    assert!(result.is_valid, "errors: {:?}", result.errors);
+  }
+
+  #[test]
+  fn jfx_validator_known_categories_do_not_warn() {
+    let categories = [
+      "software-repair",
+      "system-update",
+      "network",
+      "disk",
+      "storage",
+      "performance",
+      "driver",
+      "security",
+      "printer",
+      "printing",
+      "browser",
+      "audio",
+      "display",
+      "apps",
+      "application",
+      "system",
+      "software",
+      "hardware",
+      "gaming",
+      "privacy",
+      "power",
+      "peripherals",
+      "update",
+      "updates",
+      "maintenance",
+      "other",
+    ];
+    for category in categories {
+      let mut pkg = valid_package();
+      pkg["metadata"]["category"] = json!(category);
+      let result = validate_package(&pkg).unwrap();
+      assert!(result.is_valid, "{category}: {:?}", result.errors);
+      assert!(
+        !result.warnings.iter().any(|w| w.contains("category")),
+        "{category}: {:?}",
+        result.warnings
+      );
+    }
+    assert_eq!(VALID_CATEGORIES.len(), 26);
+
+    let mut pkg = valid_package();
+    pkg["metadata"]["category"] = json!("not-a-category");
+    let result = validate_package(&pkg).unwrap();
+    assert!(result.warnings.iter().any(|w| w.contains("not-a-category")));
   }
 }

@@ -559,7 +559,7 @@ impl InventoryEngine {
 
   /// Execute the `MAP` phase for `window` at timestamp `now`.
   ///
-  /// Enumerates all 12 categories (respecting `include_opt_in` for LLM chat
+  /// Enumerates all 14 categories (respecting `include_opt_in` for LLM chat
   /// histories and shell histories) and returns an [`InventoryPlan`] whose
   /// public `report` contains strictly counts and byte totals.
   #[allow(clippy::too_many_lines)]

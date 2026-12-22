@@ -108,41 +108,88 @@ const RAW_SECRET_PATTERNS: &[(SecretKind, &str)] = &[
 /// Assignment / quoted value pattern for high-entropy fallback scanning.
 const HIGH_ENTROPY_ASSIGNMENT_PATTERN: &str = r#"[=:"]\s*([A-Za-z0-9+/=_-]{20,})"#;
 
-/// Compile a static regex without panicking, logging an error if a pattern is
-/// ever malformed so runtime callers fail gracefully instead of aborting.
-fn compile_static_regex(label: &str, expr: &str) -> Option<Regex> {
-  match Regex::new(expr) {
-    Ok(re) => Some(re),
-    Err(err) => {
-      tracing::error!(pattern = label, error = %err, "failed to compile static secret regex");
-      None
-    }
+struct DetectorState {
+  patterns: Vec<SecretPattern>,
+  high_entropy_re: Regex,
+}
+
+/// Compile all static secret-detection patterns and the high-entropy fallback
+/// pattern fail-closed: if any pattern fails to compile, returns `Err` rather
+/// than silently dropping patterns.
+fn compile_detector_state(
+  raw: &[(SecretKind, &str)],
+  high_entropy_expr: &str,
+) -> Result<DetectorState, String> {
+  let mut patterns = Vec::with_capacity(raw.len());
+  for &(kind, expr) in raw {
+    let regex = Regex::new(expr).map_err(|err| {
+      tracing::error!(pattern = ?kind, error = %err, "failed to compile static secret regex; failing closed");
+      format!("failed to compile static secret regex {kind:?}: {err}")
+    })?;
+    patterns.push(SecretPattern { kind, regex });
   }
+  let high_entropy_re = Regex::new(high_entropy_expr).map_err(|err| {
+    tracing::error!(pattern = "HighEntropyAssignment", error = %err, "failed to compile high-entropy regex; failing closed");
+    format!("failed to compile high-entropy regex: {err}")
+  })?;
+  Ok(DetectorState {
+    patterns,
+    high_entropy_re,
+  })
 }
 
 /// Compiled secret-detection regexes initialized once on first scan.
-static PATTERNS: LazyLock<Vec<SecretPattern>> = LazyLock::new(|| {
-  RAW_SECRET_PATTERNS
-    .iter()
-    .filter_map(|&(kind, expr)| {
-      compile_static_regex(&format!("{kind:?}"), expr).map(|regex| SecretPattern { kind, regex })
-    })
-    .collect()
-});
+static DETECTOR: LazyLock<Result<DetectorState, String>> =
+  LazyLock::new(|| compile_detector_state(RAW_SECRET_PATTERNS, HIGH_ENTROPY_ASSIGNMENT_PATTERN));
 
 // High-entropy detection: Shannon entropy threshold for 20+ char strings
 const ENTROPY_THRESHOLD: f64 = 4.5;
 const MIN_ENTROPY_LENGTH: usize = 20;
 
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
+/// Merge overlapping or adjacent half-open `[start, end)` byte intervals so a
+/// second overlapping secret match extending past an earlier match can never be
+/// skipped during redaction.
+fn merge_intervals(spans: &[(usize, usize)]) -> Vec<(usize, usize)> {
+  if spans.is_empty() {
+    return Vec::new();
+  }
+  let mut sorted = spans.to_vec();
+  sorted.sort_unstable_by_key(|&(start, end)| (start, end));
 
-/// Scan text for potential secrets. Returns all matches.
-pub fn detect_secrets(text: &str) -> Vec<SecretMatch> {
+  let mut merged: Vec<(usize, usize)> = Vec::with_capacity(sorted.len());
+  for (start, end) in sorted {
+    if start >= end {
+      continue;
+    }
+    if let Some(last) = merged.last_mut()
+      && start <= last.1
+    {
+      last.1 = last.1.max(end);
+      continue;
+    }
+    merged.push((start, end));
+  }
+  merged
+}
+
+fn detect_secrets_with(text: &str, state: Result<&DetectorState, &str>) -> Vec<SecretMatch> {
+  let Ok(detector) = state else {
+    // Fail closed if detector initialization failed: treat non-empty input as
+    // a single full-span secret match so nothing leaks unredacted.
+    if text.is_empty() {
+      return Vec::new();
+    }
+    return vec![SecretMatch {
+      kind: SecretKind::GenericApiKey,
+      start: 0,
+      end: text.len(),
+      matched: "[REDACTED]".to_string(),
+    }];
+  };
+
   let mut matches = Vec::new();
 
-  for pattern in PATTERNS.iter() {
+  for pattern in &detector.patterns {
     for m in pattern.regex.find_iter(text) {
       // For Anthropic key, skip if also matched by the more general OpenAI pattern
       // (sk-ant- is more specific than sk-)
@@ -160,40 +207,49 @@ pub fn detect_secrets(text: &str) -> Vec<SecretMatch> {
   }
 
   // High-entropy string detection for unrecognized patterns
-  detect_high_entropy(text, &mut matches);
+  detect_high_entropy_with(&detector.high_entropy_re, text, &mut matches);
 
-  // Sort by position; keep all matches (different kinds may overlap)
-  matches.sort_by_key(|m| m.start);
+  // Sort by (start, end); keep all matches (different kinds may overlap)
+  matches.sort_by_key(|m| (m.start, m.end));
 
   matches
 }
 
-/// Redact all detected secrets in text, replacing with [REDACTED].
-pub fn redact_secrets(text: &str) -> String {
-  let matches = detect_secrets(text);
+fn redact_secrets_with(text: &str, state: Result<&DetectorState, &str>) -> String {
+  if state.is_err() {
+    return if text.is_empty() {
+      String::new()
+    } else {
+      "[REDACTED]".to_string()
+    };
+  }
+
+  let matches = detect_secrets_with(text, state);
   if matches.is_empty() {
     return text.to_string();
   }
 
+  let spans: Vec<(usize, usize)> = matches.iter().map(|m| (m.start, m.end)).collect();
+  let merged = merge_intervals(&spans);
+
   let mut result = String::with_capacity(text.len());
   let mut last_end = 0;
-
-  for m in &matches {
-    if m.start >= last_end {
-      result.push_str(&text[last_end..m.start]);
-      result.push_str("[REDACTED]");
-      last_end = m.end;
-    }
+  for (start, end) in merged {
+    result.push_str(&text[last_end..start]);
+    result.push_str("[REDACTED]");
+    last_end = end;
   }
   result.push_str(&text[last_end..]);
 
   result
 }
 
-/// Check if text contains any secrets. Cheaper than `detect_secrets` when
-/// you only need a boolean.
-pub fn contains_secrets(text: &str) -> bool {
-  for pattern in PATTERNS.iter() {
+fn contains_secrets_with(text: &str, state: Result<&DetectorState, &str>) -> bool {
+  let Ok(detector) = state else {
+    // Fail closed if pattern initialization failed.
+    return true;
+  };
+  for pattern in &detector.patterns {
     if pattern.regex.is_match(text) {
       return true;
     }
@@ -202,18 +258,37 @@ pub fn contains_secrets(text: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
+
+/// Scan text for potential secrets. Returns all matches.
+///
+/// Fails closed if regex initialization ever failed (treating any non-empty
+/// input as a full-span match).
+pub fn detect_secrets(text: &str) -> Vec<SecretMatch> {
+  detect_secrets_with(text, DETECTOR.as_ref().map_err(String::as_str))
+}
+
+/// Redact all detected secrets in text, replacing merged `[start, end)` secret
+/// spans with `[REDACTED]`.
+///
+/// Fails closed if detector initialization ever failed, returning `"[REDACTED]"`
+/// for any non-empty input.
+pub fn redact_secrets(text: &str) -> String {
+  redact_secrets_with(text, DETECTOR.as_ref().map_err(String::as_str))
+}
+
+/// Check if text contains any secrets. Cheaper than `detect_secrets` when
+/// you only need a boolean. Fails closed (`true`) if detector init failed.
+pub fn contains_secrets(text: &str) -> bool {
+  contains_secrets_with(text, DETECTOR.as_ref().map_err(String::as_str))
+}
+
+// ---------------------------------------------------------------------------
 // High-entropy detection
 // ---------------------------------------------------------------------------
 
-fn detect_high_entropy(text: &str, matches: &mut Vec<SecretMatch>) {
-  // Look for quoted strings or assignment values that look high-entropy
-  static RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    compile_static_regex("HighEntropyAssignment", HIGH_ENTROPY_ASSIGNMENT_PATTERN)
-  });
-  let Some(assignment_re) = RE.as_ref() else {
-    return;
-  };
-
+fn detect_high_entropy_with(assignment_re: &Regex, text: &str, matches: &mut Vec<SecretMatch>) {
   for cap in assignment_re.find_iter(text) {
     let candidate = cap.as_str();
     // Strip the leading delimiter
@@ -464,14 +539,68 @@ mod tests {
 
   #[test]
   fn all_static_secret_patterns_compile() {
+    let detector = DETECTOR
+      .as_ref()
+      .expect("every static secret-detection regex must compile cleanly");
     assert_eq!(
-      PATTERNS.len(),
+      detector.patterns.len(),
       RAW_SECRET_PATTERNS.len(),
       "every static secret-detection regex must compile cleanly"
     );
-    assert!(
-      Regex::new(HIGH_ENTROPY_ASSIGNMENT_PATTERN).is_ok(),
-      "high-entropy assignment regex must compile cleanly"
+  }
+
+  #[test]
+  fn merge_intervals_merges_overlapping_and_adjacent_spans() {
+    assert_eq!(
+      merge_intervals(&[(10, 20), (15, 35)]),
+      vec![(10, 35)],
+      "partially overlapping tail must be merged"
     );
+    assert_eq!(
+      merge_intervals(&[(5, 30), (10, 20)]),
+      vec![(5, 30)],
+      "nested span must be absorbed"
+    );
+    assert_eq!(
+      merge_intervals(&[(0, 5), (5, 10), (12, 15)]),
+      vec![(0, 10), (12, 15)]
+    );
+    assert_eq!(merge_intervals(&[]), Vec::<(usize, usize)>::new());
+  }
+
+  #[test]
+  fn redact_overlapping_secret_spans_never_leaks_tail() {
+    // `Bearer ...` matches `[7..38)` while `ghp_...` starts inside `[34..78)`:
+    // merging intervals prevents `[38..78)` of the GitHub PAT from leaking.
+    let text =
+      "header Bearer prefix_token_value_1234567890ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij12 tail";
+    let redacted = redact_secrets(text);
+    assert!(!redacted.contains("prefix_token_value"), "{redacted}");
+    assert!(!redacted.contains("ghp_"), "{redacted}");
+    assert!(
+      !redacted.contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+      "{redacted}"
+    );
+    assert!(redacted.starts_with("header [REDACTED]"));
+    assert!(redacted.ends_with(" tail"));
+  }
+
+  #[test]
+  fn pattern_init_failure_fails_closed_by_redacting_entire_input() {
+    let err = compile_detector_state(
+      &[(SecretKind::AwsAccessKey, r"(unclosed[")],
+      HIGH_ENTROPY_ASSIGNMENT_PATTERN,
+    )
+    .err()
+    .expect("invalid regex must fail compilation rather than silently dropping");
+
+    let state = Err(err.as_str());
+    assert_eq!(
+      redact_secrets_with("normal text and sk-secret123", state),
+      "[REDACTED]"
+    );
+    assert_eq!(redact_secrets_with("", state), "");
+    assert!(contains_secrets_with("any text", state));
+    assert_eq!(detect_secrets_with("secret", state).len(), 1);
   }
 }

@@ -372,6 +372,8 @@ pub struct RemoteConfigManager {
   cache_path: Option<PathBuf>,
   #[cfg(test)]
   offline_fail_fetch: bool,
+  #[cfg(test)]
+  trusted_keys_override: Option<Vec<[u8; 32]>>,
 }
 
 impl RemoteConfigManager {
@@ -383,6 +385,8 @@ impl RemoteConfigManager {
       cache_path,
       #[cfg(test)]
       offline_fail_fetch: false,
+      #[cfg(test)]
+      trusted_keys_override: None,
     }
   }
 
@@ -392,7 +396,29 @@ impl RemoteConfigManager {
       cache: Arc::new(RwLock::new(None)),
       cache_path,
       offline_fail_fetch: true,
+      trusted_keys_override: None,
     }
+  }
+
+  #[cfg(test)]
+  pub fn offline_for_test_with_keys(
+    cache_path: Option<PathBuf>,
+    trusted_keys: Vec<[u8; 32]>,
+  ) -> Self {
+    Self {
+      cache: Arc::new(RwLock::new(None)),
+      cache_path,
+      offline_fail_fetch: true,
+      trusted_keys_override: Some(trusted_keys),
+    }
+  }
+
+  fn active_trusted_keys(&self) -> &[[u8; 32]] {
+    #[cfg(test)]
+    if let Some(ref keys) = self.trusted_keys_override {
+      return keys.as_slice();
+    }
+    DESKTOP_CONFIG_SIGNING_KEYS
   }
 
   #[cfg(test)]
@@ -520,9 +546,58 @@ impl RemoteConfigManager {
     }
   }
 
-  /// Check if a feature flag is enabled.
+  /// Check whether a feature flag is enabled.
   pub fn is_feature_enabled(config: &RemoteConfig, flag: &str) -> bool {
     config.feature_flags.get(flag).copied().unwrap_or(false)
+  }
+
+  /// Return `true` if any previously verified signed remote config (in-memory
+  /// or on-disk signed cache, even if expired or under backward local clock
+  /// skew) explicitly enabled `compliance_sku = true`.
+  ///
+  /// Used by `privacy_cleaner` when offline or in `local_only` mode so neither
+  /// disconnecting the network nor rolling back the system clock can bypass an
+  /// active enterprise compliance lock, while unmanaged offline consumer /
+  /// community machines without any verified compliance lock are NOT blocked.
+  pub async fn last_known_verified_compliance_sku(&self) -> bool {
+    {
+      let guard = self.cache.read().await;
+      if let Some(cached) = guard.as_ref() {
+        if cached.verified && Self::is_feature_enabled(&cached.config, "compliance_sku") {
+          return true;
+        }
+      }
+    }
+    let Some(cache_path) = self.cache_path.as_ref() else {
+      return false;
+    };
+    Self::load_signed_cache_for_compliance_lock_from(cache_path, self.active_trusted_keys())
+      .is_some_and(|cfg| Self::is_feature_enabled(&cfg, "compliance_sku"))
+  }
+
+  /// Verify the on-disk signed remote config cache for sticky security locks
+  /// (`compliance_sku`) WITHOUT rejecting on wall-clock expiration or backward
+  /// system clock skew (`issued_at_unix > now_unix + 300s`).
+  ///
+  /// Still strictly verifies private file safety, domain-separated Ed25519
+  /// signature, JSON schema, and structural validity (`issued_at_unix < expires_at_unix`).
+  fn load_signed_cache_for_compliance_lock_from(
+    cache_path: &Path,
+    trusted_keys: &[[u8; 32]],
+  ) -> Option<RemoteConfig> {
+    let data =
+      crate::logging::read_private_string(cache_path, MAX_REMOTE_CONFIG_BYTES as u64).ok()?;
+    let sig_path = cache_sig_path(cache_path);
+    let sig_hex = crate::logging::read_private_string(&sig_path, MAX_SIG_BYTES).ok()?;
+    let config =
+      verify_signed_config_signature_and_schema(data.as_bytes(), Some(&sig_hex), trusted_keys)
+        .ok()?;
+    if let (Some(issued), Some(exp)) = (config.issued_at_unix, config.expires_at_unix) {
+      if issued >= exp {
+        return None;
+      }
+    }
+    Some(Self::sanitize_config(config))
   }
 
   async fn fetch_remote(
@@ -747,10 +822,15 @@ impl RemoteConfigManager {
     let cache_path = self.cache_path.as_ref()?;
     Self::load_signed_cache_from_at(
       cache_path,
-      DESKTOP_CONFIG_SIGNING_KEYS,
+      self.active_trusted_keys(),
       current_unix_secs(),
       min_issued_at_unix,
     )
+  }
+
+  #[cfg(test)]
+  pub(crate) fn save_signed_cache_for_test(cache_path: &Path, raw_body: &[u8], sig_hex: &str) {
+    Self::save_signed_cache_to(cache_path, raw_body, sig_hex);
   }
 
   #[cfg(test)]

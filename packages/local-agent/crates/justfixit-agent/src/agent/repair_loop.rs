@@ -171,8 +171,24 @@ impl RepairLoop {
         indicators.push(trimmed.to_string());
       }
     }
+    let effective_base = match crate::cache::resolve_effective_catalog_base_dir(base_dir) {
+      Ok(dir) => dir,
+      Err(err) => {
+        warn!(
+          error = %err,
+          "invalid self-hosted catalog configuration; failing closed on signature-pack evaluation"
+        );
+        return Some(crate::cache::SignatureEvaluation {
+          status: crate::cache::SignatureEvaluationStatus::FailedClosed,
+          packs_loaded: 0,
+          rules_evaluated: 0,
+          matches: Vec::new(),
+          error: Some(format!("invalid self-hosted catalog configuration: {err}")),
+        });
+      }
+    };
     Some(crate::cache::evaluate_active_signature_packs_for_ring(
-      base_dir,
+      &effective_base,
       self.config.signature_pack_ring,
       &trusted_keys,
       &indicators,
@@ -1203,7 +1219,26 @@ impl RepairLoop {
     let gates = match ks_base_dir {
       Some(base_dir) => {
         let kill_switch = crate::safety::kill_switch::KillSwitch::new(&base_dir);
-        executor::ExecutionGates::new(Some(kill_switch), executor::ConsentGate::NotRequired)
+        let consent_gate = if self.config.dry_run {
+          executor::ConsentGate::DryRunPreview
+        } else {
+          let local_consent = self
+            .config
+            .background_consent
+            .clone()
+            .or_else(|| crate::agent::read_local_background_consent_state(&base_dir));
+          match local_consent {
+            Some(state) => executor::ConsentGate::BackgroundTier1 {
+              policy_version: state.policy_version,
+              consent_at: state.consent_at,
+            },
+            None => executor::ConsentGate::BackgroundTier1 {
+              policy_version: String::new(),
+              consent_at: String::new(),
+            },
+          }
+        };
+        executor::ExecutionGates::new(Some(kill_switch), consent_gate)
           .with_catalog_auto_fix_halt(base_dir)
       }
       None => {

@@ -40,17 +40,42 @@ pub struct LogUploadConfig {
 }
 
 impl LogUploadConfig {
-  /// Read config from environment. Returns `None` if upload is disabled or misconfigured.
+  /// Read config from environment. Returns `None` if telemetry is disabled,
+  /// `local_only` mode is active, or log upload is disabled/misconfigured.
   pub fn from_env(log_dir: PathBuf) -> Option<Self> {
-    let enabled = std::env::var("JUSTFIXIT_LOG_UPLOAD_ENABLED")
-      .map(|v| v == "true")
-      .unwrap_or(false);
+    let enabled_flag = std::env::var("JUSTFIXIT_LOG_UPLOAD_ENABLED").ok();
+    let bucket = std::env::var("GCP_UPLOAD_BUCKET").ok();
+    let token = std::env::var("GCP_UPLOAD_TOKEN").ok();
+    Self::from_env_with_policy(
+      log_dir,
+      crate::logging::otel::is_telemetry_enabled(),
+      crate::privacy::is_local_only_active(),
+      enabled_flag.as_deref(),
+      bucket,
+      token,
+    )
+  }
+
+  /// Deterministic core of [`Self::from_env`] accepting explicit policy flags
+  /// and env values so unit tests never mutate process-global environment vars.
+  pub fn from_env_with_policy(
+    log_dir: PathBuf,
+    telemetry_enabled: bool,
+    local_only: bool,
+    upload_enabled_flag: Option<&str>,
+    bucket: Option<String>,
+    token: Option<String>,
+  ) -> Option<Self> {
+    if !telemetry_enabled || local_only {
+      return None;
+    }
+    let enabled = upload_enabled_flag == Some("true");
     if !enabled {
       return None;
     }
 
-    let bucket = std::env::var("GCP_UPLOAD_BUCKET").ok()?;
-    let token = std::env::var("GCP_UPLOAD_TOKEN").ok()?;
+    let bucket = bucket.filter(|b| !b.trim().is_empty())?;
+    let token = token.filter(|t| !t.trim().is_empty())?;
 
     // Installation ID: stable per-machine UUID stored in data dir
     let id_path = log_dir
@@ -87,6 +112,8 @@ pub struct CompressedLog {
 /// Outcome of a single hourly upload check for one log date.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UploadTickOutcome {
+  /// Telemetry is disabled or `local_only` mode is active; skipped with zero disk/network I/O.
+  SkippedDisabled,
   /// No log file exists for the target date.
   NoLogFile,
   /// A verified `.uploaded` marker already exists; skipped without reading or uploading.
@@ -368,12 +395,12 @@ pub async fn upload_to_gcs(
   Ok(())
 }
 
-/// Process a single upload tick for `agent-<date>.jsonl` using an injectable
-/// upload callback (enabling deterministic unit tests without network I/O).
+/// Process a single upload tick for `agent-<date>.jsonl` using runtime
+/// telemetry & `local_only` policy and an injectable upload callback.
 ///
-/// Writes `agent-<date>.jsonl.uploaded` only after `upload_fn` returns `Ok(())`.
-/// Subsequent ticks observe the marker and return [`UploadTickOutcome::AlreadyUploaded`]
-/// without compressing or uploading again.
+/// Enforces `is_telemetry_enabled() && !is_local_only_active()` before any disk
+/// or network I/O, returning [`UploadTickOutcome::SkippedDisabled`] when
+/// disabled or in `local_only` mode.
 pub async fn process_date_upload_with<F, Fut>(
   log_dir: &Path,
   date: &str,
@@ -384,6 +411,45 @@ where
   F: FnOnce(String, Vec<u8>) -> Fut,
   Fut: std::future::Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
 {
+  process_date_upload_with_policy(
+    log_dir,
+    date,
+    max_bytes,
+    crate::logging::otel::is_telemetry_enabled(),
+    crate::privacy::is_local_only_active(),
+    upload_fn,
+  )
+  .await
+}
+
+/// Deterministic core of [`process_date_upload_with`] accepting explicit
+/// `telemetry_enabled` and `local_only` flags.
+///
+/// Returns [`UploadTickOutcome::SkippedDisabled`] immediately with zero disk or
+/// network I/O when `!telemetry_enabled || local_only`.
+/// Writes `agent-<date>.jsonl.uploaded` only after `upload_fn` returns `Ok(())`.
+/// Subsequent ticks observe the marker and return [`UploadTickOutcome::AlreadyUploaded`]
+/// without compressing or uploading again.
+pub async fn process_date_upload_with_policy<F, Fut>(
+  log_dir: &Path,
+  date: &str,
+  max_bytes: u64,
+  telemetry_enabled: bool,
+  local_only: bool,
+  upload_fn: F,
+) -> UploadTickOutcome
+where
+  F: FnOnce(String, Vec<u8>) -> Fut,
+  Fut: std::future::Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
+{
+  if !telemetry_enabled || local_only {
+    debug!(
+      telemetry_enabled,
+      local_only, "log upload tick skipped (telemetry disabled or local_only active)"
+    );
+    return UploadTickOutcome::SkippedDisabled;
+  }
+
   if !is_valid_log_date(date) {
     warn!(date = %date, "invalid log upload date format, skipping upload");
     return UploadTickOutcome::SkippedInvalidPath;
@@ -465,11 +531,20 @@ where
 }
 
 /// Run the hourly upload loop. Uploads the previous day's log file at most once.
+///
+/// Re-checks `is_telemetry_enabled()` and `!is_local_only_active()` at the top
+/// of every hourly tick so runtime settings changes take effect immediately
+/// with zero disk or network I/O.
 pub async fn run_upload_loop(config: LogUploadConfig) {
   info!("log upload loop started (hourly check, previous day uploaded once)");
 
   loop {
     tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+
+    if !crate::logging::otel::is_telemetry_enabled() || crate::privacy::is_local_only_active() {
+      debug!("hourly log upload tick skipped: telemetry disabled or local_only active");
+      continue;
+    }
 
     let yesterday = (Utc::now() - chrono::Duration::days(1))
       .format("%Y-%m-%d")
@@ -593,11 +668,15 @@ mod tests {
   async fn invalid_or_traversal_date_is_rejected_fail_closed() {
     let tmp = TempDir::new().expect("create tempdir");
     for bad_date in ["../etc/passwd", "2026/12/09", "2026-13-45", "2026-12-9", ""] {
-      let outcome =
-        process_date_upload_with(tmp.path(), bad_date, MAX_LOG_UPLOAD_BYTES, |_d, _b| async {
-          panic!("upload_fn must not be called for invalid date")
-        })
-        .await;
+      let outcome = process_date_upload_with_policy(
+        tmp.path(),
+        bad_date,
+        MAX_LOG_UPLOAD_BYTES,
+        true,
+        false,
+        |_d, _b| async { panic!("upload_fn must not be called for invalid date") },
+      )
+      .await;
       assert_eq!(
         outcome,
         UploadTickOutcome::SkippedInvalidPath,
@@ -617,13 +696,20 @@ mod tests {
 
     // Tick 1: uploads once and writes `.uploaded` marker.
     let c1 = Arc::clone(&calls);
-    let first = process_date_upload_with(tmp.path(), date, MAX_LOG_UPLOAD_BYTES, move |_d, _b| {
-      let c = Arc::clone(&c1);
-      async move {
-        c.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-      }
-    })
+    let first = process_date_upload_with_policy(
+      tmp.path(),
+      date,
+      MAX_LOG_UPLOAD_BYTES,
+      true,
+      false,
+      move |_d, _b| {
+        let c = Arc::clone(&c1);
+        async move {
+          c.fetch_add(1, Ordering::SeqCst);
+          Ok(())
+        }
+      },
+    )
     .await;
     assert!(matches!(first, UploadTickOutcome::Uploaded { .. }));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -631,13 +717,20 @@ mod tests {
 
     // Tick 2..24: skips immediately without calling upload_fn.
     let c2 = Arc::clone(&calls);
-    let second = process_date_upload_with(tmp.path(), date, MAX_LOG_UPLOAD_BYTES, move |_d, _b| {
-      let c = Arc::clone(&c2);
-      async move {
-        c.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-      }
-    })
+    let second = process_date_upload_with_policy(
+      tmp.path(),
+      date,
+      MAX_LOG_UPLOAD_BYTES,
+      true,
+      false,
+      move |_d, _b| {
+        let c = Arc::clone(&c2);
+        async move {
+          c.fetch_add(1, Ordering::SeqCst);
+          Ok(())
+        }
+      },
+    )
     .await;
     assert_eq!(second, UploadTickOutcome::AlreadyUploaded);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -650,16 +743,26 @@ mod tests {
     let log_path = tmp.path().join(format!("agent-{date}.jsonl"));
     std::fs::write(&log_path, "{\"msg\":\"retry me\"}\n").expect("write daily log");
 
-    let first = process_date_upload_with(tmp.path(), date, MAX_LOG_UPLOAD_BYTES, |_d, _b| async {
-      Err("transient 503".into())
-    })
+    let first = process_date_upload_with_policy(
+      tmp.path(),
+      date,
+      MAX_LOG_UPLOAD_BYTES,
+      true,
+      false,
+      |_d, _b| async { Err("transient 503".into()) },
+    )
     .await;
     assert_eq!(first, UploadTickOutcome::Failed);
     assert!(!uploaded_marker_path(&log_path).exists());
 
-    let second = process_date_upload_with(tmp.path(), date, MAX_LOG_UPLOAD_BYTES, |_d, _b| async {
-      Ok(())
-    })
+    let second = process_date_upload_with_policy(
+      tmp.path(),
+      date,
+      MAX_LOG_UPLOAD_BYTES,
+      true,
+      false,
+      |_d, _b| async { Ok(()) },
+    )
     .await;
     assert!(matches!(second, UploadTickOutcome::Uploaded { .. }));
     assert!(uploaded_marker_path(&log_path).is_file());
@@ -695,11 +798,15 @@ mod tests {
     let link_log = tmp.path().join(format!("agent-{date1}.jsonl"));
     symlink(&target, &link_log).expect("create log symlink");
 
-    let outcome1 =
-      process_date_upload_with(tmp.path(), date1, MAX_LOG_UPLOAD_BYTES, |_d, _b| async {
-        panic!("upload_fn must not be called for symlinked log")
-      })
-      .await;
+    let outcome1 = process_date_upload_with_policy(
+      tmp.path(),
+      date1,
+      MAX_LOG_UPLOAD_BYTES,
+      true,
+      false,
+      |_d, _b| async { panic!("upload_fn must not be called for symlinked log") },
+    )
+    .await;
     assert_eq!(outcome1, UploadTickOutcome::SkippedInvalidPath);
 
     // 2. Symlinked .uploaded marker is rejected fail-closed.
@@ -709,11 +816,117 @@ mod tests {
     let link_marker = uploaded_marker_path(&real_log);
     symlink(&target, &link_marker).expect("create marker symlink");
 
-    let outcome2 =
-      process_date_upload_with(tmp.path(), date2, MAX_LOG_UPLOAD_BYTES, |_d, _b| async {
-        panic!("upload_fn must not be called for symlinked marker")
+    let outcome2 = process_date_upload_with_policy(
+      tmp.path(),
+      date2,
+      MAX_LOG_UPLOAD_BYTES,
+      true,
+      false,
+      |_d, _b| async { panic!("upload_fn must not be called for symlinked marker") },
+    )
+    .await;
+    assert_eq!(outcome2, UploadTickOutcome::SkippedInvalidPath);
+  }
+
+  #[test]
+  fn from_env_with_policy_fails_closed_when_telemetry_disabled_or_local_only_active() {
+    let tmp = TempDir::new().expect("create tempdir");
+    let log_dir = tmp.path().join("logs");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    let id_path = tmp.path().join("installation_id");
+
+    // Telemetry disabled -> None, and does NOT touch installation_id on disk.
+    assert!(
+      LogUploadConfig::from_env_with_policy(
+        log_dir.clone(),
+        false,
+        false,
+        Some("true"),
+        Some("bucket".into()),
+        Some("tok".into()),
+      )
+      .is_none()
+    );
+    assert!(!id_path.exists());
+
+    // local_only active -> None even when telemetry_enabled == true.
+    assert!(
+      LogUploadConfig::from_env_with_policy(
+        log_dir.clone(),
+        true,
+        true,
+        Some("true"),
+        Some("bucket".into()),
+        Some("tok".into()),
+      )
+      .is_none()
+    );
+    assert!(!id_path.exists());
+
+    // Empty bucket or token -> None.
+    assert!(
+      LogUploadConfig::from_env_with_policy(
+        log_dir.clone(),
+        true,
+        false,
+        Some("true"),
+        Some("  ".into()),
+        Some("tok".into()),
+      )
+      .is_none()
+    );
+
+    // Opted in + not local_only + valid config -> Some.
+    let cfg = LogUploadConfig::from_env_with_policy(
+      log_dir,
+      true,
+      false,
+      Some("true"),
+      Some("bucket".into()),
+      Some("tok".into()),
+    )
+    .expect("opted-in non-local-only config should succeed");
+    assert_eq!(cfg.bucket, "bucket");
+  }
+
+  #[tokio::test]
+  async fn upload_tick_returns_skipped_disabled_with_zero_disk_or_network_io() {
+    let tmp = TempDir::new().expect("create tempdir");
+    let date = "2026-12-09";
+    let log_path = tmp.path().join(format!("agent-{date}.jsonl"));
+    std::fs::write(&log_path, "{\"msg\":\"local\"}\n").expect("write daily log");
+
+    // Default runtime policy (telemetry opt-in OFF) -> SkippedDisabled even with valid file.
+    let default_outcome =
+      process_date_upload_with(tmp.path(), date, MAX_LOG_UPLOAD_BYTES, |_d, _b| async {
+        panic!("upload_fn must not be called when disabled")
       })
       .await;
-    assert_eq!(outcome2, UploadTickOutcome::SkippedInvalidPath);
+    assert_eq!(default_outcome, UploadTickOutcome::SkippedDisabled);
+    assert!(!uploaded_marker_path(&log_path).exists());
+
+    // Even with an invalid date, disabled/local_only short-circuits BEFORE date/disk checks.
+    let local_only_outcome = process_date_upload_with_policy(
+      tmp.path(),
+      "../bad",
+      MAX_LOG_UPLOAD_BYTES,
+      true,
+      true,
+      |_d, _b| async { panic!("upload_fn must not be called in local_only mode") },
+    )
+    .await;
+    assert_eq!(local_only_outcome, UploadTickOutcome::SkippedDisabled);
+
+    let telemetry_off_outcome = process_date_upload_with_policy(
+      tmp.path(),
+      date,
+      MAX_LOG_UPLOAD_BYTES,
+      false,
+      false,
+      |_d, _b| async { panic!("upload_fn must not be called when telemetry is off") },
+    )
+    .await;
+    assert_eq!(telemetry_off_outcome, UploadTickOutcome::SkippedDisabled);
+    assert!(!uploaded_marker_path(&log_path).exists());
   }
 }

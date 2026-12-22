@@ -30,8 +30,8 @@ const ERROR_MARKERS: &[&str] = &["ERROR", "SEVERE", "Exception", "Traceback"];
 /// `com.nvidia.driver.container-and-nvapi-repair`.
 const NVIDIA_UNCONDITIONAL_PATTERNS: &[&str] = &["Failed to enumerate GPUs"];
 
-/// Error/failure markers required alongside `NvAPI_` so benign informational
-/// lines such as `[INFO] NvAPI_Initialize succeeded` never false-positive.
+/// Error/failure markers required alongside `NvAPI_` (after stripping `NvAPI_<Fn>`
+/// symbol names) so benign informational or lookup symbol names never false-positive.
 const NVAPI_ERROR_MARKERS: &[&str] = &[
   "error",
   "fail",
@@ -39,6 +39,28 @@ const NVAPI_ERROR_MARKERS: &[&str] = &[
   "returned -",
   "status -",
   "exception",
+];
+
+/// Preceding context keywords required before an 8-digit `0x8...`–`0xf...`
+/// hex code so memory addresses or capability masks do not trigger GPU error FPs.
+const NVAPI_HEX_ERROR_CONTEXT: &[&str] = &[
+  "status",
+  "hr",
+  "hresult",
+  "ntstatus",
+  "err",
+  "error",
+  "fail",
+  "failed",
+  "failure",
+  "code",
+  "rc",
+  "ret",
+  "returned",
+  "result",
+  "resultcode",
+  "exception",
+  "critical",
 ];
 
 fn truncate(line: &str) -> String {
@@ -80,21 +102,134 @@ fn is_nvidia_context(app: &str, path: &str) -> bool {
     || p.contains("nvtopps")
 }
 
-fn has_nvapi_error_marker(line: &str) -> bool {
+/// Returns `true` when `line` is an informational/diagnostic-level log line
+/// (`[INFO]`, `[DEBUG]`, `[TRACE]`, `INFO:`, etc.) that must be excluded before
+/// error scanning.
+pub fn is_informational_log_line(line: &str) -> bool {
   let lower = line.to_ascii_lowercase();
+  if lower.contains("[info]")
+    || lower.contains("[debug]")
+    || lower.contains("[trace]")
+    || lower.contains("/info]")
+    || lower.contains("/debug]")
+    || lower.contains("/trace]")
+  {
+    return true;
+  }
+
+  let bytes = lower.as_bytes();
+  for prefix in ["info:", "debug:", "trace:"] {
+    let mut search_from = 0usize;
+    while let Some(rel) = lower[search_from..].find(prefix) {
+      let start = search_from + rel;
+      let left_ok = start == 0 || matches!(bytes[start - 1], b' ' | b'\t' | b']' | b')');
+      if left_ok {
+        let before = &lower[..start];
+        if !before.contains("error") && !before.contains("fatal") && !before.contains("critical") {
+          return true;
+        }
+      }
+      search_from = start + prefix.len();
+    }
+  }
+  false
+}
+
+fn contains_ascii_word(haystack_lower: &str, word_lower: &str) -> bool {
+  if word_lower.is_empty() || word_lower.len() > haystack_lower.len() {
+    return false;
+  }
+  let bytes = haystack_lower.as_bytes();
+  let mut search_from = 0usize;
+  while let Some(rel) = haystack_lower[search_from..].find(word_lower) {
+    let start = search_from + rel;
+    let end = start + word_lower.len();
+    let left_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+    let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+    if left_ok && right_ok {
+      return true;
+    }
+    search_from = start + 1;
+    while search_from < haystack_lower.len() && !haystack_lower.is_char_boundary(search_from) {
+      search_from += 1;
+    }
+  }
+  false
+}
+
+/// Strip `NvAPI_<Fn>` symbol names so function identifiers such as
+/// `NvAPI_GetErrorMessage` or `NvAPI_Failover` do not match `NVAPI_ERROR_MARKERS`.
+fn strip_nvapi_symbols(line: &str) -> String {
+  let mut out = String::with_capacity(line.len());
+  let mut rest = line;
+  while let Some(idx) = rest.find("NvAPI_") {
+    out.push_str(&rest[..idx]);
+    out.push(' ');
+    let after = &rest[idx + "NvAPI_".len()..];
+    let sym_len = after
+      .bytes()
+      .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+      .count();
+    rest = &after[sym_len..];
+  }
+  out.push_str(rest);
+  out
+}
+
+fn has_benign_nvapi_success(stripped_lower: &str) -> bool {
+  if contains_ascii_word(stripped_lower, "succeeded") || contains_ascii_word(stripped_lower, "ok") {
+    return true;
+  }
+  let bytes = stripped_lower.as_bytes();
+  let mut search_from = 0usize;
+  while let Some(rel) = stripped_lower[search_from..].find("returned 0") {
+    let start = search_from + rel;
+    let end = start + "returned 0".len();
+    let left_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+    let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+    if left_ok && right_ok {
+      return true;
+    }
+    search_from = start + 1;
+  }
+  false
+}
+
+fn has_nvapi_error_marker(line: &str) -> bool {
+  let stripped = strip_nvapi_symbols(line);
+  let lower = stripped.to_ascii_lowercase();
+  if has_benign_nvapi_success(&lower) {
+    return false;
+  }
   if NVAPI_ERROR_MARKERS.iter().any(|m| lower.contains(m)) {
     return true;
   }
-  // Match 8-digit Windows HRESULT / NTSTATUS failure codes (high bit set: 0x8.. / 0xC.. / 0xE..).
+  // Match 8-digit Windows HRESULT / NTSTATUS failure codes (0x8.. - 0xf..) ONLY
+  // when preceded by an explicit error/status keyword so memory pointers and
+  // capability masks never false-positive.
   let bytes = lower.as_bytes();
   if bytes.len() >= 10 {
     for i in 0..=bytes.len() - 10 {
-      if bytes[i] == b'0'
+      let left_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+      let right_ok = i + 10 == bytes.len() || !bytes[i + 10].is_ascii_alphanumeric();
+      if left_ok
+        && right_ok
+        && bytes[i] == b'0'
         && bytes[i + 1] == b'x'
         && matches!(bytes[i + 2], b'8' | b'9' | b'a'..=b'f')
         && bytes[i + 2..i + 10].iter().all(u8::is_ascii_hexdigit)
       {
-        return true;
+        let mut ctx_start = i.saturating_sub(32);
+        while ctx_start < i && !lower.is_char_boundary(ctx_start) {
+          ctx_start += 1;
+        }
+        let ctx = &lower[ctx_start..i];
+        if NVAPI_HEX_ERROR_CONTEXT
+          .iter()
+          .any(|kw| contains_ascii_word(ctx, kw))
+        {
+          return true;
+        }
       }
     }
   }
@@ -124,7 +259,7 @@ pub fn analyze_log(app: &str, path: &str, content: &str) -> Option<Issue> {
   let mut error_count = 0usize;
 
   for line in content.lines() {
-    if is_benign_app_log_line(line) {
+    if is_benign_app_log_line(line) || is_informational_log_line(line) {
       continue;
     }
     if is_nvidia_error_line(line, nvidia_ctx) {
@@ -158,6 +293,7 @@ pub fn analyze_log(app: &str, path: &str, content: &str) -> Option<Issue> {
         ev.truncate(MAX_EVIDENCE_LINES);
         ev
       },
+      local_details: Vec::new(),
     });
   }
 
@@ -177,6 +313,7 @@ pub fn analyze_log(app: &str, path: &str, content: &str) -> Option<Issue> {
         ev.truncate(MAX_EVIDENCE_LINES);
         ev
       },
+      local_details: Vec::new(),
     });
   }
 
@@ -191,6 +328,7 @@ pub fn analyze_log(app: &str, path: &str, content: &str) -> Option<Issue> {
       category: "app_logs".into(),
       fix_package_id: None,
       evidence: vec![truncate(path)],
+      local_details: Vec::new(),
     });
   }
 
@@ -327,5 +465,46 @@ mod tests {
       analyze_log("msiexec", r"C:\Windows\Temp\MSI1234.log", &msi).is_none(),
       "benign MSI SELECT `Message` FROM `Error` lookup lines must not trigger false positives"
     );
+  }
+
+  #[test]
+  fn info_debug_trace_nvapi_symbols_success_strings_and_bare_hex_do_not_false_positive() {
+    let nvtopps_path = r"C:\ProgramData\NVIDIA Corporation\nvtopps\nvtopps.log";
+    let benign_lines = "\
+[INFO] NvAPI_GetErrorMessage status 0x80070005
+[DEBUG] NvAPI_Initialize failed check skipped in debug probe
+[TRACE] Failed to enumerate GPUs during mock unit trace
+2026-12-09T12:00:00Z INFO: NvAPI_EnumPhysicalGPUs returned -6 (dry probe)
+NvAPI_GetErrorMessage called
+NvAPI_FailoverCheck completed
+NvAPI_GetErrorInfo completed OK, mask=0x80000001
+NvAPI_DRS_LoadSettings returned 0 ptr=0x8a4f0010
+NvAPI_Initialize succeeded with handle=0xf0001234
+NvAPI_GPU_GetDisplayIds ptr=0x8a4f0010 mask=0xffffffff
+NvAPI_GetSupportedViews caps=0x80000001
+NvAPI_Alloc addr=0x8000000012345678
+";
+    assert!(
+      analyze_log("nvidia", nvtopps_path, benign_lines).is_none(),
+      "informational lines, NvAPI_<Fn> names, benign success strings, and bare hex addresses/masks must not trigger GPU errors"
+    );
+
+    // 30 [INFO]/[DEBUG]/[TRACE]/INFO: lines containing ERROR must also be excluded from error volume.
+    let mut info_errors = String::new();
+    for i in 0..30 {
+      info_errors.push_str(&format!(
+        "[INFO] checking ERROR handler #{i}\n[DEBUG] Traceback sample #{i}\n2026-12-09 INFO: ERROR count=0\n"
+      ));
+    }
+    assert!(analyze_log("someapp", "/x/app.log", &info_errors).is_none());
+
+    // Real non-info NvAPI failure with error-context hex code still triggers.
+    let real_err = analyze_log(
+      "nvidia",
+      nvtopps_path,
+      "WARN: NvAPI_GetErrorMessage hr=0x80070005\n",
+    )
+    .expect("NvAPI error-context HRESULT must still trigger");
+    assert_eq!(real_err.id, "applog-nvidia-gpu");
   }
 }

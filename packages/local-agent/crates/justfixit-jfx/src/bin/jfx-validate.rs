@@ -27,7 +27,9 @@ use justfixit_jfx::platform::macos::MacosTranslator;
 use justfixit_jfx::platform::windows::WindowsTranslator;
 use justfixit_jfx::preflight::preflight;
 use justfixit_jfx::validator::validate_package;
-use justfixit_jfx::{load_from_bytes, load_verified, resolve_trusted_key};
+use justfixit_jfx::{
+  load_from_bytes, load_verified, parse_json_no_duplicate_keys, resolve_trusted_key,
+};
 use serde::Serialize;
 
 /// Maximum byte size accepted for a `--public-key` file (1 KiB).
@@ -382,6 +384,19 @@ fn validate_single_file(
       };
     }
   };
+
+  if let Err(e) = parse_json_no_duplicate_keys(&bytes) {
+    return FileValidationResult {
+      path: display,
+      package_id: None,
+      version: None,
+      valid: false,
+      signature_verified: false,
+      steps_validated: 0,
+      errors: vec![format!("JSON parse error: {e}")],
+      warnings,
+    };
+  }
 
   let (loaded, signature_verified) = if opts.unsigned {
     match load_from_bytes(&bytes) {

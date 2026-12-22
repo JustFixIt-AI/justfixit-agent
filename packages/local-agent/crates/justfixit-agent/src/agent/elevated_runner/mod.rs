@@ -22,14 +22,13 @@
 //!   `allow_elevation_delegation = false` so recursion is impossible.
 
 mod kill_switch;
+pub mod os_auth;
 mod pinned_io;
 mod planner;
 #[cfg(test)]
 mod tests;
 
-use std::path::Path;
-#[cfg(any(windows, target_os = "macos"))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use justfixit_jfx::LoadedPackage;
 use justfixit_jfx::interpreter::JfxExecutionPlan;
@@ -39,7 +38,12 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::ExecutionOutcome;
-use crate::agent::executor::{ConsentGate, ExecutionGates, ExecutorError};
+use crate::agent::executor::{
+  ConsentGate, ElevatedConsentBinding, ExecutionGates, ExecutorError, LocalBackgroundConsentState,
+};
+use crate::agent::helper_ipc::{
+  ElevatedConsentMode, ElevatedConsentProof, MAX_CONSENT_GRANT_FILE_BYTES,
+};
 use crate::agent::jfx_runner;
 #[cfg(any(windows, target_os = "macos"))]
 use crate::fix::privilege::PrivilegeError;
@@ -47,11 +51,21 @@ use crate::fix::privilege::PrivilegeEscalation;
 
 use kill_switch::check_elevated_kill_switches;
 pub(crate) use kill_switch::check_helper_kill_switches;
+#[cfg(windows)]
+pub(crate) use kill_switch::resolve_windows_profile_dir_for_sid;
+pub use os_auth::{
+  OsAuthOutcome, OsAuthPrompter, SystemOsAuthPrompter, is_destructive_or_tier3_elevated,
+  is_loaded_package_tier1_auto,
+};
 #[cfg(unix)]
 pub(crate) use pinned_io::unix_pinned;
 #[cfg(windows)]
 use pinned_io::windows_pinned;
-use pinned_io::{read_regular_file_bounded, write_new_file_strict};
+pub(crate) use pinned_io::{
+  PinnedAccessPolicy, consume_pinned_private_file, read_caller_owned_regular_file_bounded,
+  write_new_file_strict,
+};
+use pinned_io::{read_regular_file_bounded, validate_absolute_path_syntax};
 pub use planner::{
   ElevationProfile, TransactionSegment, analyze_elevation_profile, plan_split_transactions,
   validate_and_slice_signed_plan,
@@ -65,17 +79,244 @@ const MAX_SIGNED_PACKAGE_BYTES: u64 = 2 * 1024 * 1024;
 #[cfg(any(windows, target_os = "macos"))]
 const MAX_RESULT_JSON_BYTES: u64 = 4 * 1024 * 1024;
 
+/// Directory name under the caller's `.justfixit` base directory holding
+/// single-use `0600` consent grant receipts for helper IPC execution.
+pub const CONSENT_GRANTS_SUBDIR: &str = "consent-grants";
+
+/// Return `<base_dir>/consent-grants` for consent receipt files.
+#[must_use]
+pub fn consent_grants_dir(base_dir: &Path) -> PathBuf {
+  base_dir.join(CONSENT_GRANTS_SUBDIR)
+}
+
+/// Resolve the OS-canonical `uid:<u32>` / `sid:<SID>` identity for the current
+/// unprivileged caller when minting [`ElevatedConsentProof`] payloads.
+pub(crate) fn canonical_caller_id_current() -> Result<String, ExecutorError> {
+  #[cfg(unix)]
+  {
+    #[allow(unsafe_code)]
+    // SAFETY: `getuid` is a thread-safe POSIX syscall with no preconditions.
+    let uid = unsafe { libc::getuid() };
+    Ok(format!("uid:{uid}"))
+  }
+  #[cfg(windows)]
+  {
+    let sid = PrivilegeEscalation::current_user_sid().map_err(|_| ExecutorError::ConsentInvalid)?;
+    Ok(format!("sid:{sid}"))
+  }
+  #[cfg(not(any(unix, windows)))]
+  {
+    Err(ExecutorError::ConsentInvalid)
+  }
+}
+
+fn canonical_caller_id_for_runner(
+  #[cfg(unix)] caller_uid: Option<libc::uid_t>,
+  #[cfg(windows)] caller_sid: Option<&str>,
+) -> Result<String, String> {
+  #[cfg(unix)]
+  {
+    let uid = caller_uid.unwrap_or_else(|| {
+      #[allow(unsafe_code)]
+      // SAFETY: `getuid` is a thread-safe POSIX syscall with no preconditions.
+      unsafe {
+        libc::getuid()
+      }
+    });
+    Ok(format!("uid:{uid}"))
+  }
+  #[cfg(windows)]
+  {
+    if let Some(sid) = caller_sid {
+      if sid.trim().is_empty() {
+        return Err("caller SID is empty".into());
+      }
+      return Ok(format!("sid:{sid}"));
+    }
+    let sid = PrivilegeEscalation::current_user_sid()?;
+    Ok(format!("sid:{sid}"))
+  }
+  #[cfg(not(any(unix, windows)))]
+  {
+    Err("unsupported platform for caller identity verification".into())
+  }
+}
+
+/// Ensure `<base_dir>/consent-grants` exists as a private non-symlinked `0700`
+/// directory and persist a caller-owned `0600` single-use receipt file
+/// (`<base_dir>/consent-grants/<nonce>.json`).
+pub fn write_consent_grant_receipt(
+  base_dir: &Path,
+  proof: &ElevatedConsentProof,
+) -> Result<PathBuf, String> {
+  validate_absolute_path_syntax(base_dir, "consent grants base_dir")?;
+  if !ElevatedConsentProof::is_valid_consent_nonce(&proof.consent_id) {
+    return Err("cannot persist consent receipt with invalid consent_id nonce".into());
+  }
+
+  let grants_dir = consent_grants_dir(base_dir);
+  #[cfg(unix)]
+  {
+    let mut existing = base_dir;
+    while !existing.exists() {
+      let Some(parent) = existing.parent() else {
+        break;
+      };
+      existing = parent;
+    }
+    let _ = unix_pinned::open_pinned_dir_no_symlink(existing, "consent grants base ancestor")?;
+  }
+  #[cfg(windows)]
+  {
+    let mut existing = base_dir;
+    while !existing.exists() {
+      let Some(parent) = existing.parent() else {
+        break;
+      };
+      existing = parent;
+    }
+    if !PrivilegeEscalation::verify_non_reparse_directory_chain(existing) {
+      return Err(format!(
+        "refusing consent grants base_dir with reparse ancestor: {}",
+        base_dir.display()
+      ));
+    }
+  }
+
+  crate::comms::ipc_server::ensure_private_dir_for_elevation(base_dir).map_err(|e| {
+    format!(
+      "failed securing consent base dir '{}': {e}",
+      base_dir.display()
+    )
+  })?;
+  crate::comms::ipc_server::ensure_private_dir_for_elevation(&grants_dir).map_err(|e| {
+    format!(
+      "failed securing consent grants dir '{}': {e}",
+      grants_dir.display()
+    )
+  })?;
+  #[cfg(windows)]
+  if !PrivilegeEscalation::verify_non_reparse_directory_chain(&grants_dir) {
+    return Err(format!(
+      "refusing consent grants dir with reparse component: {}",
+      grants_dir.display()
+    ));
+  }
+
+  let receipt_path = grants_dir.join(format!("{}.json", proof.consent_id));
+  let bytes = serde_json::to_vec_pretty(proof)
+    .map_err(|e| format!("failed serializing consent grant receipt: {e}"))?;
+  write_new_file_strict(&receipt_path, &bytes, "consent grant receipt")?;
+  Ok(receipt_path)
+}
+
+/// Consume and verify the caller-owned `0600` receipt file matching
+/// `expected_proof` under `<base_dir>/consent-grants/<nonce>.json`, atomically
+/// unlinking it so it can never be replayed.
+pub(crate) fn consume_consent_grant_receipt(
+  base_dir: &Path,
+  expected_proof: &ElevatedConsentProof,
+  #[cfg(unix)] expected_owner_uid: Option<libc::uid_t>,
+  #[cfg(windows)] expected_owner_sid: Option<&str>,
+) -> Result<(), String> {
+  if !ElevatedConsentProof::is_valid_consent_nonce(&expected_proof.consent_id) {
+    return Err("consent_proof contains invalid consent_id nonce".into());
+  }
+  let receipt_path =
+    consent_grants_dir(base_dir).join(format!("{}.json", expected_proof.consent_id));
+  let raw = consume_pinned_private_file(
+    &receipt_path,
+    #[cfg(unix)]
+    expected_owner_uid,
+    #[cfg(windows)]
+    expected_owner_sid,
+    MAX_CONSENT_GRANT_FILE_BYTES,
+    "consent grant receipt",
+  )?;
+  let persisted: ElevatedConsentProof =
+    serde_json::from_slice(&raw).map_err(|e| format!("invalid consent grant receipt JSON: {e}"))?;
+  if persisted != *expected_proof {
+    return Err("consent grant receipt on disk does not match IPC ElevatedConsentProof".into());
+  }
+  Ok(())
+}
+
+/// Read the caller's local `background_auto_fix_enabled` state from their own
+/// pinned non-symlinked `.justfixit/settings.json` file.
+pub(crate) fn read_caller_background_consent_for_runner(
+  base_dir_override: Option<&Path>,
+  #[cfg(unix)] caller_uid: Option<libc::uid_t>,
+  #[cfg(windows)] caller_sid: Option<&str>,
+) -> Option<LocalBackgroundConsentState> {
+  let base_dir = if let Some(dir) = base_dir_override {
+    dir.to_path_buf()
+  } else {
+    #[cfg(unix)]
+    {
+      let uid = caller_uid.unwrap_or_else(|| {
+        #[allow(unsafe_code)]
+        // SAFETY: `getuid` is a thread-safe POSIX syscall with no preconditions.
+        unsafe {
+          libc::getuid()
+        }
+      });
+      unix_pinned::home_dir_for_uid(uid)?.join(".justfixit")
+    }
+    #[cfg(windows)]
+    {
+      let profile = if let Some(sid) = caller_sid {
+        resolve_windows_profile_dir_for_sid(sid).ok().flatten()
+      } else {
+        dirs::home_dir()
+      }?;
+      profile.join(".justfixit")
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+      dirs::home_dir()?.join(".justfixit")
+    }
+  };
+
+  let settings_path = base_dir.join("settings.json");
+  let bytes = match read_caller_owned_regular_file_bounded(
+    &settings_path,
+    #[cfg(unix)]
+    caller_uid,
+    #[cfg(windows)]
+    caller_sid,
+    PinnedAccessPolicy::NoGroupWorldWrite,
+    64 * 1024,
+    "caller background auto-fix settings.json",
+  ) {
+    Ok(b) => b,
+    Err(err) => {
+      warn!(
+        path = %settings_path.display(),
+        error = %err,
+        "unable to verify caller settings.json for BackgroundTier1 consent"
+      );
+      return None;
+    }
+  };
+  crate::agent::parse_local_background_consent_bytes(&bytes)
+}
+
 /// Shared verified execution core used by BOTH Phase 1A (`--execute-signed-package`)
 /// and Phase 1B (`helper_ipc` privileged helper service), verifying `bytes`
 /// against one or more trusted Ed25519 keys (primary + validated rotation keys)
-/// and deriving the safest [`crate::agent::snapshot::BackupScope`] from the verified package metadata.
-#[allow(dead_code)]
+/// and enforcing mandatory [`ElevatedConsentProof`] binding + Decision D3 OS auth.
+#[allow(dead_code, clippy::too_many_arguments)]
 pub(crate) async fn execute_signed_package_bytes_with_keys(
   bytes: &[u8],
   expected_content_hash: &str,
   step_indices: Option<&[usize]>,
   trusted_pubkeys: &[String],
   undo_ctx: jfx_runner::UndoContext,
+  consent_proof: &ElevatedConsentProof,
+  local_auto_fix_opt_in: Option<LocalBackgroundConsentState>,
+  os_auth_prompter: &dyn OsAuthPrompter,
+  require_os_auth_for_tier3: bool,
+  now_unix: i64,
   #[cfg(unix)] caller_uid: Option<libc::uid_t>,
   #[cfg(windows)] caller_sid: Option<&str>,
 ) -> Result<ExecutionOutcome, String> {
@@ -86,6 +327,11 @@ pub(crate) async fn execute_signed_package_bytes_with_keys(
     trusted_pubkeys,
     undo_ctx,
     None,
+    consent_proof,
+    local_auto_fix_opt_in,
+    os_auth_prompter,
+    require_os_auth_for_tier3,
+    now_unix,
     #[cfg(unix)]
     caller_uid,
     #[cfg(windows)]
@@ -103,6 +349,11 @@ pub(crate) async fn execute_signed_package_bytes_with_key_and_scope(
   trusted_pubkey_hex: &str,
   undo_ctx: jfx_runner::UndoContext,
   backup_scope: Option<crate::agent::snapshot::BackupScope>,
+  consent_proof: &ElevatedConsentProof,
+  local_auto_fix_opt_in: Option<LocalBackgroundConsentState>,
+  os_auth_prompter: &dyn OsAuthPrompter,
+  require_os_auth_for_tier3: bool,
+  now_unix: i64,
   #[cfg(unix)] caller_uid: Option<libc::uid_t>,
   #[cfg(windows)] caller_sid: Option<&str>,
 ) -> Result<ExecutionOutcome, String> {
@@ -113,6 +364,11 @@ pub(crate) async fn execute_signed_package_bytes_with_key_and_scope(
     &[trusted_pubkey_hex.to_string()],
     undo_ctx,
     backup_scope,
+    consent_proof,
+    local_auto_fix_opt_in,
+    os_auth_prompter,
+    require_os_auth_for_tier3,
+    now_unix,
     #[cfg(unix)]
     caller_uid,
     #[cfg(windows)]
@@ -121,19 +377,23 @@ pub(crate) async fn execute_signed_package_bytes_with_key_and_scope(
   .await
 }
 
-/// Shared verified execution core honoring multi-key trust rotation
-/// AND optional explicit [`crate::agent::snapshot::BackupScope`].
+/// Shared verified execution core honoring multi-key trust rotation,
+/// optional explicit [`crate::agent::snapshot::BackupScope`], mandatory
+/// [`ElevatedConsentProof`] binding, and Decision D3 OS-native authorization.
 ///
 /// Security invariants:
+/// - Rejects any missing, malformed, expired, or mismatched [`ElevatedConsentProof`]
+///   fail-closed before side effects.
 /// - Always classifies the verified signed package's own metadata via
 ///   [`crate::agent::snapshot::recommend_backup_scope_for_loaded_package`] first.
-/// - When `backup_scope` is `None`, uses the package-derived `recommended_scope`.
 /// - When `pkg_rec.malware_risk` is `true`, **refuses** `Some(FullMachine)` and
 ///   `Some(TargetedFiles)` fail-closed so an unprivileged IPC caller or local
 ///   malware process can never force the `root`/`LocalSystem` helper to take a
 ///   VSS/APFS snapshot or file archive preserving malware.
 /// - Enforces local kill switch AND remote catalog revocations across EVERY
 ///   resolved base dir (machine-wide + invoking caller profile + euid home + process home).
+/// - Requires OS-native authorization via `os_auth_prompter` whenever
+///   `require_os_auth_for_tier3` is true and [`is_destructive_or_tier3_elevated`] holds.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_signed_package_bytes_with_keys_and_scope(
   bytes: &[u8],
@@ -142,6 +402,11 @@ pub(crate) async fn execute_signed_package_bytes_with_keys_and_scope(
   trusted_pubkeys: &[String],
   undo_ctx: jfx_runner::UndoContext,
   backup_scope: Option<crate::agent::snapshot::BackupScope>,
+  consent_proof: &ElevatedConsentProof,
+  local_auto_fix_opt_in: Option<LocalBackgroundConsentState>,
+  os_auth_prompter: &dyn OsAuthPrompter,
+  require_os_auth_for_tier3: bool,
+  now_unix: i64,
   #[cfg(unix)] caller_uid: Option<libc::uid_t>,
   #[cfg(windows)] caller_sid: Option<&str>,
 ) -> Result<ExecutionOutcome, String> {
@@ -155,6 +420,11 @@ pub(crate) async fn execute_signed_package_bytes_with_keys_and_scope(
     policy,
     undo_ctx,
     backup_scope,
+    consent_proof,
+    local_auto_fix_opt_in,
+    os_auth_prompter,
+    require_os_auth_for_tier3,
+    now_unix,
     #[cfg(unix)]
     caller_uid,
     #[cfg(windows)]
@@ -165,7 +435,8 @@ pub(crate) async fn execute_signed_package_bytes_with_keys_and_scope(
 
 /// Policy-aware privileged execution core enforcing
 /// [`justfixit_jfx::SignatureVerificationPolicy`] (`ADR-019`)
-/// across both legacy Ed25519 and Hybrid v2 (`ML-DSA-87 + ECDSA P-384`) packages.
+/// across both legacy Ed25519 and Hybrid v2 (`ML-DSA-87 + ECDSA P-384`) packages,
+/// mandatory [`ElevatedConsentProof`] binding, and Decision D3 OS-native confirmation.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_signed_package_bytes_with_policy(
   bytes: &[u8],
@@ -176,6 +447,11 @@ pub(crate) async fn execute_signed_package_bytes_with_policy(
   policy: justfixit_jfx::SignatureVerificationPolicy,
   undo_ctx: jfx_runner::UndoContext,
   backup_scope: Option<crate::agent::snapshot::BackupScope>,
+  consent_proof: &ElevatedConsentProof,
+  local_auto_fix_opt_in: Option<LocalBackgroundConsentState>,
+  os_auth_prompter: &dyn OsAuthPrompter,
+  require_os_auth_for_tier3: bool,
+  now_unix: i64,
   #[cfg(unix)] caller_uid: Option<libc::uid_t>,
   #[cfg(windows)] caller_sid: Option<&str>,
 ) -> Result<ExecutionOutcome, String> {
@@ -186,6 +462,41 @@ pub(crate) async fn execute_signed_package_bytes_with_policy(
     return Err(format!(
       "signed JFX package exceeds maximum size ({MAX_SIGNED_PACKAGE_BYTES} bytes)"
     ));
+  }
+
+  let expected_caller_id = canonical_caller_id_for_runner(
+    #[cfg(unix)]
+    caller_uid,
+    #[cfg(windows)]
+    caller_sid,
+  )?;
+
+  // Pre-verify proof envelope, OS caller identity, content hash binding, and
+  // step slice BEFORE kill-switch/signature work or any OS prompt.
+  consent_proof.validate_envelope(now_unix)?;
+  if !bool::from(
+    consent_proof
+      .caller_id
+      .as_bytes()
+      .ct_eq(expected_caller_id.as_bytes()),
+  ) {
+    return Err(format!(
+      "consent_proof caller_id '{}' does not match OS-verified caller '{expected_caller_id}'",
+      consent_proof.caller_id
+    ));
+  }
+  if !bool::from(
+    consent_proof
+      .expected_content_hash
+      .as_bytes()
+      .ct_eq(expected_content_hash.as_bytes()),
+  ) {
+    return Err(
+      "consent_proof expected_content_hash does not match requested expected_content_hash".into(),
+    );
+  }
+  if consent_proof.step_indices.as_deref() != step_indices {
+    return Err("consent_proof step_indices does not match requested step slice".into());
   }
 
   #[cfg(unix)]
@@ -230,8 +541,8 @@ pub(crate) async fn execute_signed_package_bytes_with_policy(
     }
   };
 
-  // Always classify the verified signed JFX package's own metadata FIRST
-  //. Never let an unprivileged IPC caller or CLI flag force a
+  // Always classify the verified signed JFX package's own metadata FIRST.
+  // Never let an unprivileged IPC caller or CLI flag force a
   // privileged `root`/`LocalSystem` runner to take a VSS/APFS snapshot or
   // local file archive of a malware/security remediation package.
   let pkg_rec = crate::agent::snapshot::recommend_backup_scope_for_loaded_package(
@@ -250,11 +561,52 @@ pub(crate) async fn execute_signed_package_bytes_with_policy(
     }
   };
 
+  let is_tier1_auto_package = is_loaded_package_tier1_auto(&loaded, &exec_plan);
+  let consent_binding = ElevatedConsentBinding {
+    proof: consent_proof.clone(),
+    expected_caller_id: expected_caller_id.clone(),
+    expected_package_id: loaded.package_id.clone(),
+    expected_content_hash: recomputed_hash,
+    expected_step_indices: step_indices.map(<[usize]>::to_vec),
+    expected_backup_scope: resolved_scope,
+    is_tier1_auto_package,
+    local_auto_fix_opt_in,
+    now_unix,
+  };
+  consent_binding.verify_detailed()?;
+
+  // Enforce Decision D3 OS-native authorization prompt for destructive or
+  // Tier-3+ elevated operations AFTER verifying all proof bindings and kill switches.
+  if require_os_auth_for_tier3 && is_destructive_or_tier3_elevated(&loaded, &exec_plan) {
+    let reason = "Tier-3 or destructive elevated operation requires OS authorization";
+    match os_auth_prompter
+      .prompt_for_elevation(&loaded.package_id, &expected_caller_id, reason)
+      .await
+    {
+      Ok(OsAuthOutcome::Authorized) => {}
+      Ok(OsAuthOutcome::Denied) => {
+        return Err(format!(
+          "OS-native authorization declined for elevated execution of '{}'",
+          loaded.package_id
+        ));
+      }
+      Err(err) => {
+        return Err(format!(
+          "OS-native authorization failed for elevated execution of '{}': {err}",
+          loaded.package_id
+        ));
+      }
+    }
+  }
+
   // Enforce local kill switch, remote catalog revocations across EVERY
   // resolved base dir (machine-wide + invoking caller profile + euid home + process home),
-  // AND the verified backup scope.
-  let mut gates = ExecutionGates::new(Some(ks_ctx.home_ks), ConsentGate::NotRequired)
-    .with_backup_scope(resolved_scope);
+  // bound ElevatedConsentProof, AND the verified backup scope.
+  let mut gates = ExecutionGates::new(
+    Some(ks_ctx.home_ks),
+    ConsentGate::elevated_binding(consent_binding),
+  )
+  .with_backup_scope(resolved_scope);
   for base_dir in ks_ctx.catalog_base_dirs {
     gates = gates.with_catalog_revocation_check(base_dir);
   }
@@ -265,6 +617,7 @@ pub(crate) async fn execute_signed_package_bytes_with_policy(
     elevated = PrivilegeEscalation::is_process_elevated(),
     sliced = step_indices.is_some(),
     backup_scope = %resolved_scope,
+    consent_id = %consent_proof.consent_id,
     "executing verified signed JFX package in privileged runner"
   );
 
@@ -277,13 +630,21 @@ pub(crate) async fn execute_signed_package_bytes_with_policy(
 }
 
 /// Elevated child entrypoint:
-/// `--execute-signed-package <pkg> --expected-content-hash <sha256:hex> --result-out <json> [--steps <csv>]`.
+/// `--execute-signed-package <pkg> --expected-content-hash <sha256:hex> --result-out <json> --consent-grant-file <grant.json> [--steps <csv>]`.
 pub async fn execute_signed_package_file(
   pkg_path: &Path,
   expected_content_hash: &str,
   result_out: &Path,
+  consent_grant_file: &Path,
 ) -> Result<ExecutionOutcome, String> {
-  execute_signed_package_file_with_steps(pkg_path, expected_content_hash, result_out, None).await
+  execute_signed_package_file_with_steps(
+    pkg_path,
+    expected_content_hash,
+    result_out,
+    consent_grant_file,
+    None,
+  )
+  .await
 }
 
 /// Elevated child entrypoint with optional 1-based pure-system `step_indices` slice.
@@ -291,26 +652,29 @@ pub async fn execute_signed_package_file_with_steps(
   pkg_path: &Path,
   expected_content_hash: &str,
   result_out: &Path,
+  consent_grant_file: &Path,
   step_indices: Option<&[usize]>,
 ) -> Result<ExecutionOutcome, String> {
   execute_signed_package_file_with_steps_and_scope(
     pkg_path,
     expected_content_hash,
     result_out,
+    consent_grant_file,
     step_indices,
     None,
   )
   .await
 }
 
-/// Elevated child entrypoint with optional `step_indices` slice and optional
-/// [`crate::agent::snapshot::BackupScope`] (`None` derives the scope from the
-/// verified signed package's own metadata via `recommend_backup_scope`),
-/// verifying against primary + validated rotation keys.
+/// Elevated child entrypoint with optional `step_indices` slice, mandatory
+/// pinned `consent_grant_file`, and optional [`crate::agent::snapshot::BackupScope`]
+/// (`None` derives the scope from the verified signed package's own metadata
+/// via `recommend_backup_scope`), verifying against primary + validated rotation keys.
 pub async fn execute_signed_package_file_with_steps_and_scope(
   pkg_path: &Path,
   expected_content_hash: &str,
   result_out: &Path,
+  consent_grant_file: &Path,
   step_indices: Option<&[usize]>,
   backup_scope: Option<crate::agent::snapshot::BackupScope>,
 ) -> Result<ExecutionOutcome, String> {
@@ -322,66 +686,87 @@ pub async fn execute_signed_package_file_with_steps_and_scope(
     pkg_path,
     expected_content_hash,
     result_out,
+    consent_grant_file,
     step_indices,
     &trusted_keys,
     backup_scope,
+    &SystemOsAuthPrompter,
+    None,
   )
   .await
 }
 
 /// Dev/test-only entrypoint parameterized by `trusted_pubkey_hex` so integration
-/// tests can verify full Ed25519 sign -> verify -> hash-bind -> profile-check ->
-/// execute round-trips without mutating process-wide environment variables.
+/// tests can verify full Ed25519 sign -> verify -> hash-bind -> consent-grant ->
+/// profile-check -> execute round-trips without mutating process-wide environment variables.
 /// Compiled out of release builds.
 #[cfg(any(test, feature = "dev"))]
 #[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
 pub async fn execute_signed_package_file_with_key_for_test(
   pkg_path: &Path,
   expected_content_hash: &str,
   result_out: &Path,
+  consent_grant_file: &Path,
   trusted_pubkey_hex: &str,
+  os_auth_prompter: &dyn OsAuthPrompter,
+  settings_base_dir_override: Option<&Path>,
 ) -> Result<ExecutionOutcome, String> {
   execute_signed_package_file_with_keys_and_scope(
     pkg_path,
     expected_content_hash,
     result_out,
+    consent_grant_file,
     None,
     &[trusted_pubkey_hex.to_string()],
     None,
+    os_auth_prompter,
+    settings_base_dir_override,
   )
   .await
 }
 
 /// Backward-compatible single-key test helper parameterized by `trusted_pubkey_hex` and `backup_scope`.
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 async fn execute_signed_package_file_with_key(
   pkg_path: &Path,
   expected_content_hash: &str,
   result_out: &Path,
+  consent_grant_file: &Path,
   step_indices: Option<&[usize]>,
   trusted_pubkey_hex: &str,
   backup_scope: Option<crate::agent::snapshot::BackupScope>,
+  os_auth_prompter: &dyn OsAuthPrompter,
 ) -> Result<ExecutionOutcome, String> {
   execute_signed_package_file_with_keys_and_scope(
     pkg_path,
     expected_content_hash,
     result_out,
+    consent_grant_file,
     step_indices,
     &[trusted_pubkey_hex.to_string()],
     backup_scope,
+    os_auth_prompter,
+    None,
   )
   .await
 }
 
-/// Inner implementation parameterized by `trusted_pubkeys`, optional `step_indices`,
-/// and optional [`crate::agent::snapshot::BackupScope`].
+/// Inner implementation parameterized by `trusted_pubkeys`, mandatory
+/// `consent_grant_file`, optional `step_indices`, optional
+/// [`crate::agent::snapshot::BackupScope`], and injectable `OsAuthPrompter`.
+#[allow(clippy::too_many_arguments)]
 async fn execute_signed_package_file_with_keys_and_scope(
   pkg_path: &Path,
   expected_content_hash: &str,
   result_out: &Path,
+  consent_grant_file: &Path,
   step_indices: Option<&[usize]>,
   trusted_pubkeys: &[String],
   backup_scope: Option<crate::agent::snapshot::BackupScope>,
+  os_auth_prompter: &dyn OsAuthPrompter,
+  settings_base_dir_override: Option<&Path>,
 ) -> Result<ExecutionOutcome, String> {
   if !PrivilegeEscalation::is_valid_sha256_content_hash(expected_content_hash) {
     return Err("invalid --expected-content-hash format".into());
@@ -396,7 +781,7 @@ async fn execute_signed_package_file_with_keys_and_scope(
   let staging_owner_sid = windows_pinned::prevalidate_result_out(result_out)?;
 
   // 2. Enforce machine-wide + invoking-user + current-user kill switches fail-closed
-  //    BEFORE reading the staged package.
+  //    BEFORE reading any staged payload or consent grant file.
   #[cfg(unix)]
   let _ = check_elevated_kill_switches(staging_owner_uid)?;
   #[cfg(windows)]
@@ -404,7 +789,60 @@ async fn execute_signed_package_file_with_keys_and_scope(
   #[cfg(not(any(unix, windows)))]
   let _ = check_elevated_kill_switches()?;
 
-  // 3. Read bounded regular non-reparse package file and execute through shared verified core.
+  // 3. Enforce that `--consent-grant-file` lives in the exact same staging
+  //    directory as `--result-out` before consuming it, so Phase 1A can never
+  //    be abused to unlink arbitrary caller-owned `.json` files elsewhere.
+  let out_parent = result_out
+    .parent()
+    .ok_or_else(|| "result_out must have a parent staging directory".to_string())?;
+  let grant_parent = consent_grant_file
+    .parent()
+    .ok_or_else(|| "consent_grant_file must have a parent staging directory".to_string())?;
+  let same_parent = match (out_parent.canonicalize(), grant_parent.canonicalize()) {
+    (Ok(a), Ok(b)) => a == b,
+    _ => out_parent == grant_parent,
+  };
+  if !same_parent {
+    return Err("refusing --consent-grant-file outside the --result-out staging directory".into());
+  }
+
+  // Consume single-use caller-owned `0600` consent grant receipt via pinned
+  // non-symlink I/O (atomically unlinking it before executing).
+  let grant_bytes = consume_pinned_private_file(
+    consent_grant_file,
+    #[cfg(unix)]
+    Some(staging_owner_uid),
+    #[cfg(windows)]
+    Some(staging_owner_sid.as_str()),
+    MAX_CONSENT_GRANT_FILE_BYTES,
+    "consent grant file",
+  )?;
+  let consent_proof: ElevatedConsentProof = serde_json::from_slice(&grant_bytes)
+    .map_err(|e| format!("invalid consent grant file JSON: {e}"))?;
+
+  let local_auto_fix_opt_in = if matches!(
+    consent_proof.mode,
+    ElevatedConsentMode::BackgroundTier1 { .. }
+  ) {
+    read_caller_background_consent_for_runner(
+      settings_base_dir_override,
+      #[cfg(unix)]
+      Some(staging_owner_uid),
+      #[cfg(windows)]
+      Some(staging_owner_sid.as_str()),
+    )
+  } else {
+    None
+  };
+
+  // When already elevated through Phase 1A (`execute_self_elevated`), the OS
+  // native UAC / `osascript` authorization prompt already ran at child spawn.
+  // When running unelevated (e.g. unit tests / unprompted spawn), enforce OS auth
+  // via `os_auth_prompter` for Tier-3/destructive packages.
+  let require_os_auth_for_tier3 = !PrivilegeEscalation::is_process_elevated();
+  let now_unix = chrono::Utc::now().timestamp();
+
+  // 4. Read bounded regular non-reparse package file and execute through shared verified core.
   let bytes = read_regular_file_bounded(pkg_path, MAX_SIGNED_PACKAGE_BYTES, "signed JFX package")?;
   #[cfg(unix)]
   let outcome = execute_signed_package_bytes_with_keys_and_scope(
@@ -414,6 +852,11 @@ async fn execute_signed_package_file_with_keys_and_scope(
     trusted_pubkeys,
     jfx_runner::UndoContext::default(),
     backup_scope,
+    &consent_proof,
+    local_auto_fix_opt_in,
+    os_auth_prompter,
+    require_os_auth_for_tier3,
+    now_unix,
     Some(staging_owner_uid),
   )
   .await?;
@@ -425,6 +868,11 @@ async fn execute_signed_package_file_with_keys_and_scope(
     trusted_pubkeys,
     jfx_runner::UndoContext::default(),
     backup_scope,
+    &consent_proof,
+    local_auto_fix_opt_in,
+    os_auth_prompter,
+    require_os_auth_for_tier3,
+    now_unix,
     Some(staging_owner_sid.as_str()),
   )
   .await?;
@@ -436,6 +884,11 @@ async fn execute_signed_package_file_with_keys_and_scope(
     trusted_pubkeys,
     jfx_runner::UndoContext::default(),
     backup_scope,
+    &consent_proof,
+    local_auto_fix_opt_in,
+    os_auth_prompter,
+    require_os_auth_for_tier3,
+    now_unix,
   )
   .await?;
 
@@ -479,7 +932,14 @@ fn create_private_staging_dir() -> Result<StagingDirGuard, String> {
   }
   #[cfg(windows)]
   {
-    if !PrivilegeEscalation::verify_non_reparse_directory_chain(&root) {
+    let mut existing = root.as_path();
+    while !existing.exists() {
+      let Some(parent) = existing.parent() else {
+        break;
+      };
+      existing = parent;
+    }
+    if !PrivilegeEscalation::verify_non_reparse_directory_chain(existing) {
       return Err(format!(
         "refusing elevated staging root with symlink/reparse ancestor: {}",
         root.display()
@@ -587,9 +1047,63 @@ fn prepare_verified_delegation_payload(loaded: &LoadedPackage) -> Option<(Vec<u8
   Some((pkg_bytes, expected_hash))
 }
 
-/// Phase 1A fallback: stage verified `pkg_bytes` in a private non-reparse dir
-/// and run ONE elevated `--execute-signed-package` invocation (optionally
-/// scoped to `step_indices` via `--steps`).
+fn consent_proof_for_gates(
+  gates: &ExecutionGates,
+  loaded: &LoadedPackage,
+  plan: &JfxExecutionPlan,
+  expected_hash: String,
+  step_indices: Option<Vec<usize>>,
+) -> Result<ElevatedConsentProof, ExecutorError> {
+  match gates.consent() {
+    ConsentGate::Token { expected, provided } => {
+      if expected.is_empty()
+        || provided.is_empty()
+        || expected.len() != provided.len()
+        || !bool::from(expected.as_bytes().ct_eq(provided.as_bytes()))
+      {
+        return Err(ExecutorError::ConsentInvalid);
+      }
+      let caller_id = canonical_caller_id_current()?;
+      Ok(ElevatedConsentProof::mint_interactive(
+        caller_id,
+        loaded.package_id.clone(),
+        expected_hash,
+        step_indices,
+        gates.backup_scope(),
+        format!("jfx:{}", loaded.package_id),
+        ElevatedConsentProof::sha384_hex(provided),
+      ))
+    }
+    ConsentGate::BackgroundTier1 {
+      policy_version,
+      consent_at,
+    } => {
+      if !is_loaded_package_tier1_auto(loaded, plan)
+        || policy_version.trim().is_empty()
+        || chrono::DateTime::parse_from_rfc3339(consent_at.trim()).is_err()
+      {
+        return Err(ExecutorError::ConsentInvalid);
+      }
+      let caller_id = canonical_caller_id_current()?;
+      Ok(ElevatedConsentProof::mint_background_tier1(
+        caller_id,
+        loaded.package_id.clone(),
+        expected_hash,
+        step_indices,
+        gates.backup_scope(),
+        policy_version.clone(),
+        consent_at.clone(),
+      ))
+    }
+    ConsentGate::DryRunPreview | ConsentGate::ElevatedBinding(_) => {
+      Err(ExecutorError::ConsentInvalid)
+    }
+  }
+}
+
+/// Phase 1A fallback: stage verified `pkg_bytes` and single-use `consent_proof`
+/// in a private non-reparse dir and run ONE elevated `--execute-signed-package`
+/// invocation (optionally scoped to `step_indices` via `--steps`).
 #[cfg(any(windows, target_os = "macos"))]
 async fn delegate_via_one_shot_child(
   package_id: &str,
@@ -597,6 +1111,7 @@ async fn delegate_via_one_shot_child(
   expected_hash: String,
   step_indices: Option<&[usize]>,
   backup_scope: crate::agent::snapshot::BackupScope,
+  consent_proof: &ElevatedConsentProof,
 ) -> Option<Result<ExecutionOutcome, ExecutorError>> {
   let staging = match create_private_staging_dir() {
     Ok(s) => s,
@@ -608,8 +1123,25 @@ async fn delegate_via_one_shot_child(
 
   let pkg_path = staging.0.join("package.jfx");
   let result_out = staging.0.join("result.json");
+  let grant_path = staging.0.join("consent-grant.json");
   if let Err(e) = write_new_file_strict(&pkg_path, pkg_bytes, "staged signed package") {
     warn!(error = %e, "failed to stage signed package for one-shot elevation");
+    return Some(Err(ExecutorError::StepFailed {
+      step: 0,
+      message: e,
+    }));
+  }
+  let grant_bytes = match serde_json::to_vec_pretty(consent_proof) {
+    Ok(b) => b,
+    Err(e) => {
+      return Some(Err(ExecutorError::StepFailed {
+        step: 0,
+        message: format!("failed serializing consent grant proof: {e}"),
+      }));
+    }
+  };
+  if let Err(e) = write_new_file_strict(&grant_path, &grant_bytes, "staged consent grant") {
+    warn!(error = %e, "failed to stage consent grant for one-shot elevation");
     return Some(Err(ExecutorError::StepFailed {
       step: 0,
       message: e,
@@ -623,6 +1155,8 @@ async fn delegate_via_one_shot_child(
     expected_hash,
     "--result-out".to_string(),
     result_out.to_string_lossy().into_owned(),
+    "--consent-grant-file".to_string(),
+    grant_path.to_string_lossy().into_owned(),
   ];
   if let Some(steps) = step_indices {
     let csv = steps
@@ -672,18 +1206,48 @@ async fn delegate_via_one_shot_child(
   }
 }
 
+async fn execute_via_helper_with_receipt(
+  helper: &crate::agent::helper_ipc::HelperClient,
+  pkg_json: String,
+  expected_hash: String,
+  step_indices: Option<Vec<usize>>,
+  backup_scope: crate::agent::snapshot::BackupScope,
+  consent_proof: ElevatedConsentProof,
+) -> Result<ExecutionOutcome, String> {
+  let base_dir = dirs::home_dir()
+    .map(|h| h.join(".justfixit"))
+    .ok_or_else(|| "cannot resolve user home directory for consent grant receipt".to_string())?;
+  let receipt_path = write_consent_grant_receipt(&base_dir, &consent_proof)?;
+  let res = helper
+    .execute_signed_package_with_scope(
+      pkg_json,
+      expected_hash,
+      step_indices,
+      backup_scope,
+      consent_proof,
+    )
+    .await;
+  if res.is_err() {
+    let _ = std::fs::remove_file(&receipt_path);
+  }
+  res
+}
+
 /// Attempt to delegate a pure-system, production-signed Wire JFX package:
 /// 1. **Phase 1B Privileged Helper** (`\\.\pipe\justfixit-helper-system` /
-///    `/var/run/justfixit/helper.sock`) — **0 prompts** when installed.
+///    `/var/run/justfixit/helper.sock`) — **0 prompts** for Tier-1/non-destructive
+///    fixes when installed (on macOS, Tier-3/destructive fixes also pop a single
+///    OS-native SecurityAgent prompt inside the helper).
 /// 2. **Phase 1A One-Shot Elevated Child** (`--execute-signed-package`) —
-///    **1 prompt** total on portable installs with trusted install dir.
+///    **1 prompt** total on portable installs (and for Tier-3/destructive on Windows
+///    where Session-0 `LocalSystem` helper cannot show interactive UAC).
 ///
 /// Returns `None` when delegation is not applicable so the caller proceeds
 /// normally in-process.
 pub async fn try_delegate_elevated_execution(
   loaded: &LoadedPackage,
   plan: &JfxExecutionPlan,
-  backup_scope: crate::agent::snapshot::BackupScope,
+  gates: &ExecutionGates,
 ) -> Option<Result<ExecutionOutcome, ExecutorError>> {
   if PrivilegeEscalation::is_process_elevated() {
     return None;
@@ -703,39 +1267,65 @@ pub async fn try_delegate_elevated_execution(
   }
 
   let (pkg_bytes, expected_hash) = prepare_verified_delegation_payload(loaded)?;
+  let backup_scope = gates.backup_scope();
+  let consent_proof =
+    match consent_proof_for_gates(gates, loaded, plan, expected_hash.clone(), None) {
+      Ok(p) => p,
+      Err(e) => return Some(Err(e)),
+    };
 
-  // 1. Phase 1B: Try the installed Privileged Helper first (0 UAC / 0 macOS prompts).
-  // Never delegate non-FullMachine scopes to a pre- helper that
-  //    would silently drop `backup_scope` and create a full-volume snapshot.
-  if let Some(helper) = crate::agent::helper_ipc::HelperClient::system()
-    && let Some(supports_scope) = helper.probe_backup_scope_support().await
+  let destructive_or_tier3 = is_destructive_or_tier3_elevated(loaded, plan);
+  // Decision D3: Privileged background helpers (macOS LaunchDaemon running as root
+  // outside the user session, Windows Session-0 LocalSystem, and Linux
+  // NoNewPrivileges systemd) must never run Tier-3/destructive fixes silently.
+  // Route Tier-3/destructive fixes on Windows and macOS to Phase 1A (single
+  // native UAC / SecurityAgent Touch ID prompt) and on Linux to per-step pkexec.
+  let allow_helper_ipc = !destructive_or_tier3;
+
+  // 1. Phase 1B: Try the installed Privileged Helper first.
+  // Never delegate non-FullMachine scopes to a pre-backup_scope helper, and
+  // never delegate to a legacy helper lacking `requires_consent_proof`.
+  if allow_helper_ipc
+    && let Some(helper) = crate::agent::helper_ipc::HelperClient::system()
+    && let Some((supports_scope, requires_consent)) = helper.probe_capabilities().await
   {
-    if backup_scope == crate::agent::snapshot::BackupScope::FullMachine || supports_scope {
+    if requires_consent
+      && (backup_scope == crate::agent::snapshot::BackupScope::FullMachine || supports_scope)
+    {
       let pkg_json = String::from_utf8(pkg_bytes).ok()?;
       info!(
         package_id = %loaded.package_id,
         admin_steps = profile.admin_steps,
         backup_scope = %backup_scope,
-        "delegating pure-system signed JFX package to installed privileged helper (0 prompts)"
+        destructive_or_tier3,
+        "delegating pure-system signed JFX package to installed privileged helper"
       );
       return Some(
-        helper
-          .execute_signed_package_with_scope(pkg_json, expected_hash, None, backup_scope)
-          .await
-          .map_err(|message| ExecutorError::StepFailed { step: 0, message }),
+        execute_via_helper_with_receipt(
+          &helper,
+          pkg_json,
+          expected_hash,
+          None,
+          backup_scope,
+          consent_proof,
+        )
+        .await
+        .map_err(|message| ExecutorError::StepFailed { step: 0, message }),
       );
     }
     warn!(
       package_id = %loaded.package_id,
       backup_scope = %backup_scope,
-      "installed privileged helper predates backup_scope support; bypassing helper to prevent silent full-machine snapshot"
+      requires_consent,
+      supports_scope,
+      "installed privileged helper lacks required consent_proof or backup_scope support; bypassing helper"
     );
   }
 
   // 2. Phase 1A fallback: one-shot elevated child (Windows / macOS only).
   #[cfg(not(any(windows, target_os = "macos")))]
   {
-    let _ = (pkg_bytes, expected_hash, backup_scope);
+    let _ = (pkg_bytes, expected_hash, backup_scope, consent_proof);
     None
   }
   #[cfg(any(windows, target_os = "macos"))]
@@ -763,6 +1353,7 @@ pub async fn try_delegate_elevated_execution(
       expected_hash,
       None,
       backup_scope,
+      &consent_proof,
     )
     .await
   }
@@ -865,24 +1456,43 @@ pub async fn try_execute_split_transactions(
   let segments = plan_split_transactions(plan)?;
   let (pkg_bytes, expected_hash) = prepare_verified_delegation_payload(loaded)?;
 
+  let any_system_destructive_or_tier3 = segments.iter().any(|seg| match seg {
+    TransactionSegment::SystemBatch(indices) => {
+      let Ok(sliced) = validate_and_slice_signed_plan(plan, indices) else {
+        return true;
+      };
+      is_destructive_or_tier3_elevated(loaded, &sliced)
+    }
+    TransactionSegment::UserLocal(_) => false,
+  });
+  let allow_helper_ipc = !any_system_destructive_or_tier3;
+
   let helper = crate::agent::helper_ipc::HelperClient::system();
-  let helper_ready = match &helper {
-    Some(h) => match h.probe_backup_scope_support().await {
-      Some(true) => true,
-      Some(false) if gates.backup_scope() == crate::agent::snapshot::BackupScope::FullMachine => {
-        true
-      }
-      Some(false) => {
-        warn!(
-          package_id = %loaded.package_id,
-          backup_scope = %gates.backup_scope(),
-          "installed privileged helper predates backup_scope support; skipping helper for split transaction"
-        );
-        false
-      }
+  let helper_ready = if allow_helper_ipc {
+    match &helper {
+      Some(h) => match h.probe_capabilities().await {
+        Some((true, true)) => true,
+        Some((false, true))
+          if gates.backup_scope() == crate::agent::snapshot::BackupScope::FullMachine =>
+        {
+          true
+        }
+        Some((supports_scope, requires_consent)) => {
+          warn!(
+            package_id = %loaded.package_id,
+            backup_scope = %gates.backup_scope(),
+            supports_scope,
+            requires_consent,
+            "installed privileged helper lacks required consent_proof or backup_scope support; skipping helper for split transaction"
+          );
+          false
+        }
+        None => false,
+      },
       None => false,
-    },
-    None => false,
+    }
+  } else {
+    false
   };
 
   #[cfg(any(windows, target_os = "macos"))]
@@ -918,6 +1528,7 @@ pub async fn try_execute_split_transactions(
         let local_steps: Vec<_> = indices.iter().map(|&i| plan.steps[i - 1].clone()).collect();
         let local_plan = JfxExecutionPlan {
           package_id: plan.package_id.clone(),
+          pre_flight: Vec::new(),
           steps: local_steps,
           rollback_steps: Vec::new(),
           verify_criteria: Vec::new(),
@@ -932,6 +1543,23 @@ pub async fn try_execute_split_transactions(
         .await
       }
       TransactionSegment::SystemBatch(indices) => {
+        let sliced_plan = match validate_and_slice_signed_plan(plan, &indices) {
+          Ok(p) => p,
+          Err(message) => {
+            return Some(Err(ExecutorError::StepFailed { step: 0, message }));
+          }
+        };
+        let seg_proof = match consent_proof_for_gates(
+          gates,
+          loaded,
+          &sliced_plan,
+          expected_hash.clone(),
+          Some(indices.clone()),
+        ) {
+          Ok(p) => p,
+          Err(e) => return Some(Err(e)),
+        };
+
         if helper_ready && let Some(ref h) = helper {
           let Ok(pkg_json) = String::from_utf8(pkg_bytes.clone()) else {
             return Some(Err(ExecutorError::StepFailed {
@@ -939,11 +1567,13 @@ pub async fn try_execute_split_transactions(
               message: "signed package payload is not valid UTF-8".into(),
             }));
           };
-          h.execute_signed_package_with_scope(
+          execute_via_helper_with_receipt(
+            h,
             pkg_json,
             expected_hash.clone(),
             Some(indices),
             gates.backup_scope(),
+            seg_proof,
           )
           .await
           .map_err(|message| ExecutorError::StepFailed { step: 0, message })
@@ -956,6 +1586,7 @@ pub async fn try_execute_split_transactions(
               expected_hash.clone(),
               Some(&indices),
               gates.backup_scope(),
+              &seg_proof,
             )
             .await
             {
@@ -968,7 +1599,7 @@ pub async fn try_execute_split_transactions(
           }
           #[cfg(not(any(windows, target_os = "macos")))]
           {
-            let _ = indices;
+            let _ = (indices, seg_proof);
             Err(ExecutorError::StepFailed {
               step: 0,
               message: "privileged helper unavailable during split-transaction execution".into(),

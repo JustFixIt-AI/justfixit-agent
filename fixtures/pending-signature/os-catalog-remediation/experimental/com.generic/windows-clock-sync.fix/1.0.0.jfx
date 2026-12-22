@@ -1,0 +1,114 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.windows-clock-sync.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Wrong System Clock & Automatic Time Sync",
+    "description": "Enables automatic startup and restarts the Windows Time service (W32Time) so Windows stays synchronized with network time servers. Fixes drifting system clocks, wrong time after sleep or dual-booting, and HTTPS certificate or login errors caused by clock skew.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "clock",
+      "time",
+      "time-sync",
+      "ntp",
+      "w32time",
+      "ssl",
+      "certificate"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_SERVICE status 'W32Time' == 'stopped'"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Enabling and restarting Windows Time (W32Time) service'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "ENABLE_SERVICE 'W32Time'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "RESTART_SERVICE 'W32Time'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "VERIFY CHECK_SERVICE status 'W32Time' == 'running' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Windows Time service is enabled and running'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'W32Time' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Automatic Windows Time synchronization is now active.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'W32Time'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete - Windows Time service started'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'W32Time' == 'running'"
+    ],
+    "timeout_minutes": 3,
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_SERVICE status 'W32Time' == 'running'",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

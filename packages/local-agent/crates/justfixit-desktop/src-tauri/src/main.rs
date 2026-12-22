@@ -30,6 +30,7 @@ mod catalog;
 mod commands;
 mod consent;
 mod ipc;
+mod kid_mode;
 mod liveness;
 mod logging;
 mod manifest;
@@ -454,6 +455,25 @@ fn show_result(app: &tauri::AppHandle, title: &str, message: &str) {
   app.dialog().message(message).title(title).show(|_| {});
 }
 
+fn wrap_kid_mode_gate<R: tauri::Runtime, F>(
+  inner: F,
+) -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static
+where
+  F: Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static,
+{
+  move |invoke: tauri::ipc::Invoke<R>| {
+    use tauri::Manager;
+    let cmd = invoke.message.command();
+    let webview = invoke.message.webview();
+    let kid_state = webview.state::<kid_mode::KidModeState>();
+    if let Err(reason) = kid_state.enforce_tauri_command_allowed(cmd) {
+      invoke.resolver.reject(reason);
+      return true;
+    }
+    inner(invoke)
+  }
+}
+
 #[allow(clippy::too_many_lines)] // linear app wiring; splitting it hides the startup order
 fn main() {
   // WebKitGTK only (Linux): its GPU compositing path is a known source of
@@ -535,9 +555,17 @@ fn main() {
   // is inherited cleanly without requiring a separate TCC grant for `~/.justfixit/bin`.
   let binary_path = resolve_agent_binary_path(&justfixit_dir, agent_file);
 
+  let kid_mode_state = kid_mode::KidModeState::in_dir(&justfixit_dir);
+  let kid_mode_locked_at_boot = kid_mode_state.0.is_locked();
+  if kid_mode_locked_at_boot {
+    bootstrap_state.manager.mark_ready_for_kid_mode();
+  }
+
   let agent_state = AgentState {
     ipc: AgentIpc::new(socket_path.clone()),
-    process: Mutex::new(AgentProcess::new(binary_path, socket_path)),
+    process: Mutex::new(
+      AgentProcess::new(binary_path, socket_path).with_kid_mode(kid_mode_state.0.clone()),
+    ),
   };
 
   let auth_state = auth::AuthState::new();
@@ -579,9 +607,12 @@ fn main() {
       Ok(())
     })
     .on_menu_event(|app, event| {
+      use tauri::Manager;
       match event.id().as_ref() {
         "support" => {
-          let _ = open::that("https://justfixit.ai/contact");
+          if !app.state::<kid_mode::KidModeState>().0.is_locked() {
+            let _ = open::that("https://justfixit.ai/contact");
+          }
         }
         "check_updates" => {
           let handle = app.clone();
@@ -673,8 +704,9 @@ fn main() {
     .manage(auth_state)
     .manage(remote_config_state)
     .manage(privacy_cleaner_state)
+    .manage(kid_mode_state)
     .manage(webview_guard::FrontendReady::default())
-    .invoke_handler(tauri::generate_handler![
+    .invoke_handler(wrap_kid_mode_gate(tauri::generate_handler![
       commands::get_health,
       commands::diagnose,
       commands::scan_category,
@@ -708,12 +740,22 @@ fn main() {
       billing::open_pricing_page,
       consent::save_consent,
       consent::get_consent,
+      kid_mode::kid_mode_status,
+      kid_mode::kid_mode_enroll,
+      kid_mode::kid_mode_set_pin,
+      kid_mode::kid_mode_unlock,
+      kid_mode::kid_mode_lock,
+      kid_mode::kid_mode_disable,
+      kid_mode::kid_mode_record_activity,
+      kid_mode::kid_mode_get_activity,
+      kid_mode::kid_mode_delete_data,
       outcome::record_fix_outcome,
       permissions::get_permission_status,
       permissions::open_system_settings,
       privacy_cleaner::privacy_cleaner_propose,
       privacy_cleaner::privacy_cleaner_execute,
       privacy_cleaner::privacy_cleaner_vault_summary,
+      privacy_cleaner::privacy_cleaner_list_vault_entries,
       privacy_cleaner::privacy_cleaner_restore,
       remote_config::get_remote_config,
       settings::get_egress_flags,
@@ -721,7 +763,7 @@ fn main() {
       settings::update_settings,
       telemetry::telemetry_enabled,
       webview_guard::frontend_ready,
-    ])
+    ]))
     .on_window_event(|window, event| {
       if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         api.prevent_close();

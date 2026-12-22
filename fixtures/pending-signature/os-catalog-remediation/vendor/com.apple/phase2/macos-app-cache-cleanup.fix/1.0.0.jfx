@@ -1,0 +1,91 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.storage.clear-app-caches",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clear Application Caches",
+    "description": "Apps save temporary files to speed up loading, but these pile up and waste gigabytes of space. This fix selectively clears user caches while preserving iCloud sync caches (CloudKit, com.apple.cloudd). Apps rebuild their caches on next launch.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "disk",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "cache",
+      "storage",
+      "disk-space",
+      "cleanup",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_DISK free '/' 10 == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Reclaiming space from user temporary and thumbnail caches'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_DISK space '/' 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "CLEAR_THUMBNAIL_CACHE",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "CHECK_DISK space '/' 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "LOG 'User application temporary caches cleared.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Caches rebuild automatically on app launch.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists '/System/Library/CoreServices/SystemVersion.plist' == true",
+      "CHECK_DISK space '/' 5 == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_DISK space '/' 5 == true",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 3
+  }
+}

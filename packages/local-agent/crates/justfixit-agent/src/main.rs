@@ -139,6 +139,7 @@ enum CliMode {
     pkg_path: PathBuf,
     expected_content_hash: String,
     result_out: PathBuf,
+    consent_grant_file: PathBuf,
     steps: Option<Vec<usize>>,
     /// Explicit `--backup-scope` override; `None` defers to the verified signed
     /// package's own `recommend_backup_scope` classification.
@@ -155,6 +156,7 @@ fn parse_args_from(args: &[String]) -> Result<CliArgs, String> {
   let mut signed_pkg: Option<PathBuf> = None;
   let mut expected_content_hash: Option<String> = None;
   let mut result_out: Option<PathBuf> = None;
+  let mut consent_grant_file: Option<PathBuf> = None;
   let mut steps_csv: Option<String> = None;
   let mut backup_scope_raw: Option<String> = None;
   let mut dry_run = false;
@@ -232,6 +234,13 @@ fn parse_args_from(args: &[String]) -> Result<CliArgs, String> {
         }
         result_out = Some(PathBuf::from(&args[i]));
       }
+      "--consent-grant-file" => {
+        i += 1;
+        if i >= args.len() {
+          return Err("--consent-grant-file requires a path argument".into());
+        }
+        consent_grant_file = Some(PathBuf::from(&args[i]));
+      }
       "--steps" => {
         i += 1;
         if i >= args.len() {
@@ -280,6 +289,7 @@ fn parse_args_from(args: &[String]) -> Result<CliArgs, String> {
     signed_pkg,
     expected_content_hash,
     result_out,
+    consent_grant_file,
     steps_csv.as_deref(),
     backup_scope_raw.as_deref(),
     fix_file,
@@ -297,6 +307,7 @@ fn resolve_cli_mode(
   signed_pkg: Option<PathBuf>,
   expected_content_hash: Option<String>,
   result_out: Option<PathBuf>,
+  consent_grant_file: Option<PathBuf>,
   steps_csv: Option<&str>,
   backup_scope_raw: Option<&str>,
   fix_file: Option<PathBuf>,
@@ -305,8 +316,8 @@ fn resolve_cli_mode(
   explicit_mode: Option<CliMode>,
   has_ipc: bool,
 ) -> Result<CliMode, String> {
-  match (signed_pkg, expected_content_hash, result_out) {
-    (Some(pkg_path), Some(expected_hash), Some(out_path)) => {
+  match (signed_pkg, expected_content_hash, result_out, consent_grant_file) {
+    (Some(pkg_path), Some(expected_hash), Some(out_path), Some(grant_path)) => {
       if fix_file.is_some()
         || trusted_key.is_some()
         || dry_run
@@ -332,11 +343,12 @@ fn resolve_cli_mode(
         pkg_path,
         expected_content_hash: expected_hash,
         result_out: out_path,
+        consent_grant_file: grant_path,
         steps,
         backup_scope,
       })
     }
-    (None, None, None) => {
+    (None, None, None, None) => {
       if steps_csv.is_some() {
         return Err("--steps requires --execute-signed-package".into());
       }
@@ -388,7 +400,7 @@ fn resolve_cli_mode(
       }
     }
     _ => Err(
-      "--execute-signed-package, --expected-content-hash, and --result-out must be supplied together"
+      "--execute-signed-package, --expected-content-hash, --result-out, and --consent-grant-file must be supplied together"
         .into(),
     ),
   }
@@ -445,6 +457,7 @@ async fn main() -> ExitCode {
       ref pkg_path,
       ref expected_content_hash,
       ref result_out,
+      ref consent_grant_file,
       ref steps,
       backup_scope,
     } => {
@@ -456,6 +469,7 @@ async fn main() -> ExitCode {
         pkg_path,
         expected_content_hash,
         result_out,
+        consent_grant_file,
         steps.as_deref(),
         backup_scope,
       )
@@ -577,6 +591,7 @@ async fn main() -> ExitCode {
       pkg_path,
       expected_content_hash,
       result_out,
+      consent_grant_file,
       steps,
       backup_scope,
     } => {
@@ -584,6 +599,7 @@ async fn main() -> ExitCode {
         &pkg_path,
         &expected_content_hash,
         &result_out,
+        &consent_grant_file,
         steps.as_deref(),
         backup_scope,
       )
@@ -701,11 +717,68 @@ fn run_fix_file_dry_run(path: &std::path::Path, trusted_key: Option<&str>) -> Ex
     }
   }
 
+  if !report.signature_verified {
+    eprintln!(
+      "warning: package signature NOT verified ({}); this preview is for an untrusted package and is reported as valid: false",
+      report
+        .signature_error
+        .as_deref()
+        .unwrap_or("no trusted key matched")
+    );
+  }
+
   if report.valid {
     ExitCode::SUCCESS
   } else {
     ExitCode::FAILURE
   }
+}
+
+/// Environment variable that must be exactly `1` before `--fix-file` without
+/// `--dry-run` may execute a package with an ephemeral dev keypair.
+#[cfg(any(debug_assertions, test, feature = "dev"))]
+const DEV_ALLOW_UNSIGNED_EXECUTE_ENV: &str = "JUSTFIXIT_DEV_ALLOW_UNSIGNED_EXECUTE";
+
+/// Phrase the operator must type on an interactive terminal to confirm.
+#[cfg(any(debug_assertions, test, feature = "dev"))]
+const DEV_UNSIGNED_EXECUTE_CONFIRMATION: &str = "execute unsigned";
+
+/// Runtime opt-in for the developer-only unsigned execution path.
+///
+/// The `dev` cargo feature alone is not enough: Cargo unifies it into the
+/// binary whenever a test target of this crate is built. Execution therefore
+/// also requires `JUSTFIXIT_DEV_ALLOW_UNSIGNED_EXECUTE=1` and a typed
+/// confirmation on an interactive terminal. Fails closed otherwise.
+#[cfg(any(debug_assertions, test, feature = "dev"))]
+fn confirm_dev_unsigned_execute(
+  env_value: Option<&str>,
+  stdin_is_terminal: bool,
+  path: &std::path::Path,
+  input: &mut dyn std::io::BufRead,
+  prompt: &mut dyn std::io::Write,
+) -> Result<(), String> {
+  if env_value != Some("1") {
+    return Err(format!(
+      "--fix-file without --dry-run executes the package for real with a throw-away signing key and no consent or kill-switch checks; refusing because {DEV_ALLOW_UNSIGNED_EXECUTE_ENV}=1 is not set (pass --dry-run to preview safely)"
+    ));
+  }
+  if !stdin_is_terminal {
+    return Err(
+      "--fix-file without --dry-run requires an interactive terminal to confirm; refusing (pass --dry-run to preview safely)"
+        .into(),
+    );
+  }
+  let _ = write!(
+    prompt,
+    "WARNING: this will EXECUTE {} on this machine, re-signed with a throw-away key, with no consent or kill-switch checks.\nType '{DEV_UNSIGNED_EXECUTE_CONFIRMATION}' to continue: ",
+    path.display()
+  );
+  let _ = prompt.flush();
+  let mut answer = String::new();
+  if input.read_line(&mut answer).is_err() || answer.trim() != DEV_UNSIGNED_EXECUTE_CONFIRMATION {
+    return Err("confirmation not given; nothing was executed".into());
+  }
+  Ok(())
 }
 
 /// Load and execute a single JFX package, then exit.
@@ -715,6 +788,24 @@ fn run_fix_file_dry_run(path: &std::path::Path, trusted_key: Option<&str>) -> Ex
 /// runs end-to-end, including real Ed25519 verification.
 #[cfg(any(debug_assertions, test, feature = "dev"))]
 async fn run_fix_file(path: &std::path::Path, dry_run: bool) -> ExitCode {
+  if !dry_run {
+    use std::io::IsTerminal;
+    let env_value = std::env::var(DEV_ALLOW_UNSIGNED_EXECUTE_ENV).ok();
+    let stdin = std::io::stdin();
+    let confirmed = confirm_dev_unsigned_execute(
+      env_value.as_deref(),
+      stdin.is_terminal(),
+      path,
+      &mut stdin.lock(),
+      &mut std::io::stderr(),
+    );
+    if let Err(reason) = confirmed {
+      error!(reason = %reason, "refusing --fix-file without --dry-run");
+      eprintln!("error: {reason}");
+      return ExitCode::FAILURE;
+    }
+  }
+
   tracing::warn!("using ephemeral dev keypair — real signature verification is not configured");
 
   info!(
@@ -842,6 +933,7 @@ async fn run_execute_signed_package(
   pkg_path: &std::path::Path,
   expected_content_hash: &str,
   result_out: &std::path::Path,
+  consent_grant_file: &std::path::Path,
   steps: Option<&[usize]>,
   backup_scope: Option<agent::snapshot::BackupScope>,
 ) -> ExitCode {
@@ -849,6 +941,7 @@ async fn run_execute_signed_package(
     pkg_path,
     expected_content_hash,
     result_out,
+    consent_grant_file,
     steps,
     backup_scope,
   )
@@ -929,14 +1022,17 @@ mod tests {
       valid_hash.clone(),
       sv("--result-out"),
       sv("/tmp/run/result.json"),
+      sv("--consent-grant-file"),
+      sv("/tmp/run/consent-grant.json"),
     ])
-    .expect("valid signed-package triple");
+    .expect("valid signed-package quadruple");
     assert_eq!(
       ok.mode,
       CliMode::ExecuteSignedPackage {
         pkg_path: PathBuf::from("/tmp/run/package.jfx"),
         expected_content_hash: valid_hash.clone(),
         result_out: PathBuf::from("/tmp/run/result.json"),
+        consent_grant_file: PathBuf::from("/tmp/run/consent-grant.json"),
         steps: None,
         backup_scope: None,
       }
@@ -949,6 +1045,8 @@ mod tests {
       valid_hash.clone(),
       sv("--result-out"),
       sv("/tmp/run/result.json"),
+      sv("--consent-grant-file"),
+      sv("/tmp/run/consent-grant.json"),
       sv("--steps"),
       sv("2,3,5"),
     ])
@@ -959,6 +1057,7 @@ mod tests {
         pkg_path: PathBuf::from("/tmp/run/package.jfx"),
         expected_content_hash: valid_hash.clone(),
         result_out: PathBuf::from("/tmp/run/result.json"),
+        consent_grant_file: PathBuf::from("/tmp/run/consent-grant.json"),
         steps: Some(vec![2, 3, 5]),
         backup_scope: None,
       }
@@ -971,6 +1070,8 @@ mod tests {
       valid_hash.clone(),
       sv("--result-out"),
       sv("/tmp/run/result.json"),
+      sv("--consent-grant-file"),
+      sv("/tmp/run/consent-grant.json"),
       sv("--backup-scope"),
       sv("skip_malware_safe"),
     ])
@@ -981,9 +1082,23 @@ mod tests {
         pkg_path: PathBuf::from("/tmp/run/package.jfx"),
         expected_content_hash: valid_hash.clone(),
         result_out: PathBuf::from("/tmp/run/result.json"),
+        consent_grant_file: PathBuf::from("/tmp/run/consent-grant.json"),
         steps: None,
         backup_scope: Some(agent::snapshot::BackupScope::SkipMalwareSafe),
       }
+    );
+
+    // Missing --consent-grant-file must be rejected fail-closed.
+    assert!(
+      parse_args_from(&[
+        sv("--execute-signed-package"),
+        sv("/tmp/run/package.jfx"),
+        sv("--expected-content-hash"),
+        valid_hash.clone(),
+        sv("--result-out"),
+        sv("/tmp/run/result.json"),
+      ])
+      .is_err()
     );
 
     assert!(
@@ -994,6 +1109,8 @@ mod tests {
         valid_hash.clone(),
         sv("--result-out"),
         sv("/tmp/run/result.json"),
+        sv("--consent-grant-file"),
+        sv("/tmp/run/consent-grant.json"),
         sv("--backup-scope"),
         sv("bogus_scope"),
       ])
@@ -1008,6 +1125,8 @@ mod tests {
         valid_hash.clone(),
         sv("--result-out"),
         sv("/tmp/run/result.json"),
+        sv("--consent-grant-file"),
+        sv("/tmp/run/consent-grant.json"),
         sv("--backup-scope"),
         sv("bogus"),
         sv("--backup-scope"),
@@ -1055,6 +1174,8 @@ mod tests {
         valid_hash.clone(),
         sv("--result-out"),
         sv("/tmp/out.json"),
+        sv("--consent-grant-file"),
+        sv("/tmp/grant.json"),
         sv("--daemon"),
       ])
       .is_err()
@@ -1170,5 +1291,68 @@ mod tests {
         "expected conflict error for {conflicting:?}"
       );
     }
+  }
+
+  #[test]
+  fn dev_unsigned_execute_refused_without_env_opt_in() {
+    let path = std::path::Path::new("pkg.json");
+    for env_value in [
+      None,
+      Some(""),
+      Some("0"),
+      Some("true"),
+      Some("yes"),
+      Some(" 1"),
+    ] {
+      let mut input = std::io::Cursor::new(b"execute unsigned\n".to_vec());
+      let mut prompt = Vec::new();
+      let err = confirm_dev_unsigned_execute(env_value, true, path, &mut input, &mut prompt)
+        .expect_err("must refuse without the exact env opt-in");
+      assert!(
+        err.contains("JUSTFIXIT_DEV_ALLOW_UNSIGNED_EXECUTE=1"),
+        "got: {err}"
+      );
+      assert!(prompt.is_empty(), "must not prompt before the env opt-in");
+    }
+  }
+
+  #[test]
+  fn dev_unsigned_execute_refused_without_terminal() {
+    let path = std::path::Path::new("pkg.json");
+    let mut input = std::io::Cursor::new(b"execute unsigned\n".to_vec());
+    let mut prompt = Vec::new();
+    let err = confirm_dev_unsigned_execute(Some("1"), false, path, &mut input, &mut prompt)
+      .expect_err("piped stdin must not count as confirmation");
+    assert!(err.contains("interactive terminal"), "got: {err}");
+    assert!(prompt.is_empty());
+  }
+
+  #[test]
+  fn dev_unsigned_execute_refused_without_typed_confirmation() {
+    let path = std::path::Path::new("pkg.json");
+    for answer in [
+      "",
+      "\n",
+      "y\n",
+      "yes\n",
+      "EXECUTE UNSIGNED\n",
+      "execute unsigned please\n",
+    ] {
+      let mut input = std::io::Cursor::new(answer.as_bytes().to_vec());
+      let mut prompt = Vec::new();
+      let err = confirm_dev_unsigned_execute(Some("1"), true, path, &mut input, &mut prompt)
+        .expect_err("must refuse without the exact phrase");
+      assert!(err.contains("nothing was executed"), "got: {err}");
+      assert!(String::from_utf8_lossy(&prompt).contains("pkg.json"));
+    }
+  }
+
+  #[test]
+  fn dev_unsigned_execute_allowed_with_env_terminal_and_phrase() {
+    let path = std::path::Path::new("pkg.json");
+    let mut input = std::io::Cursor::new(b"execute unsigned\n".to_vec());
+    let mut prompt = Vec::new();
+    confirm_dev_unsigned_execute(Some("1"), true, path, &mut input, &mut prompt)
+      .expect("all three conditions met");
   }
 }

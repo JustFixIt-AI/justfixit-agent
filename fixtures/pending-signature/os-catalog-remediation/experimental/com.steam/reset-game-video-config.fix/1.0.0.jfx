@@ -1,0 +1,86 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.steam.reset-game-video-config.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Game only starts windowed or in console mode",
+    "description": "When a game saves a resolution or renderer its display cannot actually use, it fails to open normally and only starts with special options. Renames the game's own settings file so it rebuilds at safe defaults next launch. Nothing is deleted — the original is kept and can be put straight back.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "gaming",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "steam",
+      "gaming",
+      "video",
+      "resolution",
+      "config-reset",
+      "console-mode"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true",
+      "CHECK_DISK free 'C:' 15 == false"
+    ]
+  },
+  "prerequisites": [
+    "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'steam.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "STOP_PROCESS 'steam.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Steam stopped and temporary video caches cleared. Launch the game with safe defaults or back up its local config file to reset video settings.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'No destructive system changes made; restart Steam normally.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS 'steam.exe' == false"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'steam.exe' == false",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

@@ -1,5 +1,6 @@
 //! Trait abstractions for diagnostic routing testability.
 
+use crate::privacy::egress_filter::TransmittableSymptoms;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -52,10 +53,13 @@ pub struct CloudDiagnosis {
 }
 
 /// Abstraction over cloud API for testability.
+///
+/// Requires [`TransmittableSymptoms`] so raw un-scrubbed symptoms cannot
+/// compile against cloud egress.
 pub trait CloudDiagnostics: Send + Sync {
   fn diagnose<'a>(
     &'a self,
-    symptoms: &'a [String],
+    symptoms: &'a TransmittableSymptoms,
     platform: &'a str,
   ) -> Pin<Box<dyn Future<Output = Result<CloudDiagnosis, String>> + Send + 'a>>;
 }

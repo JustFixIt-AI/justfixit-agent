@@ -4,10 +4,10 @@
 
 use super::{
   JfxOperation, PlatformCommand, PlatformTranslator, TranslateError, escape_regex_key,
-  escape_sed_replacement, is_critical_process, is_critical_service,
-  is_transient_stop_exempt_service, validate_adapter_name, validate_browser_name,
-  validate_config_key, validate_config_value, validate_dns_server, validate_hostname_or_ip,
-  validate_identifier, validate_path_arg, validate_readonly_path_arg, validate_system_tool,
+  escape_sed_replacement, is_critical_process, is_critical_service, is_forbidden_systemd_target,
+  validate_adapter_name, validate_browser_name, validate_config_key, validate_config_value,
+  validate_dns_server, validate_hostname_or_ip, validate_identifier, validate_path_arg,
+  validate_read_content_path_arg, validate_readonly_path_arg, validate_system_tool,
   validate_system_tool_invocation,
 };
 
@@ -92,56 +92,80 @@ impl PlatformTranslator for MacosTranslator {
     match op {
       // ── Services ──
       JfxOperation::RestartService { name } => {
-        let name = validate_identifier(name, "service name")?;
+        let name_str =
+          crate::policy::validate_service_operand(name).map_err(TranslateError::InvalidArgument)?;
+        if is_forbidden_systemd_target(&name_str) || is_critical_service(&name_str) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "RESTART_SERVICE on critical service '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "launchctl".into(),
-          args: vec!["kickstart".into(), "-k".into(), format!("system/{name}")],
+          args: vec![
+            "kickstart".into(),
+            "-k".into(),
+            format!("system/{name_str}"),
+          ],
           requires_admin: true,
           description: format!("Restart service {name}"),
         })
       }
       JfxOperation::StartService { name } => {
-        let name = validate_identifier(name, "service name")?;
+        let name_str =
+          crate::policy::validate_service_operand(name).map_err(TranslateError::InvalidArgument)?;
+        if is_forbidden_systemd_target(&name_str) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "START_SERVICE on forbidden unit/target '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "launchctl".into(),
-          args: vec!["start".into(), name.into()],
+          args: vec!["start".into(), name_str],
           requires_admin: true,
           description: format!("Start service {name}"),
         })
       }
       JfxOperation::StopService { name } => {
-        let name = validate_identifier(name, "service name")?;
-        if is_critical_service(name) && !is_transient_stop_exempt_service(name) {
+        let name_str =
+          crate::policy::validate_service_operand(name).map_err(TranslateError::InvalidArgument)?;
+        if is_forbidden_systemd_target(&name_str) || is_critical_service(&name_str) {
           return Err(TranslateError::InvalidArgument(format!(
             "STOP_SERVICE on critical service '{name}' is forbidden"
           )));
         }
         Ok(PlatformCommand {
           executable: "launchctl".into(),
-          args: vec!["stop".into(), name.into()],
+          args: vec!["stop".into(), name_str],
           requires_admin: true,
           description: format!("Stop service {name}"),
         })
       }
       JfxOperation::EnableService { name } => {
-        let name = validate_identifier(name, "service name")?;
+        let name_str =
+          crate::policy::validate_service_operand(name).map_err(TranslateError::InvalidArgument)?;
+        if is_forbidden_systemd_target(&name_str) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "ENABLE_SERVICE on forbidden unit/target '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "launchctl".into(),
-          args: vec!["enable".into(), format!("system/{name}")],
+          args: vec!["enable".into(), format!("system/{name_str}")],
           requires_admin: true,
           description: format!("Enable service {name}"),
         })
       }
       JfxOperation::DisableService { name } => {
-        let name = validate_identifier(name, "service name")?;
-        if is_critical_service(name) {
+        let name_str =
+          crate::policy::validate_service_operand(name).map_err(TranslateError::InvalidArgument)?;
+        if is_forbidden_systemd_target(&name_str) || is_critical_service(&name_str) {
           return Err(TranslateError::InvalidArgument(format!(
             "DISABLE_SERVICE on critical service '{name}' is forbidden"
           )));
         }
         Ok(PlatformCommand {
           executable: "launchctl".into(),
-          args: vec!["disable".into(), format!("system/{name}")],
+          args: vec!["disable".into(), format!("system/{name_str}")],
           requires_admin: true,
           description: format!("Disable service {name}"),
         })
@@ -149,39 +173,47 @@ impl PlatformTranslator for MacosTranslator {
 
       // ── Process ──
       JfxOperation::KillProcess { name } => {
-        let name = validate_identifier(name, "process name")?;
-        if is_critical_process(name) {
+        let proc_name =
+          crate::policy::validate_process_name(name).map_err(TranslateError::InvalidArgument)?;
+        if is_critical_process(&proc_name) {
           return Err(TranslateError::InvalidArgument(format!(
             "KILL_PROCESS on critical process '{name}' is forbidden"
           )));
         }
         Ok(PlatformCommand {
           executable: "killall".into(),
-          args: vec!["--".into(), name.into()],
+          args: vec!["--".into(), proc_name],
           requires_admin: false,
           description: format!("Kill process {name}"),
         })
       }
       JfxOperation::WaitForProcess { name, timeout_secs } => {
-        let name = validate_identifier(name, "process name")?;
+        let proc_name =
+          crate::policy::validate_process_name(name).map_err(TranslateError::InvalidArgument)?;
         let timeout = timeout_secs.unwrap_or(60);
         Ok(PlatformCommand {
           executable: "pgrep".into(),
-          args: vec!["-x".into(), "--".into(), name.into()],
+          args: vec!["-x".into(), "--".into(), proc_name.replace('.', "\\.")],
           requires_admin: false,
           description: format!("Wait for process {name} (timeout {timeout}s)"),
         })
       }
       JfxOperation::StopProcess { name } => {
-        let name = validate_identifier(name, "process name")?;
-        if is_critical_process(name) {
+        let proc_name =
+          crate::policy::validate_process_name(name).map_err(TranslateError::InvalidArgument)?;
+        if is_critical_process(&proc_name) {
           return Err(TranslateError::InvalidArgument(format!(
             "STOP_PROCESS on critical process '{name}' is forbidden"
           )));
         }
         Ok(PlatformCommand {
           executable: "pkill".into(),
-          args: vec!["-TERM".into(), "-x".into(), "--".into(), name.into()],
+          args: vec![
+            "-TERM".into(),
+            "-x".into(),
+            "--".into(),
+            proc_name.replace('.', "\\."),
+          ],
           requires_admin: false,
           description: format!("Stop process {name}"),
         })
@@ -233,12 +265,13 @@ impl PlatformTranslator for MacosTranslator {
       }
       JfxOperation::SetPermissions { path, mode } => {
         let path = validate_path_arg(path)?;
-        let mode = validate_identifier(mode, "permission mode")?;
+        crate::policy::validate_unix_octal_mode(mode).map_err(TranslateError::InvalidArgument)?;
+        let clean_mode = mode.trim();
         Ok(PlatformCommand {
           executable: "chmod".into(),
-          args: vec![mode.into(), "--".into(), path.into()],
+          args: vec![clean_mode.into(), "--".into(), path.into()],
           requires_admin: false,
-          description: format!("Set permissions {mode} on {path}"),
+          description: format!("Set permissions {clean_mode} on {path}"),
         })
       }
       JfxOperation::BackupFile { path, dest } => {
@@ -290,12 +323,13 @@ impl PlatformTranslator for MacosTranslator {
       }
       JfxOperation::SetPermission { path, mode } => {
         let path = validate_path_arg(path)?;
-        let mode = validate_identifier(mode, "permission mode")?;
+        crate::policy::validate_unix_octal_mode(mode).map_err(TranslateError::InvalidArgument)?;
+        let clean_mode = mode.trim();
         Ok(PlatformCommand {
           executable: "chmod".into(),
-          args: vec![mode.into(), "--".into(), path.into()],
+          args: vec![clean_mode.into(), "--".into(), path.into()],
           requires_admin: false,
-          description: format!("Set permission {mode} on {path}"),
+          description: format!("Set permission {clean_mode} on {path}"),
         })
       }
 
@@ -331,38 +365,50 @@ impl PlatformTranslator for MacosTranslator {
       }
 
       // ── Software ──
-      JfxOperation::InstallPackage { name, .. } => {
-        let name = validate_identifier(name, "package name")?;
+      JfxOperation::InstallPackage { name, version } => {
+        let name =
+          crate::policy::validate_package_operand(name).map_err(TranslateError::InvalidArgument)?;
+        if let Some(ver) = version.as_deref() {
+          crate::policy::validate_package_version_operand(ver)
+            .map_err(TranslateError::InvalidArgument)?;
+        }
         Ok(PlatformCommand {
           executable: "brew".into(),
-          args: vec!["install".into(), "--".into(), name.into()],
+          args: vec!["install".into(), "--".into(), name.clone()],
           requires_admin: false,
           description: format!("Install package {name}"),
         })
       }
       JfxOperation::UninstallPackage { name } => {
-        let name = validate_identifier(name, "package name")?;
+        let name =
+          crate::policy::validate_package_operand(name).map_err(TranslateError::InvalidArgument)?;
         Ok(PlatformCommand {
           executable: "brew".into(),
-          args: vec!["uninstall".into(), "--".into(), name.into()],
+          args: vec!["uninstall".into(), "--".into(), name.clone()],
           requires_admin: false,
           description: format!("Uninstall package {name}"),
         })
       }
-      JfxOperation::UpdatePackage { name, .. } => {
-        let name = validate_identifier(name, "package name")?;
+      JfxOperation::UpdatePackage { name, version } => {
+        let name =
+          crate::policy::validate_package_operand(name).map_err(TranslateError::InvalidArgument)?;
+        if let Some(ver) = version.as_deref() {
+          crate::policy::validate_package_version_operand(ver)
+            .map_err(TranslateError::InvalidArgument)?;
+        }
         Ok(PlatformCommand {
           executable: "brew".into(),
-          args: vec!["upgrade".into(), "--".into(), name.into()],
+          args: vec!["upgrade".into(), "--".into(), name.clone()],
           requires_admin: false,
           description: format!("Update package {name}"),
         })
       }
       JfxOperation::RepairPackage { name } => {
-        let name = validate_identifier(name, "package name")?;
+        let name =
+          crate::policy::validate_package_operand(name).map_err(TranslateError::InvalidArgument)?;
         Ok(PlatformCommand {
           executable: "brew".into(),
-          args: vec!["reinstall".into(), "--".into(), name.into()],
+          args: vec!["reinstall".into(), "--".into(), name.clone()],
           requires_admin: false,
           description: format!("Repair package {name}"),
         })
@@ -499,7 +545,7 @@ impl PlatformTranslator for MacosTranslator {
         "Registry operations are Windows-only".into(),
       )),
       JfxOperation::ReadFileContent { path } => {
-        let path = validate_readonly_path_arg(path)?;
+        let path = validate_read_content_path_arg(path)?;
         Ok(PlatformCommand {
           executable: "cat".into(),
           args: vec![path.into()],

@@ -75,4 +75,11 @@ pub enum Commands {
     #[arg(long)]
     auto_fix: bool,
   },
+
+  /// Undo the most recent repair on a Minecraft instance
+  Undo {
+    /// Path to the Minecraft instance directory
+    #[arg(long)]
+    path: Option<String>,
+  },
 }

@@ -24,8 +24,10 @@
 //!
 //! See `docs/architecture/SIGNATURE_CONTRACT.md`.
 
+use std::fmt;
 use std::fmt::Write as _;
 
+use serde::de::{DeserializeSeed as _, MapAccess, SeqAccess, Visitor};
 use serde_json::{Number, Value};
 use sha2::{Digest, Sha256, Sha384};
 
@@ -36,8 +38,8 @@ pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 /// Maximum IEEE 754 exact unsigned integer (`2^53 - 1`).
 const MAX_SAFE_UNSIGNED_INTEGER: u64 = 9_007_199_254_740_991;
 
-/// Maximum recursive nesting depth accepted during JCS canonicalization.
-pub const MAX_CANONICAL_DEPTH: usize = 128;
+/// Maximum recursive nesting depth accepted during JCS canonicalization (matches `serde_json` limit).
+pub const MAX_CANONICAL_DEPTH: usize = 127;
 
 /// Errors from canonical content-hash recompute.
 #[derive(Debug, thiserror::Error)]
@@ -68,11 +70,121 @@ fn write_canonical_string(out: &mut String, s: &str) {
   out.push('"');
 }
 
+fn is_lossless_jcs_decimal_str(token: &str) -> bool {
+  let Ok(f) = token.parse::<f64>() else {
+    return false;
+  };
+  f.is_finite() && serde_jcs::to_string(&f).ok().as_deref() == Some(token)
+}
+
+fn is_lossless_jcs_integer_i64(i: i64) -> bool {
+  (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&i) || is_lossless_jcs_decimal_str(&i.to_string())
+}
+
+fn is_lossless_jcs_integer_u64(u: u64) -> bool {
+  u <= MAX_SAFE_UNSIGNED_INTEGER || is_lossless_jcs_decimal_str(&u.to_string())
+}
+
+/// Pre-scan raw JSON number tokens so un-exponented integers exceeding `u64::MAX`/`i64::MIN`
+/// fail closed identically to TypeScript `assertSafeJcsJsonText` rather than silently coercing
+/// through `serde_json::Deserializer`'s `f64` overflow fallback, while still allowing lossless
+/// RFC 8785 / ES6 fixed-point integers (`1e16`..`1e20`).
+fn validate_raw_json_numbers(bytes: &[u8]) -> Result<(), CanonicalError> {
+  let mut i = 0usize;
+  let len = bytes.len();
+  while i < len {
+    match bytes[i] {
+      b'"' => {
+        i += 1;
+        while i < len {
+          match bytes[i] {
+            b'\\' => {
+              i += 2;
+            }
+            b'"' => {
+              i += 1;
+              break;
+            }
+            _ => i += 1,
+          }
+        }
+      }
+      b'-' | b'0'..=b'9' => {
+        let start = i;
+        if bytes[i] == b'-' {
+          i += 1;
+        }
+        while i < len && bytes[i].is_ascii_digit() {
+          i += 1;
+        }
+        let mut is_float = false;
+        if i < len && bytes[i] == b'.' {
+          is_float = true;
+          i += 1;
+          while i < len && bytes[i].is_ascii_digit() {
+            i += 1;
+          }
+        }
+        if i < len && matches!(bytes[i], b'e' | b'E') {
+          is_float = true;
+          i += 1;
+          if i < len && matches!(bytes[i], b'+' | b'-') {
+            i += 1;
+          }
+          while i < len && bytes[i].is_ascii_digit() {
+            i += 1;
+          }
+        }
+        if !is_float {
+          let token = std::str::from_utf8(&bytes[start..i]).map_err(|e| {
+            CanonicalError::Canonicalize(format!("Invalid UTF-8 number token: {e}"))
+          })?;
+          let digit_count = if token.starts_with('-') {
+            token.len().saturating_sub(1)
+          } else {
+            token.len()
+          };
+          if digit_count > 21 {
+            return Err(CanonicalError::Canonicalize(format!(
+              "integer {token} exceeds IEEE 754 safe integer range (+/-{MAX_SAFE_INTEGER})"
+            )));
+          }
+          if token != "-0" {
+            if let Ok(parsed_int) = token.parse::<i128>() {
+              if !(-i128::from(MAX_SAFE_INTEGER)..=i128::from(MAX_SAFE_INTEGER))
+                .contains(&parsed_int)
+              {
+                let Ok(f) = token.parse::<f64>() else {
+                  return Err(CanonicalError::Canonicalize(format!(
+                    "integer {token} exceeds IEEE 754 safe integer range (+/-{MAX_SAFE_INTEGER})"
+                  )));
+                };
+                if !f.is_finite() || serde_jcs::to_string(&f).ok().as_deref() != Some(token) {
+                  return Err(CanonicalError::Canonicalize(format!(
+                    "integer {token} exceeds IEEE 754 safe integer range (+/-{MAX_SAFE_INTEGER})"
+                  )));
+                }
+              }
+            } else {
+              return Err(CanonicalError::Canonicalize(format!(
+                "invalid integer literal in JSON: {token}"
+              )));
+            }
+          }
+        }
+      }
+      _ => i += 1,
+    }
+  }
+  Ok(())
+}
+
 /// Serialize a JSON number per RFC 8785 §3.2.2.3, failing closed on unsafe
-/// integers (`|n| > 2^53 - 1`) and non-finite floating-point values.
+/// integers (`|n| > 2^53 - 1`, except lossless ES6 fixed-point forms) and
+/// non-finite floating-point values.
 fn write_canonical_number(out: &mut String, n: &Number) -> Result<(), CanonicalError> {
   if let Some(i) = n.as_i64() {
-    if !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&i) {
+    if !is_lossless_jcs_integer_i64(i) {
       return Err(CanonicalError::Canonicalize(format!(
         "integer {i} exceeds IEEE 754 safe integer range (+/-{MAX_SAFE_INTEGER})"
       )));
@@ -82,7 +194,7 @@ fn write_canonical_number(out: &mut String, n: &Number) -> Result<(), CanonicalE
   }
 
   if let Some(u) = n.as_u64() {
-    if u > MAX_SAFE_UNSIGNED_INTEGER {
+    if !is_lossless_jcs_integer_u64(u) {
       return Err(CanonicalError::Canonicalize(format!(
         "unsigned integer {u} exceeds IEEE 754 safe integer range ({MAX_SAFE_UNSIGNED_INTEGER})"
       )));
@@ -170,6 +282,147 @@ pub fn canonicalize_value(value: &Value) -> Result<String, CanonicalError> {
   let mut out = String::new();
   write_canonical_value(&mut out, value, 0)?;
   Ok(out)
+}
+
+struct StrictJsonSeed {
+  depth: usize,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for StrictJsonSeed {
+  type Value = Value;
+
+  fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+  where
+    D: serde::Deserializer<'de>,
+  {
+    if self.depth > MAX_CANONICAL_DEPTH {
+      return Err(serde::de::Error::custom(format!(
+        "JSON nesting depth exceeds maximum allowed depth of {MAX_CANONICAL_DEPTH}"
+      )));
+    }
+    deserializer.deserialize_any(StrictJsonVisitor { depth: self.depth })
+  }
+}
+
+struct StrictJsonVisitor {
+  depth: usize,
+}
+
+impl<'de> Visitor<'de> for StrictJsonVisitor {
+  type Value = Value;
+
+  fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str("any valid JSON value without duplicate object keys")
+  }
+
+  fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+    Ok(Value::Bool(v))
+  }
+
+  fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+    Ok(Value::Number(v.into()))
+  }
+
+  fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+    Ok(Value::Number(v.into()))
+  }
+
+  fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
+  where
+    E: serde::de::Error,
+  {
+    Number::from_f64(v)
+      .map(Value::Number)
+      .ok_or_else(|| E::custom(format!("non-finite floating-point number: {v}")))
+  }
+
+  fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+    Ok(Value::String(v.to_owned()))
+  }
+
+  fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+    Ok(Value::String(v))
+  }
+
+  fn visit_none<E>(self) -> Result<Self::Value, E> {
+    Ok(Value::Null)
+  }
+
+  fn visit_unit<E>(self) -> Result<Self::Value, E> {
+    Ok(Value::Null)
+  }
+
+  fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+  where
+    D: serde::Deserializer<'de>,
+  {
+    StrictJsonSeed { depth: self.depth }.deserialize(deserializer)
+  }
+
+  fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+  where
+    A: SeqAccess<'de>,
+  {
+    let cap = seq.size_hint().unwrap_or(0).min(1024);
+    let mut vec = Vec::with_capacity(cap);
+    while let Some(elem) = seq.next_element_seed(StrictJsonSeed {
+      depth: self.depth + 1,
+    })? {
+      vec.push(elem);
+    }
+    Ok(Value::Array(vec))
+  }
+
+  fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+  where
+    A: MapAccess<'de>,
+  {
+    let mut values = serde_json::Map::new();
+    while let Some(key) = map.next_key::<String>()? {
+      if values.contains_key(&key) {
+        return Err(serde::de::Error::custom(format!(
+          "RFC 8785 canonicalization rejected duplicate object key \"{key}\""
+        )));
+      }
+      let value = map.next_value_seed(StrictJsonSeed {
+        depth: self.depth + 1,
+      })?;
+      values.insert(key, value);
+    }
+    Ok(Value::Object(values))
+  }
+}
+
+/// Parse UTF-8 JSON bytes into a [`serde_json::Value`] without duplicate keys.
+///
+/// Fails closed on any duplicate object key (including decoded `\uXXXX` escape
+/// collisions), excessive nesting depth (> [`MAX_CANONICAL_DEPTH`]), non-finite
+/// numbers, invalid UTF-8 / lone surrogates, or trailing tokens.
+///
+/// # Errors
+/// Returns [`CanonicalError::Canonicalize`] on invalid JSON, duplicate object
+/// keys, or depth-limit violations.
+pub fn parse_json_no_duplicate_keys(bytes: &[u8]) -> Result<Value, CanonicalError> {
+  validate_raw_json_numbers(bytes)?;
+  let mut de = serde_json::Deserializer::from_slice(bytes);
+  let value = StrictJsonSeed { depth: 0 }
+    .deserialize(&mut de)
+    .map_err(|e| CanonicalError::Canonicalize(format!("JSON parse error: {e}")))?;
+  de.end()
+    .map_err(|e| CanonicalError::Canonicalize(format!("JSON parse error: {e}")))?;
+  Ok(value)
+}
+
+/// Parse raw UTF-8 JSON bytes rejecting duplicate object keys and serialize to
+/// RFC 8785 (JCS) canonical form.
+///
+/// # Errors
+/// Returns [`CanonicalError::Canonicalize`] on duplicate object keys, invalid
+/// JSON, unsafe integers (`|n| > 2^53 - 1`), non-finite floats, or excessive
+/// nesting depth.
+pub fn canonicalize_raw_json(bytes: &[u8]) -> Result<String, CanonicalError> {
+  let value = parse_json_no_duplicate_keys(bytes)?;
+  canonicalize_value(&value)
 }
 
 /// Compute the RFC 8785 (JCS) canonical UTF-8 bytes of a package with the
@@ -322,5 +575,94 @@ mod tests {
       canonicalize_value(&at_limit).is_ok(),
       "nesting at MAX_CANONICAL_DEPTH should succeed"
     );
+  }
+
+  #[test]
+  fn parse_json_no_duplicate_keys_rejects_top_level_nested_and_escaped_duplicates() {
+    let top_err = parse_json_no_duplicate_keys(br#"{"execution":{},"execution":{}}"#).unwrap_err();
+    assert!(
+      top_err
+        .to_string()
+        .contains("duplicate object key \"execution\"")
+    );
+
+    let nested_err =
+      parse_json_no_duplicate_keys(br#"{"execution":{"steps":[{"op":"A","op":"B"}]}}"#)
+        .unwrap_err();
+    assert!(
+      nested_err
+        .to_string()
+        .contains("duplicate object key \"op\"")
+    );
+
+    let escaped_err =
+      parse_json_no_duplicate_keys(br#"{"execution":{},"\u0065xecution":{}}"#).unwrap_err();
+    assert!(
+      escaped_err
+        .to_string()
+        .contains("duplicate object key \"execution\"")
+    );
+
+    let astral_err =
+      parse_json_no_duplicate_keys("{\"\\ud83d\\ude00\":1,\"\u{1F600}\":2}".as_bytes())
+        .unwrap_err();
+    assert!(astral_err.to_string().contains("duplicate object key"));
+
+    // Identical keys across sibling objects are allowed.
+    let sibling =
+      parse_json_no_duplicate_keys(br#"{"first":{"op":"A"},"second":{"op":"B"}}"#).unwrap();
+    assert_eq!(sibling["first"]["op"], "A");
+    assert_eq!(sibling["second"]["op"], "B");
+  }
+
+  #[test]
+  fn canonicalize_raw_json_matches_ts_golden_floats_and_sha256() {
+    let raw = br#"{"a":1e20,"b":1e21,"c":1.7976931348623157e308,"d":9007199254740991}"#;
+    let canon = canonicalize_raw_json(raw).expect("valid finite IEEE-754 floats and safe int");
+    assert_eq!(
+      canon,
+      r#"{"a":100000000000000000000,"b":1e+21,"c":1.7976931348623157e+308,"d":9007199254740991}"#
+    );
+    let parsed = parse_json_no_duplicate_keys(raw).unwrap();
+    assert_eq!(
+      recompute_content_hash(&parsed).unwrap(),
+      "sha256:7d13e5ec97203a213780cacfb0ac704916061c29017a8f3415788963e3f8c98a"
+    );
+    // Re-ingesting the canonical fixed-point `1e20` form (`100000000000000000000`) and `1e16`
+    // MUST succeed and produce identical canonical bytes and hash.
+    assert_eq!(canonicalize_raw_json(canon.as_bytes()).unwrap(), canon);
+    let canon_1e16 = canonicalize_raw_json(br#"{"a":1e16}"#).unwrap();
+    assert_eq!(canon_1e16, r#"{"a":10000000000000000}"#);
+    assert_eq!(
+      canonicalize_raw_json(canon_1e16.as_bytes()).unwrap(),
+      canon_1e16
+    );
+  }
+
+  #[test]
+  fn rejects_unsafe_int_overflow_float_lone_surrogate_and_trailing_json() {
+    assert!(canonicalize_raw_json(br#"{"n":9007199254740993}"#).is_err());
+    assert!(canonicalize_raw_json(br#"{"n":18446744073709551616}"#).is_err());
+    assert!(canonicalize_raw_json(br#"{"n":99999999999999999999}"#).is_err());
+    assert!(canonicalize_raw_json(br#"{"n":-9223372036854775809}"#).is_err());
+    assert!(parse_json_no_duplicate_keys(br#"{"n":18446744073709551616}"#).is_err());
+    assert!(parse_json_no_duplicate_keys(br#"{"n":99999999999999999999}"#).is_err());
+    assert!(parse_json_no_duplicate_keys(br#"{"n":1e400}"#).is_err());
+    assert!(parse_json_no_duplicate_keys(br#"{"s":"\ud800"}"#).is_err());
+    assert!(parse_json_no_duplicate_keys(br#"{"a":1}{"a":2}"#).is_err());
+
+    let at_depth = format!(
+      "{}null{}",
+      "[".repeat(MAX_CANONICAL_DEPTH),
+      "]".repeat(MAX_CANONICAL_DEPTH)
+    );
+    assert!(parse_json_no_duplicate_keys(at_depth.as_bytes()).is_ok());
+
+    let over_depth = format!(
+      "{}null{}",
+      "[".repeat(MAX_CANONICAL_DEPTH + 1),
+      "]".repeat(MAX_CANONICAL_DEPTH + 1)
+    );
+    assert!(parse_json_no_duplicate_keys(over_depth.as_bytes()).is_err());
   }
 }

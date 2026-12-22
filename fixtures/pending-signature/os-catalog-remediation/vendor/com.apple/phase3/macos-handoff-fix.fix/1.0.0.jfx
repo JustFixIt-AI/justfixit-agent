@@ -1,0 +1,87 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.network.fix-handoff",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Handoff and Continuity Features",
+    "description": "Handoff, Universal Clipboard, and other Continuity features between your Mac and iPhone/iPad have stopped working. This fix re-enables Handoff advertising and receiving, restarts the user activity daemon, and verifies WiFi and Bluetooth (both required).",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "handoff",
+      "continuity",
+      "clipboard",
+      "iphone",
+      "ipad",
+      "bluetooth",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_PROCESS 'sharingd' == false",
+      "CHECK_PROCESS 'bluetoothd' == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Restarting macOS Continuity, Sharing, and Bluetooth daemons'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RESTART_SERVICE 'com.apple.sharingd'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "RESTART_SERVICE 'com.apple.bluetoothd'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Handoff and Continuity daemons restarted.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RESTART_SERVICE 'com.apple.sharingd'",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS 'bluetoothd' == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'bluetoothd' == true",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

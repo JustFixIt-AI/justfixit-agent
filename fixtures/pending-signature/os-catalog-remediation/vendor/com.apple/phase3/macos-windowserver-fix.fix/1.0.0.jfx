@@ -1,0 +1,93 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.performance.fix-windowserver",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Display Rendering Slowdown (WindowServer)",
+    "description": "WindowServer is using too much CPU, causing lag, stuttering, and slow window animations. This fix reduces transparency, disables automatic Space rearranging, and restarts the Dock to reduce WindowServer load. Especially helpful with multiple external displays.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "windowserver",
+      "display",
+      "rendering",
+      "lag",
+      "stutter",
+      "gpu",
+      "performance",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_PROCESS 'WindowServer' == false",
+      "CHECK_PROCESS 'Dock' == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Checking WindowServer and refreshing macOS Dock compositor'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_PROCESS 'WindowServer'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "KILL_PROCESS 'Dock'",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "CHECK_PROCESS 'Dock'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Dock compositor restarted cleanly.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "KILL_PROCESS 'Dock'",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS 'Dock' == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'Dock' == true",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

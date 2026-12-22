@@ -1,48 +1,80 @@
 <script lang="ts">
-  import { kidmode } from "$lib/stores/kidmode.svelte";
+  import { kidmode, validatePinFormat, MIN_PIN_LEN, MAX_PIN_LEN } from "$lib/stores/kidmode.svelte";
 
   let { onComplete }: { onComplete: () => void } = $props();
 
   let showParentEmail = $state(false);
   let parentEmail = $state("");
+  let parentPin = $state("");
   let emailSent = $state(false);
   let emailError = $state("");
+  let saving = $state(false);
 
   function handleUnder16() {
-    kidmode.activateKidMode();
-    kidmode.scheduleDataCleanup();
-    onComplete();
+    // COPPA / Kid Mode setup:
+    // Require a parent/guardian to configure a 6-12 character Parental PIN before
+    // entering Kid Mode rather than activating Kid Mode unprotected.
+    emailError = "";
+    showParentEmail = true;
   }
 
-  function handleOver16() {
-    kidmode.deactivate();
+  async function handleOver16() {
+    await kidmode.deactivate();
     onComplete();
   }
 
   function handleParentSetup() {
+    emailError = "";
     showParentEmail = true;
   }
 
-  function handleSaveParentEmail() {
+  async function handleSaveParentEmail() {
     if (!parentEmail.includes("@") || !parentEmail.includes(".")) {
       emailError = "That doesn't look like an email address. Can you check it?";
       return;
     }
-    emailError = "";
-    kidmode.setParentEmail(parentEmail);
-    kidmode.activateKidMode();
-    kidmode.scheduleDataCleanup();
-    emailSent = true;
+    const pinErr = validatePinFormat(parentPin);
+    if (pinErr) {
+      emailError = `A ${MIN_PIN_LEN} to ${MAX_PIN_LEN} character Parent PIN is required to enable Kid Mode.`;
+      return;
+    }
+    saving = true;
+    try {
+      const res = await kidmode.enroll(parentPin.trim(), parentEmail.trim());
+      if (!res.ok) {
+        emailError = res.error ?? `Could not save Parent PIN. Please enter ${MIN_PIN_LEN} to ${MAX_PIN_LEN} characters.`;
+        return;
+      }
+      emailError = "";
+      emailSent = true;
+    } finally {
+      saving = false;
+    }
   }
 
-  function handleParentSkip() {
-    kidmode.activateKidMode();
-    kidmode.scheduleDataCleanup();
-    onComplete();
+  async function handleParentSkip() {
+    // Email is optional, but a 6-12 character Parent PIN is mandatory for all new
+    // Kid Mode setups so Parent Controls are never left unprotected.
+    const pinErr = validatePinFormat(parentPin);
+    if (pinErr) {
+      emailError = `A ${MIN_PIN_LEN} to ${MAX_PIN_LEN} character Parent PIN is required before continuing to Kid Mode.`;
+      return;
+    }
+    saving = true;
+    try {
+      const res = await kidmode.enroll(parentPin.trim());
+      if (!res.ok) {
+        emailError = res.error ?? `Could not save Parent PIN. Please enter ${MIN_PIN_LEN} to ${MAX_PIN_LEN} characters.`;
+        return;
+      }
+      emailError = "";
+      onComplete();
+    } finally {
+      saving = false;
+    }
   }
 
   function handleParentContinue() {
-    kidmode.activateKidMode();
     onComplete();
   }
 </script>
@@ -55,23 +87,31 @@
         <div class="ag-emoji">&#128231;</div>
         <h2 class="ag-title">Get a parent or guardian</h2>
         <p class="ag-desc">
-          Enter your parent's email address so they can review this app later.
-          The email is saved locally on this device only.
+          Set a {MIN_PIN_LEN}&ndash;{MAX_PIN_LEN} character Parent PIN to protect Parent Controls (required), and
+          optionally add your email. Everything stays locally on this device.
         </p>
         <input data-testid="age-gate-email"
           type="email"
           bind:value={parentEmail}
-          placeholder="parent@email.com"
+          placeholder="parent@email.com (optional)"
+          class="ag-email-input"
+        />
+        <input data-testid="age-gate-pin"
+          type="password"
+          autocomplete="off"
+          maxlength={MAX_PIN_LEN}
+          bind:value={parentPin}
+          placeholder="Parent PIN ({MIN_PIN_LEN}–{MAX_PIN_LEN} characters, required)"
           class="ag-email-input"
         />
         {#if emailError}
-          <p class="ag-error">{emailError}</p>
+          <p class="ag-error" data-testid="age-gate-error" role="alert">{emailError}</p>
         {/if}
-        <button data-testid="age-gate-save-email" onclick={handleSaveParentEmail} class="ag-btn ag-btn-primary">
-          Save Email
+        <button data-testid="age-gate-save-email" onclick={handleSaveParentEmail} disabled={saving} class="ag-btn ag-btn-primary">
+          Save Email &amp; PIN
         </button>
-        <button data-testid="age-gate-skip-for-now" onclick={handleParentSkip} class="ag-btn ag-btn-secondary">
-          Skip for now
+        <button data-testid="age-gate-skip-for-now" onclick={handleParentSkip} disabled={saving} class="ag-btn ag-btn-secondary">
+          Skip email — continue with PIN
         </button>
       </div>
 

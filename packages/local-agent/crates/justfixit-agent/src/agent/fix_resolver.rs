@@ -122,11 +122,38 @@ impl FixResolver for DirectoryFixResolver {
 /// because [`crate::cache::PackageCache::new`] appends `"cache"` internally.
 pub struct CacheFixResolver {
   base_dir: std::path::PathBuf,
+  self_hosted: Option<justfixit_jfx::SelfHostedCatalogConfig>,
 }
 
 impl CacheFixResolver {
   pub fn new(base_dir: std::path::PathBuf) -> Self {
-    Self { base_dir }
+    Self {
+      base_dir,
+      self_hosted: None,
+    }
+  }
+
+  /// Construct a resolver explicitly pinned to a self-hosted catalog origin so
+  /// it resolves from `<base_dir>/self-hosted/<16-hex>` without consulting
+  /// global process environment variables.
+  pub fn new_for_self_hosted(
+    base_dir: std::path::PathBuf,
+    self_hosted: justfixit_jfx::SelfHostedCatalogConfig,
+  ) -> Self {
+    Self {
+      base_dir,
+      self_hosted: Some(self_hosted),
+    }
+  }
+
+  fn effective_base_dir(&self) -> Result<std::path::PathBuf, String> {
+    if let Some(ref cfg) = self.self_hosted {
+      return Ok(crate::cache::resolve_effective_catalog_base_dir_for(
+        &self.base_dir,
+        Some(cfg),
+      ));
+    }
+    crate::cache::resolve_effective_catalog_base_dir(&self.base_dir)
   }
 }
 
@@ -136,8 +163,9 @@ impl FixResolver for CacheFixResolver {
     fix_id: &'a str,
   ) -> Pin<Box<dyn Future<Output = Result<JfxPackage, String>> + Send + 'a>> {
     Box::pin(async move {
+      let effective_base = self.effective_base_dir()?;
       let cache =
-        crate::cache::PackageCache::open_active(&self.base_dir).map_err(|e| e.to_string())?;
+        crate::cache::PackageCache::open_active(&effective_base).map_err(|e| e.to_string())?;
       let bytes = cache.load_by_id(fix_id, None).map_err(|e| e.to_string())?;
       serde_json::from_slice(&bytes).map_err(|e| e.to_string())
     })
@@ -150,7 +178,15 @@ impl FixResolver for CacheFixResolver {
   ) -> Pin<Box<dyn Future<Output = Option<Result<justfixit_jfx::LoadedPackage, String>>> + Send + 'a>>
   {
     Box::pin(async move {
-      let cache = match crate::cache::PackageCache::open_active(&self.base_dir) {
+      let effective_base = match self.effective_base_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+          return Some(Err(format!(
+            "failed to resolve active catalog base dir: {e}"
+          )));
+        }
+      };
+      let cache = match crate::cache::PackageCache::open_active(&effective_base) {
         Ok(c) => c,
         Err(e) => return Some(Err(format!("failed to open active package cache: {e}"))),
       };
@@ -169,7 +205,15 @@ impl FixResolver for CacheFixResolver {
   ) -> Pin<Box<dyn Future<Output = Option<Result<justfixit_jfx::LoadedPackage, String>>> + Send + 'a>>
   {
     Box::pin(async move {
-      let cache = match crate::cache::PackageCache::open_active(&self.base_dir) {
+      let effective_base = match self.effective_base_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+          return Some(Err(format!(
+            "failed to resolve active catalog base dir: {e}"
+          )));
+        }
+      };
+      let cache = match crate::cache::PackageCache::open_active(&effective_base) {
         Ok(c) => c,
         Err(e) => return Some(Err(format!("failed to open active package cache: {e}"))),
       };

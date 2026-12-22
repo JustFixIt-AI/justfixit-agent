@@ -47,7 +47,7 @@ pub struct CleanupSelection {
 }
 
 impl CleanupSelection {
-  /// Standard safe default selection (10 default categories; LLM chat & shell
+  /// Standard safe default selection (12 default categories; LLM chat & shell
   /// histories remain OFF unless explicitly enabled).
   pub fn standard(window: TimeWindow) -> Self {
     Self {

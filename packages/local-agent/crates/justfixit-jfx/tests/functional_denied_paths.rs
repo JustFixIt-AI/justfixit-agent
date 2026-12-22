@@ -110,8 +110,12 @@ fn allowed_library_caches() {
 #[test]
 fn allowed_user_home() {
   assert!(
-    !is_denied_path("/Users/alice"),
-    "/Users/alice should be allowed"
+    is_denied_path("/Users/alice"),
+    "/Users/alice (entire home root via ~ alias) must be denied on write"
+  );
+  assert!(
+    !is_denied_path("/Users/alice/Desktop/temp.txt"),
+    "/Users/alice/Desktop/temp.txt should be allowed"
   );
 }
 

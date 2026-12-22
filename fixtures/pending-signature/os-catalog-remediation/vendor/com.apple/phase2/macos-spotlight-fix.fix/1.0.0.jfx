@@ -1,0 +1,89 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.performance.fix-spotlight-indexing",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Spotlight Search Hogging Resources",
+    "description": "Spotlight's mds_stores process is using excessive CPU rebuilding its search index, making everything slow. This fix resets the Spotlight index by disabling and re-enabling indexing, which forces a clean rebuild. Common after macOS updates.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "spotlight",
+      "indexing",
+      "mds_stores",
+      "cpu",
+      "search",
+      "performance",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_PROCESS running 'mds' == false",
+      "CHECK_FILE exists '/.Spotlight-V100' == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Rebuilding macOS Spotlight search index on root volume'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'mdutil' '-s /'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "RUN_SYSTEM_TOOL 'mdutil' '-E /'",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "RUN_SYSTEM_TOOL 'mdutil' '-i on /'",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Spotlight index reset and re-enabled.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_SYSTEM_TOOL 'mdutil' '-i on /'",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS running 'mds' == true",
+      "CHECK_FILE exists '/.Spotlight-V100' == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS running 'mds' == true",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

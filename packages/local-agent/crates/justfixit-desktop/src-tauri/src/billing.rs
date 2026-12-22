@@ -96,14 +96,19 @@ fn build_billing_client() -> Result<reqwest::Client, String> {
 
 pub(crate) async fn get_billing_info_with_disabled(
   disabled: bool,
+  auth_state: &auth::AuthState,
 ) -> Result<Option<BillingInfo>, String> {
   if disabled {
     log::info!("[billing] local-only/community mode enabled — skipping billing status request");
     return Ok(None);
   }
-  let Some(token) = auth::get_stored_token_internal().await? else {
+  let start_epoch = auth_state.current_session_epoch();
+  let Some(token) = auth::get_stored_token_internal(auth_state).await? else {
     return Ok(None);
   };
+  if auth_state.current_session_epoch() != start_epoch || is_hosted_billing_disabled() {
+    return Ok(None);
+  }
 
   let client = build_billing_client()?;
 
@@ -129,17 +134,26 @@ pub(crate) async fn get_billing_info_with_disabled(
 /// billing is tied to the Firebase account, not the device) or when
 /// `local_only` / community build mode is active (zero outbound HTTP calls).
 #[tauri::command]
-pub async fn get_billing_info() -> Result<Option<BillingInfo>, String> {
-  get_billing_info_with_disabled(is_hosted_billing_disabled()).await
+pub async fn get_billing_info(
+  auth_state: tauri::State<'_, auth::AuthState>,
+) -> Result<Option<BillingInfo>, String> {
+  get_billing_info_with_disabled(is_hosted_billing_disabled(), &auth_state).await
 }
 
-pub(crate) async fn open_billing_portal_with_disabled(disabled: bool) -> Result<(), String> {
+pub(crate) async fn open_billing_portal_with_disabled(
+  disabled: bool,
+  auth_state: &auth::AuthState,
+) -> Result<(), String> {
   if disabled {
     return Err("Hosted billing is disabled in local-only or community mode".to_string());
   }
-  let Some(token) = auth::get_stored_token_internal().await? else {
+  let start_epoch = auth_state.current_session_epoch();
+  let Some(token) = auth::get_stored_token_internal(auth_state).await? else {
     return Err("Not signed in".to_string());
   };
+  if auth_state.current_session_epoch() != start_epoch || is_hosted_billing_disabled() {
+    return Err("Session changed or hosted billing disabled".to_string());
+  }
 
   let client = build_billing_client()?;
 
@@ -167,8 +181,10 @@ pub(crate) async fn open_billing_portal_with_disabled(disabled: bool) -> Result<
 /// (repair-api rejects this with `BILLING_NO_CUSTOMER` for a free user who
 /// never checked out — see `open_pricing_page` for that case instead).
 #[tauri::command]
-pub async fn open_billing_portal() -> Result<(), String> {
-  open_billing_portal_with_disabled(is_hosted_billing_disabled()).await
+pub async fn open_billing_portal(
+  auth_state: tauri::State<'_, auth::AuthState>,
+) -> Result<(), String> {
+  open_billing_portal_with_disabled(is_hosted_billing_disabled(), &auth_state).await
 }
 
 pub(crate) fn open_pricing_page_with_disabled(disabled: bool) -> Result<(), String> {
@@ -248,11 +264,14 @@ mod tests {
       Some("1")
     ));
 
+    let auth_state = auth::AuthState::new();
     // Zero outbound HTTP calls or browser launches when disabled.
-    let info = get_billing_info_with_disabled(true).await.unwrap();
+    let info = get_billing_info_with_disabled(true, &auth_state)
+      .await
+      .unwrap();
     assert!(info.is_none());
 
-    let portal_err = open_billing_portal_with_disabled(true)
+    let portal_err = open_billing_portal_with_disabled(true, &auth_state)
       .await
       .expect_err("open_billing_portal must refuse in local-only/community mode");
     assert!(portal_err.contains("disabled"));

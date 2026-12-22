@@ -1,0 +1,138 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.browser.macos-safari-popup.clean",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "macOS Safari & Chrome Pop-Up Adware Cache Cleanup",
+    "description": "Cleans persistent Safari and Chrome pop-up redirect caches on macOS after visiting malicious or ad-heavy sites: closes browsers cleanly, clears browser/thumbnail/temp caches, flushes DNS, and verifies Gatekeeper protection is active.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "browser",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "macos",
+      "safari",
+      "chrome",
+      "popups",
+      "adware",
+      "privacy",
+      "browser"
+    ],
+    "tier": "community",
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_DISK free '/' 10 == false",
+      "CHECK_FILE exists '~/Library/Caches/com.apple.Safari' == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Closing Safari and Chrome to clear adware pop-up caches'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "KILL_PROCESS 'Safari'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "KILL_PROCESS 'Chrome'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "CLEAR_BROWSER_CACHE 'safari'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 6,
+        "op": "CLEAR_BROWSER_CACHE 'chrome'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 7,
+        "op": "CLEAR_THUMBNAIL_CACHE",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 8,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 9,
+        "op": "RUN_SYSTEM_TOOL 'dscacheutil' '-flushcache'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 10,
+        "op": "RUN_SYSTEM_TOOL 'spctl' '--status'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 11,
+        "op": "LOG 'macOS browser pop-up caches cleared and DNS flushed.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_SYSTEM_TOOL 'dscacheutil' '-flushcache'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Browser, thumbnail, and DNS caches are regenerable and rebuild automatically.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS running 'Safari' == false",
+      "CHECK_PROCESS running 'Chrome' == false",
+      "CHECK_DISK free '/' 1 == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS running 'Safari' == false",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_DISK free '/' 1 == true",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 3
+  }
+}

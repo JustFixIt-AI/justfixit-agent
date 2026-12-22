@@ -144,6 +144,8 @@ export class SettingsStore {
       const message = e instanceof Error ? e.message : String(e);
       if (message.startsWith("autostart-reconcile:")) {
         this.saveError = AUTOSTART_UNREGISTER_FAILURE_MESSAGE;
+      } else if (message.includes("externally started justfixit-agent")) {
+        this.saveError = message;
       } else {
         this.saveError = GENERIC_SAVE_FAILURE_MESSAGE;
       }

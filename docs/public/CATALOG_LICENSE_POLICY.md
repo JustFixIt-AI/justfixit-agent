@@ -36,6 +36,16 @@ Packages with missing, unrecognized, or incompatible `metadata.license` values
 review. Contributors must also ensure any third-party remediation references or
 reused assets are compatible with the declared license and properly attributed.
 
+### Enforcement status
+
+`metadata.license` is an optional field in the package schema. Both validators
+(the TypeScript `jfx` CLI and the Rust `jfx-validate`) accept a package without
+it and, when it is present, check only that it is an SPDX-style identifier
+string. The requirement above is applied by reviewers at catalog admission; it
+is not yet a validator gate, because packages signed before this field existed
+do not declare it and cannot be changed without re-signing. Making the
+validators reject a missing license is a pending maintainer decision.
+
 ## Developer Certificate of Origin (DCO 1.1) — No CLA Required
 
 All open-source pull requests — for both Apache-2.0 source code and

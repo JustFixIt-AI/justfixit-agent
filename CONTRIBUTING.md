@@ -83,8 +83,9 @@ not run something (for example a platform you do not have), say so.
    (`Fixes #<number>`).
 3. Describe what changed, why, how you tested it, and any risk (especially
    anything that can change a user's machine).
-4. Fork-safe public CI checks DCO sign-off and runs build/test gates; a human
-   maintainer reviews and merges the PR.
+4. Fork-safe public CI runs build/test gates; a human maintainer reviews and
+   merges the PR. The CI workflow has no DCO step, so check yourself that every
+   commit carries a sign-off (next section).
 
 ## Developer Certificate of Origin (DCO)
 

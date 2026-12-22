@@ -14,6 +14,56 @@ compiled-in trust anchor. Nothing here ships until a maintainer signs it.
    `tests/pending_server_packages.rs` at the new path, run
    `cargo test -p justfixit-minecraft-native`.
 
+## OS Catalog Remediation (`os-catalog-remediation/`, 133 unsigned packages)
+
+`fixtures/pending-signature/os-catalog-remediation/` stages unsigned,
+admission-compliant remediations of all 133 OS JFX 1.0 catalog packages from
+`fixtures/structured/` without modifying signed production fixtures in place or
+invoking Cloud KMS keys before maintainer review:
+
+- **Relative layout:** Mirrors `fixtures/structured/` (`vendor/`, `community/`,
+  `experimental/`) with all `signatures` blocks omitted so staged files cannot
+  pass production trust-anchor loading prior to signing.
+- **License & quality bar:** Every package carries `"license": "CC-BY-SA-4.0"`,
+  fault-targeted `diagnostics.detection_rules` that do not trigger on healthy
+  systems, meaningful `verification` (`verification_steps` with explicit
+  `on_fail: "ABORT"` and non-disk `success_criteria`), and restorative rollback
+  coverage (`VAL-02`).
+- **Remediated `1.1.0` releases:** Eight superseded packages bump to `1.1.0`
+  (`1.1.0.jfx`): `experimental/com.generic/linux-dns.fix`,
+  `experimental/com.generic/dns-cache.flush` (removes destructive `netsh int ip
+  reset`), `experimental/com.generic/slow-boot.optimize` (restores full registry
+  rollback and honest scope), `community/com.justfixit.partner/adwcleaner.install`,
+  `community/com.justfixit.partner/malwarebytes.install-ready`,
+  `community/com.justfixit.browser/hijack-proxy.reset`,
+  `community/com.justfixit.browser/chrome-policies.unhijack`, and
+  `community/com.justfixit.browser/edge-policies.unhijack`.
+
+### Verification (unsigned staged packages)
+```bash
+node scripts/ci/check-catalog-quality.mjs \
+  --dir fixtures/pending-signature/os-catalog-remediation \
+  --strict-no-baseline \
+  --allow-unsigned \
+  --require-jfx-lang
+
+node scripts/verify-jfx-packages.mjs \
+  --dir fixtures/pending-signature/os-catalog-remediation \
+  --allow-unsigned \
+  --rust --strict
+```
+
+### Stage 3B Cloud KMS Promotion Flow (Owner / Maintainer Only)
+1. Review diffs between `fixtures/structured/` and
+   `fixtures/pending-signature/os-catalog-remediation/`.
+2. Copy approved remediated packages into `fixtures/structured/` (retiring or
+   superseding prior `1.0.0.jfx` files where bumped to `1.1.0.jfx`).
+3. Sign with the production Cloud KMS authority (`scripts/resign-fixtures.mjs` /
+   hybrid v2 KMS signing) in the owner-approved Stage 3B promotion step.
+4. Rebuild `fixtures/structured/catalog.json` / `downloads/catalog.json`
+   (`node scripts/build-catalog.mjs`) and prune resolved exemptions in
+   `scripts/ci/catalog-quality-baseline.json` to `0/0/0/0`.
+
 ## Batch 1: Minecraft dedicated server / Paper (2026-10-28, revised after the QA fails on 99d6ff78 and 062dfd93, and the QA round 3 gaps at 896c85bc)
 
 All three run against a **server** directory (`DETECT_MC_DIR` returns the executor's instance path, so point the agent at the server root). Stop the server first.

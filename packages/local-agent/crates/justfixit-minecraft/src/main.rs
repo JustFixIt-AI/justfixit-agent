@@ -55,6 +55,7 @@ async fn main() {
       interval,
       auto_fix,
     } => commands::watch::run(&cli, path.as_deref(), interval, auto_fix).await,
+    cli::Commands::Undo { ref path } => commands::undo::run(&cli, path.as_deref()),
   };
   std::process::exit(code);
 }

@@ -16,13 +16,13 @@
 use crate::dep_resolver::{DepResolver, DepResolverConfig};
 use crate::java_detector::JavaDetector;
 use crate::{NativeArchiveReader, NativeFileSystem};
-use justfixit_minecraft_core::IssueCategory;
 use justfixit_minecraft_core::jfx_executor::{
   ExecutionOutcome, JfxExecutor, JfxPackageSpec, JfxStep, NativeOpHandler, OnFail, StepStatus,
 };
 use justfixit_minecraft_core::jfx_ops::{JfxError, JfxValue};
 use justfixit_minecraft_core::mod_scanner::ModScanner;
 use justfixit_minecraft_core::mod_version_updater::{LoaderType, ModVersionChecker};
+use justfixit_minecraft_core::{FileSystem, IssueCategory};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -34,244 +34,244 @@ use std::path::{Path, PathBuf};
 // src/repair.rs`) up 5 levels to the repo root, then into `fixtures/`.
 
 pub const JFX_JVM_MEMORY: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/jvm-memory-tuner.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/jvm-memory-tuner.fix/1.0.0.jfx"
 );
 pub const JFX_MISSING_DEP: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/missing-dependency.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/missing-dependency.fix/1.0.0.jfx"
 );
 pub const JFX_LOADER_MISMATCH: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/loader-mismatch.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/loader-mismatch.fix/1.0.0.jfx"
 );
 pub const JFX_JAVA_VERSION: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/java-version.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/java-version.fix/1.0.0.jfx"
 );
 pub const JFX_MOD_UPDATER: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/mod-version-updater.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/mod-version-updater.fix/1.0.0.jfx"
 );
 pub const JFX_CORRUPT_WORLD: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/corrupt-world.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/corrupt-world.fix/1.0.0.jfx"
 );
 pub const JFX_SHADER_CRASH: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/shader-crash.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/shader-crash.fix/1.0.0.jfx"
 );
 pub const JFX_DUPLICATE_MODS: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/duplicate-mods.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/duplicate-mods.fix/1.0.0.jfx"
 );
 pub const JFX_LAUNCHER_PROFILE: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/launcher-profile.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/launcher-profile.fix/1.0.0.jfx"
 );
 pub const JFX_RESOURCE_PACK: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/resource-pack.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/resource-pack.fix/1.0.0.jfx"
 );
 pub const JFX_CORRUPT_OPTIONS: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/corrupt-options-txt.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/corrupt-options-txt.fix/1.0.0.jfx"
 );
 pub const JFX_CORRUPT_SERVERS_DAT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/corrupt-servers-dat.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/corrupt-servers-dat.fix/1.0.0.jfx"
 );
 pub const JFX_CORRUPT_USERCACHE: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/corrupt-usercache-json.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/corrupt-usercache-json.fix/1.0.0.jfx"
 );
 pub const JFX_CORRUPT_REALMS: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/corrupt-realms-persistence.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/corrupt-realms-persistence.fix/1.0.0.jfx"
 );
 pub const JFX_WORLD_LOCK_STALE: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/world-lock-stale.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/world-lock-stale.fix/1.0.0.jfx"
 );
 pub const JFX_CORRUPT_HOTBAR: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/corrupt-hotbar-nbt.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/corrupt-hotbar-nbt.fix/1.0.0.jfx"
 );
 pub const JFX_LWJGL_MISSING: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/lwjgl-missing.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/lwjgl-missing.fix/1.0.0.jfx"
 );
 pub const JFX_OPENAL_MISSING: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/openal-missing.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/openal-missing.fix/1.0.0.jfx"
 );
 pub const JFX_AUTH_UNREACHABLE: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/authentication-server-unreachable.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/authentication-server-unreachable.fix/1.0.0.jfx"
 );
 pub const JFX_FORGE_VERSION_MISMATCH: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/forge-version-mismatch.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/forge-version-mismatch.fix/1.0.0.jfx"
 );
 pub const JFX_FABRIC_LOADER_INCOMPAT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/fabric-loader-incompatible.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/fabric-loader-incompatible.fix/1.0.0.jfx"
 );
 pub const JFX_FABRIC_API_MISMATCH: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/fabric-api-version-mismatch.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/fabric-api-version-mismatch.fix/1.0.0.jfx"
 );
 pub const JFX_QUILT_CONFLICT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/quilt-loader-conflict.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/quilt-loader-conflict.fix/1.0.0.jfx"
 );
 pub const JFX_COREMODS_CONFLICT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/coremods-conflict.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/coremods-conflict.fix/1.0.0.jfx"
 );
 pub const JFX_OPTIFINE_CRASH: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/optifine-crash.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/optifine-crash.fix/1.0.0.jfx"
 );
 pub const JFX_SODIUM_INCOMPAT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/sodium-incompatibility.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/sodium-incompatibility.fix/1.0.0.jfx"
 );
 pub const JFX_IRIS_SHADER: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/iris-shader-conflict.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/iris-shader-conflict.fix/1.0.0.jfx"
 );
 pub const JFX_GC_PAUSE: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/gc-pause-optimization.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/gc-pause-optimization.fix/1.0.0.jfx"
 );
 pub const JFX_STARTUP_MEMORY: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/startup-memory-allocation.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/startup-memory-allocation.fix/1.0.0.jfx"
 );
 pub const JFX_LOGS_DISK_BLOAT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/logs-disk-bloat.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/logs-disk-bloat.fix/1.0.0.jfx"
 );
 pub const JFX_JVM_CANNOT_CREATE_VM: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/jvm-cannot-create-vm.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/jvm-cannot-create-vm.fix/1.0.0.jfx"
 );
 pub const JFX_JVM_METASPACE_EXHAUSTION: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/jvm-metaspace-exhaustion.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/jvm-metaspace-exhaustion.fix/1.0.0.jfx"
 );
 pub const JFX_JVM_STACK_OVERFLOW: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/jvm-stack-overflow.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/jvm-stack-overflow.fix/1.0.0.jfx"
 );
 pub const JFX_JVM_LEGACY_GC_FLAGS: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/jvm-legacy-gc-flags.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/jvm-legacy-gc-flags.fix/1.0.0.jfx"
 );
 pub const JFX_JVM_HEADLESS_MISCONFIG: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/jvm-headless-misconfig.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/jvm-headless-misconfig.fix/1.0.0.jfx"
 );
 pub const JFX_JAVA_RUNTIME_DIR_CORRUPT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/java-runtime-dir-corrupt.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/java-runtime-dir-corrupt.fix/1.0.0.jfx"
 );
 pub const JFX_JVM_D3D_RENDER_FLAG: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/jvm-d3d-render-flag.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/jvm-d3d-render-flag.fix/1.0.0.jfx"
 );
 pub const JFX_JVM_FILE_ENCODING: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/jvm-file-encoding.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/jvm-file-encoding.fix/1.0.0.jfx"
 );
 pub const JFX_JVM_LARGE_PAGES_CRASH: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/jvm-large-pages-crash.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/jvm-large-pages-crash.fix/1.0.0.jfx"
 );
 pub const JFX_JVM_DEBUG_FLAGS_LEFTOVER: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/jvm-debug-flags-leftover.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/jvm-debug-flags-leftover.fix/1.0.0.jfx"
 );
 pub const JFX_LAUNCHER_ACCOUNTS_CORRUPT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/launcher-accounts-corrupt.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/launcher-accounts-corrupt.fix/1.0.0.jfx"
 );
 pub const JFX_LAUNCHER_SETTINGS_CORRUPT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/launcher-settings-corrupt.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/launcher-settings-corrupt.fix/1.0.0.jfx"
 );
 pub const JFX_OPTIONSSHADERS_CORRUPT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/optionsshaders-corrupt.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/optionsshaders-corrupt.fix/1.0.0.jfx"
 );
 pub const JFX_OPTIONSOF_CORRUPT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/optionsof-corrupt.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/optionsof-corrupt.fix/1.0.0.jfx"
 );
 pub const JFX_SODIUM_OPTIONS_CORRUPT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/sodium-options-corrupt.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/sodium-options-corrupt.fix/1.0.0.jfx"
 );
 pub const JFX_IRIS_PROPERTIES_CORRUPT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/iris-properties-corrupt.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/iris-properties-corrupt.fix/1.0.0.jfx"
 );
 pub const JFX_FORGE_CLIENT_CONFIG_RESET: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/forge-client-config-reset.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/forge-client-config-reset.fix/1.0.0.jfx"
 );
 pub const JFX_NEOFORGE_CLIENT_CONFIG_RESET: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/neoforge-client-config-reset.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/neoforge-client-config-reset.fix/1.0.0.jfx"
 );
 pub const JFX_FABRIC_DEPENDENCY_OVERRIDES_CORRUPT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/fabric-dependency-overrides-corrupt.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/fabric-dependency-overrides-corrupt.fix/1.0.0.jfx"
 );
 pub const JFX_SKIN_CACHE_CORRUPT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/skin-cache-corrupt.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/skin-cache-corrupt.fix/1.0.0.jfx"
 );
 pub const JFX_RESOURCEPACK_DANGLING_REFERENCE: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/resourcepack-dangling-reference.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/resourcepack-dangling-reference.fix/1.0.0.jfx"
 );
 pub const JFX_SERVER_RESOURCE_PACK_CACHE: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/server-resource-pack-cache.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/server-resource-pack-cache.fix/1.0.0.jfx"
 );
 pub const JFX_USERNAMECACHE_CORRUPT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/usernamecache-corrupt.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/usernamecache-corrupt.fix/1.0.0.jfx"
 );
 pub const JFX_SAVES_DIR_MISSING: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/saves-dir-missing.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/saves-dir-missing.fix/1.0.0.jfx"
 );
 pub const JFX_CORRUPT_WORLD_RENAME_ASIDE: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/corrupt-world-rename-aside.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/corrupt-world-rename-aside.fix/1.0.0.jfx"
 );
 pub const JFX_VERSION_JSON_CORRUPT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/version-json-corrupt.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/version-json-corrupt.fix/1.0.0.jfx"
 );
 pub const JFX_VERSION_JAR_CORRUPT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/version-jar-corrupt.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/version-jar-corrupt.fix/1.0.0.jfx"
 );
 pub const JFX_MOD_CRASH_BISECT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/mod-crash-bisect.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/mod-crash-bisect.fix/1.0.0.jfx"
 );
 pub const JFX_MOD_WRONG_VERSION_REPLACE: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/mod-wrong-version-replace.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/mod-wrong-version-replace.fix/1.0.0.jfx"
 );
 pub const JFX_MODS_SAFE_MODE: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/mods-safe-mode.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/mods-safe-mode.fix/1.0.0.jfx"
 );
 pub const JFX_MODS_FOLDER_MISSING: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/mods-folder-missing.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/mods-folder-missing.fix/1.0.0.jfx"
 );
 pub const JFX_FABRIC_REMAP_CACHE_CORRUPT: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/fabric-remap-cache-corrupt.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/fabric-remap-cache-corrupt.fix/1.0.0.jfx"
 );
 pub const JFX_GRAPHICS_PRESET_POTATO: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/graphics-preset-potato.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/graphics-preset-potato.fix/1.0.0.jfx"
 );
 pub const JFX_RENDER_DISTANCE_REDUCE: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/render-distance-reduce.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/render-distance-reduce.fix/1.0.0.jfx"
 );
 pub const JFX_PARTICLES_MINIMAL: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/particles-minimal.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/particles-minimal.fix/1.0.0.jfx"
 );
 pub const JFX_CLOUDS_OFF: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/clouds-off.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/clouds-off.fix/1.0.0.jfx"
 );
 pub const JFX_MIPMAP_ZERO: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/mipmap-zero.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/mipmap-zero.fix/1.0.0.jfx"
 );
 pub const JFX_VSYNC_OFF: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/vsync-off.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/vsync-off.fix/1.0.0.jfx"
 );
 pub const JFX_FULLSCREEN_WINDOWED_RESET: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/fullscreen-windowed-reset.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/fullscreen-windowed-reset.fix/1.0.0.jfx"
 );
 pub const JFX_GUI_SCALE_AUTO: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/gui-scale-auto.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/gui-scale-auto.fix/1.0.0.jfx"
 );
 pub const JFX_MAX_FPS_CAP: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/max-fps-cap.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/max-fps-cap.fix/1.0.0.jfx"
 );
 pub const JFX_CHUNK_RENDER_LITE: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/chunk-render-lite.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/chunk-render-lite.fix/1.0.0.jfx"
 );
 pub const JFX_AUDIO_DEVICE_RESET: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/audio-device-reset.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/audio-device-reset.fix/1.0.0.jfx"
 );
 pub const JFX_LANGUAGE_RESET: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/language-reset.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/language-reset.fix/1.0.0.jfx"
 );
 pub const JFX_NARRATOR_DISABLE: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/narrator-disable.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/narrator-disable.fix/1.0.0.jfx"
 );
 pub const JFX_CHAT_VISIBILITY_RESET: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/chat-visibility-reset.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/chat-visibility-reset.fix/1.0.0.jfx"
 );
 pub const JFX_MOUSE_SENSITIVITY_RESET: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/mouse-sensitivity-reset.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/mouse-sensitivity-reset.fix/1.0.0.jfx"
 );
 pub const JFX_KEYBIND_RESET_DEFAULTS: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/keybind-reset-defaults.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/keybind-reset-defaults.fix/1.0.0.jfx"
 );
 pub const JFX_TOUCHSCREEN_MODE_OFF: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/touchscreen-mode-off.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/touchscreen-mode-off.fix/1.0.0.jfx"
 );
 pub const JFX_FOV_RESET: &str = include_str!(
-  "../../../../../fixtures/structured/experimental/com.minecraft/fov-reset.fix/1.0.0.jfx"
+  "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/fov-reset.fix/1.0.0.jfx"
 );
 
 // ---------------------------------------------------------------------------
@@ -283,6 +283,7 @@ pub fn select_jfx_packages(issue: &justfixit_minecraft_core::DiagnosticIssue) ->
     IssueCategory::OutOfMemory => vec![JFX_JVM_MEMORY],
     IssueCategory::MissingDependency => vec![JFX_MISSING_DEP],
     IssueCategory::JavaVersion => vec![JFX_JAVA_VERSION],
+    IssueCategory::ModConflict => vec![JFX_DUPLICATE_MODS],
     IssueCategory::MixinConflict => vec![JFX_LOADER_MISMATCH],
     IssueCategory::LoaderMismatch => vec![JFX_LOADER_MISMATCH],
     IssueCategory::VersionIncompatibility => vec![JFX_MOD_UPDATER],
@@ -386,7 +387,9 @@ pub fn select_jfx_packages(issue: &justfixit_minecraft_core::DiagnosticIssue) ->
         pkgs.push(JFX_FABRIC_DEPENDENCY_OVERRIDES_CORRUPT);
       } else if d.contains("requires any version of fabric") {
         pkgs.push(JFX_FABRIC_API_MISMATCH);
-      } else if d.contains("Incompatible mods found") || d.contains("fabricloader") {
+      } else if d.contains("fabricloader")
+        || (d.contains("Incompatible mods found") && d.contains("fabric"))
+      {
         pkgs.push(JFX_FABRIC_LOADER_INCOMPAT);
       }
       if d.contains("Error remapping mods") || d.contains("RemapException") {
@@ -497,7 +500,7 @@ pub fn select_jfx_packages(issue: &justfixit_minecraft_core::DiagnosticIssue) ->
       }
       pkgs
     }
-    _ => vec![],
+    IssueCategory::UnsupportedEdition => vec![],
   }
 }
 
@@ -688,6 +691,33 @@ pub fn verify_signatures_with_key(package: &JfxPackageSpec, trusted_key_hex: Opt
     }
   };
 
+  // Enforce compiled-in and runtime signed revocation list before signature verification.
+  match justfixit_jfx::check_effective_package_revocation(
+    &package.package_id,
+    &package.version,
+    Some(&sigs.content_hash),
+    None,
+  ) {
+    Ok(Some(hit)) => {
+      tracing::error!(
+        package_id = %hit.package_id,
+        version = %hit.version,
+        reason = %hit.reason,
+        "signature verification FAILED: package is revoked"
+      );
+      return false;
+    }
+    Ok(None) => {}
+    Err(e) => {
+      tracing::error!(
+        package_id = %package.package_id,
+        error = %e,
+        "signature verification FAILED: revocation check failed closed"
+      );
+      return false;
+    }
+  }
+
   // Prefer platform signature, fall back to vendor.
   let entry = sigs.platform.as_ref().or(sigs.vendor.as_ref());
   let Some(entry) = entry else {
@@ -861,18 +891,31 @@ pub fn scan_missing_dependencies(
   out
 }
 
+/// Context variable set by `CHECK_JAVA_VERSION` when no compatible local Java
+/// installation exists on the host and manual JDK installation is required.
+pub const JAVA_MANUAL_REQUIRED_VAR: &str = "_java_manual_required";
+/// Directory inside a Minecraft instance where pre-fix crash reports and
+/// `logs/latest.log` are reversibly archived after a successful on-disk repair.
+pub const PROCESSED_LOGS_DIR: &str = ".justfixit-processed-logs";
+/// Default byte budget (2 GiB) for CLI instance backups.
+pub const DEFAULT_BACKUP_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
 #[derive(Debug, Default)]
 pub struct MinecraftRepairOps {
   pub dry_run: bool,
+  /// Skip Modrinth network lookups (quarantine/disable locally instead).
+  pub skip_deps: bool,
   /// Directories that `DELETE_DIR` moved aside (because they still held
   /// content) during this package run, keyed by their original path. Lets a
   /// later `RENAME_DIR` that has nothing to restore from put the original back
   /// instead of leaving the user with no folder at all (see
   /// [`MinecraftRepairOps::handle_rename_dir`]).
   moved_aside: std::sync::Mutex<HashMap<PathBuf, PathBuf>>,
-  /// Modrinth API base URL for `RESOLVE_MISSING_DEPS`. `None` is the real
-  /// API; tests point it at a local stub.
+  /// Modrinth API base URL for `RESOLVE_MISSING_DEPS`, `REPLACE_MISMATCHED_MODS`,
+  /// and `UPDATE_MODS`. `None` is the real API; tests point it at a local stub.
   modrinth_base_url: Option<String>,
+  /// Optional host Java installations override for deterministic tests.
+  java_installations_override: Option<Vec<crate::java_detector::JavaInstallation>>,
 }
 
 /// File-manager litter that does not make a folder "non-empty" in any sense a
@@ -941,10 +984,10 @@ impl NativeOpHandler for MinecraftRepairOps {
       "RESOLVE_MISSING_DEPS" => self.handle_resolve_deps(args, ctx),
       "DISABLE_MISMATCHED_MODS" => self.handle_disable_mismatched(args, ctx),
       "REPLACE_MISMATCHED_MODS" => self.handle_replace_mismatched(args, ctx),
-      "DEDUPLICATE_MODS" => self.handle_deduplicate_mods(args),
+      "DEDUPLICATE_MODS" => self.handle_deduplicate_mods(args, ctx),
       "DISABLE_SUSPECTED_MODS" => self.handle_disable_suspected(args),
-      "CHECK_JAVA_VERSION" => self.handle_check_java(args),
-      "UPDATE_MODS" => self.handle_update_mods(args),
+      "CHECK_JAVA_VERSION" => self.handle_check_java(args, ctx),
+      "UPDATE_MODS" => self.handle_update_mods(args, ctx),
       "MOVE_FILE" => self.handle_move_file(args),
       "DELETE_FILE" => self.handle_delete_file(args),
       "DELETE_DIR" => self.handle_delete_dir(args),
@@ -958,9 +1001,18 @@ impl MinecraftRepairOps {
   pub fn new(dry_run: bool) -> Self {
     Self {
       dry_run,
+      skip_deps: false,
       moved_aside: std::sync::Mutex::new(HashMap::new()),
       modrinth_base_url: None,
+      java_installations_override: None,
     }
+  }
+
+  /// Skip Modrinth network requests when updating or replacing mods.
+  #[must_use]
+  pub fn with_skip_deps(mut self, skip_deps: bool) -> Self {
+    self.skip_deps = skip_deps;
+    self
   }
 
   /// Use `base_url` instead of the public Modrinth API for dependency
@@ -971,15 +1023,25 @@ impl MinecraftRepairOps {
     self
   }
 
-  /// Modrinth client for `REPLACE_MISMATCHED_MODS`: the configured base URL
-  /// (a local stub in tests), else the public API.
-  fn replace_client(&self) -> Result<crate::modrinth_api::ModrinthClient, JfxError> {
+  /// Override detected Java installations (deterministic tests).
+  #[must_use]
+  pub fn with_java_installations(
+    mut self,
+    installations: Option<Vec<crate::java_detector::JavaInstallation>>,
+  ) -> Self {
+    self.java_installations_override = installations;
+    self
+  }
+
+  /// Modrinth client configured with `self.modrinth_base_url` (stub in tests),
+  /// else the public API.
+  fn modrinth_client(&self, op: &str) -> Result<crate::modrinth_api::ModrinthClient, JfxError> {
     match &self.modrinth_base_url {
       Some(url) => crate::modrinth_api::ModrinthClient::with_base_url(url.clone()),
       None => crate::modrinth_api::ModrinthClient::new(),
     }
     .map_err(|e| JfxError::OpFailed {
-      op: "REPLACE_MISMATCHED_MODS".to_string(),
+      op: op.to_string(),
       reason: format!("client error: {e}"),
     })
   }
@@ -1139,6 +1201,153 @@ impl MinecraftRepairOps {
     Ok(Some(JfxValue::Number(count)))
   }
 
+  /// Pick a unique destination path inside `dir` for `file_name` without overwriting
+  /// an existing file.
+  fn unique_dest_in_dir(dir: &Path, file_name: &str) -> PathBuf {
+    let candidate = dir.join(file_name);
+    if !candidate.exists() {
+      return candidate;
+    }
+    let path = Path::new(file_name);
+    let stem = path.file_stem().map_or_else(
+      || file_name.to_string(),
+      |s| s.to_string_lossy().to_string(),
+    );
+    let ext = path
+      .extension()
+      .map(|e| format!(".{}", e.to_string_lossy()))
+      .unwrap_or_default();
+    let mut idx = 1u32;
+    loop {
+      let alt = dir.join(format!("{stem}-{idx}{ext}"));
+      if !alt.exists() {
+        return alt;
+      }
+      idx += 1;
+    }
+  }
+
+  /// Search Modrinth for an exact-matching mod project (`mod_id`), download the
+  /// newest compatible file for `(mc_version, loader)` to a staging path inside
+  /// `mods_dir`, and verify SHA-512 + JAR structure.
+  fn fetch_and_verify_modrinth_replacement(
+    &self,
+    op: &str,
+    mod_id: &str,
+    mc_version: &str,
+    loader: &str,
+    mods_dir: &Path,
+    staging_prefix: &str,
+  ) -> Result<Option<(PathBuf, String)>, JfxError> {
+    let handle = tokio::runtime::Handle::current();
+    let search_result: Result<Option<(String, String, String)>, JfxError> =
+      tokio::task::block_in_place(|| {
+        handle.block_on(async {
+          let client = self.modrinth_client(op)?;
+          let results = client
+            .search_mod(mod_id, loader)
+            .await
+            .map_err(|e| JfxError::OpFailed {
+              op: op.to_string(),
+              reason: format!("search failed for {mod_id}: {e}"),
+            })?;
+
+          if results.is_empty() {
+            return Ok(None);
+          }
+
+          // Match exact slug or project_id only (never fuzzy-install `&results[0]`).
+          let project = results.iter().find(|p| {
+            (p.project_type.is_empty() || p.project_type.eq_ignore_ascii_case("mod"))
+              && (p.slug.eq_ignore_ascii_case(mod_id)
+                || (!p.project_id.is_empty() && p.project_id.eq_ignore_ascii_case(mod_id)))
+          });
+          let Some(project) = project else {
+            tracing::warn!(mod_id = %mod_id, "no exact Modrinth project match; refusing fuzzy replacement");
+            return Ok(None);
+          };
+          let versions = client
+            .get_versions(&project.slug, mc_version, loader)
+            .await
+            .map_err(|e| JfxError::OpFailed {
+              op: op.to_string(),
+              reason: format!("get_versions failed for {}: {e}", project.slug),
+            })?;
+
+          let version = versions.iter().find(|v| !v.files.is_empty());
+          if let Some(ver) = version {
+            let file = ver.files.iter().find(|f| f.primary).or(ver.files.first());
+            if let Some(f) = file {
+              return Ok(Some((
+                f.url.clone(),
+                f.filename.clone(),
+                f.hashes.sha512.clone(),
+              )));
+            }
+          }
+          Ok(None)
+        })
+      });
+
+    let Some((url, new_filename, sha512)) = search_result? else {
+      return Ok(None);
+    };
+
+    if !crate::modrinth_api::is_safe_mod_filename(&new_filename) || sha512.is_empty() {
+      tracing::warn!(
+        mod_id = %mod_id,
+        filename = %new_filename,
+        "rejecting replacement with unsafe filename or missing SHA-512 hash"
+      );
+      return Ok(None);
+    }
+
+    if self.dry_run {
+      return Ok(Some((mods_dir.join(&new_filename), new_filename)));
+    }
+
+    let staging_path = mods_dir.join(format!(
+      ".jfx-{staging_prefix}-{}.jar.tmp",
+      std::process::id(),
+    ));
+    let download_result = tokio::task::block_in_place(|| {
+      handle.block_on(async {
+        let client = self.modrinth_client(op)?;
+        client
+          .download_file_verified(&url, &staging_path, Some(&sha512))
+          .await
+          .map_err(|e| JfxError::OpFailed {
+            op: op.to_string(),
+            reason: format!("download failed: {e}"),
+          })
+      })
+    });
+
+    let verify_result = download_result.and_then(|_| {
+      let verify_fs = NativeFileSystem;
+      let verify_ar = NativeArchiveReader;
+      justfixit_minecraft_core::download_verify::full_verify(
+        &staging_path.display().to_string(),
+        &sha512,
+        50 * 1024 * 1024,
+        &verify_fs,
+        &verify_ar,
+      )
+      .map_err(|e| JfxError::OpFailed {
+        op: op.to_string(),
+        reason: format!("replacement verification failed: {e}"),
+      })
+    });
+
+    match verify_result {
+      Ok(_) => Ok(Some((staging_path, new_filename))),
+      Err(e) => {
+        let _ = std::fs::remove_file(&staging_path);
+        Err(e)
+      }
+    }
+  }
+
   pub fn handle_replace_mismatched(
     &self,
     args: &HashMap<String, String>,
@@ -1159,11 +1368,6 @@ impl MinecraftRepairOps {
       .scan_directory(mods_dir, &fs, &ar)
       .map_err(|e| JfxError::Io(e.to_string()))?;
 
-    let replaced_dir = format!("{mods_dir}/.replaced");
-    let disabled_dir = format!("{mods_dir}/.disabled");
-    std::fs::create_dir_all(&replaced_dir).map_err(|e| JfxError::Io(e.to_string()))?;
-    std::fs::create_dir_all(&disabled_dir).map_err(|e| JfxError::Io(e.to_string()))?;
-
     // Collect mismatched mods
     let mismatched: Vec<_> = mods
       .iter()
@@ -1174,12 +1378,9 @@ impl MinecraftRepairOps {
       return Ok(Some(JfxValue::String("0 replaced, 0 disabled".to_string())));
     }
 
-    // Try to create a dep resolver for Modrinth lookups
-    let config = DepResolverConfig {
-      dry_run: self.dry_run,
-      ..Default::default()
-    };
-    let resolver_result = DepResolver::new(config);
+    let replaced_dir = format!("{mods_dir}/.replaced");
+    let disabled_dir = format!("{mods_dir}/.disabled");
+    let try_network = !self.skip_deps || self.modrinth_base_url.is_some();
 
     let mut replaced_count = 0u64;
     let mut disabled_count = 0u64;
@@ -1195,78 +1396,18 @@ impl MinecraftRepairOps {
         continue;
       }
 
-      // Try Modrinth search-and-replace
       let mut found_replacement = false;
-
-      if let Ok(ref _resolver) = resolver_result {
-        let handle = tokio::runtime::Handle::current();
-
-        // Search Modrinth for this mod on the correct loader.
-        // block_in_place: see RESOLVE_MISSING_DEPS — avoids a runtime-in-runtime
-        // panic when this op runs on a tokio worker thread.
-        let search_result: Result<Option<(String, String, String)>, JfxError> =
-          tokio::task::block_in_place(|| {
-            handle.block_on(async {
-              let client = self.replace_client()?;
-
-              // Search by mod ID
-              let results =
-                client
-                  .search_mod(&m.id, loader)
-                  .await
-                  .map_err(|e| JfxError::OpFailed {
-                    op: "REPLACE_MISMATCHED_MODS".to_string(),
-                    reason: format!("search failed for {}: {e}", m.id),
-                  })?;
-
-              if results.is_empty() {
-                return Ok(None);
-              }
-
-              // Match exact slug or project_id only (never blindly install `&results[0]`, #196).
-              let project = results.iter().find(|p| {
-                (p.project_type.is_empty() || p.project_type.eq_ignore_ascii_case("mod"))
-                  && (p.slug.eq_ignore_ascii_case(&m.id)
-                    || (!p.project_id.is_empty() && p.project_id.eq_ignore_ascii_case(&m.id)))
-              });
-              let Some(project) = project else {
-                tracing::warn!(mod_id = %m.id, "no exact Modrinth project match; refusing fuzzy replacement");
-                return Ok(None);
-              };
-              let versions = client
-                .get_versions(&project.slug, mc_version, loader)
-                .await
-                .map_err(|e| JfxError::OpFailed {
-                  op: "REPLACE_MISMATCHED_MODS".to_string(),
-                  reason: format!("get_versions failed for {}: {e}", project.slug),
-                })?;
-
-              // Find a version with downloadable files
-              let version = versions.iter().find(|v| !v.files.is_empty());
-              if let Some(ver) = version {
-                let file = ver.files.iter().find(|f| f.primary).or(ver.files.first());
-                if let Some(f) = file {
-                  return Ok(Some((
-                    f.url.clone(),
-                    f.filename.clone(),
-                    f.hashes.sha512.clone(),
-                  )));
-                }
-              }
-
-              Ok(None)
-            })
-          });
-
-        match search_result {
-          Ok(Some((url, new_filename, sha512))) => {
-            if !crate::modrinth_api::is_safe_mod_filename(&new_filename) || sha512.is_empty() {
-              tracing::warn!(
-                mod_id = %m.id,
-                filename = %new_filename,
-                "rejecting replacement with unsafe filename or missing SHA-512 hash"
-              );
-            } else if self.dry_run {
+      if try_network {
+        match self.fetch_and_verify_modrinth_replacement(
+          "REPLACE_MISMATCHED_MODS",
+          &m.id,
+          mc_version,
+          loader,
+          Path::new(mods_dir),
+          &format!("replace-{replaced_count}"),
+        ) {
+          Ok(Some((staging_path, new_filename))) => {
+            if self.dry_run {
               tracing::info!(
                 mod_id = %m.id,
                 "dry run: would replace {} with {} version from Modrinth",
@@ -1276,75 +1417,30 @@ impl MinecraftRepairOps {
               found_replacement = true;
               replaced_count += 1;
             } else {
-              // Download and verify SHA-512 + JAR structure BEFORE touching the original mod (#196).
+              std::fs::create_dir_all(&replaced_dir).map_err(|e| JfxError::Io(e.to_string()))?;
               let dest_path = Path::new(mods_dir).join(&new_filename);
-              let staging_path = Path::new(mods_dir).join(format!(
-                ".jfx-replace-{}-{}.jar.tmp",
-                std::process::id(),
-                replaced_count
-              ));
-              let download_result = tokio::task::block_in_place(|| {
-                handle.block_on(async {
-                  let client = self.replace_client()?;
-                  client
-                    .download_file_verified(&url, &staging_path, Some(&sha512))
-                    .await
-                    .map_err(|e| JfxError::OpFailed {
-                      op: "REPLACE_MISMATCHED_MODS".to_string(),
-                      reason: format!("download failed: {e}"),
-                    })
-                })
-              });
-
-              let verify_result = download_result.and_then(|_| {
-                let verify_fs = NativeFileSystem;
-                let verify_ar = NativeArchiveReader;
-                justfixit_minecraft_core::download_verify::full_verify(
-                  &staging_path.display().to_string(),
-                  &sha512,
-                  50 * 1024 * 1024,
-                  &verify_fs,
-                  &verify_ar,
-                )
-                .map_err(|e| JfxError::OpFailed {
-                  op: "REPLACE_MISMATCHED_MODS".to_string(),
-                  reason: format!("replacement verification failed: {e}"),
-                })
-              });
-
-              match verify_result {
-                Ok(_) => {
-                  // Back up old JAR to .replaced/ and atomically promote verified staging jar.
-                  let backup_dest = Path::new(&replaced_dir).join(&file_name);
-                  if let Err(e) = std::fs::rename(src, &backup_dest) {
-                    let _ = std::fs::remove_file(&staging_path);
-                    return Err(JfxError::Io(e.to_string()));
-                  }
-                  if let Err(e) = std::fs::rename(&staging_path, &dest_path) {
-                    let _ = std::fs::remove_file(&staging_path);
-                    let _ = std::fs::rename(&backup_dest, src);
-                    tracing::warn!(mod_id = %m.id, error = %e, "failed to move verified replacement into place, restored original");
-                  } else {
-                    tracing::info!(
-                      mod_id = %m.id,
-                      old_file = %file_name,
-                      new_file = %new_filename,
-                      "replaced mismatched mod with verified correct loader version"
-                    );
-                    // Defect B1: the swap removed `src`, parked it in
-                    // `.replaced/`, and added the replacement jar.
-                    justfixit_minecraft_core::jfx_executor::record_changed_paths(
-                      ctx,
-                      [path_str(src), path_str(&backup_dest), path_str(&dest_path)],
-                    );
-                    found_replacement = true;
-                    replaced_count += 1;
-                  }
-                }
-                Err(e) => {
-                  let _ = std::fs::remove_file(&staging_path);
-                  tracing::warn!(mod_id = %m.id, error = %e, "download/verification failed, falling back to disable");
-                }
+              let backup_dest = Self::unique_dest_in_dir(Path::new(&replaced_dir), &file_name);
+              if let Err(e) = std::fs::rename(src, &backup_dest) {
+                let _ = std::fs::remove_file(&staging_path);
+                return Err(JfxError::Io(e.to_string()));
+              }
+              if let Err(e) = std::fs::rename(&staging_path, &dest_path) {
+                let _ = std::fs::remove_file(&staging_path);
+                let _ = std::fs::rename(&backup_dest, src);
+                tracing::warn!(mod_id = %m.id, error = %e, "failed to move verified replacement into place, restored original");
+              } else {
+                tracing::info!(
+                  mod_id = %m.id,
+                  old_file = %file_name,
+                  new_file = %new_filename,
+                  "replaced mismatched mod with verified correct loader version"
+                );
+                justfixit_minecraft_core::jfx_executor::record_changed_paths(
+                  ctx,
+                  [path_str(src), path_str(&backup_dest), path_str(&dest_path)],
+                );
+                found_replacement = true;
+                replaced_count += 1;
               }
             }
           }
@@ -1352,17 +1448,17 @@ impl MinecraftRepairOps {
             tracing::info!(mod_id = %m.id, "no {} version found on Modrinth", loader);
           }
           Err(e) => {
-            tracing::warn!(mod_id = %m.id, error = %e, "Modrinth lookup failed");
+            tracing::warn!(mod_id = %m.id, error = %e, "Modrinth lookup/download failed, falling back to disable");
           }
         }
       }
 
       // Fallback: disable the mod if no replacement found
       if !found_replacement && !self.dry_run {
-        let dest = Path::new(&disabled_dir).join(&file_name);
+        std::fs::create_dir_all(&disabled_dir).map_err(|e| JfxError::Io(e.to_string()))?;
+        let dest = Self::unique_dest_in_dir(Path::new(&disabled_dir), &file_name);
         std::fs::rename(src, &dest).map_err(|e| JfxError::Io(e.to_string()))?;
 
-        // Write an explanation file
         let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
         let note_path = Path::new(&disabled_dir).join(format!("{}.txt", m.id));
         let note_content = format!(
@@ -1392,6 +1488,7 @@ impl MinecraftRepairOps {
   pub fn handle_deduplicate_mods(
     &self,
     args: &HashMap<String, String>,
+    ctx: &mut HashMap<String, JfxValue>,
   ) -> Result<Option<JfxValue>, JfxError> {
     let mods_dir = args.get("mods_dir").ok_or_else(|| JfxError::MissingArg {
       op: "DEDUPLICATE_MODS".to_string(),
@@ -1416,8 +1513,6 @@ impl MinecraftRepairOps {
     }
 
     let duplicates_dir = format!("{mods_dir}/.duplicates");
-    std::fs::create_dir_all(&duplicates_dir).map_err(|e| JfxError::Io(e.to_string()))?;
-
     let mut removed_count = 0u64;
 
     for (mod_id, copies) in &groups {
@@ -1425,7 +1520,6 @@ impl MinecraftRepairOps {
         continue;
       }
 
-      // Pick the best copy: prefer matching loader, then newest version
       let best_idx = pick_best_duplicate(copies, mc_version, loader);
 
       for (i, copy) in copies.iter().enumerate() {
@@ -1440,8 +1534,13 @@ impl MinecraftRepairOps {
           .unwrap_or_default();
 
         if src.exists() && !self.dry_run {
-          let dest = Path::new(&duplicates_dir).join(&file_name);
+          std::fs::create_dir_all(&duplicates_dir).map_err(|e| JfxError::Io(e.to_string()))?;
+          let dest = Self::unique_dest_in_dir(Path::new(&duplicates_dir), &file_name);
           std::fs::rename(src, &dest).map_err(|e| JfxError::Io(e.to_string()))?;
+          justfixit_minecraft_core::jfx_executor::record_changed_paths(
+            ctx,
+            [path_str(src), path_str(&dest)],
+          );
           tracing::info!(
             mod_id = %mod_id,
             removed = %file_name,
@@ -1460,6 +1559,7 @@ impl MinecraftRepairOps {
   pub fn handle_update_mods(
     &self,
     args: &HashMap<String, String>,
+    ctx: &mut HashMap<String, JfxValue>,
   ) -> Result<Option<JfxValue>, JfxError> {
     let mc_dir = args.get("mc_dir").ok_or_else(|| JfxError::MissingArg {
       op: "UPDATE_MODS".to_string(),
@@ -1490,43 +1590,98 @@ impl MinecraftRepairOps {
       return Ok(Some(JfxValue::String("all mods compatible".to_string())));
     }
 
-    // Use the dep resolver to download updated versions for mismatched mods
+    let mismatch_ids: std::collections::HashSet<&str> =
+      mismatches.iter().map(|m| m.mod_id.as_str()).collect();
+    let mismatched_mods: Vec<_> = mods
+      .iter()
+      .filter(|m| mismatch_ids.contains(m.id.as_str()))
+      .collect();
+
     let loader = LoaderType::parse(loader_str);
-    let mods_dir = Path::new(mc_dir).join("mods");
-    let config = DepResolverConfig {
-      dry_run: self.dry_run,
-      ..Default::default()
-    };
+    let mods_dir = Path::new(&mods_dir_path);
+    let incompatible_dir = mods_dir.join(".incompatible");
+    let try_network = !self.skip_deps || self.modrinth_base_url.is_some();
 
-    let resolver = DepResolver::new(config).map_err(|e| JfxError::OpFailed {
-      op: "UPDATE_MODS".to_string(),
-      reason: format!("could not create resolver: {e}"),
-    })?;
+    let mut updated_count = 0u64;
+    let mut quarantined_count = 0u64;
 
-    // Collect mod IDs that need updating
-    let update_ids: Vec<String> = mismatches.iter().map(|m| m.mod_id.clone()).collect();
+    for m in &mismatched_mods {
+      let src = Path::new(&m.file_path);
+      if !src.exists() {
+        continue;
+      }
+      let file_name = src
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
 
-    let handle = tokio::runtime::Handle::current();
-    // block_in_place: see RESOLVE_MISSING_DEPS — avoids a runtime-in-runtime
-    // panic when this op runs on a tokio worker thread.
-    let report = tokio::task::block_in_place(|| {
-      handle.block_on(resolver.resolve_missing(
-        &update_ids,
-        mc_version,
-        loader.as_api_str(),
-        &mods_dir,
-      ))
-    })
-    .map_err(|e| JfxError::OpFailed {
-      op: "UPDATE_MODS".to_string(),
-      reason: e.to_string(),
-    })?;
+      if self.dry_run {
+        quarantined_count += 1;
+        continue;
+      }
+
+      let replacement = if try_network {
+        match self.fetch_and_verify_modrinth_replacement(
+          "UPDATE_MODS",
+          &m.id,
+          mc_version,
+          loader.as_api_str(),
+          mods_dir,
+          &format!("update-{updated_count}"),
+        ) {
+          Ok(res) => res,
+          Err(e) => {
+            tracing::warn!(mod_id = %m.id, error = %e, "Modrinth update failed; quarantining incompatible mod");
+            None
+          }
+        }
+      } else {
+        None
+      };
+
+      std::fs::create_dir_all(&incompatible_dir).map_err(|e| JfxError::Io(e.to_string()))?;
+      let quarantine_dest = Self::unique_dest_in_dir(&incompatible_dir, &file_name);
+      std::fs::rename(src, &quarantine_dest).map_err(|e| JfxError::Io(e.to_string()))?;
+
+      if let Some((staging_path, new_filename)) = replacement {
+        let dest_path = mods_dir.join(&new_filename);
+        if let Err(e) = std::fs::rename(&staging_path, &dest_path) {
+          let _ = std::fs::remove_file(&staging_path);
+          tracing::warn!(
+            mod_id = %m.id,
+            error = %e,
+            "failed to promote downloaded replacement; incompatible jar remains quarantined"
+          );
+          justfixit_minecraft_core::jfx_executor::record_changed_paths(
+            ctx,
+            [path_str(src), path_str(&quarantine_dest)],
+          );
+          quarantined_count += 1;
+        } else {
+          justfixit_minecraft_core::jfx_executor::record_changed_paths(
+            ctx,
+            [
+              path_str(src),
+              path_str(&quarantine_dest),
+              path_str(&dest_path),
+            ],
+          );
+          updated_count += 1;
+        }
+      } else {
+        justfixit_minecraft_core::jfx_executor::record_changed_paths(
+          ctx,
+          [path_str(src), path_str(&quarantine_dest)],
+        );
+        quarantined_count += 1;
+      }
+    }
 
     let msg = format!(
-      "{} mismatches found, {} updated, {} failed",
+      "{} mismatches found, {} updated, {} quarantined to mods/.incompatible/",
       mismatches.len(),
-      report.resolved.len(),
-      report.failed.len()
+      updated_count,
+      quarantined_count
     );
     tracing::info!(msg = %msg, "UPDATE_MODS complete");
     Ok(Some(JfxValue::String(msg)))
@@ -1585,28 +1740,56 @@ impl MinecraftRepairOps {
   pub fn handle_check_java(
     &self,
     args: &HashMap<String, String>,
+    ctx: &mut HashMap<String, JfxValue>,
   ) -> Result<Option<JfxValue>, JfxError> {
     let mc_version = args.get("mc_version").map_or("1.21.5", |s| s.as_str());
+    let mc_dir: Option<String> = args
+      .get("mc_dir")
+      .cloned()
+      .or_else(|| match ctx.get("mc_dir") {
+        Some(JfxValue::String(s)) => Some(s.clone()),
+        _ => None,
+      });
+
     let detector = JavaDetector::new();
-    let installs = detector.detect_installations();
+    let installs = self
+      .java_installations_override
+      .clone()
+      .unwrap_or_else(|| detector.detect_installations());
     let compat = detector.check_compatibility(mc_version, &installs);
+    let required = compat.required_java_major;
 
-    let result = if compat.compatible {
-      format!(
-        "compatible (Java {})",
-        compat.installed_java_major.unwrap_or(0)
-      )
-    } else {
-      let steps = JavaDetector::generate_fix_steps(&compat);
-      let step_descs: Vec<String> = steps.iter().map(|s| s.description.clone()).collect();
-      format!(
-        "incompatible - requires Java {}: {}",
-        compat.required_java_major,
-        step_descs.join("; ")
-      )
-    };
+    if let Some(best) = detector.select_compatible_installation(mc_version, &installs) {
+      let switched_to = if let Some(ref dir) = mc_dir {
+        update_launcher_profiles_java_dir(dir, required, best, &detector, self.dry_run, ctx)?
+      } else {
+        None
+      };
+      let result = match switched_to {
+        Some(new_java_dir) => format!(
+          "compatible (Java {}): updated launcher_profiles.json javaDir to {}",
+          best.major_version, new_java_dir
+        ),
+        None => format!("compatible (Java {})", best.major_version),
+      };
+      return Ok(Some(JfxValue::String(result)));
+    }
 
-    Ok(Some(JfxValue::String(result)))
+    let guidance = format!(
+      "Minecraft {mc_version} requires Java {required}, and no compatible JDK {required} \
+       installation was found on this system. Install Eclipse Temurin JDK {required} from \
+       https://adoptium.net/ (macOS: brew install --cask temurin@{required}; Linux: sudo apt \
+       install temurin-{required}-jdk; Windows: download Temurin {required} MSI) and update \
+       your launcher profile javaDir."
+    );
+    ctx.insert(
+      JAVA_MANUAL_REQUIRED_VAR.to_string(),
+      JfxValue::String(guidance.clone()),
+    );
+
+    Ok(Some(JfxValue::String(format!(
+      "incompatible - requires Java {required}: {guidance}"
+    ))))
   }
 
   pub fn handle_move_file(
@@ -1856,7 +2039,7 @@ pub(crate) fn pick_best_duplicate(
     // Same loader match status: compare versions (simple string comparison
     // works for most semver; a full semver parse would be better but this
     // covers 99% of real mod version strings)
-    if copy.version > *best_version {
+    if version_newer(&copy.version, best_version) {
       best_idx = i;
       best_version = &copy.version;
     }
@@ -1956,6 +2139,82 @@ impl RepairOutcome {
   }
 }
 
+/// Final verdict of a fix run, decided by a re-scan of the same instance.
+/// A package that ran every step is not proof the problem is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FixVerdict {
+  /// Every issue detected before the fix is gone and no fix failed or was skipped.
+  Fixed,
+  /// Some detected issues are gone, or all are gone but a fix failed or was skipped.
+  PartiallyFixed,
+  /// Every issue detected before the fix is still reported.
+  NotFixed,
+}
+
+/// Result of comparing the pre-fix scan with a post-fix re-scan.
+#[derive(Debug, Clone)]
+pub struct PostFixCheck {
+  pub verdict: FixVerdict,
+  /// Number of issues the pre-fix scan reported.
+  pub issues_before: usize,
+  /// Re-scan issues that count as "still there" (see [`post_fix_check`]).
+  pub still_reported: Vec<justfixit_minecraft_core::DiagnosticIssue>,
+}
+
+/// Compare the scan taken before a fix with a re-scan taken after it.
+///
+/// Issues are matched per category, by count: an issue detected before the
+/// fix counts as resolved only when the re-scan reports fewer issues of that
+/// category. A changed description therefore never hides a problem that is
+/// still there.
+#[must_use]
+pub fn post_fix_check(
+  before: &justfixit_minecraft_core::DiagnosticReport,
+  outcome: &RepairOutcome,
+  after: &justfixit_minecraft_core::DiagnosticReport,
+) -> PostFixCheck {
+  let mut categories: Vec<&IssueCategory> = Vec::new();
+  for issue in &before.issues {
+    if !categories.contains(&&issue.category) {
+      categories.push(&issue.category);
+    }
+  }
+  let mut still_reported = Vec::new();
+  for category in categories {
+    let count_before = before
+      .issues
+      .iter()
+      .filter(|i| &i.category == category)
+      .count();
+    still_reported.extend(
+      after
+        .issues
+        .iter()
+        .filter(|i| &i.category == category)
+        .take(count_before)
+        .cloned(),
+    );
+  }
+
+  let issues_before = before.issues.len();
+  let verdict = if still_reported.is_empty() {
+    if outcome.packages_failed == 0 && outcome.packages_skipped == 0 && !outcome.fixed_nothing() {
+      FixVerdict::Fixed
+    } else {
+      FixVerdict::PartiallyFixed
+    }
+  } else if still_reported.len() >= issues_before {
+    FixVerdict::NotFixed
+  } else {
+    FixVerdict::PartiallyFixed
+  };
+  PostFixCheck {
+    verdict,
+    issues_before,
+    still_reported,
+  }
+}
+
 /// Classify one executed package for the run outcome (ADR 0001 §4a).
 ///
 /// Returns the per-package status and whether this package requires the
@@ -1963,13 +2222,17 @@ impl RepairOutcome {
 /// changing the instance does; a pre-flight failure before any write is a
 /// skip of that fix alone.
 pub fn classify_execution(outcome: &ExecutionOutcome) -> (PerPackageStatus, bool) {
+  let has_failed_step = outcome.log.iter().any(|l| l.status == StepStatus::Failed);
   if outcome.success {
     (PerPackageStatus::Success, false)
-  } else if outcome.log.iter().any(|l| l.status == StepStatus::Skipped) {
-    // Package ran in guide/dry-run mode -- needs manual steps
-    (PerPackageStatus::SkippedManualRequired, false)
   } else if outcome.preflight_failed && !outcome.changes_attempted {
     (PerPackageStatus::SkippedPreflightFailed, false)
+  } else if !has_failed_step
+    && !outcome.rollback_performed
+    && outcome.log.iter().any(|l| l.status == StepStatus::Skipped)
+  {
+    // Package ran in guide/dry-run mode with no failed steps -- needs manual steps
+    (PerPackageStatus::SkippedManualRequired, false)
   } else {
     (PerPackageStatus::Failed, outcome.changes_attempted)
   }
@@ -2123,6 +2386,625 @@ fn catalog_override(
   Some((pkg, raw))
 }
 
+/// Context and options for [`apply_fixes_with_options`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RepairOptions<'a> {
+  pub dry_run: bool,
+  pub skip_deps: bool,
+  pub trusted_key_hex: Option<&'a str>,
+  pub overrides: Option<&'a PackageOverrides>,
+  pub modrinth_base_url: Option<&'a str>,
+  pub java_installations_override: Option<&'a [crate::java_detector::JavaInstallation]>,
+}
+
+/// Result of restoring an instance via [`undo_fixes`].
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct UndoReport {
+  pub instance_path: String,
+  pub session_path: Option<String>,
+  pub files_restored: usize,
+  pub artifacts_removed: usize,
+  pub logs_restored: usize,
+  pub quarantined_restored: usize,
+  pub verified_clean: bool,
+  pub cleanup_failures: Vec<String>,
+}
+
+fn launcher_java_dir_path(install: &crate::java_detector::JavaInstallation) -> String {
+  #[cfg(windows)]
+  let bin = install.path.join("bin").join("java.exe");
+  #[cfg(not(windows))]
+  let bin = install.path.join("bin").join("java");
+  if bin.is_file() {
+    bin.display().to_string()
+  } else {
+    install.path.display().to_string()
+  }
+}
+
+fn probe_configured_java_major(detector: &JavaDetector, java_dir: &str) -> Option<u32> {
+  let path = Path::new(java_dir);
+  if let Some(install) = detector.probe_java_home(path) {
+    return Some(install.major_version);
+  }
+  if let Some(home) = path.parent().and_then(|p| p.parent())
+    && let Some(install) = detector.probe_java_home(home)
+  {
+    return Some(install.major_version);
+  }
+  None
+}
+
+fn is_non_symlink_dir(path: &Path) -> bool {
+  std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
+}
+
+fn is_non_symlink_file(path: &Path) -> bool {
+  std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
+}
+
+fn reject_if_symlink(path: &Path) -> Result<(), String> {
+  match std::fs::symlink_metadata(path) {
+    Ok(m) if m.file_type().is_symlink() => Err(format!(
+      "refusing operation on symlink/reparse point: {}",
+      path.display()
+    )),
+    _ => Ok(()),
+  }
+}
+
+fn update_launcher_profiles_java_dir(
+  mc_dir: &str,
+  required_major: u32,
+  compatible: &crate::java_detector::JavaInstallation,
+  detector: &JavaDetector,
+  dry_run: bool,
+  ctx: &mut HashMap<String, JfxValue>,
+) -> Result<Option<String>, JfxError> {
+  let profiles_path = Path::new(mc_dir).join("launcher_profiles.json");
+  reject_if_symlink(&profiles_path).map_err(JfxError::Io)?;
+  if !is_non_symlink_file(&profiles_path) {
+    return Ok(None);
+  }
+  let raw = std::fs::read_to_string(&profiles_path).map_err(|e| JfxError::Io(e.to_string()))?;
+  let mut json: serde_json::Value = serde_json::from_str(&raw)
+    .map_err(|e| JfxError::Json(format!("{}: {e}", profiles_path.display())))?;
+
+  let new_java_dir = launcher_java_dir_path(compatible);
+  let Some(profiles) = json.get_mut("profiles").and_then(|p| p.as_object_mut()) else {
+    return Ok(None);
+  };
+
+  let mut any_updated = false;
+  let mut has_any_java_dir = false;
+  let mut best_key: Option<String> = None;
+  let mut best_time = String::new();
+
+  for (key, profile) in profiles.iter_mut() {
+    let last_used = profile
+      .get("lastUsed")
+      .and_then(|v| v.as_str())
+      .unwrap_or("");
+    if best_key.is_none() || last_used > best_time.as_str() {
+      best_key = Some(key.clone());
+      best_time = last_used.to_string();
+    }
+
+    if let Some(existing) = profile
+      .get("javaDir")
+      .and_then(|v| v.as_str())
+      .map(str::to_string)
+    {
+      has_any_java_dir = true;
+      let is_compatible = probe_configured_java_major(detector, &existing)
+        .is_some_and(|major| major >= required_major);
+      if !is_compatible && existing != new_java_dir {
+        if let Some(obj) = profile.as_object_mut() {
+          obj.insert(
+            "javaDir".to_string(),
+            serde_json::Value::String(new_java_dir.clone()),
+          );
+          any_updated = true;
+        }
+      }
+    }
+  }
+
+  if !has_any_java_dir
+    && let Some(key) = best_key
+    && let Some(obj) = profiles.get_mut(&key).and_then(|p| p.as_object_mut())
+  {
+    obj.insert(
+      "javaDir".to_string(),
+      serde_json::Value::String(new_java_dir.clone()),
+    );
+    any_updated = true;
+  }
+
+  if !any_updated {
+    return Ok(None);
+  }
+
+  if !dry_run {
+    reject_if_symlink(&profiles_path).map_err(JfxError::Io)?;
+    let serialized = serde_json::to_string_pretty(&json)
+      .map_err(|e| JfxError::Json(format!("serialize launcher_profiles.json: {e}")))?;
+    std::fs::write(&profiles_path, serialized).map_err(|e| JfxError::Io(e.to_string()))?;
+    justfixit_minecraft_core::jfx_executor::record_changed_paths(ctx, [path_str(&profiles_path)]);
+  }
+
+  Ok(Some(new_java_dir))
+}
+
+/// Quarantine corrupt/truncated/0-byte `.jar` files in `<instance>/mods/`
+/// into `<instance>/mods/.corrupt/`.
+fn quarantine_corrupt_mod_jars(
+  corrupt_jars: &[justfixit_minecraft_core::mod_scanner::CorruptModJar],
+  mods_dir: &Path,
+  dry_run: bool,
+  changed_paths: &mut Vec<String>,
+) -> PerPackageOutcome {
+  let pkg_id = "com.minecraft.corrupt-mod-jar.quarantine".to_string();
+  let pkg_name = "Quarantine Corrupt Mod JARs".to_string();
+
+  if dry_run {
+    return PerPackageOutcome {
+      package_id: pkg_id,
+      package_name: pkg_name,
+      status: PerPackageStatus::Success,
+      steps_completed: 1,
+      steps_total: 1,
+      rollback_performed: false,
+      error: None,
+    };
+  }
+
+  let corrupt_dir = mods_dir.join(".corrupt");
+  if let Err(e) = reject_if_symlink(mods_dir).and_then(|()| reject_if_symlink(&corrupt_dir)) {
+    return PerPackageOutcome {
+      package_id: pkg_id,
+      package_name: pkg_name,
+      status: PerPackageStatus::Failed,
+      steps_completed: 0,
+      steps_total: 1,
+      rollback_performed: false,
+      error: Some(e),
+    };
+  }
+  if let Err(e) = std::fs::create_dir_all(&corrupt_dir) {
+    return PerPackageOutcome {
+      package_id: pkg_id,
+      package_name: pkg_name,
+      status: PerPackageStatus::Failed,
+      steps_completed: 0,
+      steps_total: 1,
+      rollback_performed: false,
+      error: Some(format!("failed to create {}: {e}", corrupt_dir.display())),
+    };
+  }
+
+  for jar in corrupt_jars {
+    let src = Path::new(&jar.file_path);
+    if !is_non_symlink_file(src) {
+      continue;
+    }
+    let dest = MinecraftRepairOps::unique_dest_in_dir(&corrupt_dir, &jar.file_name);
+    if let Err(e) = std::fs::rename(src, &dest) {
+      return PerPackageOutcome {
+        package_id: pkg_id,
+        package_name: pkg_name,
+        status: PerPackageStatus::Failed,
+        steps_completed: 0,
+        steps_total: 1,
+        rollback_performed: false,
+        error: Some(format!("failed to quarantine {}: {e}", jar.file_name)),
+      };
+    }
+    for p in [path_str(src), path_str(&dest)] {
+      if !changed_paths.contains(&p) {
+        changed_paths.push(p);
+      }
+    }
+    tracing::info!(
+      file = %jar.file_name,
+      reason = %jar.reason,
+      dest = %dest.display(),
+      "quarantined corrupt mod JAR to mods/.corrupt/"
+    );
+  }
+
+  PerPackageOutcome {
+    package_id: pkg_id,
+    package_name: pkg_name,
+    status: PerPackageStatus::Success,
+    steps_completed: 1,
+    steps_total: 1,
+    rollback_performed: false,
+    error: None,
+  }
+}
+
+/// Move pre-fix `crash-reports/*.txt` and `logs/latest.log` into `.justfixit-processed-logs/`.
+///
+/// Prevents immediate post-fix re-scans from re-emitting stale pre-fix crash
+/// evidence. Reversible via [`restore_processed_logs`] or `FileBackup` restore.
+pub fn archive_processed_logs(
+  instance_path: &str,
+  changed_paths: &mut Vec<String>,
+) -> Result<usize, String> {
+  let root = Path::new(instance_path);
+  let archive_root = root.join(PROCESSED_LOGS_DIR);
+  reject_if_symlink(&archive_root)?;
+  let mut moved = 0usize;
+
+  let crash_dir = root.join("crash-reports");
+  if is_non_symlink_dir(&crash_dir)
+    && let Ok(entries) = std::fs::read_dir(&crash_dir)
+  {
+    let mut files: Vec<PathBuf> = entries
+      .flatten()
+      .map(|e| e.path())
+      .filter(|p| {
+        p.extension().is_some_and(|ext| ext == "txt")
+          && std::fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
+      })
+      .collect();
+    files.sort();
+    for src in files {
+      let Some(name) = src.file_name().map(|n| n.to_string_lossy().to_string()) else {
+        continue;
+      };
+      let dest_dir = archive_root.join("crash-reports");
+      reject_if_symlink(&dest_dir)?;
+      std::fs::create_dir_all(&dest_dir)
+        .map_err(|e| format!("create {}: {e}", dest_dir.display()))?;
+      let dest = MinecraftRepairOps::unique_dest_in_dir(&dest_dir, &name);
+      std::fs::rename(&src, &dest).map_err(|e| format!("archive {}: {e}", src.display()))?;
+      for p in [path_str(&src), path_str(&dest)] {
+        if !changed_paths.contains(&p) {
+          changed_paths.push(p);
+        }
+      }
+      moved += 1;
+    }
+  }
+
+  let logs_dir = root.join("logs");
+  let latest_log = logs_dir.join("latest.log");
+  if is_non_symlink_dir(&logs_dir)
+    && std::fs::symlink_metadata(&latest_log)
+      .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
+  {
+    let dest_dir = archive_root.join("logs");
+    reject_if_symlink(&dest_dir)?;
+    std::fs::create_dir_all(&dest_dir)
+      .map_err(|e| format!("create {}: {e}", dest_dir.display()))?;
+    let dest = MinecraftRepairOps::unique_dest_in_dir(&dest_dir, "latest.log");
+    std::fs::rename(&latest_log, &dest)
+      .map_err(|e| format!("archive {}: {e}", latest_log.display()))?;
+    for p in [path_str(&latest_log), path_str(&dest)] {
+      if !changed_paths.contains(&p) {
+        changed_paths.push(p);
+      }
+    }
+    moved += 1;
+  }
+
+  Ok(moved)
+}
+
+/// Restore any logs previously archived under `<instance>/.justfixit-processed-logs/`
+/// back to `crash-reports/` and `logs/latest.log`.
+pub fn restore_processed_logs(instance_path: &str) -> Result<usize, String> {
+  let root = Path::new(instance_path);
+  let archive_root = root.join(PROCESSED_LOGS_DIR);
+  if !is_non_symlink_dir(&archive_root) {
+    return Ok(0);
+  }
+  let mut restored = 0usize;
+
+  for sub in ["crash-reports", "logs"] {
+    let archived_sub = archive_root.join(sub);
+    if !is_non_symlink_dir(&archived_sub) {
+      continue;
+    }
+    let target_sub = root.join(sub);
+    reject_if_symlink(&target_sub)?;
+    std::fs::create_dir_all(&target_sub)
+      .map_err(|e| format!("create {}: {e}", target_sub.display()))?;
+    let entries = std::fs::read_dir(&archived_sub)
+      .map_err(|e| format!("read {}: {e}", archived_sub.display()))?;
+    for entry in entries.flatten() {
+      let src = entry.path();
+      if std::fs::symlink_metadata(&src).is_ok_and(|m| !m.file_type().is_symlink() && m.is_file()) {
+        let dest = target_sub.join(entry.file_name());
+        std::fs::rename(&src, &dest).map_err(|e| format!("restore {}: {e}", dest.display()))?;
+        restored += 1;
+      }
+    }
+    let _ = std::fs::remove_dir(&archived_sub);
+  }
+  let _ = std::fs::remove_dir(&archive_root);
+  Ok(restored)
+}
+
+/// Create a full [`FileBackup`] session for `instance_path` and persist its
+/// `.session.json` descriptor under `<instance>/.justfixit-backups/`.
+pub fn create_instance_backup(instance_path: &str) -> Result<String, String> {
+  let fs = NativeFileSystem;
+  let mut backup = justfixit_minecraft_core::file_backup::FileBackup::new(instance_path, &fs)?;
+  backup.backup_tree(instance_path, &fs, DEFAULT_BACKUP_MAX_BYTES)?;
+  backup.save_session(&fs)
+}
+
+/// Remove an unused backup session created when a fix run made zero changes.
+pub fn discard_instance_backup(session_path: &str) {
+  let fs = NativeFileSystem;
+  if let Ok(backup) =
+    justfixit_minecraft_core::file_backup::FileBackup::load_session(session_path, &fs)
+  {
+    let _ = std::fs::remove_dir_all(backup.backup_dir());
+  }
+  let _ = std::fs::remove_file(session_path);
+}
+
+fn verify_created_path_ancestors(root: &Path, target: &Path) -> Result<(), String> {
+  let root_lossy = root.to_string_lossy();
+  let clean_root = Path::new(root_lossy.trim_end_matches(['/', '\\']));
+  if let Ok(m) = std::fs::symlink_metadata(clean_root)
+    && m.file_type().is_symlink()
+  {
+    return Err(format!(
+      "refusing cleanup under symlinked root: {}",
+      clean_root.display()
+    ));
+  }
+  let rel = target.strip_prefix(clean_root).map_err(|_| {
+    format!(
+      "refusing cleanup of path outside backup root: {}",
+      target.display()
+    )
+  })?;
+  let comps: Vec<_> = rel.components().collect();
+  if comps.is_empty() {
+    return Err(format!(
+      "refusing to remove backup root: {}",
+      target.display()
+    ));
+  }
+  let mut cursor = clean_root.to_path_buf();
+  for comp in comps.iter().take(comps.len().saturating_sub(1)) {
+    match comp {
+      std::path::Component::Normal(seg) => {
+        cursor.push(seg);
+        match std::fs::symlink_metadata(&cursor) {
+          Ok(m) if m.file_type().is_symlink() => {
+            return Err(format!(
+              "refusing cleanup through symlinked ancestor: {}",
+              cursor.display()
+            ));
+          }
+          Ok(_) => {}
+          Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+          Err(e) => return Err(format!("stat ancestor {}: {e}", cursor.display())),
+        }
+      }
+      _ => {
+        return Err(format!(
+          "refusing cleanup of non-normal path: {}",
+          target.display()
+        ));
+      }
+    }
+  }
+  Ok(())
+}
+
+fn remove_created_paths_confined(
+  root: &Path,
+  created: &[justfixit_minecraft_core::file_backup::CreatedPath],
+) -> (usize, Vec<String>) {
+  let mut removed = 0usize;
+  let mut failures = Vec::new();
+  for c in created {
+    let trimmed = c.path.trim_end_matches(['/', '\\']);
+    let path = Path::new(trimmed);
+    if let Err(e) = verify_created_path_ancestors(root, path) {
+      failures.push(e);
+      continue;
+    }
+    let result = match std::fs::symlink_metadata(path) {
+      Ok(m) if m.file_type().is_symlink() => {
+        #[cfg(windows)]
+        let r = {
+          use std::os::windows::fs::MetadataExt;
+          const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+          if m.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            std::fs::remove_dir(path)
+          } else {
+            std::fs::remove_file(path)
+          }
+        };
+        #[cfg(not(windows))]
+        let r = std::fs::remove_file(path);
+        r
+      }
+      Ok(m) if m.file_type().is_dir() => std::fs::remove_dir_all(path),
+      Ok(_) => std::fs::remove_file(path),
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+      Err(e) => Err(e),
+    };
+    match result {
+      Ok(()) => removed += 1,
+      Err(e) => failures.push(format!("{}: {e}", c.path)),
+    }
+  }
+  (removed, failures)
+}
+
+fn restore_quarantined_mods(instance_path: &str) -> Result<usize, String> {
+  let mods_dir = Path::new(instance_path).join("mods");
+  if !is_non_symlink_dir(&mods_dir) {
+    return Ok(0);
+  }
+  let mut restored = 0usize;
+  for sub in [
+    ".corrupt",
+    ".incompatible",
+    ".duplicates",
+    ".disabled",
+    ".replaced",
+  ] {
+    let qdir = mods_dir.join(sub);
+    if !is_non_symlink_dir(&qdir) {
+      continue;
+    }
+    let entries = std::fs::read_dir(&qdir).map_err(|e| format!("read {}: {e}", qdir.display()))?;
+    for entry in entries.flatten() {
+      let src = entry.path();
+      let name = entry.file_name().to_string_lossy().to_string();
+      if name.ends_with(".jar") && is_non_symlink_file(&src) {
+        let dest = mods_dir.join(&name);
+        if std::fs::symlink_metadata(&dest).is_err() {
+          std::fs::rename(&src, &dest).map_err(|e| format!("restore {}: {e}", dest.display()))?;
+          restored += 1;
+        }
+      } else if sub == ".disabled" && name.ends_with(".txt") && is_non_symlink_file(&src) {
+        let _ = std::fs::remove_file(&src);
+      }
+    }
+    let _ = std::fs::remove_dir(&qdir);
+  }
+  Ok(restored)
+}
+
+/// Undo the most recent repair on `instance_path` using the latest active
+/// `.justfixit-backups/<session>.session.json` (plus quarantine / processed-log
+/// restoration), then verify a clean restore.
+pub fn undo_fixes(instance_path: &str) -> Result<UndoReport, String> {
+  let root = Path::new(instance_path);
+  let meta = std::fs::symlink_metadata(root)
+    .map_err(|e| format!("cannot inspect instance {instance_path}: {e}"))?;
+  if meta.file_type().is_symlink() || !meta.is_dir() {
+    return Err(format!(
+      "refusing undo on non-directory or symlinked instance: {instance_path}"
+    ));
+  }
+
+  let fs = NativeFileSystem;
+  let backup_root = root.join(justfixit_minecraft_core::file_backup::FileBackup::BACKUP_DIR_NAME);
+  let mut active_sessions: Vec<PathBuf> = Vec::new();
+  if is_non_symlink_dir(&backup_root)
+    && let Ok(entries) = std::fs::read_dir(&backup_root)
+  {
+    for entry in entries.flatten() {
+      let path = entry.path();
+      if is_non_symlink_file(&path)
+        && let Some(name) = path.file_name().and_then(|n| n.to_str())
+        && name.ends_with(justfixit_minecraft_core::file_backup::FileBackup::SESSION_SUFFIX)
+      {
+        active_sessions.push(path);
+      }
+    }
+  }
+  active_sessions.sort();
+
+  if let Some(session_path) = active_sessions.pop() {
+    let session_str = session_path.display().to_string();
+    let backup =
+      justfixit_minecraft_core::file_backup::FileBackup::load_session(&session_str, &fs)?;
+    let files_restored = backup.restore_all(&fs)?;
+    let created = backup.paths_created_since_backup(&fs)?;
+    let (artifacts_removed, cleanup_failures) =
+      remove_created_paths_confined(Path::new(backup.instance_root()), &created);
+    let logs_restored = restore_processed_logs(instance_path)?;
+
+    let remaining_created = backup.paths_created_since_backup(&fs)?;
+    let mut hashes_ok = true;
+    for f in backup.backed_up_files() {
+      if let Some(ref expected_sha) = f.sha256 {
+        match fs.sha256_file(&f.original) {
+          Ok(actual) if &actual == expected_sha => {}
+          _ => {
+            hashes_ok = false;
+            break;
+          }
+        }
+      } else if !fs.path_exists(&f.original) {
+        hashes_ok = false;
+        break;
+      }
+    }
+    let verified_clean = cleanup_failures.is_empty() && remaining_created.is_empty() && hashes_ok;
+
+    if verified_clean {
+      let restored_marker = format!("{session_str}.restored");
+      let _ = std::fs::rename(&session_path, &restored_marker);
+    }
+
+    return Ok(UndoReport {
+      instance_path: instance_path.to_string(),
+      session_path: Some(session_str),
+      files_restored,
+      artifacts_removed,
+      logs_restored,
+      quarantined_restored: 0,
+      verified_clean,
+      cleanup_failures,
+    });
+  }
+
+  let logs_restored = restore_processed_logs(instance_path)?;
+  let quarantined_restored = restore_quarantined_mods(instance_path)?;
+  if logs_restored == 0 && quarantined_restored == 0 {
+    return Err(format!(
+      "nothing to undo at {instance_path}: no active backup session or quarantine artifacts found"
+    ));
+  }
+
+  Ok(UndoReport {
+    instance_path: instance_path.to_string(),
+    session_path: None,
+    files_restored: 0,
+    artifacts_removed: 0,
+    logs_restored,
+    quarantined_restored,
+    verified_clean: true,
+    cleanup_failures: Vec::new(),
+  })
+}
+
+/// Apply JFX-package fixes with full [`RepairOptions`] control (Modrinth URL
+/// injection and deterministic Java installations override for offline tests).
+pub async fn apply_fixes_with_options(
+  report: &justfixit_minecraft_core::DiagnosticReport,
+  instance_path: &str,
+  system_ram: u64,
+  options: RepairOptions<'_>,
+) -> RepairOutcome {
+  let empty_overrides = PackageOverrides::new();
+  let owned_key: Option<String>;
+  let trusted_key = match options.trusted_key_hex {
+    Some(k) => Some(k),
+    None => {
+      owned_key = justfixit_jfx::resolve_trusted_key();
+      owned_key.as_deref()
+    }
+  };
+  apply_fixes_inner(
+    report,
+    instance_path,
+    system_ram,
+    options.dry_run,
+    options.skip_deps,
+    trusted_key,
+    options.overrides.unwrap_or(&empty_overrides),
+    options.modrinth_base_url,
+    options.java_installations_override,
+  )
+  .await
+}
+
 /// Testable variant of [`apply_fixes`] taking the trusted key explicitly.
 ///
 /// Accepts the trusted Ed25519 public key as an argument instead of resolving
@@ -2171,12 +3053,13 @@ pub async fn apply_fixes_with_key_and_overrides(
     trusted_key_hex,
     overrides,
     None,
+    None,
   )
   .await
 }
 
 /// [`apply_fixes_with_key_and_overrides`] with the Modrinth base URL
-/// injectable, so tests can resolve dependencies against a local stub.
+/// and Java installations injectable for deterministic offline tests.
 #[allow(clippy::too_many_arguments)]
 async fn apply_fixes_inner(
   report: &justfixit_minecraft_core::DiagnosticReport,
@@ -2187,11 +3070,47 @@ async fn apply_fixes_inner(
   trusted_key_hex: Option<&str>,
   overrides: &PackageOverrides,
   modrinth_base_url: Option<&str>,
+  java_installations_override: Option<&[crate::java_detector::JavaInstallation]>,
 ) -> RepairOutcome {
+  let fs = NativeFileSystem;
+  let ar = NativeArchiveReader;
+  let scanner = ModScanner::new();
+  let mods_dir = Path::new(instance_path).join("mods");
+  let report_mentions_zip_or_corrupt_mod = report.issues.iter().any(|i| {
+    i.category == IssueCategory::CrashDetected
+      && (i.description.contains("Corrupt or truncated mod JAR")
+        || i.description.contains("ZipException")
+        || i.description.contains("zip END header not found"))
+  });
+  let corrupt_mod_jars = if report_mentions_zip_or_corrupt_mod && mods_dir.is_dir() {
+    scanner
+      .scan_directory_with_corrupt(&mods_dir.display().to_string(), &fs, &ar)
+      .map(|(_, corrupt)| corrupt)
+      .unwrap_or_default()
+  } else {
+    Vec::new()
+  };
+
+  let version_jar_corrupt_or_present = report.minecraft_version.as_deref().is_some_and(|v| {
+    let jar_path = Path::new(instance_path)
+      .join("versions")
+      .join(v)
+      .join(format!("{v}.jar"));
+    jar_path.is_file()
+  });
+
   // Collect JFX packages for all issues, deduplicating by source pointer.
   let mut selected_sources: Vec<&'static str> = Vec::new();
   for issue in &report.issues {
     for pkg_src in select_jfx_packages(issue) {
+      if pkg_src == JFX_VERSION_JAR_CORRUPT
+        && !corrupt_mod_jars.is_empty()
+        && !version_jar_corrupt_or_present
+      {
+        // Crash ZipException came from corrupt mod JAR(s) in mods/, not a
+        // missing/corrupt versions/<mc>/<mc>.jar file.
+        continue;
+      }
       if !selected_sources.contains(&pkg_src) {
         selected_sources.push(pkg_src);
       }
@@ -2204,6 +3123,24 @@ async fn apply_fixes_inner(
   let mut packages_skipped = 0usize;
   let mut rollback_required = false;
   let mut changed_paths: Vec<String> = Vec::new();
+  let mut other_fix_applied = false;
+
+  if !corrupt_mod_jars.is_empty() {
+    let outcome =
+      quarantine_corrupt_mod_jars(&corrupt_mod_jars, &mods_dir, dry_run, &mut changed_paths);
+    match outcome.status {
+      PerPackageStatus::Success => {
+        packages_succeeded += 1;
+        other_fix_applied = true;
+      }
+      PerPackageStatus::Failed => {
+        packages_failed += 1;
+        rollback_required = true;
+      }
+      _ => packages_skipped += 1,
+    }
+    per_package.push(outcome);
+  }
 
   // Parse all selected packages, recording parse failures as failed entries.
   // Keep the raw JSON body alongside each parsed package so the gate can bind
@@ -2241,18 +3178,15 @@ async fn apply_fixes_inner(
   // sideline mods another fix has just repaired.
   order_safe_mode_last(&mut packages, |(p, _)| p.package_id.as_str());
 
-  let fs = NativeFileSystem;
-  let ar = NativeArchiveReader;
-  let handler =
-    MinecraftRepairOps::new(dry_run).with_modrinth_base_url(modrinth_base_url.map(String::from));
+  let handler = MinecraftRepairOps::new(dry_run)
+    .with_skip_deps(skip_deps)
+    .with_modrinth_base_url(modrinth_base_url.map(String::from))
+    .with_java_installations(java_installations_override.map(|s| s.to_vec()));
   // The scan's missing-dependency ids, handed to every dependency-resolving
   // package (issue #1 follow-up).
   let scan_missing_deps = scan_missing_dependencies(report);
   // Set once a package fails after changing the instance: stop there.
   let mut halted_by: Option<String> = None;
-  // Set once another fix in this batch applied (or started changing the
-  // instance). Safe Mode is then held back.
-  let mut other_fix_applied = false;
 
   for (package, raw_body) in &packages {
     let name = package_name(package);
@@ -2385,6 +3319,10 @@ async fn apply_fixes_inner(
     let mut outcome = executor.execute(package);
 
     let (mut status, needs_rollback) = classify_execution(&outcome);
+    if let Some(JfxValue::String(guidance)) = executor.get_variable(JAVA_MANUAL_REQUIRED_VAR) {
+      status = PerPackageStatus::SkippedManualRequired;
+      outcome.error = Some(guidance.clone());
+    }
     // Honest outcome: a dependency fix that installed nothing did not fix
     // anything, whatever its step count says.
     if resolves_deps
@@ -2465,6 +3403,17 @@ async fn apply_fixes_inner(
   // actually changed: jars added/swapped by native ops and files written by
   // core ops (QA defect #6 / MR !67 Defect B1: changed_paths was always []).
   let rollback_required = !dry_run && rollback_required;
+  let should_archive_logs = !dry_run
+    && !rollback_required
+    && packages_succeeded > 0
+    && !changed_paths.is_empty()
+    && report
+      .issues
+      .iter()
+      .any(|i| !matches!(i.category, IssueCategory::MissingDependency));
+  if should_archive_logs && let Err(e) = archive_processed_logs(instance_path, &mut changed_paths) {
+    tracing::warn!(error = %e, "failed to archive pre-fix crash reports/logs");
+  }
   let changed_paths = if rollback_required {
     vec![instance_path.to_string()]
   } else {
@@ -2485,6 +3434,113 @@ async fn apply_fixes_inner(
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod post_fix_check_tests {
+  use super::*;
+  use justfixit_minecraft_core::{DiagnosticIssue, DiagnosticReport, IssueSeverity};
+
+  fn issue(category: IssueCategory, description: &str) -> DiagnosticIssue {
+    DiagnosticIssue {
+      severity: IssueSeverity::Critical,
+      category,
+      description: description.to_string(),
+      affected_mods: Vec::new(),
+    }
+  }
+
+  fn report(issues: Vec<DiagnosticIssue>) -> DiagnosticReport {
+    DiagnosticReport {
+      instance_path: "instance".to_string(),
+      minecraft_version: Some("1.20.5".to_string()),
+      loader_type: None,
+      issues,
+      suggestions: Vec::new(),
+      crash_reports_analyzed: 0,
+      mods_scanned: 0,
+    }
+  }
+
+  fn outcome(succeeded: usize, failed: usize, skipped: usize) -> RepairOutcome {
+    RepairOutcome {
+      packages_attempted: succeeded + failed + skipped,
+      packages_succeeded: succeeded,
+      packages_failed: failed,
+      packages_skipped: skipped,
+      per_package: Vec::new(),
+      changed_paths: Vec::new(),
+      rollback_required: false,
+    }
+  }
+
+  /// When every package reports success without resolving the underlying issue, re-scan stays unchanged.
+  #[test]
+  fn every_package_ok_but_rescan_unchanged_is_not_fixed() {
+    let before = report(vec![
+      issue(IssueCategory::CrashDetected, "UnsupportedClassVersionError"),
+      issue(IssueCategory::JavaVersion, "Java 17 found, 21 required"),
+    ]);
+    let after = before.clone();
+    let check = post_fix_check(&before, &outcome(1, 0, 0), &after);
+    assert_eq!(check.verdict, FixVerdict::NotFixed);
+    assert_eq!(check.issues_before, 2);
+    assert_eq!(check.still_reported.len(), 2);
+  }
+
+  #[test]
+  fn reworded_issue_of_the_same_category_still_counts() {
+    let before = report(vec![issue(
+      IssueCategory::VersionIncompatibility,
+      "3 mods built for another version",
+    )]);
+    let after = report(vec![issue(
+      IssueCategory::VersionIncompatibility,
+      "2 mods built for another version",
+    )]);
+    let check = post_fix_check(&before, &outcome(1, 0, 0), &after);
+    assert_eq!(check.verdict, FixVerdict::NotFixed);
+  }
+
+  #[test]
+  fn some_issues_gone_is_partially_fixed() {
+    let before = report(vec![
+      issue(IssueCategory::LoaderMismatch, "forge mod in fabric"),
+      issue(IssueCategory::CrashDetected, "crash a"),
+      issue(IssueCategory::CrashDetected, "crash b"),
+    ]);
+    let after = report(vec![issue(IssueCategory::CrashDetected, "crash b")]);
+    let check = post_fix_check(&before, &outcome(2, 0, 0), &after);
+    assert_eq!(check.verdict, FixVerdict::PartiallyFixed);
+    assert_eq!(check.still_reported.len(), 1);
+  }
+
+  #[test]
+  fn clean_rescan_is_fixed_only_when_nothing_failed_or_was_skipped() {
+    let before = report(vec![issue(IssueCategory::LoaderMismatch, "forge mod")]);
+    let after = report(Vec::new());
+    assert_eq!(
+      post_fix_check(&before, &outcome(1, 0, 0), &after).verdict,
+      FixVerdict::Fixed
+    );
+    assert_eq!(
+      post_fix_check(&before, &outcome(1, 0, 1), &after).verdict,
+      FixVerdict::PartiallyFixed
+    );
+    assert_eq!(
+      post_fix_check(&before, &outcome(1, 1, 0), &after).verdict,
+      FixVerdict::PartiallyFixed
+    );
+  }
+
+  #[test]
+  fn issue_that_only_appeared_after_the_fix_is_not_counted_against_it() {
+    let before = report(vec![issue(IssueCategory::LoaderMismatch, "forge mod")]);
+    let after = report(vec![issue(IssueCategory::OutOfMemory, "new")]);
+    let check = post_fix_check(&before, &outcome(1, 0, 0), &after);
+    assert_eq!(check.verdict, FixVerdict::Fixed);
+    assert!(check.still_reported.is_empty());
+  }
+}
 
 #[cfg(test)]
 mod disable_suspected_tests {
@@ -2994,6 +4050,45 @@ mod catalog_override_tests {
 
     o.insert(id, resigned("99.0.0", &key));
     assert!(catalog_override(&emb, &o, None).is_none(), "no trusted key");
+  }
+
+  #[test]
+  fn verify_signatures_rejects_compiled_revoked_package_even_with_valid_signature() {
+    let key = SigningKey::generate(&mut OsRng);
+    let pk = hex(key.verifying_key().as_bytes());
+    let manifest = justfixit_jfx::builtin_revocation_manifest()
+      .expect("built-in revocation manifest must parse");
+    let entry = manifest
+      .revoked_packages
+      .first()
+      .expect("compiled revocation manifest must have entries");
+    let revoked_ver = entry
+      .versions
+      .first()
+      .expect("revoked package entry must have a version");
+
+    let mut v: serde_json::Value = serde_json::from_str(JFX_JVM_MEMORY).unwrap();
+    v["package_id"] = serde_json::Value::String(entry.package_id.clone());
+    v["version"] = serde_json::Value::String(revoked_ver.clone());
+    let hash = justfixit_jfx::recompute_content_hash(&v).unwrap();
+    let sig = hex(&key.sign(hash.as_bytes()).to_bytes());
+    v["signatures"]["content_hash"] = serde_json::Value::String(hash);
+    v["signatures"]["platform"]["signature"] = serde_json::Value::String(sig.clone());
+    if v["signatures"].get("vendor").is_some() {
+      v["signatures"]["vendor"]["signature"] = serde_json::Value::String(sig);
+    }
+
+    let revoked_pkg = parse_jfx_package(&serde_json::to_string(&v).unwrap()).unwrap();
+    assert!(
+      !verify_signatures_with_key(&revoked_pkg, Some(&pk)),
+      "validly signed package whose (package_id, version) is revoked must be rejected"
+    );
+
+    let unrevoked_pkg = parse_jfx_package(&resigned("99.0.0", &key)).unwrap();
+    assert!(
+      verify_signatures_with_key(&unrevoked_pkg, Some(&pk)),
+      "validly signed unrevoked package should still pass"
+    );
   }
 
   #[test]
@@ -3756,6 +4851,7 @@ mod issue1_missing_dependency_tests {
       Some(&pubhex),
       &overrides,
       modrinth,
+      None,
     )
     .await
   }
@@ -3945,6 +5041,7 @@ mod issue1_missing_dependency_tests {
       Some(&pubhex),
       &overrides,
       Some(&base),
+      None,
     )
     .await;
 
@@ -4037,5 +5134,86 @@ mod issue1_missing_dependency_tests {
       vec!["sodium", "flywheel", "geckolib", "create"]
     );
     assert!(missing_ids_from_context(&HashMap::new()).is_empty());
+  }
+
+  /// MC-03 with a local Modrinth stub downloads a compatible replacement jar,
+  /// quarantines the old incompatible jar into `mods/.incompatible/`, rescans
+  /// clean, and restores byte-for-byte on undo.
+  #[tokio::test(flavor = "multi_thread")]
+  async fn mc03_updates_mod_via_modrinth_stub_quarantines_old_and_undoes() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+      .ancestors()
+      .nth(4)
+      .unwrap();
+    let tmp = TempDir::new().unwrap();
+    let inst = tmp.path().join("mc03");
+    copy_dir(&repo.join("fixtures/minecraft-cases/MC-03/instance"), &inst);
+    let root = inst.display().to_string();
+
+    let report = MinecraftDiagnostics::diagnose(
+      &root,
+      16 * 1024 * 1024 * 1024,
+      &NativeFileSystem,
+      &NativeArchiveReader,
+    );
+    assert!(
+      report
+        .issues
+        .iter()
+        .any(|i| i.category == IssueCategory::VersionIncompatibility),
+      "{:?}",
+      report.issues
+    );
+
+    let key = SigningKey::generate(&mut rand::rngs::OsRng);
+    let pubhex = hex(&key.verifying_key().to_bytes());
+    let mut overrides = PackageOverrides::new();
+    overrides.insert(
+      parse_jfx_package(JFX_MOD_UPDATER).unwrap().package_id,
+      resign(JFX_MOD_UPDATER, &key),
+    );
+
+    let base = stub_modrinth("iris");
+    create_instance_backup(&root).expect("backup");
+    let out = apply_fixes_with_options(
+      &report,
+      &root,
+      16 * 1024 * 1024 * 1024,
+      RepairOptions {
+        dry_run: false,
+        skip_deps: false,
+        trusted_key_hex: Some(&pubhex),
+        overrides: Some(&overrides),
+        modrinth_base_url: Some(&base),
+        java_installations_override: None,
+      },
+    )
+    .await;
+
+    assert_eq!(out.packages_failed, 0, "{:?}", out.per_package);
+    assert_eq!(out.packages_skipped, 0, "{:?}", out.per_package);
+    assert_eq!(out.packages_succeeded, 1, "{:?}", out.per_package);
+    assert!(inst.join("mods/iris-1.0.0.jar").is_file());
+    assert!(!inst.join("mods/iris-1.6.4-1.19.2.jar").exists());
+    assert!(
+      inst
+        .join("mods/.incompatible/iris-1.6.4-1.19.2.jar")
+        .is_file()
+    );
+
+    let rescan = MinecraftDiagnostics::diagnose(
+      &root,
+      16 * 1024 * 1024 * 1024,
+      &NativeFileSystem,
+      &NativeArchiveReader,
+    );
+    assert_eq!(rescan.issues.len(), 0, "{:?}", rescan.issues);
+
+    let undo = undo_fixes(&root).expect("undo");
+    assert!(undo.verified_clean, "{undo:?}");
+    assert!(inst.join("mods/iris-1.6.4-1.19.2.jar").is_file());
+    assert!(!inst.join("mods/iris-1.0.0.jar").exists());
+    assert!(!inst.join("mods/.incompatible").exists());
+    assert!(inst.join("logs/latest.log").is_file());
   }
 }

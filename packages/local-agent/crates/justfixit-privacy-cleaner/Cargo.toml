@@ -5,16 +5,23 @@ edition = "2024"
 description = "Local-only, counts-only, snapshot-gated privacy cleanup engine for justfixit.AI"
 license = "Apache-2.0"
 
+[features]
+default = []
+experimental-cleaner = []
+
 [dependencies]
 aes-gcm = { workspace = true }
 argon2 = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true }
 dirs = { workspace = true }
+ed25519-dalek = { workspace = true }
+globset = { workspace = true }
 hex = { workspace = true }
 rand = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
+serde_jcs = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }

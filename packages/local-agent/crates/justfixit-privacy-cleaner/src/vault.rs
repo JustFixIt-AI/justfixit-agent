@@ -154,6 +154,21 @@ pub struct VaultSummary {
   pub oldest_expiry: Option<DateTime<Utc>>,
 }
 
+/// Privacy-preserving metadata for a single non-expired quarantined entry.
+///
+/// Exposes only the opaque restore `token`, category, byte size, and
+/// quarantine/expiry timestamps — never `original_path` or file names — so the
+/// desktop UI can hydrate persistent Restore buttons across navigation and app
+/// restarts without violating the counts-not-contents privacy invariant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultEntryMeta {
+  pub token: String,
+  pub category: ArtifactCategory,
+  pub size_bytes: u64,
+  pub quarantined_at: DateTime<Utc>,
+  pub expires_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct VaultManifest {
   records: BTreeMap<String, QuarantineRecord>,
@@ -368,6 +383,33 @@ impl QuarantineVault {
     Ok(summary)
   }
 
+  /// List persisted non-expired quarantine entries as opaque metadata
+  /// (token, category, byte size, timestamps — zero file paths or names).
+  ///
+  /// Sorted newest-first (`quarantined_at` descending, then `token` ascending)
+  /// so restore controls render deterministically across restarts.
+  pub fn list_active_entries(&self, now: DateTime<Utc>) -> Result<Vec<VaultEntryMeta>, VaultError> {
+    let manifest = self.load_manifest()?;
+    let mut entries: Vec<VaultEntryMeta> = manifest
+      .records
+      .values()
+      .filter(|rec| rec.expires_at > now)
+      .map(|rec| VaultEntryMeta {
+        token: rec.token.clone(),
+        category: rec.category,
+        size_bytes: rec.size_bytes,
+        quarantined_at: rec.quarantined_at,
+        expires_at: rec.expires_at,
+      })
+      .collect();
+    entries.sort_by(|a, b| {
+      b.quarantined_at
+        .cmp(&a.quarantined_at)
+        .then_with(|| a.token.cmp(&b.token))
+    });
+    Ok(entries)
+  }
+
   fn item_path(&self, token: &str) -> PathBuf {
     self.dir.join(format!("{token}.enc"))
   }
@@ -563,5 +605,64 @@ mod tests {
       !outside.path().join("not-yet-created").exists(),
       "create_dir_all must NEVER run through a symlinked grandparent"
     );
+  }
+
+  #[test]
+  fn list_active_entries_persists_across_reopen_filters_expired_and_omits_paths() {
+    use crate::types::contains_path_like_pattern;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let vault_dir = tmp.path().join("vault");
+    let key = VaultKey::generate();
+    let t0 = Utc::now();
+
+    let f_old = tmp.path().join("Downloads/secret-tax-return-2026.pdf");
+    let f_new = tmp.path().join("Downloads/private-photo-vacation.jpg");
+    std::fs::create_dir_all(f_old.parent().unwrap()).unwrap();
+    std::fs::write(&f_old, b"old-secret").unwrap();
+    std::fs::write(&f_new, b"new-secret-bytes").unwrap();
+
+    let (tok_old, tok_new) = {
+      let vault = QuarantineVault::open(vault_dir.clone(), key.clone(), 7).unwrap();
+      let tok_old = vault
+        .quarantine_file_within(
+          tmp.path(),
+          &f_old,
+          ArtifactCategory::Downloads,
+          Some("snap-1".into()),
+          t0 - Duration::days(10),
+        )
+        .unwrap();
+      let tok_new = vault
+        .quarantine_file_within(
+          tmp.path(),
+          &f_new,
+          ArtifactCategory::Screenshots,
+          Some("snap-2".into()),
+          t0,
+        )
+        .unwrap();
+      (tok_old, tok_new)
+    };
+
+    // Reopen fresh vault instance to prove persistence across restarts
+    let reopened = QuarantineVault::open(vault_dir, key, 7).unwrap();
+    let active = reopened.list_active_entries(t0).unwrap();
+    assert_eq!(
+      active.len(),
+      1,
+      "expired entry must be excluded from active entries"
+    );
+    assert_eq!(active[0].token, tok_new);
+    assert_ne!(active[0].token, tok_old);
+    assert_eq!(active[0].category, ArtifactCategory::Screenshots);
+    assert_eq!(active[0].size_bytes, b"new-secret-bytes".len() as u64);
+
+    let serialized = serde_json::to_string(&active).unwrap();
+    assert!(
+      !serialized.contains("private-photo-vacation") && !serialized.contains("Downloads"),
+      "VaultEntryMeta must never serialize file names or paths: {serialized}"
+    );
+    assert!(!contains_path_like_pattern(&serialized));
   }
 }

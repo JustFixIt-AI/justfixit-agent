@@ -256,3 +256,206 @@ fn version_flag() {
   assert!(stdout.contains("justfixit-minecraft"));
   assert!(output.status.success());
 }
+
+#[test]
+fn undo_help_and_error_codes() {
+  let help = Command::new(binary_path())
+    .args(["undo", "--help"])
+    .output()
+    .expect("run undo --help");
+  assert!(help.status.success());
+  let stdout = String::from_utf8_lossy(&help.stdout);
+  assert!(stdout.contains("Undo the most recent repair"));
+  assert!(stdout.contains("--path"));
+
+  let missing = Command::new(binary_path())
+    .args(["undo", "--path", "/nonexistent/path/xyz123"])
+    .output()
+    .expect("run undo missing");
+  assert_eq!(missing.status.code(), Some(2));
+
+  let clean = FakeMinecraftDir::new().with_version("1.20.4");
+  let nothing = Command::new(binary_path())
+    .args(["undo", "--path", clean.path_str()])
+    .output()
+    .expect("run undo clean");
+  assert_eq!(nothing.status.code(), Some(1));
+}
+
+fn repo_root() -> std::path::PathBuf {
+  std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    .ancestors()
+    .nth(4)
+    .expect("repo root")
+    .to_path_buf()
+}
+
+fn copy_dir(src: &std::path::Path, dst: &std::path::Path) {
+  fs::create_dir_all(dst).expect("create dst dir");
+  for entry in fs::read_dir(src).expect("read src dir") {
+    let entry = entry.expect("dir entry");
+    let from = entry.path();
+    let to = dst.join(entry.file_name());
+    if from.is_dir() {
+      copy_dir(&from, &to);
+    } else {
+      fs::copy(&from, &to).expect("copy file");
+    }
+  }
+}
+
+fn sha256_hex(path: &std::path::Path) -> String {
+  use sha2::Digest;
+  use std::fmt::Write;
+  let bytes = fs::read(path).expect("read file");
+  sha2::Sha256::digest(&bytes)
+    .iter()
+    .fold(String::with_capacity(64), |mut acc, b| {
+      let _ = write!(acc, "{b:02x}");
+      acc
+    })
+}
+
+fn collect_instance_files(root: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+  fn walk(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    out: &mut std::collections::BTreeMap<String, String>,
+  ) {
+    for entry in fs::read_dir(dir).expect("read dir") {
+      let entry = entry.expect("dir entry");
+      let p = entry.path();
+      let rel = p
+        .strip_prefix(root)
+        .expect("strip prefix")
+        .to_string_lossy()
+        .replace('\\', "/");
+      if rel == ".justfixit-backups" {
+        continue;
+      }
+      if p.is_dir() {
+        walk(root, &p, out);
+      } else {
+        out.insert(rel, sha256_hex(&p));
+      }
+    }
+  }
+  let mut out = std::collections::BTreeMap::new();
+  walk(root, root, &mut out);
+  out
+}
+
+fn assert_matches_manifest(inst: &std::path::Path, manifest_path: &std::path::Path) {
+  let raw = fs::read_to_string(manifest_path).expect("read sha256manifest.txt");
+  let mut expected = std::collections::BTreeMap::new();
+  for line in raw.lines() {
+    let line = line.trim();
+    if line.is_empty() {
+      continue;
+    }
+    let (hash, rel) = line
+      .split_once("  ")
+      .unwrap_or_else(|| panic!("bad manifest line: {line}"));
+    expected.insert(rel.to_string(), hash.to_string());
+  }
+  assert_eq!(collect_instance_files(inst), expected);
+}
+
+#[test]
+fn cli_fixes_rescans_clean_and_undoes_mc02_03_04_05_06_07() {
+  // Mock Java 21 runtime for MC-06 passed via JAVA_HOME to the child process.
+  let java21_dir = TempDir::new().expect("java21 dir");
+  fs::write(
+    java21_dir.path().join("release"),
+    "JAVA_VERSION=\"21.0.5\"\nIMPLEMENTOR=\"Eclipse Adoptium\"\nIMAGE_TYPE=\"JDK\"\n",
+  )
+  .expect("write release");
+  fs::create_dir_all(java21_dir.path().join("bin")).expect("create bin");
+  let java_exe = if cfg!(windows) {
+    java21_dir.path().join("bin").join("java.exe")
+  } else {
+    java21_dir.path().join("bin").join("java")
+  };
+  fs::write(&java_exe, b"stub").expect("write stub java");
+
+  for case_id in ["MC-02", "MC-03", "MC-04", "MC-05", "MC-06", "MC-07"] {
+    let tmp = TempDir::new().expect("temp dir");
+    let case_dir = repo_root().join("fixtures/minecraft-cases").join(case_id);
+    let inst = tmp.path().join("instance");
+    copy_dir(&case_dir.join("instance"), &inst);
+    let inst_str = inst.to_str().expect("utf8 path");
+
+    // 1. Pre-fix scan finds issue(s) and exits 1.
+    let pre_scan = Command::new(binary_path())
+      .args(["scan", "--path", inst_str, "--json"])
+      .output()
+      .expect("run pre-scan");
+    assert_eq!(
+      pre_scan.status.code(),
+      Some(1),
+      "{case_id} pre-scan should exit 1"
+    );
+
+    // 2. Fix (--skip-deps) exits 0 and resolves all issues.
+    let mut fix_cmd = Command::new(binary_path());
+    fix_cmd.args(["fix", "--path", inst_str, "--skip-deps"]);
+    if case_id == "MC-06" {
+      fix_cmd.env("JAVA_HOME", java21_dir.path());
+    }
+    let fix_out = fix_cmd.output().expect("run fix");
+    let fix_stdout = String::from_utf8_lossy(&fix_out.stdout);
+    let fix_stderr = String::from_utf8_lossy(&fix_out.stderr);
+    assert_eq!(
+      fix_out.status.code(),
+      Some(0),
+      "{case_id} fix failed (code={:?}):\nstdout:\n{fix_stdout}\nstderr:\n{fix_stderr}",
+      fix_out.status.code()
+    );
+    assert!(
+      fix_stdout.contains("All issues resolved"),
+      "{case_id} fix stdout missing resolution summary:\n{fix_stdout}"
+    );
+
+    // 3. Immediate post-fix scan exits 0 with 0 issues.
+    let post_scan = Command::new(binary_path())
+      .args(["scan", "--path", inst_str, "--json"])
+      .output()
+      .expect("run post-scan");
+    assert_eq!(
+      post_scan.status.code(),
+      Some(0),
+      "{case_id} post-scan should exit 0: {}",
+      String::from_utf8_lossy(&post_scan.stdout)
+    );
+    let post_json: serde_json::Value =
+      serde_json::from_slice(&post_scan.stdout).expect("parse post-scan json");
+    assert_eq!(
+      post_json["issues"].as_array().map(Vec::len),
+      Some(0),
+      "{case_id} post-scan still has issues: {post_json}"
+    );
+
+    // 4. Undo exits 0, verifies clean restore, and restores byte-for-byte.
+    let undo_out = Command::new(binary_path())
+      .args(["undo", "--path", inst_str, "--json"])
+      .output()
+      .expect("run undo");
+    assert_eq!(
+      undo_out.status.code(),
+      Some(0),
+      "{case_id} undo failed: {}",
+      String::from_utf8_lossy(&undo_out.stderr)
+    );
+    let undo_json: serde_json::Value =
+      serde_json::from_slice(&undo_out.stdout).expect("parse undo json");
+    assert_eq!(undo_json["verified_clean"], serde_json::json!(true));
+    assert_matches_manifest(&inst, &case_dir.join("sha256manifest.txt"));
+
+    // 5. Second undo has nothing left to restore (exits 1).
+    let undo_again = Command::new(binary_path())
+      .args(["undo", "--path", inst_str])
+      .output()
+      .expect("run second undo");
+    assert_eq!(undo_again.status.code(), Some(1), "{case_id} second undo");
+  }
+}

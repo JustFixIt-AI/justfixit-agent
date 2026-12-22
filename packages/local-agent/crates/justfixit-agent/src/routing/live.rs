@@ -13,6 +13,7 @@ use crate::llm::ollama::OllamaProvider;
 use crate::llm::{
   CompletionRequest, CompletionResponse, LlmError, LlmProvider, Message, MessageRole, RepairPhase,
 };
+use crate::privacy::egress_filter::TransmittableSymptoms;
 use crate::privacy::sensitive_detector::redact_secrets;
 use crate::security::prompt_sanitizer::sanitize_prompt_input;
 use secrecy::{ExposeSecret, SecretString};
@@ -87,6 +88,12 @@ fn current_cloud_auth_token() -> Option<SecretString> {
       .as_ref()
       .map(|s| SecretString::from(s.expose_secret().to_string()))
   })
+}
+
+/// Read the current in-memory cloud auth token string for crate-internal
+/// telemetry/API helpers, if configured.
+pub(crate) fn current_cloud_auth_token_exposed() -> Option<String> {
+  current_cloud_auth_token().map(|s| s.expose_secret().to_string())
 }
 
 /// Serialized shared GGUF provider cache (`(filename, provider)`) so concurrent
@@ -576,8 +583,17 @@ impl CloudRepairApi {
   }
 
   /// Try to create from environment variables.
-  /// Returns None if no API URL is configured.
+  /// Returns `None` if `local_only` mode is active or no API URL is configured.
   pub fn from_env() -> Option<Self> {
+    Self::from_env_with_local_only(crate::privacy::is_local_only_active())
+  }
+
+  fn from_env_with_local_only(local_only: bool) -> Option<Self> {
+    if local_only {
+      debug!("CloudRepairApi disabled because local_only mode is active");
+      return None;
+    }
+
     let base_url = std::env::var("REPAIR_API_URL")
       .or_else(|_| std::env::var("JUSTFIXIT_API_URL"))
       .ok()?;
@@ -588,154 +604,178 @@ impl CloudRepairApi {
 
     Some(Self::new(&base_url, api_key))
   }
+
+  async fn diagnose_with_local_only(
+    &self,
+    symptoms: &TransmittableSymptoms,
+    platform: &str,
+    local_only: bool,
+  ) -> Result<CloudDiagnosis, String> {
+    if local_only {
+      return Err("cloud diagnosis skipped: local_only mode is active".into());
+    }
+
+    let url = format!("{}/api/v1/diagnose", self.base_url);
+    info!(url = %url, symptoms = symptoms.len(), "cloud diagnosis request");
+
+    let manifest = crate::privacy::manifest::manifest();
+    let scrubbed =
+      crate::privacy::egress_filter::sanitize_symptoms_for_cloud(symptoms.as_slice(), manifest);
+    let sanitized_symptoms: Vec<String> = scrubbed
+      .as_slice()
+      .iter()
+      .take(32)
+      .map(|s| sanitize_prompt_input(&redact_secrets(s)).trim().to_string())
+      .filter(|s| !s.is_empty())
+      .collect();
+    if sanitized_symptoms.is_empty() {
+      return Err("cloud diagnosis skipped: no non-empty symptoms".into());
+    }
+    let safe_platform =
+      crate::privacy::egress_filter::sanitize_symptoms_for_cloud(&[platform.to_string()], manifest)
+        .as_slice()
+        .first()
+        .map(|p| sanitize_prompt_input(&redact_secrets(p)))
+        .unwrap_or_else(|| "unknown".to_string());
+
+    let payload = serde_json::json!({
+        "symptoms": sanitized_symptoms,
+        "platform": safe_platform,
+        "agent_version": env!("CARGO_PKG_VERSION"),
+    });
+
+    // Prefer live runtime user token (handed over authenticated IPC from the
+    // desktop shell, D-10) and fall back to static env/configured `api_key`.
+    // Guest / unsigned: never call the API without credentials so we fail
+    // closed without noisy 401s.
+    let runtime_key = current_cloud_auth_token();
+    let bearer_token = runtime_key
+      .as_ref()
+      .or(self.api_key.as_ref())
+      .map(ExposeSecret::expose_secret);
+    let Some(key) = bearer_token else {
+      return Err("cloud diagnosis skipped: not signed in (no Authorization)".into());
+    };
+
+    let mut resp = self
+      .client
+      .post(&url)
+      .json(&payload)
+      .bearer_auth(key)
+      .send()
+      .await
+      .map_err(|e| format!("cloud request failed: {}", e.without_url()))?;
+
+    if !resp.status().is_success() {
+      const MAX_ERR_BODY: usize = 4096;
+      let status = resp.status();
+      let mut err_buf = Vec::new();
+      while let Ok(Some(chunk)) = resp.chunk().await {
+        let take = chunk.len().min(MAX_ERR_BODY.saturating_sub(err_buf.len()));
+        err_buf.extend_from_slice(&chunk[..take]);
+        if err_buf.len() >= MAX_ERR_BODY {
+          break;
+        }
+      }
+      let body = String::from_utf8_lossy(&err_buf);
+      // Same guest path if a caller configured an empty/invalid key or the
+      // runtime user token expired/was revoked: purge the stale runtime token.
+      if status.as_u16() == 401
+        || body.contains("AUTH_MISSING")
+        || body.contains("Missing Authorization")
+      {
+        if runtime_key.is_some() {
+          clear_cloud_auth_token();
+        }
+        return Err("cloud diagnosis skipped: not signed in (unauthorized)".into());
+      }
+      return Err(format!("cloud API returned {status}: {body}"));
+    }
+
+    let max_cloud_diag_body: usize = 4 * 1024 * 1024;
+    if let Some(len) = resp.content_length() {
+      if len > max_cloud_diag_body as u64 {
+        return Err(format!("cloud response too large ({len} bytes)"));
+      }
+    }
+    let mut raw = Vec::new();
+    while let Some(chunk) = resp
+      .chunk()
+      .await
+      .map_err(|e| format!("failed to read cloud response: {}", e.without_url()))?
+    {
+      if raw.len().saturating_add(chunk.len()) > max_cloud_diag_body {
+        return Err("cloud response exceeded size limit".into());
+      }
+      raw.extend_from_slice(&chunk);
+    }
+    let body: serde_json::Value =
+      serde_json::from_slice(&raw).map_err(|e| format!("failed to parse cloud response: {e}"))?;
+
+    let first_problem = body
+      .get("problems")
+      .and_then(|p| p.as_array())
+      .and_then(|arr| arr.first());
+
+    let diagnosis = body
+      .get("diagnosis")
+      .and_then(|d| d.as_str())
+      .filter(|s| !s.trim().is_empty())
+      .or_else(|| {
+        first_problem.and_then(|p| {
+          p.get("description")
+            .and_then(|d| d.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| p.get("title").and_then(|t| t.as_str()))
+        })
+      })
+      .unwrap_or("Cloud diagnosis unavailable")
+      .to_string();
+
+    let confidence = body
+      .get("confidence")
+      .and_then(|c| c.as_f64())
+      .or_else(|| first_problem.and_then(|p| p.get("confidence").and_then(|c| c.as_f64())))
+      .map(|c| (c as f32).clamp(0.0, 1.0))
+      .unwrap_or(0.80);
+
+    let fix_package_id = body
+      .get("fix_package_id")
+      .and_then(|f| f.as_str())
+      .filter(|s| !s.trim().is_empty())
+      .map(String::from);
+
+    let candidate_jfx_plan = body
+      .get("candidate_jfx_plan")
+      .filter(|v| v.is_object())
+      .cloned();
+
+    info!(
+        confidence,
+        fix_package = ?fix_package_id,
+        has_candidate_jfx = candidate_jfx_plan.is_some(),
+        "cloud diagnosis received"
+    );
+
+    Ok(CloudDiagnosis {
+      description: diagnosis,
+      confidence,
+      fix_package_id,
+      candidate_jfx_plan,
+    })
+  }
 }
 
 impl CloudDiagnostics for CloudRepairApi {
   fn diagnose<'a>(
     &'a self,
-    symptoms: &'a [String],
+    symptoms: &'a TransmittableSymptoms,
     platform: &'a str,
   ) -> Pin<Box<dyn Future<Output = Result<CloudDiagnosis, String>> + Send + 'a>> {
     Box::pin(async move {
-      let url = format!("{}/api/v1/diagnose", self.base_url);
-      info!(url = %url, symptoms = symptoms.len(), "cloud diagnosis request");
-
-      let sanitized_symptoms: Vec<String> = symptoms
-        .iter()
-        .take(32)
-        .map(|s| sanitize_prompt_input(&redact_secrets(s)).trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-      if sanitized_symptoms.is_empty() {
-        return Err("cloud diagnosis skipped: no non-empty symptoms".into());
-      }
-      let safe_platform = sanitize_prompt_input(&redact_secrets(platform));
-
-      let payload = serde_json::json!({
-          "symptoms": sanitized_symptoms,
-          "platform": safe_platform,
-          "agent_version": env!("CARGO_PKG_VERSION"),
-      });
-
-      // Prefer live runtime user token (handed over authenticated IPC from the
-      // desktop shell, D-10) and fall back to static env/configured `api_key`.
-      // Guest / unsigned: never call the API without credentials so we fail
-      // closed without noisy 401s.
-      let runtime_key = current_cloud_auth_token();
-      let bearer_token = runtime_key
-        .as_ref()
-        .or(self.api_key.as_ref())
-        .map(ExposeSecret::expose_secret);
-      let Some(key) = bearer_token else {
-        return Err("cloud diagnosis skipped: not signed in (no Authorization)".into());
-      };
-
-      let mut resp = self
-        .client
-        .post(&url)
-        .json(&payload)
-        .bearer_auth(key)
-        .send()
+      self
+        .diagnose_with_local_only(symptoms, platform, crate::privacy::is_local_only_active())
         .await
-        .map_err(|e| format!("cloud request failed: {}", e.without_url()))?;
-
-      if !resp.status().is_success() {
-        const MAX_ERR_BODY: usize = 4096;
-        let status = resp.status();
-        let mut err_buf = Vec::new();
-        while let Ok(Some(chunk)) = resp.chunk().await {
-          let take = chunk.len().min(MAX_ERR_BODY.saturating_sub(err_buf.len()));
-          err_buf.extend_from_slice(&chunk[..take]);
-          if err_buf.len() >= MAX_ERR_BODY {
-            break;
-          }
-        }
-        let body = String::from_utf8_lossy(&err_buf);
-        // Same guest path if a caller configured an empty/invalid key or the
-        // runtime user token expired/was revoked: purge the stale runtime token.
-        if status.as_u16() == 401
-          || body.contains("AUTH_MISSING")
-          || body.contains("Missing Authorization")
-        {
-          if runtime_key.is_some() {
-            clear_cloud_auth_token();
-          }
-          return Err("cloud diagnosis skipped: not signed in (unauthorized)".into());
-        }
-        return Err(format!("cloud API returned {status}: {body}"));
-      }
-
-      let max_cloud_diag_body: usize = 4 * 1024 * 1024;
-      if let Some(len) = resp.content_length() {
-        if len > max_cloud_diag_body as u64 {
-          return Err(format!("cloud response too large ({len} bytes)"));
-        }
-      }
-      let mut raw = Vec::new();
-      while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("failed to read cloud response: {}", e.without_url()))?
-      {
-        if raw.len().saturating_add(chunk.len()) > max_cloud_diag_body {
-          return Err("cloud response exceeded size limit".into());
-        }
-        raw.extend_from_slice(&chunk);
-      }
-      let body: serde_json::Value =
-        serde_json::from_slice(&raw).map_err(|e| format!("failed to parse cloud response: {e}"))?;
-
-      let first_problem = body
-        .get("problems")
-        .and_then(|p| p.as_array())
-        .and_then(|arr| arr.first());
-
-      let diagnosis = body
-        .get("diagnosis")
-        .and_then(|d| d.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-          first_problem.and_then(|p| {
-            p.get("description")
-              .and_then(|d| d.as_str())
-              .filter(|s| !s.trim().is_empty())
-              .or_else(|| p.get("title").and_then(|t| t.as_str()))
-          })
-        })
-        .unwrap_or("Cloud diagnosis unavailable")
-        .to_string();
-
-      let confidence = body
-        .get("confidence")
-        .and_then(|c| c.as_f64())
-        .or_else(|| first_problem.and_then(|p| p.get("confidence").and_then(|c| c.as_f64())))
-        .map(|c| (c as f32).clamp(0.0, 1.0))
-        .unwrap_or(0.80);
-
-      let fix_package_id = body
-        .get("fix_package_id")
-        .and_then(|f| f.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .map(String::from);
-
-      let candidate_jfx_plan = body
-        .get("candidate_jfx_plan")
-        .filter(|v| v.is_object())
-        .cloned();
-
-      info!(
-          confidence,
-          fix_package = ?fix_package_id,
-          has_candidate_jfx = candidate_jfx_plan.is_some(),
-          "cloud diagnosis received"
-      );
-
-      Ok(CloudDiagnosis {
-        description: diagnosis,
-        confidence,
-        fix_package_id,
-        candidate_jfx_plan,
-      })
     })
   }
 }
@@ -766,8 +806,12 @@ mod tests {
     // Point at a port nothing listens on: if we accidentally sent a request,
     // diagnose would return a connection error instead of the guest skip.
     let api = CloudRepairApi::new("http://127.0.0.1:9", None);
+    let symptoms = crate::privacy::egress_filter::sanitize_symptoms_for_cloud(
+      &["minecraft crash".into()],
+      crate::privacy::manifest::manifest(),
+    );
     let err = api
-      .diagnose(&["minecraft crash".into()], "windows")
+      .diagnose(&symptoms, "windows")
       .await
       .expect_err("guest must soft-skip");
     assert!(
@@ -818,8 +862,28 @@ mod tests {
     let _guard = TOKEN_TEST_LOCK.lock().await;
     clear_cloud_auth_token();
     let api = CloudRepairApi::new("http://127.0.0.1:19999", None);
-    let result = api.diagnose(&["test".into()], "macos").await;
+    let symptoms = crate::privacy::egress_filter::sanitize_symptoms_for_cloud(
+      &["test".into()],
+      crate::privacy::manifest::manifest(),
+    );
+    let result = api.diagnose(&symptoms, "macos").await;
     assert!(result.is_err());
+  }
+
+  #[tokio::test]
+  async fn cloud_repair_api_fails_closed_when_local_only_active() {
+    assert!(CloudRepairApi::from_env_with_local_only(true).is_none());
+
+    let api = CloudRepairApi::new("http://127.0.0.1:9", Some("test-key".into()));
+    let symptoms = crate::privacy::egress_filter::sanitize_symptoms_for_cloud(
+      &["test symptom".into()],
+      crate::privacy::manifest::manifest(),
+    );
+    let err = api
+      .diagnose_with_local_only(&symptoms, "macos", true)
+      .await
+      .expect_err("local_only must skip cloud diagnosis");
+    assert!(err.contains("local_only"), "{err}");
   }
 
   #[tokio::test]

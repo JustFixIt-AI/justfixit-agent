@@ -114,6 +114,7 @@ pub fn analyze_startup(entries: &[StartupEntry]) -> Vec<Issue> {
         category: "startup".into(),
         fix_package_id: None,
         evidence: vec![e.command.clone()],
+        local_details: Vec::new(),
       });
     } else if lower.contains(r"\temp\") || lower.contains(r"\downloads\") {
       issues.push(Issue {
@@ -127,6 +128,7 @@ pub fn analyze_startup(entries: &[StartupEntry]) -> Vec<Issue> {
         category: "startup".into(),
         fix_package_id: None,
         evidence: vec![e.command.clone()],
+        local_details: Vec::new(),
       });
     }
   }
@@ -143,6 +145,7 @@ pub fn analyze_startup(entries: &[StartupEntry]) -> Vec<Issue> {
       category: "startup".into(),
       fix_package_id: Some("com.generic.slow-boot.optimize".into()),
       evidence: entries.iter().take(5).map(|e| e.name.clone()).collect(),
+      local_details: Vec::new(),
     });
   }
 

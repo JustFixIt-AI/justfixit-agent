@@ -20,29 +20,34 @@ pub mod loader;
 pub mod operations;
 pub mod parser;
 pub mod platform;
+pub mod policy;
+pub mod predicate;
 pub mod preflight;
 pub mod prompts;
+pub mod revocation;
 pub mod security;
 pub mod trust;
 pub mod validator;
 
 pub use canonical::{
   CanonicalError, MAX_CANONICAL_DEPTH, MAX_SAFE_INTEGER, canonical_package_bytes,
-  canonicalize_value, recompute_content_hash, recompute_content_hash_sha384,
+  canonicalize_raw_json, canonicalize_value, parse_json_no_duplicate_keys, recompute_content_hash,
+  recompute_content_hash_sha384,
 };
 pub use hybrid_v2::{
   HYBRID_V2_ALG, HYBRID_V2_DIGEST_ALG, HYBRID_V2_SIG_VERSION, HybridDomain, HybridKeyPairV2,
   HybridPublicKeyV2, HybridV2Error, MAX_ENVELOPE_V2_HEADER_BYTES, MAX_SECURITY_POLICY_BYTES,
   ML_DSA_87_PUBLIC_KEY_BYTES, ML_DSA_87_SIGNATURE_BYTES, P384_RAW_POINT_BYTES, P384_SPKI_DER_BYTES,
-  P384_SPKI_PREFIX, SECURITY_POLICY_SIG_DOMAIN_V1, SignatureEnvelopeV2,
+  P384_SPKI_PREFIX, REVOCATIONS_SIG_DOMAIN_V1, SECURITY_POLICY_SIG_DOMAIN_V1, SignatureEnvelopeV2,
   SignatureVerificationPolicy, Signatures, build_security_policy_signed_payload,
   build_security_policy_v1_signing_input, decode_envelope_v2_header, encode_envelope_v2_header,
   package_has_v2_signature_material, parse_envelope_v2_json, sign_hybrid_v2,
-  validate_hybrid_public_key_v2, verify_hybrid_v2, verify_package_hybrid_v2,
+  validate_hybrid_public_key_v2, validate_v2_dual_slot_independence, verify_hybrid_v2,
+  verify_package_hybrid_v2, verify_package_hybrid_v2_with_roles,
 };
 pub use loader::{
   LoaderError, load_from_bytes, load_from_path, load_verified, load_verified_from_path,
-  load_verified_hybrid_v2, load_verified_with_policy,
+  load_verified_hybrid_v2, load_verified_hybrid_v2_with_roles, load_verified_with_policy,
 };
 pub use operations::{
   ALL_OPERATION_NAMES, JfxOperation, WHITELISTED_SYSTEM_TOOLS, is_destructive, is_known_operation,
@@ -54,13 +59,38 @@ pub use parser::{
 pub use platform::{
   PlatformCommand, PlatformTranslator, TranslateError, detect_platform, is_denied_path,
 };
+pub use predicate::{
+  ComparisonOperator, DiagnosticCommandOutput, ParsedConditionPredicate,
+  evaluate_predicate_comparison, evaluate_predicate_comparison_with_disk_threshold,
+  normalize_diagnostic_value, parse_condition_predicate, parse_df_available_gb,
+};
 pub use preflight::{ErrorSeverity, PreflightError, PreflightReport, PreflightWarning, preflight};
+#[cfg(test)]
+pub use revocation::clear_installed_revocations;
+pub use revocation::{
+  KillSwitchRevokedPackage, MAX_REVOCATIONS_FILE_BYTES, REVOCATIONS_SCHEMA_VERSION,
+  RevocationCheckMatch, RevocationError, RevocationManifest, RevokedPackageEntry,
+  builtin_revocation_manifest, check_effective_package_revocation,
+  check_effective_package_value_revocation, check_package_value_revocation,
+  effective_revocation_manifest, install_catalog_kill_switch_revocations,
+  install_verified_revocation_manifest, load_verified_revocations_from_base_dir,
+  load_verified_revocations_from_cache_dir, parse_revocation_manifest, verify_revocations_v1,
+  verify_revocations_v2, verify_revocations_with_policy,
+};
 pub use security::DeniedPathsConfig;
 pub use trust::{
-  KEY_ROTATION_SCHEMA_VERSION, KeyRotationError, SignedKeyRotation, TRUSTED_KEY_ENV_VAR,
-  clear_rotated_key, default_trusted_key_hex, install_signed_key_rotation,
-  is_demo_or_placeholder_key, load_and_install_rotation_file, resolve_trusted_key,
-  verify_key_rotation_with_anchor, verify_signed_key_rotation,
+  KEY_ROTATION_SCHEMA_VERSION, KEY_ROTATION_V2_SCHEMA_VERSION, KeyRotationError,
+  SELF_HOSTED_CATALOG_URL_ENV_VAR, SELF_HOSTED_PUBLIC_KEY_ENV_VAR, SelfHostedCatalogConfig,
+  SelfHostedCatalogError, SignedKeyRotation, SignedKeyRotationV2, TRUST_ANCHORS_V2_SCHEMA_VERSION,
+  TRUSTED_KEY_ENV_VAR, TrustAnchorRolesV2, TrustAnchorV2Error, TrustAnchorV2Status, TrustAnchorsV2,
+  TrustRoleV2, clear_rotated_key, clear_rotated_v2_keys, compiled_trusted_v2_anchors,
+  default_trusted_key_hex, default_trusted_v2_keys, install_signed_key_rotation,
+  install_signed_key_rotation_v2, install_signed_key_rotation_v2_at, is_demo_or_placeholder_key,
+  is_demo_or_placeholder_v2_key, load_and_install_rotation_file,
+  parse_and_validate_v2_trust_anchors, resolve_self_hosted_catalog_config, resolve_trusted_key,
+  resolve_trusted_v2_keys, validate_self_hosted_catalog_config,
+  validate_self_hosted_catalog_config_with_policy, validate_self_hosted_catalog_url,
+  verify_key_rotation_v2_with_anchors, verify_key_rotation_with_anchor, verify_signed_key_rotation,
 };
 pub use validator::{
   MAX_OPERATION_LENGTH, MAX_STEPS, ValidationError, ValidationResult, ValidatorError,

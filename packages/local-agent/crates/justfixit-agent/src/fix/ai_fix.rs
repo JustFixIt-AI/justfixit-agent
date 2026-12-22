@@ -854,7 +854,7 @@ async fn execute_approved_fix_with_scope_and_home(
       ));
     };
     let validated = validate_candidate_wire_jfx(&loaded.raw)?;
-    let gates = crate::agent::executor::ExecutionGates::new(
+    let mut gates = crate::agent::executor::ExecutionGates::new(
       kill_switch,
       crate::agent::executor::ConsentGate::token(
         consent_token.to_string(),
@@ -863,6 +863,12 @@ async fn execute_approved_fix_with_scope_and_home(
     )
     .with_backup_scope(backup_scope)
     .with_catalog_revocation_check(ks_dir);
+    if let Some(home) = backup_home {
+      gates = gates.with_backup_home(home.to_path_buf());
+    }
+    if let Some(dir) = base_dir {
+      gates = gates.with_undo_base_dir(dir.to_path_buf());
+    }
     let outcome = crate::agent::jfx_runner::execute_wire_package_gated(&validated, &gates, dry_run)
       .await
       .map_err(|e| match e {
@@ -991,7 +997,10 @@ async fn execute_approved_fix_with_scope_and_home(
   // (constant-time) plus the non-empty check above.
   let mut gates = crate::agent::executor::ExecutionGates::new(
     kill_switch,
-    crate::agent::executor::ConsentGate::NotRequired,
+    crate::agent::executor::ConsentGate::token(
+      consent_token.to_string(),
+      consent_token.to_string(),
+    ),
   )
   .with_backup_scope(backup_scope);
   if let Some(home) = backup_home {
@@ -1854,6 +1863,7 @@ mod tests {
         "cupsd process not running".to_string(),
         "service restart needed".to_string(),
       ],
+      local_details: Vec::new(),
     }
   }
 
@@ -2670,6 +2680,7 @@ mod tests {
       category: "errors".to_string(),
       fix_package_id: None,
       evidence: vec!["19820 errors from syspolicyd".to_string()],
+      local_details: Vec::new(),
     }
   }
 

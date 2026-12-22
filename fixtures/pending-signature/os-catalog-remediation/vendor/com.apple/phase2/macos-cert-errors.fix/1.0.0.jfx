@@ -1,0 +1,158 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.browser.fix-cert-errors",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Website Security Certificate Errors (Clock & NTP Sync)",
+    "description": "Websites show 'Your connection is not private' or TLS certificate errors when your Mac's clock drifts out of sync. This fix enables automatic network time, configures Apple's NTP server (time.apple.com), triggers an immediate SNTP sync, and flushes DNS.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "browser",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "certificate",
+      "ssl",
+      "https",
+      "security",
+      "time",
+      "ntp",
+      "sntp",
+      "browser",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_DNS 'time.apple.com' == false",
+      "CHECK_NETWORK 'time.apple.com' == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Checking network reachability and automatic time settings'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_NETWORK 'time.apple.com'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Inspecting current network time configuration'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'systemsetup' '-getusingnetworktime'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Enabling automatic network date and time'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "RUN_SYSTEM_TOOL 'systemsetup' '-setusingnetworktime on'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Setting NTP server to time.apple.com'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "RUN_SYSTEM_TOOL 'systemsetup' '-setnetworktimeserver time.apple.com'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Synchronizing clock via SNTP'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "op": "RUN_SYSTEM_TOOL 'sntp' '-sS time.apple.com'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 20
+      },
+      {
+        "step": 9,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 10,
+        "op": "RUN_SYSTEM_TOOL 'systemsetup' '-getusingnetworktime'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 11,
+        "op": "LOG 'Network time synchronized and DNS cache flushed. Restart your browser to re-check certificates.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "CHECK_NETWORK 'time.apple.com'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Clock and NTP sync complete.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete: automatic network time remains enabled as the safe default.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_NETWORK 'time.apple.com' == true",
+      "CHECK_DNS 'time.apple.com' == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_DNS 'time.apple.com' == true",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 3
+  }
+}

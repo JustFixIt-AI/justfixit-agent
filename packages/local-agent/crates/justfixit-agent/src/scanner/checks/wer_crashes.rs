@@ -223,6 +223,7 @@ pub fn analyze_wer_reports(
       category: "crashes".into(),
       fix_package_id: None,
       evidence: vec![format!("{n} crash reports in 7 days")],
+      local_details: Vec::new(),
     })
     .collect();
 
@@ -239,6 +240,7 @@ pub fn analyze_wer_reports(
       evidence: vec![format!(
         "{edge_update_crashpad_count} WER crashpad_log reports for EdgeUpdate in 7 days"
       )],
+      local_details: Vec::new(),
     });
   }
 
@@ -254,6 +256,7 @@ pub fn analyze_wer_reports(
         category: "crashes".into(),
         fix_package_id: None,
         evidence: vec![format!("{n} WER crashpad_log reports for {app} in 7 days")],
+        local_details: Vec::new(),
       });
     }
   }
@@ -271,6 +274,7 @@ pub fn analyze_wer_reports(
       evidence: vec![format!(
         "{store_agent_failure_count} WER StoreAgentInstallFailure1 reports in 7 days"
       )],
+      local_details: Vec::new(),
     });
   }
 

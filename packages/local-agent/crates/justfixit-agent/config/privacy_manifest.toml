@@ -23,6 +23,9 @@ service = ["name", "status"]
 os = ["hostname"]
 network = ["mac_address", "ip_addresses"]
 disk = ["mount_point"]
+# Discovered browser notification origins and profile identifiers reflect
+# personal browsing history and must never leave the device.
+browser = ["notification_origins", "notification_profiles"]
 
 # Fields that are transformed before transmission
 [redact]

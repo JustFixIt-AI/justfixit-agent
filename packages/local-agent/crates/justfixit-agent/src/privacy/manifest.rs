@@ -143,11 +143,12 @@ fn load_manifest(config_path: Option<&Path>) -> PrivacyManifest {
     }
   }
 
-  // Local-only fields
+  // Local-only fields (always override transmit if both appear — fail closed)
   for (section, fields) in &raw.local_only {
     for field in fields {
       let key = format!("{}.{}", section, field);
       classifications.insert(key.clone(), DataClassification::LocalOnly);
+      transmit_fields.remove(&key);
       local_only_fields.insert(key);
     }
   }
@@ -195,6 +196,41 @@ mod tests {
   fn hostname_is_never_transmittable() {
     let m = load_manifest(None);
     assert!(!m.is_transmittable("os", "hostname"));
+  }
+
+  #[test]
+  fn browser_notification_origins_are_strictly_local_only() {
+    let m = load_manifest(None);
+    assert!(m.is_local_only("browser", "notification_origins"));
+    assert!(!m.is_transmittable("browser", "notification_origins"));
+    assert_eq!(
+      m.classify("browser", "notification_origins"),
+      DataClassification::LocalOnly
+    );
+    assert!(m.is_local_only("browser", "notification_profiles"));
+    assert!(!m.is_transmittable("browser", "notification_profiles"));
+    assert_eq!(
+      m.classify("browser", "notification_profiles"),
+      DataClassification::LocalOnly
+    );
+  }
+
+  #[test]
+  fn local_only_overrides_transmit_on_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest_path = dir.path().join("conflict.toml");
+    std::fs::write(
+      &manifest_path,
+      "[transmit]\nbrowser = [\"notification_origins\"]\n\n[local_only]\nbrowser = [\"notification_origins\"]\n",
+    )
+    .unwrap();
+    let m = load_manifest(Some(&manifest_path));
+    assert!(m.is_local_only("browser", "notification_origins"));
+    assert!(!m.is_transmittable("browser", "notification_origins"));
+    assert_eq!(
+      m.classify("browser", "notification_origins"),
+      DataClassification::LocalOnly
+    );
   }
 
   #[test]

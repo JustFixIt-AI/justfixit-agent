@@ -1,11 +1,15 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use tokio::process::{Child, Command};
 
 pub struct AgentProcess {
   child: Option<Child>,
   binary_path: PathBuf,
   socket_path: PathBuf,
+  kid_mode: Option<Arc<crate::kid_mode::KidModeManager>>,
+  spawned_kid_mode: bool,
+  spawned_local_only: bool,
 }
 
 impl AgentProcess {
@@ -14,7 +18,46 @@ impl AgentProcess {
       child: None,
       binary_path,
       socket_path,
+      kid_mode: None,
+      spawned_kid_mode: false,
+      spawned_local_only: false,
     }
+  }
+
+  /// Attach the authoritative [`KidModeManager`] so child spawns propagate
+  /// `JUSTFIXIT_KID_MODE=1` and forced `JUSTFIXIT_LOCAL_ONLY=1` automatically.
+  pub fn with_kid_mode(mut self, kid_mode: Arc<crate::kid_mode::KidModeManager>) -> Self {
+    self.kid_mode = Some(kid_mode);
+    self
+  }
+
+  /// Compute `(kid_mode_locked, effective_local_only)` from the authoritative
+  /// [`KidModeManager`] and settings/environment flags.
+  pub(crate) fn desired_modes(&self) -> (bool, bool) {
+    let (kid_locked, kid_enabled) = match self.kid_mode {
+      Some(ref mgr) => {
+        let status = mgr.status();
+        (status.locked, status.enabled)
+      }
+      None => {
+        let on_disk = crate::kid_mode::is_kid_mode_enabled_on_disk();
+        (on_disk, on_disk)
+      }
+    };
+    let local_only = kid_locked || kid_enabled || crate::settings::is_local_only_active();
+    (kid_locked, local_only)
+  }
+
+  /// Return `true` when this instance owns a spawned child whose launch-time
+  /// Kid Mode or `local_only` flags no longer match the current desired mode.
+  pub(crate) fn needs_mode_restart(
+    &self,
+    desired_kid_mode: bool,
+    desired_local_only: bool,
+  ) -> bool {
+    self.owns_child()
+      && (self.spawned_kid_mode != desired_kid_mode
+        || self.spawned_local_only != desired_local_only)
   }
 
   /// True when `meta` describes a symlink or Windows reparse point (junction/symlink).
@@ -260,12 +303,13 @@ impl AgentProcess {
     #[cfg(unix)]
     let _ = tokio::fs::remove_file(&self.socket_path).await;
 
-    let local_only = crate::settings::is_local_only_active();
+    let (kid_mode, local_only) = self.desired_modes();
+    let telemetry_enabled = crate::telemetry::enabled();
     let child_env = if local_only {
       log::info!(
-        "[process] local-only mode enabled — propagating JUSTFIXIT_LOCAL_ONLY=1 and stripping hosted URLs"
+        "[process] local-only/kid mode active (kid_mode={kid_mode}) — propagating JUSTFIXIT_LOCAL_ONLY=1 and stripping hosted URLs/keys/telemetry"
       );
-      build_agent_child_env(true, "", "", !cfg!(debug_assertions))
+      build_agent_child_env(true, kid_mode, false, "", "", !cfg!(debug_assertions))
     } else {
       // Public production API base (same host as billing.rs / remote_config /
       // manifest.repair_api). In release builds (#189), JUSTFIXIT_API_URL env
@@ -287,11 +331,21 @@ impl AgentProcess {
           "https://api.justfixit.ai".to_string()
         }
       };
-      // Catalog base for the agent's package sync. Explicit override (debug
-      // builds only), else the base bootstrap derived from the verified
-      // manifest, else the built-in published catalog.
-      let catalog_url = crate::bootstrap::catalog_base_url();
-      build_agent_child_env(false, &api_url, &catalog_url, !cfg!(debug_assertions))
+      // Catalog base for the agent's package sync. Self-hosted pinning comes
+      // from administrator-owned `catalog-policy.json` in release builds (or
+      // paired `JUSTFIXIT_SELF_HOSTED_*` env vars in debug/test) and fails
+      // closed on partial, malformed, or unprivileged release overrides;
+      // otherwise uses debug override / verified manifest base / official catalog.
+      let catalog_url = crate::bootstrap::resolve_catalog_base_url()
+        .map_err(|e| format!("invalid self-hosted catalog configuration: {e}"))?;
+      build_agent_child_env(
+        false,
+        kid_mode,
+        telemetry_enabled,
+        &api_url,
+        &catalog_url,
+        !cfg!(debug_assertions),
+      )
     };
 
     let (stdout, stderr) = crate::logging::agent_output_stdio(&crate::logging::log_dir());
@@ -349,6 +403,8 @@ impl AgentProcess {
       .map_err(|e| format!("failed to spawn agent: {e}"))?;
 
     self.child = Some(child);
+    self.spawned_kid_mode = kid_mode;
+    self.spawned_local_only = local_only;
 
     // Wait for BOTH the IPC listener AND a valid private `agent.secret` file
     // (`O_NOFOLLOW`, owner-checked regular file), failing fast if the child exits.
@@ -395,6 +451,15 @@ impl AgentProcess {
     if !Self::socket_has_listener(&self.socket_path).await {
       let _ = tokio::fs::remove_file(&self.socket_path).await;
     }
+  }
+
+  /// Return `true` when this [`AgentProcess`] owns a spawned child handle that
+  /// [`Self::stop`] and [`Self::restart`] can terminate and re-spawn.
+  ///
+  /// Returns `false` if no process is spawned or if [`Self::is_running`] only
+  /// detected an externally started / adopted listener on the IPC endpoint.
+  pub fn owns_child(&self) -> bool {
+    self.child.is_some()
   }
 
   pub async fn is_running(&mut self) -> bool {
@@ -445,34 +510,106 @@ pub(crate) struct AgentChildEnv {
   pub remove: Vec<&'static str>,
 }
 
+const TELEMETRY_OFF_STRIP_VARS: &[&str] = &[
+  "JUSTFIXIT_TELEMETRY",
+  "JUSTFIXIT_LOG_UPLOAD_ENABLED",
+  "GCP_UPLOAD_BUCKET",
+  "GCP_UPLOAD_TOKEN",
+  "OTEL_EXPORTER_OTLP_ENDPOINT",
+  "SENTRY_DSN",
+  "JUSTFIXIT_SCAN_REPORTING_ENABLED",
+  "JUSTFIXIT_FEEDBACK_ENABLED",
+];
+
+const LOCAL_ONLY_STRIP_VARS: &[&str] = &[
+  "JUSTFIXIT_API_URL",
+  "REPAIR_API_URL",
+  "JUSTFIXIT_API_KEY",
+  "REPAIR_API_KEY",
+  "JUSTFIXIT_USE_HOSTED_API",
+  "JUSTFIXIT_CATALOG_URL",
+  justfixit_jfx::SELF_HOSTED_CATALOG_URL_ENV_VAR,
+  justfixit_jfx::SELF_HOSTED_PUBLIC_KEY_ENV_VAR,
+  "CEREBRAS_API_KEY",
+  "GROQ_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "GOOGLE_AI_KEY",
+  "XAI_API_KEY",
+  "OPENROUTER_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "JUSTFIXIT_TELEMETRY",
+  "JUSTFIXIT_LOG_UPLOAD_ENABLED",
+  "GCP_UPLOAD_BUCKET",
+  "GCP_UPLOAD_TOKEN",
+  "OTEL_EXPORTER_OTLP_ENDPOINT",
+  "SENTRY_DSN",
+  "JUSTFIXIT_SCAN_REPORTING_ENABLED",
+  "JUSTFIXIT_FEEDBACK_ENABLED",
+];
+
+fn push_unique_remove(remove: &mut Vec<&'static str>, key: &'static str) {
+  if !remove.contains(&key) {
+    remove.push(key);
+  }
+}
+
 /// Build the child-process environment for `justfixit-agent`.
 ///
-/// - When `local_only` is `true`: sets `JUSTFIXIT_LOCAL_ONLY=1` and removes
-///   `JUSTFIXIT_API_URL` and `JUSTFIXIT_CATALOG_URL` so the spawned agent never
-///   receives or inherits hosted endpoints (`api.justfixit.ai` / `updates.justfixit.ai`).
-/// - When `local_only` is `false`: preserves standard hosted behavior by setting
-///   `JUSTFIXIT_API_URL` and `JUSTFIXIT_CATALOG_URL`.
-/// - When `strip_release_overrides` is `true`: strips `JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX`.
+/// - When `kid_mode` is `true`: sets `JUSTFIXIT_KID_MODE=1` AND forces
+///   `local_only` mode (`JUSTFIXIT_LOCAL_ONLY=1`, hosted URLs/keys/telemetry stripped).
+/// - When `kid_mode` is `false`: explicitly removes `JUSTFIXIT_KID_MODE` so
+///   the child never inherits a stale Kid Mode flag from the environment.
+/// - When effective `local_only` is `true`: sets `JUSTFIXIT_LOCAL_ONLY=1` and strips
+///   hosted endpoints, API keys, cloud-LLM provider keys, catalog overrides,
+///   log upload credentials, OTel endpoint, and Sentry/reporting telemetry vars.
+/// - When effective `local_only` is `false`: preserves standard hosted behavior by setting
+///   `JUSTFIXIT_API_URL` and `JUSTFIXIT_CATALOG_URL`, and strips log upload +
+///   telemetry/reporting override vars whenever `telemetry_enabled` is `false`.
+/// - When `strip_release_overrides` is `true`: strips
+///   `JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX`, `JUSTFIXIT_BACKGROUND_AUTO_FIX`,
+///   `JUSTFIXIT_SELF_HOSTED_CATALOG_URL`, and `JUSTFIXIT_SELF_HOSTED_PUBLIC_KEY`
+///   (release agents read self-hosted pins exclusively from administrator-owned
+///   `catalog-policy.json` and background auto-fix opt-in exclusively from
+///   `~/.justfixit/settings.json`).
+#[allow(clippy::fn_params_excessive_bools)]
 pub(crate) fn build_agent_child_env(
   local_only: bool,
+  kid_mode: bool,
+  telemetry_enabled: bool,
   api_url: &str,
   catalog_url: &str,
   strip_release_overrides: bool,
 ) -> AgentChildEnv {
+  let effective_local_only = local_only || kid_mode;
   let mut set = Vec::new();
   let mut remove = Vec::new();
 
-  if local_only {
+  if kid_mode {
+    set.push((crate::kid_mode::KID_MODE_ENV, "1".to_string()));
+  } else {
+    remove.push(crate::kid_mode::KID_MODE_ENV);
+  }
+
+  if effective_local_only {
     set.push((crate::settings::LOCAL_ONLY_ENV, "1".to_string()));
-    remove.push("JUSTFIXIT_API_URL");
-    remove.push("JUSTFIXIT_CATALOG_URL");
+    for &key in LOCAL_ONLY_STRIP_VARS {
+      push_unique_remove(&mut remove, key);
+    }
   } else {
     set.push(("JUSTFIXIT_API_URL", api_url.to_string()));
     set.push(("JUSTFIXIT_CATALOG_URL", catalog_url.to_string()));
+    if !telemetry_enabled {
+      for &key in TELEMETRY_OFF_STRIP_VARS {
+        push_unique_remove(&mut remove, key);
+      }
+    }
   }
 
   if strip_release_overrides {
-    remove.push("JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX");
+    push_unique_remove(&mut remove, "JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX");
+    push_unique_remove(&mut remove, crate::settings::BACKGROUND_AUTO_FIX_ENV);
+    push_unique_remove(&mut remove, justfixit_jfx::SELF_HOSTED_CATALOG_URL_ENV_VAR);
+    push_unique_remove(&mut remove, justfixit_jfx::SELF_HOSTED_PUBLIC_KEY_ENV_VAR);
   }
 
   AgentChildEnv { set, remove }
@@ -483,8 +620,11 @@ mod child_env_tests {
   use super::*;
 
   #[test]
-  fn local_only_child_env_propagates_flag_and_strips_hosted_urls() {
+  fn local_only_and_kid_mode_child_env_propagates_flags_and_strips_hosted_urls_keys_and_telemetry()
+  {
     let local_env = build_agent_child_env(
+      true,
+      false,
       true,
       "https://api.justfixit.ai",
       "https://updates.justfixit.ai/releases/catalog-v2026.10.03",
@@ -494,11 +634,37 @@ mod child_env_tests {
       local_env.set,
       vec![(crate::settings::LOCAL_ONLY_ENV, "1".to_string())]
     );
-    assert!(local_env.remove.contains(&"JUSTFIXIT_API_URL"));
-    assert!(local_env.remove.contains(&"JUSTFIXIT_CATALOG_URL"));
-    assert!(local_env
-      .remove
-      .contains(&"JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX"));
+    assert!(local_env.remove.contains(&crate::kid_mode::KID_MODE_ENV));
+    for expected_removed in [
+      "JUSTFIXIT_API_URL",
+      "REPAIR_API_URL",
+      "JUSTFIXIT_API_KEY",
+      "REPAIR_API_KEY",
+      "JUSTFIXIT_USE_HOSTED_API",
+      "JUSTFIXIT_CATALOG_URL",
+      "JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX",
+      "CEREBRAS_API_KEY",
+      "GROQ_API_KEY",
+      "DEEPSEEK_API_KEY",
+      "GOOGLE_AI_KEY",
+      "XAI_API_KEY",
+      "OPENROUTER_API_KEY",
+      "ANTHROPIC_API_KEY",
+      "JUSTFIXIT_TELEMETRY",
+      "JUSTFIXIT_LOG_UPLOAD_ENABLED",
+      "GCP_UPLOAD_BUCKET",
+      "GCP_UPLOAD_TOKEN",
+      "OTEL_EXPORTER_OTLP_ENDPOINT",
+      "SENTRY_DSN",
+      "JUSTFIXIT_SCAN_REPORTING_ENABLED",
+      "JUSTFIXIT_FEEDBACK_ENABLED",
+    ] {
+      assert!(
+        local_env.remove.contains(&expected_removed),
+        "local_only must strip {expected_removed}, got {:?}",
+        local_env.remove
+      );
+    }
     assert!(
       !local_env
         .set
@@ -507,14 +673,42 @@ mod child_env_tests {
       "local_only must never set hosted API or catalog URLs on the child"
     );
 
-    let hosted_env = build_agent_child_env(
+    // Kid Mode forces JUSTFIXIT_KID_MODE=1 AND JUSTFIXIT_LOCAL_ONLY=1 even if local_only=false.
+    let kid_env = build_agent_child_env(
       false,
+      true,
+      true,
+      "https://api.justfixit.ai",
+      "https://updates.justfixit.ai/releases/catalog-v2026.10.03",
+      true,
+    );
+    assert!(kid_env
+      .set
+      .contains(&(crate::kid_mode::KID_MODE_ENV, "1".to_string())));
+    assert!(kid_env
+      .set
+      .contains(&(crate::settings::LOCAL_ONLY_ENV, "1".to_string())));
+    assert!(kid_env.remove.contains(&"JUSTFIXIT_API_URL"));
+    assert!(kid_env.remove.contains(&"JUSTFIXIT_CATALOG_URL"));
+    assert!(kid_env.remove.contains(&"OTEL_EXPORTER_OTLP_ENDPOINT"));
+    assert!(
+      !kid_env
+        .set
+        .iter()
+        .any(|(k, _)| *k == "JUSTFIXIT_API_URL" || *k == "JUSTFIXIT_CATALOG_URL"),
+      "kid_mode must never set hosted API or catalog URLs on the child"
+    );
+
+    let hosted_telemetry_on = build_agent_child_env(
+      false,
+      false,
+      true,
       "https://api.justfixit.ai",
       "https://updates.justfixit.ai/releases/catalog-v2026.10.03",
       false,
     );
     assert_eq!(
-      hosted_env.set,
+      hosted_telemetry_on.set,
       vec![
         ("JUSTFIXIT_API_URL", "https://api.justfixit.ai".to_string()),
         (
@@ -523,7 +717,97 @@ mod child_env_tests {
         ),
       ]
     );
-    assert!(hosted_env.remove.is_empty());
+    assert_eq!(
+      hosted_telemetry_on.remove,
+      vec![crate::kid_mode::KID_MODE_ENV]
+    );
+
+    let hosted_telemetry_off = build_agent_child_env(
+      false,
+      false,
+      false,
+      "https://api.justfixit.ai",
+      "https://updates.justfixit.ai/releases/catalog-v2026.10.03",
+      false,
+    );
+    assert!(hosted_telemetry_off
+      .remove
+      .contains(&crate::kid_mode::KID_MODE_ENV));
+    for var in [
+      "JUSTFIXIT_TELEMETRY",
+      "JUSTFIXIT_LOG_UPLOAD_ENABLED",
+      "GCP_UPLOAD_BUCKET",
+      "GCP_UPLOAD_TOKEN",
+      "OTEL_EXPORTER_OTLP_ENDPOINT",
+      "SENTRY_DSN",
+      "JUSTFIXIT_SCAN_REPORTING_ENABLED",
+      "JUSTFIXIT_FEEDBACK_ENABLED",
+    ] {
+      assert!(
+        hosted_telemetry_off.remove.contains(&var),
+        "telemetry=false must strip {var}"
+      );
+    }
+
+    let release_hosted_env = build_agent_child_env(
+      false,
+      false,
+      true,
+      "https://api.justfixit.ai",
+      "https://ce.corp.example.com",
+      true,
+    );
+    assert!(release_hosted_env
+      .remove
+      .contains(&"JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX"));
+    assert!(release_hosted_env
+      .remove
+      .contains(&justfixit_jfx::SELF_HOSTED_CATALOG_URL_ENV_VAR));
+    assert!(release_hosted_env
+      .remove
+      .contains(&justfixit_jfx::SELF_HOSTED_PUBLIC_KEY_ENV_VAR));
+    assert!(release_hosted_env
+      .remove
+      .contains(&crate::settings::BACKGROUND_AUTO_FIX_ENV));
+  }
+
+  #[test]
+  fn release_child_env_strips_background_auto_fix_override() {
+    let release_hosted = build_agent_child_env(
+      false,
+      false,
+      true,
+      "https://api.justfixit.ai",
+      "https://updates.justfixit.ai/releases/catalog-v2026.10.03",
+      true,
+    );
+    assert!(release_hosted
+      .remove
+      .contains(&crate::settings::BACKGROUND_AUTO_FIX_ENV));
+
+    let release_local = build_agent_child_env(
+      true,
+      false,
+      true,
+      "https://api.justfixit.ai",
+      "https://updates.justfixit.ai/releases/catalog-v2026.10.03",
+      true,
+    );
+    assert!(release_local
+      .remove
+      .contains(&crate::settings::BACKGROUND_AUTO_FIX_ENV));
+
+    let debug_hosted = build_agent_child_env(
+      false,
+      false,
+      true,
+      "https://api.justfixit.ai",
+      "https://updates.justfixit.ai/releases/catalog-v2026.10.03",
+      false,
+    );
+    assert!(!debug_hosted
+      .remove
+      .contains(&crate::settings::BACKGROUND_AUTO_FIX_ENV));
   }
 }
 

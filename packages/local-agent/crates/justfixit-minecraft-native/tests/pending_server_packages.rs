@@ -300,7 +300,7 @@ fn undo_with_nothing_to_restore_fails_and_changes_nothing() {
 
 #[test]
 fn pending_packages_are_not_in_the_signed_catalog_dir() {
-  let signed = repo_root().join("fixtures/structured/experimental/com.minecraft");
+  let signed = repo_root().join("fixtures/minecraft-dsl/experimental/com.minecraft");
   for slug in SLUGS {
     assert!(
       !signed.join(format!("{slug}.fix")).exists(),

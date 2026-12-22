@@ -6,13 +6,29 @@ only after the [installation guide](INSTALL.md) links a tested release.
 
 ## Preview a package
 
-From the repository root, preview the bundled example:
+From the root of the [`justfixit-jfx`](https://github.com/JustFixIt-AI/justfixit-jfx)
+repository (the TypeScript workspace that contains `@justfixit/jfx-lang`),
+preview the bundled example:
 
 ```sh
 pnpm --filter @justfixit/jfx-lang cli --dry-run ../../docs/public/examples/preview.jfx.json
 ```
 
-Confirm `Mode: DRY RUN`. You should see one read-only `GET_OS_VERSION` plan step,
+The `justfixit-agent` repository is Rust only and has no `@justfixit/jfx-lang`
+package, so that command does not run there. From its `packages/local-agent`
+directory, preview a shipped dev-signed fixture with the Rust tools instead
+(both commands only read the file):
+
+```sh
+cargo run -p justfixit-jfx --bin jfx-validate --locked -- --dry-run \
+  --public-key ../../fixtures/dev-trusted-pubkey.hex \
+  ../../fixtures/packages/com.generic.macos-dns.flush.json
+cargo build -p justfixit-agent --no-default-features --locked
+./target/debug/justfixit-agent --fix-file ../../fixtures/packages/com.generic.macos-dns.flush.json \
+  --dry-run --trusted-key ../../fixtures/dev-trusted-pubkey.hex
+```
+
+The rest of this section describes the TypeScript preview. Confirm `Mode: DRY RUN`. You should see one read-only `GET_OS_VERSION` plan step,
 the translated command for your current OS, declared risk and an estimated time.
 This command does not run that translated operation. The example is unsigned and
 must not be presented as an approved repair.

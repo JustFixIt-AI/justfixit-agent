@@ -1,0 +1,103 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.windows-fast-startup.disable",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Disable Fast Startup (Fix Stuck Updates & Wake Glitches)",
+    "description": "Disables Windows Fast Startup (HiberbootEnabled = 0) so choosing Shut Down performs a true clean kernel shutdown instead of hibernating stale driver state. Fixes Wi-Fi/USB wake glitches, stuck Windows updates, multi-week uptime leaks, and locked drives on dual-boot PCs.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "fast-startup",
+      "hiberboot",
+      "shutdown",
+      "sleep",
+      "wake",
+      "drivers",
+      "windows-defaults"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power\\HiberbootEnabled' == '1'"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Disabling Windows Fast Startup (HiberbootEnabled = 0)'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power\\HiberbootEnabled' 'REG_DWORD' '0'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 2,
+        "op": "VERIFY READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power\\HiberbootEnabled' == '0' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Windows Fast Startup disabled successfully'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power\\HiberbootEnabled' == '0' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Your next Shut Down will perform a full clean kernel shutdown.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power\\HiberbootEnabled' 'REG_DWORD' '1'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete - restored default Windows Fast Startup setting'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power\\HiberbootEnabled' == '0'"
+    ],
+    "timeout_minutes": 2,
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power\\HiberbootEnabled' == '0'",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

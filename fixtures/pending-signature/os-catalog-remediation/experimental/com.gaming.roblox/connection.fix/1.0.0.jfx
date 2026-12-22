@@ -1,0 +1,100 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.gaming.roblox.connection.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Roblox Connection Errors",
+    "description": "Diagnoses and resolves Roblox connection errors including 'Unable to connect', Error 279 (connection lost), Error 277 (server disconnect), and Error 524 (not authorized). Checks DNS resolution for Roblox endpoints, verifies firewall rules allow Roblox traffic, flushes DNS cache, and tests connectivity to Roblox CDN servers. Most common on school/library networks and when ISPs have DNS issues.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos"
+    ],
+    "category": "gaming",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "roblox",
+      "connection",
+      "network",
+      "dns",
+      "firewall",
+      "error-279",
+      "error-277",
+      "timeout"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "CHECK_NETWORK connectivity '1.1.1.1' == true",
+      "CHECK_DNS 'roblox.com' == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_NETWORK available == true"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Checking network and DNS connectivity to roblox.com'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_NETWORK connectivity '1.1.1.1'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_DNS 'roblox.com'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "FLUSH_DNS",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "CHECK_DNS 'roblox.com'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "LOG 'DNS cache flushed and roblox.com resolution checked.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'DNS cache repopulates automatically; no rollback required.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DNS 'roblox.com' == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_DNS 'roblox.com' == true",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

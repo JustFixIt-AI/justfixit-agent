@@ -2,8 +2,12 @@
 
 Status: **Public Preview is live** on [github.com/JustFixIt-AI](https://github.com/JustFixIt-AI)
 (`justfixit-agent`, `justfixit-jfx`, `justfixit-mcp`, `justfixit-cloud-ce`, and `.github`),
-with `v0.1.0` Public Preview releases published on `justfixit-jfx`, `justfixit-mcp`,
+with the `v0.2.0-preview` tag current on `justfixit-jfx`, `justfixit-mcp`,
 and `justfixit-cloud-ce`, plus fork-safe public CI active.
+**Do not use the older `v0.1.0` tags:** they have unsafe defaults (a JFX CLI that
+executes by default without signature checks, an unauthenticated MCP HTTP transport,
+and a Cloud CE server that does not verify its catalog). Details are in
+[Release status](RELEASE_STATUS.md).
 Signed/notarized desktop installers (`justfixit-agent` `.dmg`/`.pkg`/`.msi`/`.exe`),
 hosted local GGUF weights, and live Windows Chaos/Apply-Undo hardware QA remain pending
 before General Availability. See [Source setup](SETUP.md#supported-build-machines) and

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { kidmode } from "./kidmode.svelte";
 
 /** Binary-prefix sizes, one decimal place — what a download UI conventionally shows. */
 function formatBytes(bytes: number): string {
@@ -68,6 +69,8 @@ export class BootstrapStore {
   ollamaRunning = $state(false);
   modelDownloading = $state(false);
   showModelOptIn = $state(false);
+  /** True when zero-egress Local-Only Mode is active via settings or env. */
+  localOnly = $state(false);
   private pollInterval: ReturnType<typeof setInterval> | null = null;
 
   private stopPolling() {
@@ -77,7 +80,23 @@ export class BootstrapStore {
     }
   }
 
+  markReadyForKidMode() {
+    this.stopPolling();
+    this.stage = "ready";
+    this.progress = 1;
+    this.message = "Ready (Kid Mode)";
+    this.error = null;
+    this.localOnly = true;
+    this.modelChecked = true;
+    this.showModelOptIn = false;
+  }
+
   async start() {
+    await kidmode.ensureInit();
+    if (kidmode.isKidMode) {
+      this.markReadyForKidMode();
+      return;
+    }
     try {
       await invoke("start_bootstrap");
       this.poll();
@@ -132,6 +151,16 @@ export class BootstrapStore {
 
   async checkModel() {
     try {
+      const [egress, savedSettings] = await Promise.all([
+        invoke<{ local_only_env?: boolean }>("get_egress_flags").catch(() => null),
+        invoke<{ local_only?: boolean }>("get_settings").catch(() => null),
+      ]);
+      this.localOnly = Boolean(egress?.local_only_env) || Boolean(savedSettings?.local_only);
+    } catch {
+      this.localOnly = false;
+    }
+
+    try {
       const status = await invoke<ModelStatus>("get_model_status");
       this.modelAvailable = status.available;
       this.modelName = status.model_name;
@@ -144,7 +173,7 @@ export class BootstrapStore {
         this.showModelOptIn = true;
       }
     } catch {
-      // Model check failed — not critical, cloud still works
+      // Model check failed — not critical
       this.modelChecked = true;
     }
   }

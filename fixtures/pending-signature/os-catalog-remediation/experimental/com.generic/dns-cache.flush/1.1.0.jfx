@@ -1,0 +1,144 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.dns-cache.flush",
+  "version": "1.1.0",
+  "metadata": {
+    "name": "Flush DNS Cache",
+    "description": "Recovers Windows DNS name resolution failures when network IP reachability works by ensuring the DNS Client service (Dnscache) is running, flushing the local resolver cache, and re-registering DNS records without resetting IP/interface settings.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "dns",
+      "flush",
+      "cache",
+      "network",
+      "resolve",
+      "website",
+      "connectivity"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "CHECK_NETWORK connectivity '8.8.8.8' == true",
+      "CHECK_DNS resolves 'www.google.com' == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_NETWORK connectivity '8.8.8.8' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: checking Dnscache service and active DNS resolution'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'Dnscache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_DNS resolves 'www.google.com'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'Dnscache'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "FLUSH_DNS",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "RUN_SYSTEM_TOOL 'ipconfig' '/registerdns'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Windows DNS cache flush and dynamic registration completed'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'Dnscache' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'Dnscache'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "RUN_SYSTEM_TOOL 'ipconfig' '/registerdns'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Rollback complete: Dnscache active and DNS resolver cache refreshed; no static IP settings modified'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DNS resolves 'www.google.com' == true",
+      "CHECK_SERVICE status 'Dnscache' == 'running'"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_DNS resolves 'www.google.com' == true",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'Dnscache' == 'running'",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

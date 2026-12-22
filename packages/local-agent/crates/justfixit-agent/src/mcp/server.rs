@@ -38,6 +38,13 @@ const MIN_MCP_AUTH_TOKEN_LEN: usize = 32;
 struct ConsentGrant {
   package_id: String,
   package_version: String,
+  plan_digest: String,
+  issued_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+struct ServerConfirmationGrant {
+  token: String,
   issued_at: Instant,
 }
 
@@ -142,13 +149,23 @@ pub struct McpState {
   /// Configured Repair API base URL, or `None` when unconfigured / `JUSTFIXIT_LOCAL_ONLY=1`.
   pub api_url: Option<String>,
   local_only: bool,
+  telemetry_enabled: bool,
+  base_dir_override: Option<std::path::PathBuf>,
+  trusted_keys_override: Option<Vec<String>>,
+  v2_trust_override: Option<(
+    Vec<justfixit_jfx::HybridPublicKeyV2>,
+    justfixit_jfx::SignatureVerificationPolicy,
+  )>,
   api_key: SecretString,
   pub http: reqwest::Client,
   /// Cache: whether the API key has been validated against the repair-api.
   /// None = not yet checked, Some(true) = valid, Some(false) = invalid.
   api_key_validated: Arc<Mutex<Option<bool>>>,
-  /// Server-minted, single-use consent tokens bound to `(package_id, package_version)`.
+  /// Server-minted, single-use local consent tokens bound to `(package_id, package_version, plan_digest)`.
   consent_tokens: Arc<Mutex<HashMap<String, ConsentGrant>>>,
+  /// Single-use Repair API `confirmation_token` values captured from `justfixit_get_fix`.
+  server_confirmation_tokens:
+    Arc<Mutex<HashMap<(String, Option<String>), ServerConfirmationGrant>>>,
 }
 
 impl std::fmt::Debug for McpState {
@@ -156,6 +173,7 @@ impl std::fmt::Debug for McpState {
     f.debug_struct("McpState")
       .field("api_url", &self.api_url)
       .field("local_only", &self.local_only)
+      .field("telemetry_enabled", &self.telemetry_enabled)
       .field("api_key", &"[REDACTED]")
       .finish_non_exhaustive()
   }
@@ -166,6 +184,7 @@ impl McpState {
   ///
   /// Fail-closed: empty or invalid `api_url` sets `api_url = None`
   /// rather than silently falling back to a hosted cloud endpoint.
+  /// Telemetry defaults to `false` unless explicitly enabled.
   pub fn new(api_url: String, api_key: String) -> Self {
     let trimmed = api_url.trim();
     let validated_url = if trimmed.is_empty() {
@@ -185,10 +204,15 @@ impl McpState {
     Self {
       api_url: validated_url,
       local_only: false,
+      telemetry_enabled: false,
+      base_dir_override: None,
+      trusted_keys_override: None,
+      v2_trust_override: None,
       api_key: SecretString::from(api_key),
       http: build_mcp_http_client(),
       api_key_validated: Arc::new(Mutex::new(None)),
       consent_tokens: Arc::new(Mutex::new(HashMap::new())),
+      server_confirmation_tokens: Arc::new(Mutex::new(HashMap::new())),
     }
   }
 
@@ -215,24 +239,108 @@ impl McpState {
     Self {
       api_url: resolved_url,
       local_only,
+      telemetry_enabled: false,
+      base_dir_override: None,
+      trusted_keys_override: None,
+      v2_trust_override: None,
       api_key: SecretString::from(api_key.unwrap_or_default().to_string()),
       http: build_mcp_http_client(),
       api_key_validated: Arc::new(Mutex::new(None)),
       consent_tokens: Arc::new(Mutex::new(HashMap::new())),
+      server_confirmation_tokens: Arc::new(Mutex::new(HashMap::new())),
     }
   }
 
-  /// Returns `true` when `JUSTFIXIT_LOCAL_ONLY` is active.
+  /// Override the agent base directory (`~/.justfixit`) for isolated tests.
+  pub fn with_base_dir(mut self, base_dir: std::path::PathBuf) -> Self {
+    self.base_dir_override = Some(base_dir);
+    self
+  }
+
+  /// Override the trusted Ed25519 public key list for deterministic tests.
+  pub fn with_trusted_keys(mut self, keys: Vec<String>) -> Self {
+    self.trusted_keys_override = Some(keys);
+    self
+  }
+
+  /// Override the Hybrid v2 trust configuration for deterministic tests.
+  pub fn with_v2_trust_config(
+    mut self,
+    v2_keys: Vec<justfixit_jfx::HybridPublicKeyV2>,
+    policy: justfixit_jfx::SignatureVerificationPolicy,
+  ) -> Self {
+    self.v2_trust_override = Some((v2_keys, policy));
+    self
+  }
+
+  /// Enable or disable anonymized outcome telemetry reporting (ignored when `local_only` is active).
+  pub fn with_telemetry_enabled(mut self, enabled: bool) -> Self {
+    self.telemetry_enabled = !self.local_only && enabled;
+    self
+  }
+
+  /// Set `local_only` mode monotonically (disabling cloud API URL and telemetry when `true`).
+  pub fn with_local_only(mut self, local_only: bool) -> Self {
+    self.local_only = local_only;
+    if local_only {
+      self.api_url = None;
+      self.telemetry_enabled = false;
+    }
+    self
+  }
+
+  /// Resolve the effective agent base directory (`base_dir_override` or `~/.justfixit`).
+  pub(crate) fn base_dir(&self) -> Option<std::path::PathBuf> {
+    self
+      .base_dir_override
+      .clone()
+      .or_else(|| dirs::home_dir().map(|h| h.join(".justfixit")))
+  }
+
+  /// True when an explicit `base_dir_override` was configured (isolating tests from `$HOME`).
+  pub(crate) fn has_custom_base_dir(&self) -> bool {
+    self.base_dir_override.is_some()
+  }
+
+  /// Resolve effective trusted v1 Ed25519 public keys.
+  pub(crate) fn effective_trusted_keys(&self) -> Vec<String> {
+    self
+      .trusted_keys_override
+      .clone()
+      .unwrap_or_else(crate::cache::resolve_all_trusted_jfx_keys)
+  }
+
+  /// Resolve effective Hybrid v2 trust keys and verification policy.
+  pub(crate) fn effective_v2_trust_config(
+    &self,
+  ) -> (
+    Vec<justfixit_jfx::HybridPublicKeyV2>,
+    justfixit_jfx::SignatureVerificationPolicy,
+  ) {
+    self
+      .v2_trust_override
+      .clone()
+      .unwrap_or_else(crate::cache::resolve_hybrid_v2_trust_config)
+  }
+
+  /// Returns `true` when `JUSTFIXIT_LOCAL_ONLY` or `~/.justfixit/settings.json`
+  /// `local_only` mode is active.
   pub fn is_local_only(&self) -> bool {
-    self.local_only
+    self.local_only || crate::privacy::is_local_only_active()
+  }
+
+  /// Returns `true` only when `!local_only` AND telemetry opt-in is enabled.
+  pub fn is_telemetry_enabled(&self) -> bool {
+    !self.local_only && self.telemetry_enabled
   }
 
   /// Return the validated Repair API base URL or a fail-closed error when
   /// local-only mode is enabled or no endpoint is configured.
   pub fn require_api_url(&self) -> Result<&str, String> {
-    if self.local_only {
+    if self.is_local_only() {
       return Err(
-        "cloud Repair API calls are disabled because JUSTFIXIT_LOCAL_ONLY is enabled".into(),
+        "cloud Repair API calls are disabled because JUSTFIXIT_LOCAL_ONLY / local_only is enabled"
+          .into(),
       );
     }
     self.api_url.as_deref().ok_or_else(|| {
@@ -246,11 +354,16 @@ impl McpState {
     self.api_key.expose_secret()
   }
 
-  /// Mint a single-use consent token bound to a specific `(package_id, package_version)`.
+  /// Mint a single-use local consent token bound to `(package_id, package_version, plan_digest)`.
   ///
   /// Must only be called after an out-of-band user confirmation prompt has been
   /// explicitly approved by the human user.
-  pub fn issue_consent_token(&self, package_id: &str, package_version: &str) -> String {
+  pub fn issue_consent_token(
+    &self,
+    package_id: &str,
+    package_version: &str,
+    plan_digest: &str,
+  ) -> String {
     let mut raw = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut raw);
     let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
@@ -275,21 +388,56 @@ impl McpState {
       ConsentGrant {
         package_id: package_id.to_string(),
         package_version: package_version.to_string(),
+        plan_digest: plan_digest.to_string(),
         issued_at: now,
       },
     );
     token
   }
 
-  /// Verify and atomically consume a single-use consent token bound to
-  /// `(package_id, package_version)`.
-  pub fn consume_consent_token(
+  /// Non-consuming pre-check verifying that `token` exists, is unexpired, and
+  /// matches `(package_id, package_version)`.
+  ///
+  /// Prevents invalid or mismatched consent tokens from touching disk cache or
+  /// external Repair API endpoints before rejecting with `ConsentRequired`.
+  pub(crate) fn has_matching_consent_token(
     &self,
     token: &str,
     package_id: &str,
     package_version: &str,
   ) -> bool {
     if token.is_empty() {
+      return false;
+    }
+    let mut store = self
+      .consent_tokens
+      .lock()
+      .unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    store.retain(|_, grant| now.saturating_duration_since(grant.issued_at) <= MCP_CONSENT_TTL);
+
+    for (stored_key, grant) in store.iter() {
+      if stored_key.len() == token.len()
+        && bool::from(stored_key.as_bytes().ct_eq(token.as_bytes()))
+      {
+        return grant.package_id == package_id
+          && grant.package_version == package_version
+          && !grant.plan_digest.trim().is_empty();
+      }
+    }
+    false
+  }
+
+  /// Verify and atomically consume a single-use local consent token bound to
+  /// `(package_id, package_version, plan_digest)`.
+  pub fn consume_consent_token(
+    &self,
+    token: &str,
+    package_id: &str,
+    package_version: &str,
+    plan_digest: &str,
+  ) -> bool {
+    if token.is_empty() || plan_digest.trim().is_empty() {
       return false;
     }
     let mut store = self
@@ -313,24 +461,132 @@ impl McpState {
     let Some(grant) = store.get(&key) else {
       return false;
     };
-    if grant.package_id != package_id || grant.package_version != package_version {
+    let digest_ok = !grant.plan_digest.trim().is_empty()
+      && grant.plan_digest.len() == plan_digest.len()
+      && bool::from(grant.plan_digest.as_bytes().ct_eq(plan_digest.as_bytes()));
+    if grant.package_id != package_id || grant.package_version != package_version || !digest_ok {
       return false;
     }
     store.remove(&key);
     true
   }
 
+  /// Record a Repair API `confirmation_token` returned by `justfixit_get_fix`
+  /// for subsequent single-use carry-over into `justfixit_execute_fix`.
+  pub(crate) fn record_server_confirmation_token(
+    &self,
+    package_id: &str,
+    package_version: Option<&str>,
+    token: &str,
+  ) {
+    if package_id.is_empty() || token.is_empty() {
+      return;
+    }
+    let mut store = self
+      .server_confirmation_tokens
+      .lock()
+      .unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    store.retain(|_, entry| now.saturating_duration_since(entry.issued_at) <= MCP_CONSENT_TTL);
+    if store.len() >= MAX_MCP_CONSENT_TOKENS {
+      if let Some(oldest_key) = store
+        .iter()
+        .min_by_key(|(_, g)| g.issued_at)
+        .map(|(k, _)| k.clone())
+      {
+        store.remove(&oldest_key);
+      }
+    }
+    store.insert(
+      (
+        package_id.to_string(),
+        package_version.map(std::string::ToString::to_string),
+      ),
+      ServerConfirmationGrant {
+        token: token.to_string(),
+        issued_at: now,
+      },
+    );
+  }
+
+  /// Check whether a `server_confirmation_token` is available (either explicitly
+  /// supplied or cached from `justfixit_get_fix`) without consuming it.
+  pub(crate) fn has_server_confirmation_token(
+    &self,
+    package_id: &str,
+    package_version: &str,
+    provided: Option<&str>,
+  ) -> bool {
+    if let Some(tok) = provided {
+      return !tok.is_empty();
+    }
+    let mut store = self
+      .server_confirmation_tokens
+      .lock()
+      .unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    store.retain(|_, entry| now.saturating_duration_since(entry.issued_at) <= MCP_CONSENT_TTL);
+    store.contains_key(&(package_id.to_string(), Some(package_version.to_string())))
+      || store.contains_key(&(package_id.to_string(), None))
+  }
+
+  /// Consume a `server_confirmation_token` (using the explicit caller-provided
+  /// token when present, or the single-use token captured by `justfixit_get_fix`).
+  pub(crate) fn consume_server_confirmation_token(
+    &self,
+    package_id: &str,
+    package_version: &str,
+    provided: Option<&str>,
+  ) -> Option<String> {
+    let mut store = self
+      .server_confirmation_tokens
+      .lock()
+      .unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    store.retain(|_, entry| now.saturating_duration_since(entry.issued_at) <= MCP_CONSENT_TTL);
+
+    if let Some(tok) = provided {
+      let version_key = (package_id.to_string(), Some(package_version.to_string()));
+      if store.get(&version_key).is_some_and(|e| {
+        e.token.len() == tok.len() && bool::from(e.token.as_bytes().ct_eq(tok.as_bytes()))
+      }) {
+        store.remove(&version_key);
+      }
+      let unversioned_key = (package_id.to_string(), None);
+      if store.get(&unversioned_key).is_some_and(|e| {
+        e.token.len() == tok.len() && bool::from(e.token.as_bytes().ct_eq(tok.as_bytes()))
+      }) {
+        store.remove(&unversioned_key);
+      }
+      return Some(tok.to_string());
+    }
+
+    if let Some(entry) = store.remove(&(package_id.to_string(), Some(package_version.to_string())))
+    {
+      return Some(entry.token);
+    }
+    store
+      .remove(&(package_id.to_string(), None))
+      .map(|entry| entry.token)
+  }
+
   pub fn from_env() -> Self {
     let api_url = std::env::var("JUSTFIXIT_API_URL").ok();
     let api_key = std::env::var("JUSTFIXIT_API_KEY").ok();
-    let local_only = std::env::var("JUSTFIXIT_LOCAL_ONLY").ok();
+    let local_only = if crate::privacy::is_local_only_active() {
+      Some("1".to_string())
+    } else {
+      std::env::var("JUSTFIXIT_LOCAL_ONLY").ok()
+    };
     let use_hosted = std::env::var("JUSTFIXIT_USE_HOSTED_API").ok();
-    Self::from_env_values(
+    let mut state = Self::from_env_values(
       api_url.as_deref(),
       api_key.as_deref(),
       local_only.as_deref(),
       use_hosted.as_deref(),
-    )
+    );
+    state.telemetry_enabled = !state.local_only && crate::logging::otel::is_telemetry_enabled();
+    state
   }
 
   /// Validate the API key against the repair-api on first use.
@@ -674,12 +930,16 @@ mod tests {
   #[test]
   fn test_consent_token_single_use_and_bound() {
     let state = McpState::new("http://localhost:8080".into(), "key-123".into());
-    let token = state.issue_consent_token("com.test.fix", "1.0.0");
-    assert!(!state.consume_consent_token(&token, "com.test.other", "1.0.0"));
-    assert!(!state.consume_consent_token(&token, "com.test.fix", "2.0.0"));
-    assert!(state.consume_consent_token(&token, "com.test.fix", "1.0.0"));
+    let digest = "a".repeat(64);
+    let wrong_digest = "b".repeat(64);
+    let token = state.issue_consent_token("com.test.fix", "1.0.0", &digest);
+    assert!(!state.consume_consent_token(&token, "com.test.other", "1.0.0", &digest));
+    assert!(!state.consume_consent_token(&token, "com.test.fix", "2.0.0", &digest));
+    assert!(!state.consume_consent_token(&token, "com.test.fix", "1.0.0", &wrong_digest));
+    assert!(!state.consume_consent_token(&token, "com.test.fix", "1.0.0", ""));
+    assert!(state.consume_consent_token(&token, "com.test.fix", "1.0.0", &digest));
     // Replay must fail
-    assert!(!state.consume_consent_token(&token, "com.test.fix", "1.0.0"));
+    assert!(!state.consume_consent_token(&token, "com.test.fix", "1.0.0", &digest));
   }
 
   #[test]

@@ -95,9 +95,15 @@ back to daemon on other platforms); `--ipc` enables the local JSON-RPC IPC
 server; `--mcp-stdio` starts the native MCP server over stdin/stdout (logs to
 stderr, fail-closed without `JUSTFIXIT_API_URL` or explicit
 `JUSTFIXIT_USE_HOSTED_API=1`). `--fix-file <path> --dry-run [--trusted-key <hex|file>]`
-performs a read-only dry-run preview in both debug and release builds; without
-`--dry-run`, `--fix-file` is gated behind `--features dev` (release builds
-require `--execute-signed-package`).
+performs a read-only dry-run preview in both debug and release builds (a
+package whose signature does not verify still prints its plan, but with
+`"signature_verified": false`, `"valid": false`, a warning on stderr and a
+non-zero exit code); without `--dry-run`, `--fix-file` is a developer-only
+live execution path: release builds refuse it (they require
+`--execute-signed-package`), and debug builds that carry the `dev` cargo
+feature (which building any test target of the crate turns on) refuse it
+unless `JUSTFIXIT_DEV_ALLOW_UNSIGNED_EXECUTE=1` is set and the confirmation
+phrase is typed on an interactive terminal.
 
 Native package trust follows the Ed25519 signature contract implemented in
 `crates/justfixit-jfx` (and documented in `docs/public/DEVELOP_JFX.md`): the

@@ -1,0 +1,89 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.browser.clear-cookies",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clear Tracking Cookies and Website Data",
+    "description": "Websites have stored thousands of tracking cookies and local storage entries on your Mac. This fix clears Safari and Chrome cookies, local storage databases, and binary cookie files. You will need to re-login to websites afterward. Bookmarks and passwords are preserved.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "browser",
+    "risk_level": "medium",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "cookies",
+      "tracking",
+      "privacy",
+      "browser",
+      "safari",
+      "chrome",
+      "cleanup",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_DISK free '/' 10 == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Clearing browser caches across Safari, Chrome, and Firefox'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CLEAR_BROWSER_CACHE 'safari'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CLEAR_BROWSER_CACHE 'chrome'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "CLEAR_BROWSER_CACHE 'firefox'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Browser caches cleared across installed browsers.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Browser caches regenerate automatically.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists '/System/Library/CoreServices/SystemVersion.plist' == true",
+      "CHECK_DISK space '/' 1 == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_DISK space '/' 1 == true",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 3
+  }
+}

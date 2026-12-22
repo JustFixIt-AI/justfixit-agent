@@ -1,0 +1,210 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.security.auth-failure-triage",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Security Service Recovery & Authentication Triage",
+    "description": "Recovers stopped Windows logging, Defender, Security Center, Firewall, and Time services (EventLog, mpssvc, wscsvc, WinDefend, WdNisSvc, W32Time), audits Windows Defender Firewall profiles read-only without silently overwriting custom firewall state, and updates threat definitions.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "security",
+    "risk_level": "medium",
+    "estimated_time_minutes": 4,
+    "requires_reboot": false,
+    "tags": [
+      "security",
+      "auth-failure",
+      "event-4625",
+      "firewall",
+      "defender",
+      "triage",
+      "windows"
+    ],
+    "tier": "community",
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "detection_rules": [
+      "CHECK_SERVICE status 'mpssvc' == 'stopped'",
+      "CHECK_SERVICE status 'EventLog' == 'stopped'",
+      "CHECK_SERVICE status 'WinDefend' == 'stopped'",
+      "CHECK_SERVICE status 'wscsvc' == 'stopped'"
+    ],
+    "applies_when": "ANY"
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: checking EventLog, Windows Firewall, Security Center, and Windows Defender status'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'EventLog'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'mpssvc'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_SERVICE status 'wscsvc'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 5,
+        "op": "CHECK_SERVICE status 'WinDefend'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Ensuring EventLog, Windows Firewall service (mpssvc), and Security Center are active'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'EventLog'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "ENABLE_SERVICE 'mpssvc'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "START_SERVICE 'mpssvc'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 5,
+        "op": "START_SERVICE 'wscsvc'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Phase 2: Auditing Windows Defender Firewall profile posture read-only'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'advfirewall show allprofiles'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Phase 3: Verifying Defender services, refreshing signatures, and syncing clock'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "op": "START_SERVICE 'WinDefend'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 10,
+        "op": "START_SERVICE 'WdNisSvc'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 11,
+        "op": "RUN_SYSTEM_TOOL 'MpCmdRun.exe' '-SignatureUpdate'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 12,
+        "op": "START_SERVICE 'W32Time'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 13,
+        "op": "VERIFY CHECK_SERVICE status 'mpssvc' == 'running' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 14,
+        "op": "VERIFY CHECK_SERVICE status 'EventLog' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 15,
+        "op": "LOG 'Authentication failure security triage completed with core defenses running and firewall profiles audited.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'mpssvc' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_SERVICE status 'WinDefend' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Post-flight: firewall, audit logging, and Defender protection verified.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'mpssvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'EventLog'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "START_SERVICE 'WinDefend'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Rollback complete: Windows Firewall, EventLog, and Defender remain safely enabled.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'mpssvc' == 'running'",
+      "CHECK_SERVICE status 'EventLog' == 'running'",
+      "CHECK_SERVICE status 'WinDefend' == 'running'"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_SERVICE status 'mpssvc' == 'running'",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'EventLog' == 'running'",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 6
+  }
+}

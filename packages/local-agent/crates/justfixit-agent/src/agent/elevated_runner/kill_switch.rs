@@ -36,7 +36,9 @@ pub(crate) fn machine_kill_switch_base_dir() -> Result<PathBuf, String> {
 /// LocalSystem privileged helper enforces the calling user's own
 /// `%USERPROFILE%\.justfixit\KILL_SWITCH` rather than only `systemprofile`.
 #[cfg(windows)]
-fn resolve_windows_profile_dir_for_sid(caller_sid: &str) -> Result<Option<PathBuf>, String> {
+pub(crate) fn resolve_windows_profile_dir_for_sid(
+  caller_sid: &str,
+) -> Result<Option<PathBuf>, String> {
   // Built-in service accounts (`S-1-5-18`, `S-1-5-19`, `S-1-5-20`) do not carry
   // interactive desktop user kill switches beyond the machine-wide ProgramData switch.
   if matches!(caller_sid, "S-1-5-18" | "S-1-5-19" | "S-1-5-20") {
@@ -106,17 +108,27 @@ pub(crate) fn check_helper_kill_switches(
   #[cfg(unix)] caller_uid: Option<libc::uid_t>,
   #[cfg(windows)] caller_sid: Option<&str>,
 ) -> Result<HelperKillSwitchContext, String> {
+  // Resolve self-hosted pin upfront (fails closed on malformed admin policy or
+  // unprivileged release env override) so privileged execution ALWAYS enforces
+  // the namespaced `<base>/self-hosted/<16-hex>/cache/kill_switch.json` when
+  // self-hosted mode is active, in addition to machine-wide `<machine_base>/cache`.
+  let self_hosted_pin = crate::cache::resolve_effective_self_hosted_catalog()?;
   let mut catalog_base_dirs: Vec<std::path::PathBuf> = Vec::new();
-  let mut record_base_dir = |dir: std::path::PathBuf| {
-    if !catalog_base_dirs.contains(&dir) {
+  let mut record_base_dir = |dir: std::path::PathBuf, include_unnamespaced: bool| {
+    let effective =
+      crate::cache::resolve_effective_catalog_base_dir_for(&dir, self_hosted_pin.as_ref());
+    if !catalog_base_dirs.contains(&effective) {
+      catalog_base_dirs.push(effective);
+    }
+    if include_unnamespaced && !catalog_base_dirs.contains(&dir) {
       catalog_base_dirs.push(dir);
     }
   };
 
   // 1. Machine-wide admin-controlled kill switch (ALWAYS fail-closed).
-  //    Also record the machine-wide base dir into `catalog_base_dirs` so an
-  //    admin-owned `<machine_base>/cache/kill_switch.json` is enforced even if
-  // an unprivileged caller deletes `~/.justfixit/cache/kill_switch.json`.
+  //    Also record BOTH the machine-wide base dir AND (if self-hosted) its
+  //    namespaced subdir so an admin-owned `<machine_base>/cache/kill_switch.json`
+  //    is enforced even if an unprivileged caller deletes `~/.justfixit/cache/kill_switch.json`.
   #[cfg(any(unix, windows))]
   {
     let machine_base = machine_kill_switch_base_dir()?;
@@ -124,7 +136,7 @@ pub(crate) fn check_helper_kill_switches(
     if machine_ks.is_active() {
       return Err("machine-wide kill switch is engaged; refusing privileged execution".into());
     }
-    record_base_dir(machine_base);
+    record_base_dir(machine_base, true);
   }
   #[cfg(windows)]
   {
@@ -135,7 +147,7 @@ pub(crate) fn check_helper_kill_switches(
         if caller_ks.is_active() {
           return Err("invoking user kill switch is engaged; refusing privileged execution".into());
         }
-        record_base_dir(caller_base);
+        record_base_dir(caller_base, false);
       }
     }
   }
@@ -155,7 +167,7 @@ pub(crate) fn check_helper_kill_switches(
       if owner_ks.is_active() {
         return Err("invoking user kill switch is engaged; refusing privileged execution".into());
       }
-      record_base_dir(owner_base);
+      record_base_dir(owner_base, false);
     }
     #[allow(unsafe_code)]
     // SAFETY: `geteuid` is a thread-safe POSIX syscall with no preconditions.
@@ -168,7 +180,7 @@ pub(crate) fn check_helper_kill_switches(
     if euid_ks.is_active() {
       return Err("process user kill switch is engaged; refusing privileged execution".into());
     }
-    record_base_dir(euid_base);
+    record_base_dir(euid_base, false);
   }
 
   // 3. Current process home directory kill switch — fail closed if unavailable.
@@ -180,7 +192,7 @@ pub(crate) fn check_helper_kill_switches(
   if home_ks.is_active() {
     return Err("local kill switch is engaged; refusing privileged execution".into());
   }
-  record_base_dir(home_base);
+  record_base_dir(home_base, false);
   Ok(HelperKillSwitchContext {
     home_ks,
     catalog_base_dirs,
@@ -263,9 +275,12 @@ mod tests {
     std::fs::remove_file(caller_cache.join("kill_switch.json")).expect("delete caller ks");
 
     // Build ExecutionGates across [machine_dir, caller_dir], mirroring elevated_runner.
-    let gates = ExecutionGates::new(None, ConsentGate::NotRequired)
-      .with_catalog_revocation_check(machine_dir.path().to_path_buf())
-      .with_catalog_revocation_check(caller_dir.path().to_path_buf());
+    let gates = ExecutionGates::new(
+      None,
+      ConsentGate::token("test-consent".into(), "test-consent".into()),
+    )
+    .with_catalog_revocation_check(machine_dir.path().to_path_buf())
+    .with_catalog_revocation_check(caller_dir.path().to_path_buf());
 
     let err = gates
       .check_package("com.acme.recalled", "1.0.0")

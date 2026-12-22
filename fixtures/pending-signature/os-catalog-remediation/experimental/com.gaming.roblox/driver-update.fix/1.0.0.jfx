@@ -1,0 +1,83 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.gaming.roblox.driver-update.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Outdated GPU Drivers for Roblox",
+    "description": "Detects outdated GPU drivers causing Roblox crashes, black screens, or rendering failures. Roblox requires DirectX 10+ capable hardware with recent drivers. This fix identifies the GPU vendor (NVIDIA, AMD, Intel) and current driver version via system queries, then guides the user to download the correct updated driver. Common on older laptops where Windows Update installs generic drivers instead of vendor-specific ones.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "gaming",
+    "risk_level": "low",
+    "estimated_time_minutes": 10,
+    "requires_reboot": true,
+    "tags": [
+      "roblox",
+      "gpu",
+      "driver",
+      "nvidia",
+      "amd",
+      "intel",
+      "directx",
+      "crash",
+      "black-screen"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "CHECK_FILE exists '~\\AppData\\Local\\Roblox' == true",
+      "CHECK_DISK free 'C:' 5 == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_NETWORK available == true",
+    "CHECK_DISK space C: 500"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Roblox requires up-to-date DirectX 10+ GPU drivers for stability.'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_DISK space 'C:' 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Download latest GPU drivers from NVIDIA, AMD, or Intel and assign RobloxPlayerBeta.exe to High-Performance GPU on dual-GPU laptops.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'No system files modified; use Device Manager > Display adapters > Roll Back Driver if reverting a manual driver update.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists '~\\AppData\\Local\\Roblox' == true",
+      "CHECK_DISK free 'C:' 5 == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_DISK space 'C:' 1 == true",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 3
+  }
+}

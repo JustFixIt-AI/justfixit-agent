@@ -37,12 +37,18 @@
     ]
   },
   "rollback": {
-    "steps": []
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Nothing to roll back: this example makes no changes'",
+        "on_fail": "CONTINUE"
+      }
+    ]
   },
   "verification": {
     "success_criteria": []
   },
   "signatures": {
-    "content_hash": "sha256:b1d7eae791fa6497767daaa810bf4b42a07bd87a75ed6dc2a5ab803b007187ed"
+    "content_hash": "sha256:e49c7f730fe617a08c6199a1e33545644ee64d6482e399e660679867997f0240"
   }
 }

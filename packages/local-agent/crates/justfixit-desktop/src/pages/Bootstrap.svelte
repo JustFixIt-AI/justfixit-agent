@@ -125,7 +125,11 @@
           {#if bootstrap.updateUrl}
             <a data-testid="bootstrap-get-the-update" href={bootstrap.updateUrl} target="_blank" class="retry-btn">Get the update</a>
           {:else if bootstrap.ready}
-            <button data-testid="bootstrap-continue-cloud" onclick={() => bootstrap.dismissError()} class="retry-btn">Use Cloud AI</button>
+            {#if bootstrap.localOnly}
+              <button data-testid="bootstrap-continue-offline" onclick={() => bootstrap.dismissError()} class="retry-btn">Continue Offline</button>
+            {:else}
+              <button data-testid="bootstrap-continue-cloud" onclick={() => bootstrap.dismissError()} class="retry-btn">Use Cloud AI</button>
+            {/if}
           {:else if bootstrap.retryable}
             <button data-testid="bootstrap-try-again" onclick={() => bootstrap.retry()} class="retry-btn">Try Again</button>
           {/if}
@@ -167,12 +171,22 @@
             It runs entirely on your {navigator.platform.includes("Mac") ? "Mac" : "computer"}.
           </p>
           <p class="model-card-note">
-            You can always use cloud AI instead — it works right now.
+            {#if bootstrap.localOnly}
+              Local-Only Mode is active — cloud AI is disabled. You can continue with offline certified fixes or download a local model.
+            {:else}
+              You can always use cloud AI instead — it works right now.
+            {/if}
           </p>
           <div class="model-card-actions">
-            <button data-testid="bootstrap-skip-use-cloud" onclick={() => bootstrap.skipModel()} class="model-skip-btn">
-              Skip — use cloud
-            </button>
+            {#if bootstrap.localOnly}
+              <button data-testid="bootstrap-skip-local-only" onclick={() => bootstrap.skipModel()} class="model-skip-btn">
+                Skip — offline fixes only
+              </button>
+            {:else}
+              <button data-testid="bootstrap-skip-use-cloud" onclick={() => bootstrap.skipModel()} class="model-skip-btn">
+                Skip — use cloud
+              </button>
+            {/if}
             <button data-testid="bootstrap-download" onclick={() => bootstrap.downloadModel()} class="model-download-btn">
               Download ({formatSize(bootstrap.modelSizeMb)})
             </button>

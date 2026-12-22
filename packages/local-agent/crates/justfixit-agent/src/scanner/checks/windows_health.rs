@@ -7,7 +7,7 @@
 //! analysis is pure Rust and unit-tested on all OSes.
 
 use crate::scanner::Issue;
-use crate::scanner::checks::CheckOutcome;
+use crate::scanner::checks::{CheckOutcome, is_nvidia_gpu_device};
 
 /// Minimum free percentage on the Windows system drive before flagging pressure.
 const LOW_DISK_FREE_PCT: f64 = 10.0;
@@ -58,6 +58,29 @@ pub struct GpuControllerStatus {
   pub driver_version: Option<String>,
 }
 
+/// Platform-independent summary of a Windows Wi-Fi network adapter and its IP
+/// configuration (populated via WMI `Win32_NetworkAdapter` and
+/// `Win32_NetworkAdapterConfiguration`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct WindowsWifiAdapterStatus {
+  /// Adapter display name (`Win32_NetworkAdapter.Name`).
+  pub name: String,
+  /// `true` when `Win32_NetworkAdapter.PhysicalAdapter == Some(true)`.
+  pub physical_adapter: bool,
+  /// `true` when `Win32_NetworkAdapter.NetEnabled == Some(true)`.
+  pub net_enabled: bool,
+  /// WMI `Win32_NetworkAdapter.NetConnectionStatus` (`2` = Connected, `7` = Media
+  /// disconnected, `0` = Disconnected, `5` = Hardware disabled, `11` = Invalid address).
+  pub net_connection_status: Option<u16>,
+  /// Assigned IPv4/IPv6 addresses from `Win32_NetworkAdapterConfiguration.IPAddress`.
+  pub ip_addresses: Vec<String>,
+  /// `true` when `Win32_NetworkAdapterConfiguration.IPEnabled == Some(true)`.
+  pub ip_enabled: bool,
+  /// `true` when `Win32_NetworkAdapterConfiguration.DHCPEnabled == Some(true)`.
+  pub dhcp_enabled: bool,
+}
+
 /// Point-in-time Windows health observations collected natively.
 #[derive(Debug, Clone, Default)]
 #[allow(clippy::struct_excessive_bools)]
@@ -82,17 +105,8 @@ pub struct WindowsHealthSnapshot {
   pub problem_pnp_devices: Vec<PnpDeviceProblem>,
   /// Video controllers queried best-effort via WMI `Win32_VideoController`.
   pub gpu_controllers: Vec<GpuControllerStatus>,
-}
-
-fn is_nvidia_adapter(name: &str, service: Option<&str>) -> bool {
-  let n = name.to_ascii_lowercase();
-  let s = service.unwrap_or_default().to_ascii_lowercase();
-  n.contains("nvidia")
-    || n.contains("geforce")
-    || n.contains("rtx")
-    || n.contains("quadro")
-    || n.contains("tesla")
-    || s.contains("nvlddmkm")
+  /// Physical/logical network adapter Wi-Fi states queried best-effort via WMI.
+  pub wifi_adapters: Vec<WindowsWifiAdapterStatus>,
 }
 
 fn is_hyperv_vswitch_device(dev: &PnpDeviceProblem) -> bool {
@@ -128,13 +142,12 @@ pub fn analyze_pnp_problem_devices(devices: &[PnpDeviceProblem]) -> Vec<Issue> {
     if dev.error_code == 0 || dev.error_code == CM_PROB_DISABLED {
       continue;
     }
-    let is_display = dev
-      .pnp_class
-      .as_deref()
-      .is_some_and(|c| c.eq_ignore_ascii_case("Display"));
-    if is_nvidia_adapter(&dev.name, dev.service.as_deref())
-      && (is_display || dev.pnp_class.is_none())
-    {
+    if is_nvidia_gpu_device(
+      &dev.name,
+      dev.device_id.as_deref(),
+      dev.pnp_class.as_deref(),
+      dev.service.as_deref(),
+    ) {
       nvidia_devices.push(dev);
     } else if is_hyperv_vswitch_device(dev) {
       hyperv_devices.push(dev);
@@ -162,6 +175,7 @@ pub fn analyze_pnp_problem_devices(devices: &[PnpDeviceProblem]) -> Vec<Issue> {
       category: "errors".into(),
       fix_package_id: Some("com.nvidia.driver.container-and-nvapi-repair".into()),
       evidence,
+      local_details: Vec::new(),
     });
   }
 
@@ -182,6 +196,7 @@ pub fn analyze_pnp_problem_devices(devices: &[PnpDeviceProblem]) -> Vec<Issue> {
       category: "network".into(),
       fix_package_id: Some("com.microsoft.hyperv.vswitch-driver-repair".into()),
       evidence,
+      local_details: Vec::new(),
     });
   }
 
@@ -211,6 +226,7 @@ pub fn analyze_pnp_problem_devices(devices: &[PnpDeviceProblem]) -> Vec<Issue> {
       category: "errors".into(),
       fix_package_id: None,
       evidence,
+      local_details: Vec::new(),
     });
   }
 
@@ -237,7 +253,7 @@ pub fn analyze_gpu_controllers(controllers: &[GpuControllerStatus]) -> Vec<Issue
 
   let has_nvidia = unhealthy
     .iter()
-    .any(|gpu| is_nvidia_adapter(&gpu.name, None));
+    .any(|gpu| is_nvidia_gpu_device(&gpu.name, None, Some("Display"), None));
 
   let evidence: Vec<String> = unhealthy
     .iter()
@@ -270,6 +286,150 @@ pub fn analyze_gpu_controllers(controllers: &[GpuControllerStatus]) -> Vec<Issue
       None
     },
     evidence,
+    local_details: Vec::new(),
+  }]
+}
+
+fn is_windows_wifi_adapter(name: &str) -> bool {
+  let lower = name.to_ascii_lowercase();
+  // Exclude virtual Wi-Fi Direct, Bluetooth PAN, hypervisor, and VPN adapters so
+  // idle virtual adapters on healthy Windows 10/11 machines never false-positive.
+  if lower.contains("wi-fi direct")
+    || lower.contains("wifi direct")
+    || lower.contains("hosted network")
+    || lower.contains("virtual")
+    || lower.contains("bluetooth")
+    || lower.contains("hyper-v")
+    || lower.contains("vmware")
+    || lower.contains("virtualbox")
+    || lower.contains("wan miniport")
+    || lower.contains("wireguard")
+    || lower.contains("tailscale")
+    || lower.contains("loopback")
+    || lower.contains("tap-")
+  {
+    return false;
+  }
+  lower.contains("wi-fi")
+    || lower.contains("wifi")
+    || lower.contains("wireless")
+    || lower.contains("wlan")
+    || lower.contains("802.11")
+}
+
+fn is_apipa_ipv4(ip: &str) -> bool {
+  ip.trim().starts_with("169.254.")
+}
+
+fn is_routable_ip(ip: &str) -> bool {
+  let trimmed = ip.trim();
+  if trimmed.is_empty()
+    || trimmed == "0.0.0.0"
+    || trimmed == "::"
+    || trimmed == "::1"
+    || trimmed.starts_with("127.")
+    || is_apipa_ipv4(trimmed)
+  {
+    return false;
+  }
+  let v6_base = trimmed.split('%').next().unwrap_or(trimmed);
+  !v6_base.to_ascii_lowercase().starts_with("fe80:")
+}
+
+fn net_connection_status_label(code: u16) -> &'static str {
+  match code {
+    0 => "Disconnected",
+    1 => "Connecting",
+    2 => "Connected",
+    3 => "Disconnecting",
+    4 => "Hardware not present",
+    5 => "Hardware disabled",
+    6 => "Hardware malfunction",
+    7 => "Media disconnected",
+    8 => "Authenticating",
+    9 => "Authentication succeeded",
+    10 => "Authentication failed",
+    11 => "Invalid address",
+    12 => "Credentials required",
+    _ => "Unknown",
+  }
+}
+
+/// Pure analyzer for Windows Wi-Fi adapter connectivity faults.
+///
+/// Flags an enabled physical Wi-Fi adapter when:
+/// - It reports `Connected` (`2`), `Invalid address` (`11`), or `ip_enabled = true`
+///   yet holds only an APIPA (`169.254.*`) address or zero routable IP addresses.
+/// - It is enabled (`net_enabled = true`) yet stuck in a disconnected media or
+///   authentication-failure state (`0`, `6`, `7`, `10`, `12`) while the host has
+///   no working IP uplink (`!raw_ip_reachable`).
+///
+/// Excludes intentionally disabled adapters (`!net_enabled` or status `4`/`5`),
+/// virtual Wi-Fi Direct adapters, and idle Wi-Fi adapters on hosts with a
+/// healthy wired uplink (`raw_ip_reachable == true` when media is disconnected).
+/// Maps detected faults to `com.generic.wifi-connectivity.fix`.
+pub fn analyze_windows_wifi(
+  adapters: &[WindowsWifiAdapterStatus],
+  raw_ip_reachable: bool,
+) -> Vec<Issue> {
+  let mut evidence = Vec::new();
+
+  for adapter in adapters {
+    if !adapter.physical_adapter || !is_windows_wifi_adapter(&adapter.name) {
+      continue;
+    }
+    if !adapter.net_enabled || matches!(adapter.net_connection_status, Some(4 | 5)) {
+      continue;
+    }
+
+    let has_apipa = adapter.ip_addresses.iter().any(|ip| is_apipa_ipv4(ip));
+    let has_routable = adapter.ip_addresses.iter().any(|ip| is_routable_ip(ip));
+    let status = adapter.net_connection_status;
+
+    let stuck_no_ip_or_apipa =
+      (matches!(status, Some(2 | 11)) || adapter.ip_enabled) && (has_apipa || !has_routable);
+    let disconnected_while_enabled =
+      !raw_ip_reachable && matches!(status, Some(0 | 6 | 7 | 10 | 12));
+
+    if stuck_no_ip_or_apipa || disconnected_while_enabled {
+      let status_text = status.map_or_else(
+        || "unknown".to_string(),
+        |c| format!("{} ({c})", net_connection_status_label(c)),
+      );
+      let ip_summary = if has_apipa {
+        let apipa = adapter
+          .ip_addresses
+          .iter()
+          .find(|ip| is_apipa_ipv4(ip))
+          .map_or("169.254.x.x", String::as_str);
+        format!("APIPA {apipa} (DHCP lease missing)")
+      } else if adapter.ip_addresses.is_empty() || !has_routable {
+        "no routable IP address assigned".to_string()
+      } else {
+        adapter.ip_addresses.join(", ")
+      };
+      if evidence.len() < MAX_WMI_EVIDENCE_ITEMS {
+        evidence.push(format!(
+          "{}: enabled, status={status_text}, {ip_summary}",
+          adapter.name
+        ));
+      }
+    }
+  }
+
+  if evidence.is_empty() {
+    return Vec::new();
+  }
+
+  vec![Issue {
+    id: "win-wifi-connectivity".into(),
+    title: "Windows Wi-Fi adapter has no valid network connection".into(),
+    description: "An enabled Wi-Fi adapter is stuck with an APIPA (169.254.x.x) or missing IP address, or reports disconnected media while enabled. Resetting the Wi-Fi adapter, Winsock catalog, and DHCP lease can restore connectivity.".into(),
+    severity: 0,
+    category: "network".into(),
+    fix_package_id: Some("com.generic.wifi-connectivity.fix".into()),
+    evidence,
+    local_details: Vec::new(),
   }]
 }
 
@@ -307,6 +467,7 @@ pub fn analyze_windows_health(snapshot: &WindowsHealthSnapshot) -> Vec<Issue> {
       category: "performance".into(),
       fix_package_id: Some("com.generic.temp-files.cleanup".into()),
       evidence,
+      local_details: Vec::new(),
     });
   }
 
@@ -328,6 +489,7 @@ pub fn analyze_windows_health(snapshot: &WindowsHealthSnapshot) -> Vec<Issue> {
       category: "network".into(),
       fix_package_id: Some("com.generic.dns-cache.flush".into()),
       evidence,
+      local_details: Vec::new(),
     });
   }
 
@@ -340,6 +502,7 @@ pub fn analyze_windows_health(snapshot: &WindowsHealthSnapshot) -> Vec<Issue> {
       category: "errors".into(),
       fix_package_id: Some("com.generic.printer-spooler.fix".into()),
       evidence: vec!["Service 'Spooler' is AUTO_START but currently STOPPED".into()],
+      local_details: Vec::new(),
     });
   }
 
@@ -352,6 +515,7 @@ pub fn analyze_windows_health(snapshot: &WindowsHealthSnapshot) -> Vec<Issue> {
       category: "security".into(),
       fix_package_id: Some("com.microsoft.defender.repair".into()),
       evidence: vec!["Service 'WinDefend' is AUTO_START but currently STOPPED".into()],
+      local_details: Vec::new(),
     });
   }
 
@@ -376,11 +540,16 @@ pub fn analyze_windows_health(snapshot: &WindowsHealthSnapshot) -> Vec<Issue> {
       category: "performance".into(),
       fix_package_id: None,
       evidence: vec![format!("{name}: {cpu:.0}% CPU")],
+      local_details: Vec::new(),
     });
   }
 
   issues.extend(analyze_pnp_problem_devices(&snapshot.problem_pnp_devices));
   issues.extend(analyze_gpu_controllers(&snapshot.gpu_controllers));
+  issues.extend(analyze_windows_wifi(
+    &snapshot.wifi_adapters,
+    snapshot.raw_ip_reachable,
+  ));
 
   issues
 }
@@ -600,6 +769,58 @@ fn collect() -> WindowsHealthSnapshot {
     }
   }
 
+  // 7. Best-effort WMI Wi-Fi adapter + IP configuration diagnostics.
+  let net_configs = match wmi_diag::get_network_config() {
+    Ok(configs) => configs,
+    Err(e) => {
+      tracing::warn!(error = %e, "best-effort WMI get_network_config query failed");
+      Vec::new()
+    }
+  };
+  match wmi_diag::get_network_adapters() {
+    Ok(adapters) => {
+      snap.wifi_adapters = adapters
+        .into_iter()
+        .filter(|a| a.physical_adapter.unwrap_or(false))
+        .filter_map(|a| {
+          let name = a.name?;
+          if !is_windows_wifi_adapter(&name) {
+            return None;
+          }
+          let mac_lower = a.mac_address.as_deref().map(str::to_ascii_lowercase);
+          let matched_cfg = net_configs.iter().find(|cfg| {
+            let mac_match = mac_lower.as_deref().is_some_and(|m| {
+              !m.is_empty()
+                && cfg
+                  .mac_address
+                  .as_deref()
+                  .is_some_and(|cm| cm.eq_ignore_ascii_case(m))
+            });
+            let desc_match = cfg
+              .description
+              .as_deref()
+              .is_some_and(|d| d.eq_ignore_ascii_case(&name));
+            mac_match || desc_match
+          });
+          Some(WindowsWifiAdapterStatus {
+            name,
+            physical_adapter: a.physical_adapter.unwrap_or(false),
+            net_enabled: a.net_enabled.unwrap_or(false),
+            net_connection_status: a.net_connection_status,
+            ip_addresses: matched_cfg
+              .and_then(|c| c.ip_address.clone())
+              .unwrap_or_default(),
+            ip_enabled: matched_cfg.and_then(|c| c.ip_enabled).unwrap_or(false),
+            dhcp_enabled: matched_cfg.and_then(|c| c.dhcp_enabled).unwrap_or(false),
+          })
+        })
+        .collect();
+    }
+    Err(e) => {
+      tracing::warn!(error = %e, "best-effort WMI get_network_adapters query failed");
+    }
+  }
+
   snap
 }
 
@@ -636,8 +857,17 @@ mod tests {
         status: "OK".into(),
         driver_version: Some("32.0.15.6636".into()),
       }],
+      wifi_adapters: vec![WindowsWifiAdapterStatus {
+        name: "Intel(R) Wi-Fi 6E AX210 160MHz".into(),
+        physical_adapter: true,
+        net_enabled: true,
+        net_connection_status: Some(2),
+        ip_addresses: vec!["192.168.1.42".into()],
+        ip_enabled: true,
+        dhcp_enabled: true,
+      }],
     };
-    assert!(analyze_windows_health(&snap).is_empty());
+    assert_eq!(analyze_windows_health(&snap).len(), 0);
   }
 
   #[test]
@@ -648,7 +878,7 @@ mod tests {
       dns_resolves: false,
       ..WindowsHealthSnapshot::default()
     };
-    assert!(analyze_windows_health(&snap).is_empty());
+    assert_eq!(analyze_windows_health(&snap).len(), 0);
   }
 
   #[test]
@@ -757,7 +987,7 @@ mod tests {
       status: "OK".into(),
       driver_version: Some("31.0.101.5186".into()),
     }];
-    assert!(analyze_gpu_controllers(&ok_only).is_empty());
+    assert_eq!(analyze_gpu_controllers(&ok_only).len(), 0);
 
     let degraded_nvidia = vec![GpuControllerStatus {
       name: "NVIDIA GeForce RTX 4070".into(),
@@ -781,5 +1011,146 @@ mod tests {
     let amd_issues = analyze_gpu_controllers(&degraded_amd);
     assert_eq!(amd_issues.len(), 1);
     assert!(amd_issues[0].fix_package_id.is_none());
+  }
+
+  #[test]
+  fn bare_tesla_rtx_and_unclassified_nvidia_audio_do_not_attach_nvidia_gpu_fix() {
+    let devices = vec![
+      PnpDeviceProblem {
+        name: "Tesla USB Audio".into(),
+        device_id: Some("USB\\VID_1234&PID_5678".into()),
+        pnp_class: None,
+        service: Some("usbaudio".into()),
+        error_code: 43,
+      },
+      PnpDeviceProblem {
+        name: "Realtek RTX Audio".into(),
+        device_id: Some("HDAUDIO\\FUNC_01&VEN_10EC".into()),
+        pnp_class: None,
+        service: None,
+        error_code: 10,
+      },
+      PnpDeviceProblem {
+        name: "NVIDIA High Definition Audio".into(),
+        device_id: Some("HDAUDIO\\FUNC_01&VEN_10DE".into()),
+        pnp_class: None,
+        service: Some("nvhda64v".into()),
+        error_code: 43,
+      },
+    ];
+    let pnp_issues = analyze_pnp_problem_devices(&devices);
+    assert!(
+      !pnp_issues
+        .iter()
+        .any(|i| i.id == "win-wmi-nvidia-pnp-error"),
+      "non-GPU devices must not emit win-wmi-nvidia-pnp-error: {pnp_issues:?}"
+    );
+    assert!(
+      pnp_issues
+        .iter()
+        .any(|i| { i.id == "win-wmi-pnp-device-errors" && i.fix_package_id.is_none() })
+    );
+
+    // Unclassified NVIDIA GPU WITH PCI\VEN_10DE still maps to NVIDIA repair.
+    let unclassified_gpu = vec![PnpDeviceProblem {
+      name: "Video Controller (VGA Compatible)".into(),
+      device_id: Some("PCI\\VEN_10DE&DEV_2786".into()),
+      pnp_class: None,
+      service: None,
+      error_code: 43,
+    }];
+    let gpu_issues = analyze_pnp_problem_devices(&unclassified_gpu);
+    assert!(gpu_issues.iter().any(|i| {
+      i.id == "win-wmi-nvidia-pnp-error"
+        && i.fix_package_id.as_deref() == Some("com.nvidia.driver.container-and-nvapi-repair")
+    }));
+  }
+
+  #[test]
+  fn wifi_detector_flags_apipa_missing_ip_and_disconnected_media_and_avoids_false_positives() {
+    // 1. Connected physical Wi-Fi stuck on APIPA 169.254.x.x -> maps to com.generic.wifi-connectivity.fix
+    let apipa_adapters = vec![WindowsWifiAdapterStatus {
+      name: "Intel(R) Wi-Fi 6E AX210 160MHz".into(),
+      physical_adapter: true,
+      net_enabled: true,
+      net_connection_status: Some(2),
+      ip_addresses: vec!["169.254.44.18".into(), "fe80::1".into()],
+      ip_enabled: true,
+      dhcp_enabled: true,
+    }];
+    let apipa_issues = analyze_windows_wifi(&apipa_adapters, false);
+    assert_eq!(apipa_issues.len(), 1);
+    assert_eq!(apipa_issues[0].id, "win-wifi-connectivity");
+    assert_eq!(
+      apipa_issues[0].fix_package_id.as_deref(),
+      Some("com.generic.wifi-connectivity.fix")
+    );
+    assert!(apipa_issues[0].evidence[0].contains("169.254.44.18"));
+
+    // 2. Enabled Wi-Fi with disconnected media state (7) when no other uplink works -> flagged
+    let media_disc = vec![WindowsWifiAdapterStatus {
+      name: "Realtek 8822CE Wireless LAN 802.11ac PCI-E NIC".into(),
+      physical_adapter: true,
+      net_enabled: true,
+      net_connection_status: Some(7),
+      ip_addresses: vec![],
+      ip_enabled: false,
+      dhcp_enabled: true,
+    }];
+    let disc_issues = analyze_windows_wifi(&media_disc, false);
+    assert_eq!(disc_issues.len(), 1);
+    assert_eq!(
+      disc_issues[0].fix_package_id.as_deref(),
+      Some("com.generic.wifi-connectivity.fix")
+    );
+    assert!(disc_issues[0].evidence[0].contains("Media disconnected (7)"));
+
+    // 3. Same media-disconnected Wi-Fi when wired Ethernet is healthy (raw_ip_reachable=true) -> NO false positive
+    assert_eq!(analyze_windows_wifi(&media_disc, true).len(), 0);
+
+    // 4. Intentionally disabled Wi-Fi (net_enabled=false or status=5), virtual Wi-Fi Direct, and Bluetooth -> ignored
+    let non_faults = vec![
+      WindowsWifiAdapterStatus {
+        name: "Intel(R) Wi-Fi 6 AX200".into(),
+        physical_adapter: true,
+        net_enabled: false,
+        net_connection_status: Some(5),
+        ip_addresses: vec![],
+        ip_enabled: false,
+        dhcp_enabled: true,
+      },
+      WindowsWifiAdapterStatus {
+        name: "Microsoft Wi-Fi Direct Virtual Adapter".into(),
+        physical_adapter: true,
+        net_enabled: true,
+        net_connection_status: Some(7),
+        ip_addresses: vec![],
+        ip_enabled: false,
+        dhcp_enabled: false,
+      },
+      WindowsWifiAdapterStatus {
+        name: "Bluetooth Device (Personal Area Network)".into(),
+        physical_adapter: true,
+        net_enabled: true,
+        net_connection_status: Some(7),
+        ip_addresses: vec![],
+        ip_enabled: false,
+        dhcp_enabled: true,
+      },
+    ];
+    assert_eq!(analyze_windows_wifi(&non_faults, false).len(), 0);
+
+    // 5. Wired into analyze_windows_health end-to-end
+    let snap = WindowsHealthSnapshot {
+      system_drive_free_pct: Some(50.0),
+      raw_ip_reachable: false,
+      wifi_adapters: apipa_adapters,
+      ..WindowsHealthSnapshot::default()
+    };
+    let all_issues = analyze_windows_health(&snap);
+    assert!(all_issues.iter().any(|i| {
+      i.id == "win-wifi-connectivity"
+        && i.fix_package_id.as_deref() == Some("com.generic.wifi-connectivity.fix")
+    }));
   }
 }

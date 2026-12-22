@@ -1,0 +1,125 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.performance.rosetta-audit",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Audit Apple Silicon & Rosetta App Compatibility",
+    "description": "Report-only audit that inspects macOS version, CPU hardware architecture (Apple Silicon vs Intel), Rosetta 2 installation status, and installed application architectures via system_profiler so you can identify Intel-only apps eligible for faster native Apple Silicon updates.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "rosetta",
+      "intel",
+      "arm64",
+      "apple-silicon",
+      "compatibility",
+      "performance",
+      "audit",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_FILE exists '/Library/Apple/usr/share/rosetta/rosetta' == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting read-only Apple Silicon and Rosetta compatibility audit'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Checking macOS version and hardware architecture'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'sw_vers'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "op": "RUN_SYSTEM_TOOL 'system_profiler' 'SPHardwareDataType'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 20
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Checking whether Rosetta 2 runtime is installed'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "CHECK_FILE exists '/Library/Apple/usr/share/rosetta/rosetta'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Auditing installed application architectures (Apple Silicon, Universal, Intel)'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "RUN_SYSTEM_TOOL 'system_profiler' 'SPApplicationsDataType'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Rosetta compatibility audit complete. Update any Intel-only apps to native Apple Silicon builds for better battery and speed.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Audit complete (report-only; no system files modified).'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_SYSTEM_TOOL 'sw_vers'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete: Rosetta compatibility audit is read-only and made no changes.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists '/System/Library/CoreServices/SystemVersion.plist' == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE exists '/System/Library/CoreServices/SystemVersion.plist' == true",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 3
+  }
+}

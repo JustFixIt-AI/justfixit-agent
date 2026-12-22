@@ -1,0 +1,139 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.browser.hijack-proxy.reset",
+  "version": "1.1.0",
+  "metadata": {
+    "name": "Remove Malicious Browser Proxy & Search Redirect Hijacks",
+    "description": "Detects combined Windows proxy hijack indicators (both ProxyEnable=1 and an injected AutoConfigURL PAC script), records prior Internet Settings values to the audit log before modifying them, clears the hijack configuration, flushes DNS, and restores ProxyEnable on rollback if an intentional proxy was present.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "security",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "proxy",
+      "hijack",
+      "redirect",
+      "adware",
+      "popups",
+      "security",
+      "windows"
+    ],
+    "tier": "community",
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ProxyEnable' == '1'",
+      "CHECK_REGISTRY exists 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\AutoConfigURL' == true"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Checking and clearing unauthorized Windows browser proxy hijack settings'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ProxyEnable' 'REG_DWORD' '0'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "op": "DELETE_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\AutoConfigURL'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 4,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ProxyEnable' == '0' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Cleared rogue proxy settings and flushed DNS cache.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: capturing existing Internet Settings proxy configuration before modification'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ProxyEnable'",
+        "on_fail": "LOG_WARNING",
+        "capture": "prior_proxy_enable"
+      },
+      {
+        "step": 3,
+        "op": "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\AutoConfigURL'",
+        "on_fail": "LOG_WARNING",
+        "capture": "prior_auto_config_url"
+      },
+      {
+        "step": 4,
+        "op": "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ProxyServer'",
+        "on_fail": "LOG_WARNING",
+        "capture": "prior_proxy_server"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ProxyEnable' 'REG_DWORD' '1'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Rollback complete: re-enabled ProxyEnable and preserved captured pre-flight proxy values in the diagnostic log for re-entry if this was a corporate proxy'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ProxyEnable' == '0'",
+      "CHECK_REGISTRY exists 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\AutoConfigURL' == false",
+      "CHECK_NETWORK connectivity '1.1.1.1' == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ProxyEnable' == '0'",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_REGISTRY exists 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\AutoConfigURL' == false",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

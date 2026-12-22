@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 fn fixtures_dir() -> PathBuf {
   PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-    .join("../../../../fixtures/structured/experimental/com.minecraft")
+    .join("../../../../fixtures/minecraft-dsl/experimental/com.minecraft")
     .canonicalize()
     .expect("fixtures dir exists")
 }

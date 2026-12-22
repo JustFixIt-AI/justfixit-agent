@@ -1,0 +1,155 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.windows-audio.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix No Sound / Broken Windows Audio",
+    "description": "Restores Windows sound by enabling and cleanly restarting the Windows Audio (Audiosrv) and Windows Audio Endpoint Builder (AudioEndpointBuilder) services in dependency order. Fixes missing sound after sleep, monitor or HDMI switches, headphone disconnects, or crashed audio drivers.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "driver",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "audio",
+      "sound",
+      "no-sound",
+      "speakers",
+      "headphones",
+      "microphone",
+      "audiosrv"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_SERVICE status 'Audiosrv' == 'stopped'",
+      "CHECK_SERVICE status 'AudioEndpointBuilder' == 'stopped'"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting Windows Audio service reset'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Active audio playback will briefly pause while audio services restart'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "STOP_SERVICE 'Audiosrv'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "ENABLE_SERVICE 'AudioEndpointBuilder'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "RESTART_SERVICE 'AudioEndpointBuilder'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "ENABLE_SERVICE 'Audiosrv'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 7,
+        "op": "START_SERVICE 'Audiosrv'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 8,
+        "op": "VERIFY CHECK_SERVICE status 'Audiosrv' == 'running' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 9,
+        "op": "LOG 'Windows Audio services restarted successfully'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'AudioEndpointBuilder' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_SERVICE status 'Audiosrv' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Windows Audio has been reset. Test your speakers or headphones now.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'AudioEndpointBuilder'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'Audiosrv'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Rollback complete - Windows Audio services started'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'AudioEndpointBuilder' == 'running'",
+      "CHECK_SERVICE status 'Audiosrv' == 'running'"
+    ],
+    "timeout_minutes": 3,
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_SERVICE status 'Audiosrv' == 'running'",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

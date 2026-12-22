@@ -92,6 +92,7 @@ fn check_runaway_processes() -> Option<Issue> {
       .take(3)
       .map(|(n, c, e)| format!("{}: {:.0}% CPU for {}", n, c, e))
       .collect(),
+    local_details: Vec::new(),
   })
 }
 
@@ -136,6 +137,7 @@ fn check_zombie_processes() -> Option<Issue> {
     category: "stability".into(),
     fix_package_id: None,
     evidence: zombies.into_iter().take(5).collect(),
+    local_details: Vec::new(),
   })
 }
 

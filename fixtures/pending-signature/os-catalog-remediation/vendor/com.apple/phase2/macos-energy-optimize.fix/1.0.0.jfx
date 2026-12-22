@@ -1,0 +1,84 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.performance.optimize-energy-settings",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Optimize Power Settings for Speed",
+    "description": "Your Mac may be in Low Power Mode when plugged in, limiting CPU and GPU performance. This fix inspects active power settings and disables Low Power Mode on AC power without modifying battery behavior.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "power",
+      "energy",
+      "low-power-mode",
+      "performance",
+      "gpu",
+      "battery",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_PROCESS 'powerd' == false",
+      "CHECK_DISK free '/' 10 == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Inspecting macOS power settings and disabling Low Power Mode on AC power'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'pmset' '-g custom'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "RUN_SYSTEM_TOOL 'pmset' '-c lowpowermode 0'",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Disabled Low Power Mode on AC power without changing battery settings.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_SYSTEM_TOOL 'pmset' '-c lowpowermode 1'",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS 'powerd' == true",
+      "CHECK_DISK space '/' 1 == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'powerd' == true",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 3
+  }
+}

@@ -272,11 +272,27 @@ impl DiagnosticRouter {
       }
     };
 
-    // Stage 3: Cloud escalation
-    let cloud_error = if self.config.cloud_enabled {
-      if let Some(ref cloud) = self.cloud {
+    // Stage 3: Cloud escalation (privacy egress boundary + local_only gate)
+    let cloud_error = if !self.config.cloud_enabled {
+      debug!("stage 3: cloud escalation disabled");
+      Some("cloud escalation disabled in config".to_string())
+    } else if crate::privacy::is_local_only_active() {
+      debug!("stage 3: cloud escalation disabled in local_only mode");
+      Some("cloud escalation disabled in local_only mode".to_string())
+    } else if let Some(ref cloud) = self.cloud {
+      let transmittable = crate::privacy::egress_filter::sanitize_symptoms_for_cloud(
+        symptoms,
+        crate::privacy::manifest::manifest(),
+      );
+      if transmittable.is_empty() {
+        warn!("stage 3: all symptoms stripped by privacy egress filter; skipping cloud escalation");
+        Some(
+          "cloud escalation skipped: no transmittable symptoms after privacy egress filtering"
+            .to_string(),
+        )
+      } else {
         let start = Instant::now();
-        match cloud.diagnose(symptoms, platform).await {
+        match cloud.diagnose(&transmittable, platform).await {
           Ok(diag) => {
             info!(confidence = diag.confidence, "stage 3: cloud diagnosis");
             return Ok(RouteDecision {
@@ -296,12 +312,9 @@ impl DiagnosticRouter {
             Some(e)
           }
         }
-      } else {
-        Some("no cloud client configured".to_string())
       }
     } else {
-      debug!("stage 3: cloud escalation disabled");
-      Some("cloud escalation disabled in config".to_string())
+      Some("no cloud client configured".to_string())
     };
 
     Err(RoutingError::AllStagesFailed {
@@ -427,7 +440,7 @@ mod tests {
   impl CloudDiagnostics for MockCloud {
     fn diagnose<'a>(
       &'a self,
-      _symptoms: &'a [String],
+      _symptoms: &'a crate::privacy::egress_filter::TransmittableSymptoms,
       _platform: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<CloudDiagnosis, String>> + Send + 'a>> {
       let result = self.result.clone();
@@ -1207,5 +1220,94 @@ mod tests {
       !called.load(std::sync::atomic::Ordering::SeqCst),
       "real JFX index match must not invoke the LLM"
     );
+  }
+
+  #[tokio::test]
+  async fn stage3_cloud_escalation_sanitizes_symptoms_and_drops_local_only() {
+    use std::sync::{Arc, Mutex};
+
+    struct CapturingCloud(Arc<Mutex<Vec<String>>>);
+    impl CloudDiagnostics for CapturingCloud {
+      fn diagnose<'a>(
+        &'a self,
+        symptoms: &'a crate::privacy::egress_filter::TransmittableSymptoms,
+        _platform: &'a str,
+      ) -> Pin<Box<dyn Future<Output = Result<CloudDiagnosis, String>> + Send + 'a>> {
+        let recorded = symptoms.as_slice().to_vec();
+        let slot = Arc::clone(&self.0);
+        Box::pin(async move {
+          *slot.lock().unwrap() = recorded;
+          Ok(CloudDiagnosis {
+            description: "Cloud ok".into(),
+            confidence: 0.9,
+            fix_package_id: None,
+            candidate_jfx_plan: None,
+          })
+        })
+      }
+    }
+
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let router = DiagnosticRouter::new(
+      RoutingConfig::default(),
+      Box::new(MockMatcher {
+        result: None,
+        error: None,
+      }),
+      Box::new(MockLlm {
+        result: None,
+        error: Some("local unavailable".into()),
+      }),
+      Some(Box::new(CapturingCloud(Arc::clone(&captured)))),
+    );
+
+    let symptoms = vec![
+      "local_only: https://personal-site.example".to_string(),
+      "browser.notification_origins=https://secret.top".to_string(),
+      "chrome:notification_spam_origin (browser: Chrome, profile: Work Profile, origin https://evil.top)".to_string(),
+    ];
+    let decision = router.route(&symptoms, "macos").await.unwrap();
+    assert_eq!(decision.strategy, RouteStrategy::CloudEscalation);
+
+    let sent = captured.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert!(!sent[0].contains("personal-site.example"));
+    assert!(!sent[0].contains("secret.top"));
+    assert!(!sent[0].contains("Work Profile"));
+    assert!(!sent[0].contains("evil.top"));
+    assert!(sent[0].contains("profile: [redacted]"));
+    assert!(sent[0].contains("[origin-redacted]"));
+
+    // All-local_only symptoms must not call cloud at all.
+    let captured_empty = Arc::new(Mutex::new(Vec::new()));
+    let router_only_local = DiagnosticRouter::new(
+      RoutingConfig::default(),
+      Box::new(MockMatcher {
+        result: None,
+        error: None,
+      }),
+      Box::new(MockLlm {
+        result: None,
+        error: Some("local unavailable".into()),
+      }),
+      Some(Box::new(CapturingCloud(Arc::clone(&captured_empty)))),
+    );
+    let err = router_only_local
+      .route(&["local_only: private".into()], "macos")
+      .await
+      .unwrap_err();
+    match err {
+      RoutingError::AllStagesFailed { cloud_error, .. } => {
+        assert!(
+          cloud_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("no transmittable symptoms"),
+          "{cloud_error:?}"
+        );
+      }
+      other => panic!("expected AllStagesFailed, got {other}"),
+    }
+    assert!(captured_empty.lock().unwrap().is_empty());
   }
 }

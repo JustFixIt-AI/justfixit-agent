@@ -12,7 +12,6 @@ use std::path::Path;
 
 use justfixit_jfx::dry_run::{dry_run_package, dry_run_with_translator};
 use justfixit_jfx::interpreter::JfxExecutionPlan;
-use justfixit_jfx::load_verified;
 use justfixit_jfx::parser::parse_operation;
 use justfixit_jfx::platform::linux::LinuxTranslator;
 use justfixit_jfx::platform::macos::MacosTranslator;
@@ -20,6 +19,10 @@ use justfixit_jfx::platform::windows::WindowsTranslator;
 use justfixit_jfx::platform::{PlatformTranslator, detect_platform};
 use justfixit_jfx::preflight::preflight;
 use justfixit_jfx::validator::validate_package;
+use justfixit_jfx::{
+  HybridPublicKeyV2, LoaderError, SignatureVerificationPolicy, load_verified,
+  load_verified_hybrid_v2, load_verified_with_policy,
+};
 
 /// Core Windows and macOS catalog packages (Windows first, macOS second).
 /// Every scanner-emitted `fix_package_id` for Windows and macOS MUST be listed here.
@@ -237,11 +240,6 @@ fn walk_jfx_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
   }
 }
 
-fn is_minecraft_fixture(rel: &str) -> bool {
-  rel.starts_with("experimental/com.minecraft/")
-    || rel.starts_with("community/io.justfixit.gaming/minecraft-")
-}
-
 /// Rejects catalog operations that violate shipped-catalog safety invariants:
 /// - `RUN_COMMAND` (arbitrary shell commands are forbidden in shipped catalog fixtures)
 /// - `STOP_SERVICE` / `RESTART_SERVICE` on Windows `Dnscache` (non-stoppable protected service,
@@ -301,7 +299,7 @@ fn check_forbidden_catalog_op(section: &str, idx: usize, op_text: &str, errs: &m
   }
 }
 
-/// Phase 3 100% Catalog Gate: validates EVERY non-Minecraft `.jfx` fixture in
+/// Phase 3 100% Catalog Gate: validates EVERY `.jfx` fixture in
 /// `fixtures/structured/` for Ed25519 signature integrity, canonical JFX 1.0
 /// syntax (zero legacy `params`/`args` step objects, zero `RUN_COMMAND`, zero
 /// `STOP_SERVICE`/`RESTART_SERVICE` on non-stoppable `Dnscache` across all
@@ -344,10 +342,6 @@ fn all_non_minecraft_structured_catalog_fixtures_validate_and_preflight() {
       .unwrap_or(&path)
       .to_string_lossy()
       .replace('\\', "/");
-    // Minecraft packages execute on the dedicated `justfixit-minecraft-native` engine.
-    if is_minecraft_fixture(&rel) {
-      continue;
-    }
     checked += 1;
     let mut errs = Vec::new();
 
@@ -506,8 +500,8 @@ fn all_non_minecraft_structured_catalog_fixtures_validate_and_preflight() {
   }
 
   assert!(
-    checked >= 135,
-    "expected >= 135 non-Minecraft structured catalog fixtures, checked {checked}"
+    checked >= 133,
+    "expected >= 133 structured catalog fixtures, checked {checked}"
   );
 
   if !failures.is_empty() {
@@ -601,6 +595,26 @@ fn dev_fixtures_packages_verify_and_forbid_dnscache_or_defender_service_restarts
   );
 
   let mut failures = Vec::new();
+  // Verify permanently quarantined dev fixtures are still rejected fail-closed with PackageRevoked.
+  // Quarantined fixtures are excluded from OSS export snapshots; skip gracefully there.
+  if repo_root.join("fixtures/quarantined").is_dir() {
+    for quarantined_rel in [
+      "fixtures/quarantined/packages/com.apple.permissions.reset.json",
+      "fixtures/quarantined/packages/com.justfixit.macos.performance.disable-login-items.json",
+    ] {
+      let q_bytes = fs::read(repo_root.join(quarantined_rel))
+        .unwrap_or_else(|e| panic!("read {quarantined_rel}: {e}"));
+      match load_verified(&q_bytes, &dev_pub_hex) {
+        Err(LoaderError::PackageRevoked { .. }) => {}
+        other => {
+          failures.push(format!(
+            "{quarantined_rel}: expected LoaderError::PackageRevoked, got: {other:?}"
+          ));
+        }
+      }
+    }
+  }
+  // Every remaining dev fixture in `fixtures/packages/` must pass `load_verified` cleanly.
   for path in &files {
     let name = path
       .file_name()
@@ -727,4 +741,81 @@ fn dev_fixtures_packages_verify_and_forbid_dnscache_or_defender_service_restarts
     "fixtures/packages validation failed:\n{}",
     failures.join("\n")
   );
+}
+
+#[test]
+fn all_quarantined_fixtures_rejected_by_load_verified_as_package_revoked() {
+  let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    .parent()
+    .expect("crates dir")
+    .parent()
+    .expect("local-agent dir")
+    .parent()
+    .expect("packages dir")
+    .parent()
+    .expect("repo root");
+  let quarantined_dir = repo_root.join("fixtures/quarantined");
+  if !quarantined_dir.is_dir() {
+    // Quarantined fixtures are excluded from OSS export snapshots; skip gracefully there.
+    return;
+  }
+
+  let prod_pub_hex =
+    fs::read_to_string(repo_root.join("config/trust/jfx-production-public-key.hex"))
+      .expect("read production JFX public key")
+      .trim()
+      .to_string();
+
+  let mut files = Vec::new();
+  walk_jfx_files(&quarantined_dir, &mut files);
+  files.sort();
+  assert_eq!(
+    files.len(),
+    22,
+    "expected all 22 quarantined fixtures under fixtures/quarantined/"
+  );
+
+  let empty_v2_keys: [HybridPublicKeyV2; 0] = [];
+  for path in files {
+    let rel = path
+      .strip_prefix(&quarantined_dir)
+      .unwrap_or(&path)
+      .to_string_lossy()
+      .into_owned();
+    let bytes = fs::read(&path).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+
+    // 1. `load_verified` MUST fail closed with `LoaderError::PackageRevoked`.
+    let err = load_verified(&bytes, &prod_pub_hex)
+      .expect_err(&format!("{rel}: load_verified must reject revoked package"));
+    assert!(
+      matches!(err, LoaderError::PackageRevoked { .. }),
+      "{rel}: expected LoaderError::PackageRevoked from load_verified, got {err:?}"
+    );
+
+    // 2. `load_verified_with_policy` MUST also fail closed with `LoaderError::PackageRevoked`.
+    let err_policy = load_verified_with_policy(
+      &bytes,
+      std::slice::from_ref(&prod_pub_hex),
+      &empty_v2_keys,
+      SignatureVerificationPolicy::DualTransition {
+        require_v2_when_present: true,
+      },
+    )
+    .expect_err(&format!(
+      "{rel}: load_verified_with_policy must reject revoked package"
+    ));
+    assert!(
+      matches!(err_policy, LoaderError::PackageRevoked { .. }),
+      "{rel}: expected LoaderError::PackageRevoked from load_verified_with_policy, got {err_policy:?}"
+    );
+
+    // 3. `load_verified_hybrid_v2` MUST also fail closed with `LoaderError::PackageRevoked`.
+    let err_v2 = load_verified_hybrid_v2(&bytes, &empty_v2_keys).expect_err(&format!(
+      "{rel}: load_verified_hybrid_v2 must reject revoked package"
+    ));
+    assert!(
+      matches!(err_v2, LoaderError::PackageRevoked { .. }),
+      "{rel}: expected LoaderError::PackageRevoked from load_verified_hybrid_v2, got {err_v2:?}"
+    );
+  }
 }

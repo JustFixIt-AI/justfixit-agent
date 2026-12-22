@@ -1,0 +1,173 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.linux-dns.fix",
+  "version": "1.1.0",
+  "metadata": {
+    "name": "Fix Linux DNS Resolution",
+    "description": "Diagnoses and repairs Linux DNS resolution failures while IP connectivity is healthy by backing up /etc/resolv.conf, flushing local DNS caches, restarting systemd-resolved cleanly, applying Cloudflare 1.1.1.1 fallback only when resolution remains broken, and supporting full backup restoration on rollback.",
+    "author": "justfixit.ai",
+    "platform": [
+      "linux"
+    ],
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "dns",
+      "resolve",
+      "network",
+      "systemd-resolved",
+      "resolv.conf",
+      "linux"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "CHECK_NETWORK connectivity '8.8.8.8' == true",
+      "CHECK_DNS resolves 'www.google.com' == false"
+    ]
+  },
+  "prerequisites": [
+    "CHECK_FILE exists '/etc/resolv.conf' == true",
+    "CHECK_NETWORK connectivity '8.8.8.8' == true"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: checking resolv.conf and systemd-resolved status'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE exists '/etc/resolv.conf'",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'systemd-resolved'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Backing up /etc/resolv.conf before DNS remediation'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "BACKUP_FILE '/etc/resolv.conf' '/etc/resolv.conf.bak'",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 3,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "RESTART_SERVICE 'systemd-resolved'",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "IF CHECK_DNS resolves 'www.google.com' == false",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "SET_DNS_SERVER 'eth0' '1.1.1.1'",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 8,
+        "op": "END_IF",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "op": "RESTART_SERVICE 'NetworkManager'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 10,
+        "op": "WAIT 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 11,
+        "op": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 12,
+        "op": "LOG 'Linux DNS remediation completed successfully'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_DNS resolves 'www.google.com' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'DNS resolution should now be working correctly.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RESTORE_FILE '/etc/resolv.conf' '/etc/resolv.conf.bak'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "RESTART_SERVICE 'systemd-resolved'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "RESTART_SERVICE 'NetworkManager'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Rollback complete: restored original /etc/resolv.conf backup and restarted network services'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_DNS resolves 'www.google.com' == true",
+      "CHECK_FILE exists '/etc/resolv.conf' == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_DNS resolves 'www.google.com' == true",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE exists '/etc/resolv.conf' == true",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

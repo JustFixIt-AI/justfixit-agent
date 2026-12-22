@@ -326,8 +326,22 @@ impl PackageCache {
       resolve_version_for_platform(entry, version, current_platform(), current_arch())?;
 
     // ADR-018: fail-closed runtime revocation check against the persisted
-    // signed kill switch before returning cached bytes. Any unreadable,
-    // corrupt, or symlinked kill_switch.json MUST block execution (P0-3).
+    // signed kill switch AND compiled-in/effective revocation list before
+    // returning cached bytes. Any unreadable, corrupt, or symlinked
+    // kill_switch.json MUST block execution (P0-3).
+    match justfixit_jfx::check_effective_package_revocation(id, &resolved, None, None) {
+      Ok(Some(hit)) => {
+        return Err(CacheError::PackageRevoked {
+          package_id: hit.package_id,
+          version: hit.version,
+          reason: hit.reason,
+        });
+      }
+      Ok(None) => {}
+      Err(e) => {
+        return Err(CacheError::KillSwitchUnavailable(e.to_string()));
+      }
+    }
     match super::resilience::load_kill_switch(&self.kill_switch_dir) {
       Ok(ks) => {
         if let Some(reason) = ks.revocation_reason(id, &resolved) {

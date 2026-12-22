@@ -1,8 +1,9 @@
 use colored::Colorize;
 use justfixit_minecraft_core::{
-  DiagnosticIssue, DiagnosticReport, IssueSeverity, RepairSuggestion,
+  DiagnosticIssue, DiagnosticReport, IssueCategory, IssueSeverity, RepairSuggestion,
 };
 use justfixit_minecraft_native::instance_detector::MinecraftInstance;
+use justfixit_minecraft_native::repair::{FixVerdict, PostFixCheck, RepairOutcome};
 
 pub fn print_header(text: &str) {
   println!("\n{}", text.bold().white());
@@ -99,17 +100,70 @@ pub fn print_scan_summary(report: &DiagnosticReport) {
   );
 }
 
-pub fn print_fix_summary(resolved: usize, failed: usize, manual: usize) {
+/// One-line verdict for a real fix run. `check` is the post-fix re-scan
+/// comparison; `None` means the re-scan could not run.
+pub fn fix_summary_line(outcome: &RepairOutcome, check: Option<&PostFixCheck>) -> String {
+  let Some(check) = check else {
+    return "NOT CONFIRMED: the instance could not be re-scanned after the fix.".to_string();
+  };
+  let still = check.still_reported.len();
+  match check.verdict {
+    FixVerdict::Fixed => format!(
+      "All issues resolved. A re-scan no longer reports the {} detected issue(s).",
+      check.issues_before
+    ),
+    FixVerdict::NotFixed => format!(
+      "NOT FIXED: a re-scan still reports all {} detected issue(s).",
+      check.issues_before
+    ),
+    FixVerdict::PartiallyFixed if still > 0 => format!(
+      "PARTIALLY FIXED: a re-scan still reports {still} of {} detected issue(s).",
+      check.issues_before
+    ),
+    FixVerdict::PartiallyFixed => format!(
+      "PARTIALLY FIXED: a re-scan no longer reports the detected issue(s), but {} fix(es) failed and {} were skipped or need manual action.",
+      outcome.packages_failed, outcome.packages_skipped
+    ),
+  }
+}
+
+pub fn print_fix_summary(outcome: &RepairOutcome, check: Option<&PostFixCheck>) {
   println!();
-  let status = if failed == 0 && manual == 0 {
-    "All issues resolved.".green().bold().to_string()
+  let line = fix_summary_line(outcome, check);
+  let fixed = check.is_some_and(|c| c.verdict == FixVerdict::Fixed);
+  let status = if fixed {
+    line.green().bold().to_string()
   } else {
-    format!(
-      "{} resolved, {} failed, {} require manual action",
-      resolved.to_string().green(),
-      failed.to_string().red(),
-      manual.to_string().yellow(),
-    )
+    line.yellow().bold().to_string()
   };
   println!("  Fix summary: {}", status);
+  println!(
+    "  Fix packages: {} ran, {} failed, {} skipped or need manual action",
+    outcome.packages_succeeded, outcome.packages_failed, outcome.packages_skipped
+  );
+  if let Some(check) = check
+    && !check.still_reported.is_empty()
+  {
+    print_header("Still Reported After Fix");
+    for issue in &check.still_reported {
+      print_issue(issue);
+    }
+    if check
+      .still_reported
+      .iter()
+      .any(|i| i.category == IssueCategory::CrashDetected)
+    {
+      println!(
+        "  Note: crash issues are read from existing crash reports and logs, which stay until the game is launched again."
+      );
+    }
+  }
+}
+
+pub fn print_dry_run_summary(would_run: usize, failed: usize, skipped: usize) {
+  println!();
+  println!(
+    "  Dry run: nothing was changed. {} fix package(s) would run, {} failed validation, {} skipped or need manual action.",
+    would_run, failed, skipped
+  );
 }

@@ -1,0 +1,72 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.gaming.skyrim.skse-version.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix SKSE Version Mismatch",
+    "description": "Detects Skyrim Script Extender (SKSE) version mismatches with the installed Skyrim runtime. SKSE must match the exact Skyrim executable version (e.g., SKSE 2.2.6 for Skyrim SE 1.6.1170). When a mismatch is detected, identifies the correct SKSE build and guides download from skse.silverlock.org. Operates in guide mode since SKSE installation requires manual download.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "gaming",
+    "risk_level": "low",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "skyrim",
+      "skse",
+      "script-extender",
+      "version",
+      "mismatch",
+      "modding"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Skyrim Special Edition\\SkyrimSE.exe' == true",
+      "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Skyrim Special Edition\\skse64_loader.exe' == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK space C: 50"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE 'C:\\Program Files (x86)\\Steam\\steamapps\\common\\Skyrim Special Edition\\skse64_loader.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Verify SKSE64 matches your exact SkyrimSE.exe build (e.g. Skyrim SE 1.6.1170 requires SKSE 2.2.6) and always launch via skse64_loader.exe.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Guide-only check; no files modified.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS 'SkyrimSE.exe' == false"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'SkyrimSE.exe' == false",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

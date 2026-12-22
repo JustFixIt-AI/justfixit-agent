@@ -114,6 +114,7 @@ pub fn check() -> Vec<Issue> {
             category: "malware".into(),
             fix_package_id: Some("com.apple.macos-security.audit".into()),
             evidence: names,
+          local_details: Vec::new(),
         });
   }
 
@@ -135,6 +136,7 @@ pub fn check() -> Vec<Issue> {
             category: "startup".into(),
             fix_package_id: Some("com.apple.macos-startup.optimizer".into()),
             evidence: details,
+          local_details: Vec::new(),
         });
   }
 

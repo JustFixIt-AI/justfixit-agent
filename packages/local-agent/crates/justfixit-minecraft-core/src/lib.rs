@@ -43,6 +43,7 @@
 //! All filesystem and archive operations go through trait abstractions,
 //! making this crate compilable to WASM targets.
 
+pub mod config_validator;
 pub mod crash_monitor;
 pub mod crash_parser;
 pub mod download_verify;

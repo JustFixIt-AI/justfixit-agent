@@ -48,18 +48,26 @@ The rest of the file establishes the package boundary:
 | Section | What to put there |
 | --- | --- |
 | `jfx_version`, `package_id`, `version` | Language version, stable package identifier, and package version. This example uses `1.0`, a generic `org.example` identifier, and `0.1.0`. |
-| `metadata` | Human-readable purpose, author, supported platforms, category, declared risk, time estimate, reboot flag, `license` (`CC-BY-SA-4.0` for community catalog packages or `Apache-2.0` for synthetic test fixtures; see [CATALOG_LICENSE_POLICY.md](CATALOG_LICENSE_POLICY.md)), and tags. Current platform values are `windows`, `macos`, and `linux`. |
+| `metadata` | Human-readable purpose, author, supported platforms, category, declared risk, time estimate, reboot flag, `license` (`CC-BY-SA-4.0` for community catalog packages or `Apache-2.0` for synthetic test fixtures; see [CATALOG_LICENSE_POLICY.md](CATALOG_LICENSE_POLICY.md); the validators accept the field but do not yet require it), and tags. Current platform values are `windows`, `macos`, and `linux`. |
 | `signatures` | For this unsigned draft, only the computed `content_hash`. Do not invent a vendor signature, certificate, or platform approval. |
 | `diagnostics` | Operations that detect applicability, combined with `ALL` or `ANY`. Empty here because this is a syntax demonstration, not automatic diagnosis. |
 | `prerequisites` | Operations that check conditions needed before a real repair. Empty in this preview. |
 | `execution.steps` | Numbered operations, with explicit failure behavior and bounded timeouts. |
-| `rollback.steps` | Recovery operations for a real repair. Empty here because the example makes no changes. |
+| `rollback.steps` | Recovery operations for a real repair. Must not be empty: the Rust validator rejects an empty list for every package, and the TypeScript validator rejects it whenever a step is destructive (`file`, `registry`, `software`, `system`, `STOP_SERVICE`, `DISABLE_SERVICE`, or `SET_DNS_SERVER`). The example makes no changes, so its single rollback step only logs that fact. |
 | `verification.success_criteria` | Checks that establish the repair outcome. Empty here because displaying an OS version does not establish a fix. |
 
-The empty diagnosis, prerequisite, rollback, and verification lists are specific
-to this read-only demonstration. They are not a template for approving a repair.
+The empty diagnosis, prerequisite, and verification lists and the log-only
+rollback are specific to this read-only demonstration. They are not a template for approving a repair.
 
 ## 3. Validate and preview without executing
+
+The `pnpm --filter @justfixit/jfx-lang …` commands in this guide need the
+TypeScript workspace of the
+[`justfixit-jfx`](https://github.com/JustFixIt-AI/justfixit-jfx) repository;
+run them from that repository's root. The Rust-only `justfixit-agent`
+repository has no such package: there, use `jfx-validate` and
+`justfixit-agent --fix-file <package> --dry-run --trusted-key <key>` as shown
+in the [user guide](USER_GUIDE.md#preview-a-package).
 
 Run the bundled checker from the `justfixit-jfx` repository root:
 
@@ -227,7 +235,7 @@ then validate every field and operation deterministically with `@justfixit/jfx-l
      vendor or platform signatures).
    ```
 
-2. **Compute the canonical `signatures.content_hash`** over your saved draft (`my-fix.jfx.json`):
+2. **Compute the canonical `signatures.content_hash`** over your saved draft (`my-fix.jfx.json`), from the `justfixit-jfx` repository root:
 
    ```bash
    pnpm --filter @justfixit/jfx-lang exec node --import tsx/esm --input-type=module -e \
@@ -237,7 +245,7 @@ then validate every field and operation deterministically with `@justfixit/jfx-l
 
    Paste the printed `sha256:...` digest into `signatures.content_hash`.
 
-3. **Validate and preview safely (dry-run default):**
+3. **Validate and preview safely (dry-run default), from the `justfixit-jfx` repository root:**
 
    ```bash
    pnpm --filter @justfixit/jfx-lang cli --dry-run "$PWD/my-fix.jfx.json"

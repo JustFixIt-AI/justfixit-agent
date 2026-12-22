@@ -6,9 +6,10 @@
 
 use super::catalog::Catalog;
 use super::package_cache::{CacheError, PackageCache};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use subtle::ConstantTimeEq;
 
 // ---------------------------------------------------------------------------
 // Error type
@@ -78,6 +79,9 @@ pub struct SyncReport {
 
 pub struct CatalogSync {
   cdn_base_url: String,
+  /// When set, this client is explicitly pinned to a validated self-hosted
+  /// catalog URL (paired with `JUSTFIXIT_SELF_HOSTED_PUBLIC_KEY`).
+  pinned_self_hosted_url: Option<String>,
   cache_dir: PathBuf,
   etag: Option<String>,
   /// ETag of the catalog body most recently downloaded but not yet acted on.
@@ -156,6 +160,32 @@ impl CatalogSync {
   ///
   /// Loads any previously saved ETag from `cache_dir/catalog.etag`.
   pub fn new(cdn_base_url: &str, cache_dir: &Path) -> Self {
+    Self::build_internal(cdn_base_url, None, cache_dir)
+  }
+
+  /// Create a `CatalogSync` explicitly pinned to a validated self-hosted
+  /// catalog configuration (`JUSTFIXIT_SELF_HOSTED_CATALOG_URL` +
+  /// `JUSTFIXIT_SELF_HOSTED_PUBLIC_KEY`).
+  ///
+  /// Leaves official CDN host allowlists untouched while permitting the exact
+  /// validated self-hosted catalog URL (HTTPS-only in release builds; no
+  /// credentials; loopback HTTP permitted only in debug/test builds).
+  pub fn new_self_hosted(
+    config: &justfixit_jfx::SelfHostedCatalogConfig,
+    cache_dir: &Path,
+  ) -> Self {
+    Self::build_internal(
+      &config.catalog_url,
+      Some(config.catalog_url.clone()),
+      cache_dir,
+    )
+  }
+
+  fn build_internal(
+    cdn_base_url: &str,
+    pinned_self_hosted_url: Option<String>,
+    cache_dir: &Path,
+  ) -> Self {
     let etag = load_etag_from_disk(cache_dir);
     let builder = crate::security::tls::hardened_http_client_builder()
       .expect("hardened TLS config should initialize")
@@ -164,6 +194,7 @@ impl CatalogSync {
     let builder = builder.https_only(true);
     Self {
       cdn_base_url: cdn_base_url.trim_end_matches('/').to_string(),
+      pinned_self_hosted_url,
       cache_dir: cache_dir.to_path_buf(),
       etag,
       pending_etag: None,
@@ -174,7 +205,17 @@ impl CatalogSync {
   }
 
   fn ensure_trusted_base(&self) -> Result<(), SyncError> {
-    if !is_trusted_catalog_url(&self.cdn_base_url) {
+    let allowed = if let Some(ref pinned) = self.pinned_self_hosted_url {
+      let allow_dev_http = cfg!(any(debug_assertions, test));
+      self.cdn_base_url == *pinned
+        && justfixit_jfx::validate_self_hosted_catalog_url(pinned, allow_dev_http).is_ok()
+        && reqwest::Url::parse(pinned).ok().is_some_and(|u| {
+          u.username().is_empty() && u.password().is_none() && u.host_str().is_some()
+        })
+    } else {
+      is_trusted_catalog_url(&self.cdn_base_url)
+    };
+    if !allowed {
       return Err(SyncError::Io(std::io::Error::new(
         std::io::ErrorKind::PermissionDenied,
         format!(
@@ -306,35 +347,41 @@ impl CatalogSync {
   }
 
   /// Download the detached hybrid v2 (`ML-DSA-87 + ECDSA P-384`) signature
-  /// sidecar (`catalog.json.sig.v2`) for the catalog (`ADR-019`).
+  /// sidecar for the catalog (`ADR-019`).
   ///
-  /// Returns `Ok(None)` when the server responds `404 Not Found`; callers
+  /// Requests `/catalog.json.sig.v2` first and falls back on `404 Not Found`
+  /// to `/catalog.json.sig.v2.json` for Cloud CE compatibility.
+  /// Returns `Ok(None)` when both endpoints respond `404 Not Found`; callers
   /// enforcing `HybridV2Required` treat `Ok(None)` as fail-closed rejection.
   pub async fn download_catalog_signature_v2(&self) -> Result<Option<Vec<u8>>, SyncError> {
     self.ensure_trusted_base()?;
-    let url = format!("{}/catalog.json.sig.v2", self.cdn_base_url);
-    let resp = self.client.get(&url).send().await?;
-    let status = resp.status();
-    if status == reqwest::StatusCode::NOT_FOUND {
-      return Ok(None);
+    for suffix in ["catalog.json.sig.v2", "catalog.json.sig.v2.json"] {
+      let url = format!("{}/{suffix}", self.cdn_base_url);
+      let resp = self.client.get(&url).send().await?;
+      let status = resp.status();
+      if status == reqwest::StatusCode::NOT_FOUND {
+        continue;
+      }
+      if !status.is_success() {
+        let raw = read_body_bounded(resp, 4096).await.unwrap_or_default();
+        let body = String::from_utf8_lossy(&raw).chars().take(200).collect();
+        return Err(SyncError::HttpStatus {
+          status: status.as_u16(),
+          body,
+        });
+      }
+      let sig = read_body_bounded(resp, justfixit_jfx::MAX_ENVELOPE_V2_HEADER_BYTES).await?;
+      return Ok(Some(sig));
     }
-    if !status.is_success() {
-      let raw = read_body_bounded(resp, 4096).await.unwrap_or_default();
-      let body = String::from_utf8_lossy(&raw).chars().take(200).collect();
-      return Err(SyncError::HttpStatus {
-        status: status.as_u16(),
-        body,
-      });
-    }
-    let sig = read_body_bounded(resp, justfixit_jfx::MAX_ENVELOPE_V2_HEADER_BYTES).await?;
-    Ok(Some(sig))
+    Ok(None)
   }
 
-  /// Download a single package file from CDN and verify its SHA-256 hash.
+  /// Download a single package file from CDN and verify its transport digest.
   ///
-  /// `expected_hash` is the catalog's `hash`: `sha256:` of the raw `.jfx`
-  /// bytes (scripts/build-catalog.mjs). It is a transport-integrity check
-  /// only; trust comes from the package signature, verified separately.
+  /// `expected_hash` is the catalog's `hash`: either `sha256:<64-hex>` or
+  /// `sha384:<96-hex>` of the raw `.jfx` bytes. Unknown algorithm prefixes or
+  /// malformed hex lengths fail closed. Trust comes from the package signature,
+  /// verified separately.
   pub async fn download_package(
     &self,
     id: &str,
@@ -359,13 +406,12 @@ impl CatalogSync {
     }
     let data = read_body_bounded(resp, MAX_PACKAGE_BYTES).await?;
 
-    let actual_hash = format!("sha256:{}", hex_sha256(&data));
-    if actual_hash != expected_hash {
+    if let Err(actual_or_reason) = verify_package_digest(&data, expected_hash) {
       return Err(SyncError::HashMismatch {
         package_id: id.to_string(),
         version: version.to_string(),
         expected: expected_hash.to_string(),
-        actual: actual_hash,
+        actual: actual_or_reason,
       });
     }
 
@@ -686,9 +732,70 @@ fn load_etag_from_disk(cache_dir: &Path) -> Option<String> {
   }
 }
 
+fn decode_hex_exact<const N: usize>(hex_str: &str) -> Option<[u8; N]> {
+  if hex_str.len() != N * 2 {
+    return None;
+  }
+  let mut out = [0u8; N];
+  for (i, chunk) in hex_str.as_bytes().chunks_exact(2).enumerate() {
+    let hi = (chunk[0] as char).to_digit(16)?;
+    let lo = (chunk[1] as char).to_digit(16)?;
+    out[i] = ((hi << 4) | lo) as u8;
+  }
+  Some(out)
+}
+
 fn hex_sha256(data: &[u8]) -> String {
   let hash = Sha256::digest(data);
   hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hex_sha384(data: &[u8]) -> String {
+  let hash = Sha384::digest(data);
+  hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Verify package bytes against a catalog digest string dispatched strictly by
+/// prefix:
+/// - `sha256:<64-hex>` -> SHA-256 constant-time comparison
+/// - `sha384:<96-hex>` -> SHA-384 constant-time comparison
+///
+/// Fails closed on any unknown/missing prefix or wrong hex length.
+pub(crate) fn verify_package_digest(data: &[u8], expected_hash: &str) -> Result<(), String> {
+  if let Some(hex_part) = expected_hash.strip_prefix("sha256:") {
+    let Some(expected_bytes) = decode_hex_exact::<32>(hex_part) else {
+      return Err(format!(
+        "invalid sha256 digest length/hex (expected 64 hex chars, got {})",
+        hex_part.len()
+      ));
+    };
+    let actual_digest = Sha256::digest(data);
+    if bool::from(actual_digest.as_slice().ct_eq(&expected_bytes)) {
+      return Ok(());
+    }
+    return Err(format!("sha256:{}", hex_sha256(data)));
+  }
+
+  if let Some(hex_part) = expected_hash.strip_prefix("sha384:") {
+    let Some(expected_bytes) = decode_hex_exact::<48>(hex_part) else {
+      return Err(format!(
+        "invalid sha384 digest length/hex (expected 96 hex chars, got {})",
+        hex_part.len()
+      ));
+    };
+    let actual_digest = Sha384::digest(data);
+    if bool::from(actual_digest.as_slice().ct_eq(&expected_bytes)) {
+      return Ok(());
+    }
+    return Err(format!("sha384:{}", hex_sha384(data)));
+  }
+
+  Err("unsupported or missing digest prefix (expected sha256:<64-hex> or sha384:<96-hex>)".into())
+}
+
+/// Convenience boolean wrapper around [`verify_package_digest`].
+pub(crate) fn package_digest_matches(data: &[u8], expected_hash: &str) -> bool {
+  verify_package_digest(data, expected_hash).is_ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -917,6 +1024,140 @@ mod tests {
         .download_signature_pack_signature("test-pack", "1.0.0")
         .await,
       Err(SyncError::HttpStatus { status: 404, .. })
+    ));
+  }
+
+  #[test]
+  fn verify_package_digest_supports_sha256_and_sha384_and_fails_closed() {
+    let data = b"signed-jfx-package-bytes";
+    let ok_256 = format!("sha256:{}", hex_sha256(data));
+    let ok_256_upper = format!("sha256:{}", hex_sha256(data).to_ascii_uppercase());
+    let ok_384 = format!("sha384:{}", hex_sha384(data));
+    let ok_384_upper = format!("sha384:{}", hex_sha384(data).to_ascii_uppercase());
+
+    assert!(verify_package_digest(data, &ok_256).is_ok());
+    assert!(verify_package_digest(data, &ok_256_upper).is_ok());
+    assert!(verify_package_digest(data, &ok_384).is_ok());
+    assert!(verify_package_digest(data, &ok_384_upper).is_ok());
+
+    // Wrong digest fails
+    assert!(verify_package_digest(b"tampered", &ok_256).is_err());
+    assert!(verify_package_digest(b"tampered", &ok_384).is_err());
+
+    // Wrong length or unknown/missing algorithm prefix fails closed
+    assert!(verify_package_digest(data, &hex_sha256(data)).is_err());
+    assert!(verify_package_digest(data, &format!("md5:{}", "00".repeat(16))).is_err());
+    assert!(verify_package_digest(data, &format!("sha512:{}", "00".repeat(64))).is_err());
+    assert!(verify_package_digest(data, "sha256:abcd").is_err());
+    assert!(verify_package_digest(data, &format!("sha384:{}", hex_sha256(data))).is_err());
+    assert!(verify_package_digest(data, &format!("sha256:{}", hex_sha384(data))).is_err());
+    assert!(verify_package_digest(data, "").is_err());
+  }
+
+  #[tokio::test]
+  async fn download_catalog_signature_v2_falls_back_to_dot_json_on_404() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let envelope_body = br#"{"sig_version":2,"key_id":"ce-key"}"#.to_vec();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let body_srv = envelope_body.clone();
+    tokio::spawn(async move {
+      loop {
+        let Ok((mut sock, _)) = listener.accept().await else {
+          break;
+        };
+        let body = body_srv.clone();
+        tokio::spawn(async move {
+          let mut buf = vec![0u8; 4096];
+          let n = sock.read(&mut buf).await.unwrap_or(0);
+          let req = String::from_utf8_lossy(&buf[..n]);
+          let path = req
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .unwrap_or("/");
+          let (status, resp_body) = if path == "/catalog.json.sig.v2.json" {
+            ("200 OK", body.as_slice())
+          } else {
+            ("404 Not Found", b"not found".as_slice())
+          };
+          let header = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            resp_body.len()
+          );
+          let _ = sock.write_all(header.as_bytes()).await;
+          let _ = sock.write_all(resp_body).await;
+        });
+      }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let sync = CatalogSync::new(&format!("http://{addr}"), dir.path());
+    let fetched = sync.download_catalog_signature_v2().await.unwrap();
+    assert_eq!(fetched.as_deref(), Some(envelope_body.as_slice()));
+  }
+
+  #[tokio::test]
+  async fn download_package_accepts_sha384_hash_from_cloud_ce() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let pkg_bytes =
+      br#"{"jfx_version":"1.0","package_id":"com.example.dns.flush","version":"1.0.0"}"#.to_vec();
+    let sha384_hash = format!("sha384:{}", hex_sha384(&pkg_bytes));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let body_srv = pkg_bytes.clone();
+    tokio::spawn(async move {
+      loop {
+        let Ok((mut sock, _)) = listener.accept().await else {
+          break;
+        };
+        let body = body_srv.clone();
+        tokio::spawn(async move {
+          let mut buf = vec![0u8; 4096];
+          let n = sock.read(&mut buf).await.unwrap_or(0);
+          let req = String::from_utf8_lossy(&buf[..n]);
+          let path = req
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .unwrap_or("/");
+          let (status, resp_body) = if path == "/packages/com.example.dns.flush/1.0.0.jfx" {
+            ("200 OK", body.as_slice())
+          } else {
+            ("404 Not Found", b"not found".as_slice())
+          };
+          let header = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            resp_body.len()
+          );
+          let _ = sock.write_all(header.as_bytes()).await;
+          let _ = sock.write_all(resp_body).await;
+        });
+      }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let sync = CatalogSync::new(&format!("http://{addr}"), dir.path());
+    let got = sync
+      .download_package("com.example.dns.flush", "1.0.0", &sha384_hash)
+      .await
+      .unwrap();
+    assert_eq!(got, pkg_bytes);
+
+    // Mismatched sha384 fails closed with HashMismatch
+    assert!(matches!(
+      sync
+        .download_package(
+          "com.example.dns.flush",
+          "1.0.0",
+          &format!("sha384:{}", "00".repeat(48)),
+        )
+        .await,
+      Err(SyncError::HashMismatch { .. })
     ));
   }
 }

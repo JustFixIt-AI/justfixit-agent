@@ -63,13 +63,17 @@ pub const MAX_ENVELOPE_V2_HEADER_BYTES: usize = 16 * 1024;
 /// Must match TypeScript `SECURITY_POLICY_SIG_DOMAIN_V1` byte-for-byte.
 pub const SECURITY_POLICY_SIG_DOMAIN_V1: &[u8] = b"justfixit-security-policy-v1\n";
 
+/// Strict domain-separation prefix for v1 Ed25519 revocation manifest signatures.
+/// Must match TypeScript `REVOCATIONS_SIG_DOMAIN_V1` byte-for-byte.
+pub const REVOCATIONS_SIG_DOMAIN_V1: &[u8] = b"justfixit-revocations-v1\n";
+
 /// Maximum permitted UTF-8 byte length (`256 KiB`) for a signed remote `security_policy.toml`.
 pub const MAX_SECURITY_POLICY_BYTES: usize = 256 * 1024;
 
 const MIN_P384_DER_SIG_BYTES: usize = 8;
 const MAX_P384_DER_SIG_BYTES: usize = 128;
 
-/// Strict domain-separation namespaces for all 6 v2 artifact classes (`ADR-019` §3.2).
+/// Strict domain-separation namespaces for all 8 v2 classes (7 artifact classes + trust rotation, `ADR-019` §3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HybridDomain {
   /// JFX repair package canonical bytes (`justfixit-jfx-v2\n`).
@@ -84,6 +88,10 @@ pub enum HybridDomain {
   Manifest,
   /// Signed remote security policy `GET /config/v1/security-policy.toml` (`justfixit-security-policy-v2\n`).
   SecurityPolicy,
+  /// Signed revocation manifest `revocations.json` (`justfixit-revocations-v2\n`).
+  Revocations,
+  /// Signed v2 trust-key rotation payload (`justfixit-trust-rotation-v2\n`).
+  TrustRotation,
 }
 
 impl HybridDomain {
@@ -97,6 +105,8 @@ impl HybridDomain {
       Self::RemoteConfig => b"justfixit-remote-config-v2\n",
       Self::Manifest => b"justfixit-manifest-v2\n",
       Self::SecurityPolicy => b"justfixit-security-policy-v2\n",
+      Self::Revocations => b"justfixit-revocations-v2\n",
+      Self::TrustRotation => b"justfixit-trust-rotation-v2\n",
     }
   }
 }
@@ -188,6 +198,8 @@ pub struct Signatures {
   pub signature_format: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub v2: Option<SignatureEnvelopeV2>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub v2_vendor: Option<SignatureEnvelopeV2>,
 }
 
 /// Legacy v1 Ed25519 signature entry inside `signatures.platform` / `signatures.vendor`.
@@ -197,6 +209,8 @@ pub struct JfxV1SignatureEntry {
   pub signature: String,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub certificate: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub key_id: Option<String>,
 }
 
 /// In-memory hybrid v2 signing key pair with zeroized private material.
@@ -655,19 +669,133 @@ pub fn package_has_v2_signature_material(raw: &serde_json::Value) -> bool {
   raw
     .get("signatures")
     .and_then(|v| v.as_object())
-    .is_some_and(|sigs| sigs.contains_key("v2") || sigs.contains_key("content_hash_sha384"))
+    .is_some_and(|sigs| {
+      sigs.contains_key("v2")
+        || sigs.contains_key("v2_vendor")
+        || sigs.contains_key("content_hash_sha384")
+    })
 }
 
-/// Verify a JFX package's hybrid v2 dual signature (`signatures.v2`) AND canonical
-/// `signatures.content_hash_sha384` against `trusted_keys` (`ADR-019` Phase 2).
+fn normalized_hex_sig_bytes(raw_sig: &str) -> Vec<u8> {
+  let trimmed = raw_sig.trim();
+  if trimmed.len() % 2 == 0
+    && !trimmed.is_empty()
+    && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+    && let Ok(decoded) = hex::decode(trimmed)
+  {
+    return decoded;
+  }
+  if let Ok(decoded) = BASE64_STD.decode(trimmed) {
+    return decoded;
+  }
+  trimmed.to_ascii_lowercase().into_bytes()
+}
+
+fn normalized_b64_sig_bytes(raw_sig: &str) -> Vec<u8> {
+  let trimmed = raw_sig.trim();
+  if let Ok(decoded) = BASE64_STD.decode(trimmed) {
+    return decoded;
+  }
+  trimmed.as_bytes().to_vec()
+}
+
+/// Enforce `vendor != platform` signature and `key_id` independence on v2
+/// dual-slot packages (`SIGNATURE_CONTRACT.md` §1.6).
 ///
-/// Recomputes RFC 8785 (JCS) canonical package bytes (minus `signatures`), checks
-/// `signatures.content_hash_sha384` matches, and verifies BOTH `ECDSA P-384` and
-/// `ML-DSA-87` over `justfixit-jfx-v2\n || canonical_bytes`.
-pub fn verify_package_hybrid_v2(
+/// Rejects:
+/// - Any package where `signatures.vendor` and `signatures.platform` both carry
+///   an identical non-empty `key_id`.
+/// - Any v2-bearing package (`signatures.v2`, `signatures.v2_vendor`, or
+///   `signatures.content_hash_sha384`) where `signatures.vendor` and
+///   `signatures.platform` share identical signature bytes (`signature`).
+/// - Any package carrying both `signatures.v2` and `signatures.v2_vendor` where
+///   `key_id`, `p384_sig` bytes, or `ml_dsa_87_sig` bytes are identical.
+pub fn validate_v2_dual_slot_independence(raw: &serde_json::Value) -> Result<(), HybridV2Error> {
+  let Some(sigs) = raw.get("signatures").and_then(|v| v.as_object()) else {
+    return Ok(());
+  };
+  let has_v2 = sigs.contains_key("v2")
+    || sigs.contains_key("v2_vendor")
+    || sigs.contains_key("content_hash_sha384");
+
+  if let (Some(vendor_obj), Some(platform_obj)) = (
+    sigs.get("vendor").and_then(|v| v.as_object()),
+    sigs.get("platform").and_then(|v| v.as_object()),
+  ) {
+    if let (Some(vk), Some(pk)) = (
+      vendor_obj
+        .get("key_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty()),
+      platform_obj
+        .get("key_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty()),
+    ) && vk == pk
+    {
+      return Err(HybridV2Error::InvalidEnvelope(format!(
+        "vendor and platform slots must not share key_id '{vk}'"
+      )));
+    }
+
+    if has_v2
+      && let (Some(vs), Some(ps)) = (
+        vendor_obj
+          .get("signature")
+          .and_then(|v| v.as_str())
+          .map(str::trim)
+          .filter(|s| !s.is_empty()),
+        platform_obj
+          .get("signature")
+          .and_then(|v| v.as_str())
+          .map(str::trim)
+          .filter(|s| !s.is_empty()),
+      )
+      && normalized_hex_sig_bytes(vs) == normalized_hex_sig_bytes(ps)
+    {
+      return Err(HybridV2Error::InvalidEnvelope(
+        "v2 dual-slot package must not share identical vendor and platform signature bytes".into(),
+      ));
+    }
+  }
+
+  if let (Some(v2_val), Some(v2_vendor_val)) = (
+    sigs.get("v2").filter(|v| !v.is_null()),
+    sigs.get("v2_vendor").filter(|v| !v.is_null()),
+  ) {
+    let plat_env: SignatureEnvelopeV2 = serde_json::from_value(v2_val.clone()).map_err(|e| {
+      HybridV2Error::InvalidEnvelope(format!("malformed signatures.v2 envelope: {e}"))
+    })?;
+    let vend_env: SignatureEnvelopeV2 =
+      serde_json::from_value(v2_vendor_val.clone()).map_err(|e| {
+        HybridV2Error::InvalidEnvelope(format!("malformed signatures.v2_vendor envelope: {e}"))
+      })?;
+    if plat_env.key_id == vend_env.key_id {
+      return Err(HybridV2Error::InvalidEnvelope(format!(
+        "v2 dual-slot package must not share identical vendor and platform key_id '{}'",
+        plat_env.key_id
+      )));
+    }
+    if normalized_b64_sig_bytes(&plat_env.p384_sig) == normalized_b64_sig_bytes(&vend_env.p384_sig)
+      || normalized_b64_sig_bytes(&plat_env.ml_dsa_87_sig)
+        == normalized_b64_sig_bytes(&vend_env.ml_dsa_87_sig)
+    {
+      return Err(HybridV2Error::InvalidEnvelope(
+        "v2 dual-slot package must not share identical vendor and platform signature bytes".into(),
+      ));
+    }
+  }
+
+  Ok(())
+}
+
+fn verify_package_sha384_and_extract(
   raw: &serde_json::Value,
-  trusted_keys: &[HybridPublicKeyV2],
-) -> Result<String, HybridV2Error> {
+) -> Result<(Vec<u8>, Signatures), HybridV2Error> {
+  validate_v2_dual_slot_independence(raw)?;
+
   let sigs_val = raw
     .get("signatures")
     .ok_or_else(|| HybridV2Error::InvalidEnvelope("package missing `signatures` block".into()))?;
@@ -700,12 +828,80 @@ pub fn verify_package_hybrid_v2(
     ));
   }
 
+  Ok((canonical_bytes, sigs))
+}
+
+/// Verify a JFX package's hybrid v2 dual signature (`signatures.v2`, and
+/// `signatures.v2_vendor` if present) AND canonical `signatures.content_hash_sha384`
+/// against `trusted_keys`.
+///
+/// Recomputes RFC 8785 (JCS) canonical package bytes (minus `signatures`), checks
+/// `signatures.content_hash_sha384` matches, enforces `vendor != platform`
+/// dual-slot signature and `key_id` independence, and verifies BOTH
+/// `ECDSA P-384` and `ML-DSA-87` over `justfixit-jfx-v2\n || canonical_bytes`.
+pub fn verify_package_hybrid_v2(
+  raw: &serde_json::Value,
+  trusted_keys: &[HybridPublicKeyV2],
+) -> Result<String, HybridV2Error> {
+  let (canonical_bytes, sigs) = verify_package_sha384_and_extract(raw)?;
+
   let envelope = sigs
     .v2
     .as_ref()
     .ok_or_else(|| HybridV2Error::InvalidEnvelope("missing signatures.v2 envelope".into()))?;
 
-  verify_hybrid_v2(HybridDomain::Jfx, &canonical_bytes, envelope, trusted_keys)
+  let platform_key_id =
+    verify_hybrid_v2(HybridDomain::Jfx, &canonical_bytes, envelope, trusted_keys)?;
+
+  if let Some(vendor_env) = sigs.v2_vendor.as_ref() {
+    let _vendor_key_id = verify_hybrid_v2(
+      HybridDomain::Jfx,
+      &canonical_bytes,
+      vendor_env,
+      trusted_keys,
+    )?;
+  }
+
+  Ok(platform_key_id)
+}
+
+/// Verify a JFX package's hybrid v2 signatures using separate per-role trust key lists.
+///
+/// Enforces `fix-packages-platform` (`signatures.v2`) and `fix-packages-vendor`
+/// (`signatures.v2_vendor`, when present), rejecting any key overlap between roles.
+pub fn verify_package_hybrid_v2_with_roles(
+  raw: &serde_json::Value,
+  platform_keys: &[HybridPublicKeyV2],
+  vendor_keys: &[HybridPublicKeyV2],
+) -> Result<String, HybridV2Error> {
+  for pk in platform_keys {
+    for vk in vendor_keys {
+      if pk.key_id == vk.key_id
+        || pk.p384_spki_b64 == vk.p384_spki_b64
+        || pk.ml_dsa_87_pub_b64 == vk.ml_dsa_87_pub_b64
+      {
+        return Err(HybridV2Error::InvalidPublicKey(format!(
+          "fix-packages-platform and fix-packages-vendor must not share key_id or key material ('{}')",
+          pk.key_id
+        )));
+      }
+    }
+  }
+  let (canonical_bytes, sigs) = verify_package_sha384_and_extract(raw)?;
+
+  let envelope = sigs
+    .v2
+    .as_ref()
+    .ok_or_else(|| HybridV2Error::InvalidEnvelope("missing signatures.v2 envelope".into()))?;
+  let platform_key_id =
+    verify_hybrid_v2(HybridDomain::Jfx, &canonical_bytes, envelope, platform_keys)?;
+
+  if let Some(vendor_env) = sigs.v2_vendor.as_ref() {
+    let _vendor_key_id =
+      verify_hybrid_v2(HybridDomain::Jfx, &canonical_bytes, vendor_env, vendor_keys)?;
+  }
+
+  Ok(platform_key_id)
 }
 
 #[cfg(test)]
@@ -1000,5 +1196,104 @@ mod tests {
     assert!(build_security_policy_signed_payload(1, 100, 200, b"a\0b").is_err());
     let oversized = vec![b'a'; MAX_SECURITY_POLICY_BYTES + 1];
     assert!(build_security_policy_signed_payload(1, 100, 200, &oversized).is_err());
+  }
+
+  #[test]
+  fn verify_package_hybrid_v2_enforces_vendor_platform_independence() {
+    let fixture = load_golden();
+    let plat_kp = HybridKeyPairV2::generate("fix-packages-platform-2026").unwrap();
+    let vend_kp = HybridKeyPairV2::generate("fix-packages-vendor-2026").unwrap();
+
+    let body = serde_json::json!({
+      "package_id": "com.justfixit.dual-slot.test",
+      "version": "1.0.0",
+      "jfx_version": "1.0"
+    });
+    let canonical = crate::canonical::canonical_package_bytes(&body).unwrap();
+    let sha256 = crate::canonical::recompute_content_hash(&body).unwrap();
+    let sha384 = crate::canonical::recompute_content_hash_sha384(&body).unwrap();
+    let plat_env = sign_hybrid_v2(HybridDomain::Jfx, &canonical, &plat_kp).unwrap();
+    let vend_env = sign_hybrid_v2(HybridDomain::Jfx, &canonical, &vend_kp).unwrap();
+
+    // 1. Valid independent dual-slot v2 package passes both helpers
+    let mut valid_dual = body;
+    valid_dual.as_object_mut().unwrap().insert(
+      "signatures".into(),
+      serde_json::json!({
+        "platform": { "signer": "platform.justfixit.ai", "signature": "aa".repeat(64) },
+        "vendor": { "signer": "vendor.example.com", "signature": "bb".repeat(64) },
+        "content_hash": sha256,
+        "content_hash_sha384": sha384,
+        "signature_format": "ed25519",
+        "v2": plat_env,
+        "v2_vendor": vend_env,
+      }),
+    );
+    let combined_keys = [plat_kp.public_key().clone(), vend_kp.public_key().clone()];
+    assert_eq!(
+      verify_package_hybrid_v2(&valid_dual, &combined_keys).unwrap(),
+      "fix-packages-platform-2026"
+    );
+    assert_eq!(
+      verify_package_hybrid_v2_with_roles(
+        &valid_dual,
+        std::slice::from_ref(plat_kp.public_key()),
+        std::slice::from_ref(vend_kp.public_key()),
+      )
+      .unwrap(),
+      "fix-packages-platform-2026"
+    );
+
+    // 2. Identical v2 key_id across platform and vendor -> rejected
+    let mut same_key_id = valid_dual.clone();
+    same_key_id["signatures"]["v2_vendor"]["key_id"] = serde_json::json!(plat_env.key_id);
+    assert!(matches!(
+      verify_package_hybrid_v2(&same_key_id, &combined_keys),
+      Err(HybridV2Error::InvalidEnvelope(_))
+    ));
+
+    // 3. Identical v2 p384_sig bytes across platform and vendor -> rejected
+    let mut same_p384 = valid_dual.clone();
+    same_p384["signatures"]["v2_vendor"]["p384_sig"] = serde_json::json!(plat_env.p384_sig);
+    assert!(matches!(
+      verify_package_hybrid_v2(&same_p384, &combined_keys),
+      Err(HybridV2Error::InvalidEnvelope(_))
+    ));
+
+    // 4. Identical v2 ml_dsa_87_sig bytes across platform and vendor -> rejected
+    let mut same_mldsa = valid_dual.clone();
+    same_mldsa["signatures"]["v2_vendor"]["ml_dsa_87_sig"] =
+      serde_json::json!(plat_env.ml_dsa_87_sig);
+    assert!(matches!(
+      verify_package_hybrid_v2(&same_mldsa, &combined_keys),
+      Err(HybridV2Error::InvalidEnvelope(_))
+    ));
+
+    // 5. Identical v1 slot signature bytes on a v2-bearing package -> rejected
+    let mut same_v1_sig = valid_dual.clone();
+    same_v1_sig["signatures"]["vendor"]["signature"] = serde_json::json!("AA".repeat(64));
+    assert!(matches!(
+      verify_package_hybrid_v2(&same_v1_sig, &combined_keys),
+      Err(HybridV2Error::InvalidEnvelope(_))
+    ));
+
+    // 6. Identical v1 slot key_id on a v2-bearing package -> rejected
+    let mut same_v1_key_id = valid_dual;
+    same_v1_key_id["signatures"]["platform"]["key_id"] = serde_json::json!("shared-id");
+    same_v1_key_id["signatures"]["vendor"]["key_id"] = serde_json::json!("shared-id");
+    assert!(matches!(
+      verify_package_hybrid_v2(&same_v1_key_id, &combined_keys),
+      Err(HybridV2Error::InvalidEnvelope(_))
+    ));
+
+    // 7. Overlapping platform_keys and vendor_keys -> rejected fail-closed
+    assert!(matches!(
+      verify_package_hybrid_v2_with_roles(
+        &fixture.jfx_package,
+        std::slice::from_ref(&fixture.public_key),
+        std::slice::from_ref(&fixture.public_key),
+      ),
+      Err(HybridV2Error::InvalidPublicKey(_))
+    ));
   }
 }

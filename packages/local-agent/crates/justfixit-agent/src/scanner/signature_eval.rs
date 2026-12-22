@@ -231,8 +231,26 @@ pub fn resolve_verified_recommended_package(
     };
   }
 
+  // Resolve the active catalog base directory (namespaced under
+  // `<base_dir>/self-hosted/<16-hex>` when self-hosted pinning is active).
+  let effective_base = match crate::cache::resolve_effective_catalog_base_dir(base_dir) {
+    Ok(dir) => dir,
+    Err(err) => {
+      warn!(
+        error = %err,
+        package_id = %pkg_id,
+        "self-hosted catalog configuration invalid while resolving signature recommendation; failing closed"
+      );
+      return ResolvedRecommendedPackage {
+        effective_fix_package_id: None,
+        catalog_verified: false,
+        revoked: true,
+      };
+    }
+  };
+
   // 2. Fail-closed global kill-switch check (revoked packages or corrupt kill_switch.json).
-  let ks = match load_kill_switch(&base_dir.join("cache")) {
+  let ks = match load_kill_switch(&effective_base.join("cache")) {
     Ok(ks) => ks,
     Err(err) => {
       warn!(
@@ -262,7 +280,7 @@ pub fn resolve_verified_recommended_package(
   }
 
   // 3. Explicitly open active PackageCache and fail closed on cache/generation/catalog errors.
-  let cache = match PackageCache::open_active(base_dir) {
+  let cache = match PackageCache::open_active(&effective_base) {
     Ok(cache) => cache,
     Err(CacheError::KillSwitchUnavailable(reason)) => {
       warn!(
@@ -450,6 +468,7 @@ pub fn signature_matches_to_issues(enriched: &[EnrichedSignatureMatch]) -> Vec<I
         format!("pattern:{}", m.matched_pattern),
         format!("indicator:{}", m.matched_indicator),
       ],
+      local_details: Vec::new(),
     })
     .collect()
 }
@@ -510,14 +529,34 @@ pub fn enrich_scan_result_with_signature_packs(
     }
   }
 
+  let effective_base = match crate::cache::resolve_effective_catalog_base_dir(base_dir) {
+    Ok(dir) => dir,
+    Err(err) => {
+      let eval = SignatureEvaluation {
+        status: SignatureEvaluationStatus::FailedClosed,
+        packs_loaded: 0,
+        rules_evaluated: 0,
+        matches: Vec::new(),
+        error: Some(format!("invalid self-hosted catalog configuration: {err}")),
+      };
+      result.checks_run.push(CheckStatusEntry {
+        name: "signature_packs".to_string(),
+        status: "error".to_string(),
+        issues_found: 0,
+        error: eval.error.clone(),
+      });
+      return (eval, Vec::new());
+    }
+  };
+
   let eval = evaluate_active_signature_packs_for_ring(
-    base_dir,
+    &effective_base,
     device_ring,
     trusted_pubkeys_hex,
     &indicators,
   );
   let enriched =
-    enrich_matches_with_catalog_verification(&eval.matches, base_dir, trusted_pubkeys_hex);
+    enrich_matches_with_catalog_verification(&eval.matches, &effective_base, trusted_pubkeys_hex);
 
   let (status_str, err_msg) = match eval.status {
     SignatureEvaluationStatus::Ok => ("ran", None),
@@ -570,14 +609,30 @@ pub fn enrich_diagnose_with_signature_packs(
     }
   }
 
+  let effective_base = match crate::cache::resolve_effective_catalog_base_dir(base_dir) {
+    Ok(dir) => dir,
+    Err(err) => {
+      return (
+        SignatureEvaluation {
+          status: SignatureEvaluationStatus::FailedClosed,
+          packs_loaded: 0,
+          rules_evaluated: 0,
+          matches: Vec::new(),
+          error: Some(format!("invalid self-hosted catalog configuration: {err}")),
+        },
+        Vec::new(),
+      );
+    }
+  };
+
   let eval = evaluate_active_signature_packs_for_ring(
-    base_dir,
+    &effective_base,
     device_ring,
     trusted_pubkeys_hex,
     &indicators,
   );
   let enriched =
-    enrich_matches_with_catalog_verification(&eval.matches, base_dir, trusted_pubkeys_hex);
+    enrich_matches_with_catalog_verification(&eval.matches, &effective_base, trusted_pubkeys_hex);
 
   if !enriched.is_empty() {
     problems.extend(signature_matches_to_diagnose_problems(
@@ -616,7 +671,20 @@ pub fn signature_pack_status_summary(
     });
   }
 
-  match load_active_signature_packs_for_ring(dir, device_ring, trusted_pubkeys_hex) {
+  let effective_dir = match crate::cache::resolve_effective_catalog_base_dir(dir) {
+    Ok(d) => d,
+    Err(err) => {
+      return serde_json::json!({
+        "status": "failed_closed",
+        "packs_loaded": 0,
+        "rules_loaded": 0,
+        "packs": [],
+        "error": format!("invalid self-hosted catalog configuration: {err}"),
+      });
+    }
+  };
+
+  match load_active_signature_packs_for_ring(&effective_dir, device_ring, trusted_pubkeys_hex) {
     Ok(packs) => {
       let rules_loaded: usize = packs.iter().map(|p| p.rules.len()).sum();
       let pack_summaries: Vec<serde_json::Value> = packs
@@ -830,6 +898,7 @@ mod tests {
           "https://sub.search.myway.com/web".into(),
           "https://notsearch.myway.com/safe".into(),
         ],
+        local_details: Vec::new(),
       }],
       checks_run: vec![],
       scan_duration_ms: 10,

@@ -265,3 +265,40 @@ fn jfx_validate_deduplicates_declared_platforms_in_order() {
     "duplicate platform entries must be deduplicated; got errors: {errs:?}"
   );
 }
+
+#[test]
+fn jfx_validate_rejects_duplicate_object_keys_in_unsigned_and_signed_modes() {
+  let root = repo_root();
+  let pub_key = root.join("config/trust/jfx-production-public-key.hex");
+  let tmp = tempfile::tempdir().unwrap();
+  let dup_pkg = tmp.path().join("dup-keys.jfx");
+  std::fs::write(
+    &dup_pkg,
+    r#"{"package_id":"com.test.dup","version":"1.0.0","jfx_version":"1.0","execution":{"steps":[]},"\u0065xecution":{"steps":[]}}"#,
+  )
+  .unwrap();
+
+  for extra_args in [
+    vec!["--unsigned"],
+    vec!["--public-key", pub_key.to_str().unwrap()],
+  ] {
+    let out = Command::new(env!("CARGO_BIN_EXE_jfx-validate"))
+      .arg(&dup_pkg)
+      .args(extra_args)
+      .arg("--format")
+      .arg("json")
+      .output()
+      .expect("run jfx-validate on duplicate key json");
+    assert_eq!(out.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON output");
+    assert_eq!(json["failed"], 1);
+    let errs = json["results"][0]["errors"].as_array().unwrap();
+    assert!(
+      errs
+        .iter()
+        .filter_map(|e| e.as_str())
+        .any(|s| s.contains("duplicate object key")),
+      "expected duplicate object key error, got: {errs:?}"
+    );
+  }
+}

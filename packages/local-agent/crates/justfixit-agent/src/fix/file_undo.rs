@@ -83,7 +83,17 @@ pub fn suffix_under_root<'a>(path: &'a str, root: &str, case_insensitive: bool) 
   let head = path.get(..root.len())?;
   let tail = path.get(root.len()..)?;
   let same = if case_insensitive {
-    head.eq_ignore_ascii_case(root)
+    head.len() == root.len()
+      && head.bytes().zip(root.bytes()).all(|(a, b)| {
+        let norm = |c: u8| {
+          if c == b'\\' {
+            b'/'
+          } else {
+            c.to_ascii_lowercase()
+          }
+        };
+        norm(a) == norm(b)
+      })
   } else {
     head == root
   };
@@ -243,8 +253,17 @@ pub fn backup_fix_targets(
       format!("{t} is outside your user folder, so no safety backup can be made for it")
     })?;
     // Re-anchor on `root` so the backup keys match the session root exactly
-    // (a Windows path may differ from the profile path only in letter case).
-    let p = format!("{}{}", root.trim_end_matches(['/', '\\']), suffix);
+    // (a Windows path may differ from the profile path in letter case or slash direction).
+    let normalized_suffix = if case_insensitive {
+      suffix.replace('/', "\\")
+    } else {
+      suffix.to_string()
+    };
+    let p = format!(
+      "{}{}",
+      root.trim_end_matches(['/', '\\']),
+      normalized_suffix
+    );
     verify_target_confined_to_home(home, Path::new(&p))?;
     if !resolved.contains(&p) {
       resolved.push(p);

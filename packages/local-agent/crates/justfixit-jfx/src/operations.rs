@@ -377,13 +377,59 @@ pub fn is_read_only(op: &JfxOperation) -> bool {
   operation_category(op) == "diagnostic"
 }
 
+/// Returns true if a `RUN_SYSTEM_TOOL` invocation is a strictly idempotent
+/// read-only scan or self-healing repair command that does not require a
+/// separate restorative rollback step under VAL-02:
+///   - `sfc /scannow`, `sfc /verifyonly`
+///   - `dism /Online /Cleanup-Image /CheckHealth|/ScanHealth|/RestoreHealth`
+///   - `chkdsk [drive:] /scan [read-only display flags]` (never `/f`, `/r`, `/x`, `/spotfix`)
+///   - `ipconfig /flushdns`
+///
+/// All other `RUN_SYSTEM_TOOL` invocations fail closed as destructive.
+pub fn is_idempotent_system_tool(tool: &str, args: &[String]) -> bool {
+  let trimmed = tool.trim().to_ascii_lowercase();
+  let canonical = trimmed.strip_suffix(".exe").unwrap_or(&trimmed);
+  let expanded: Vec<String> = args
+    .iter()
+    .flat_map(|arg| arg.split_whitespace())
+    .map(str::to_ascii_lowercase)
+    .collect();
+  let refs: Vec<&str> = expanded.iter().map(String::as_str).collect();
+
+  match canonical {
+    "sfc" => matches!(refs.as_slice(), ["/scannow" | "/verifyonly"]),
+    "dism" => matches!(
+      refs.as_slice(),
+      [
+        "/online",
+        "/cleanup-image",
+        "/checkhealth" | "/scanhealth" | "/restorehealth"
+      ]
+    ),
+    "chkdsk" => {
+      let has_scan = refs.contains(&"/scan");
+      let has_mutating = refs
+        .iter()
+        .any(|a| matches!(*a, "/f" | "/r" | "/x" | "/spotfix"));
+      let all_safe = refs.iter().all(|a| {
+        matches!(*a, "/scan" | "/v" | "/i" | "/c" | "/b" | "/perf")
+          || (a.len() == 2 && a.as_bytes()[0].is_ascii_alphabetic() && a.as_bytes()[1] == b':')
+      });
+      has_scan && !has_mutating && all_safe
+    }
+    "ipconfig" => matches!(refs.as_slice(), ["/flushdns"]),
+    _ => false,
+  }
+}
+
 /// Returns true if the operation mutates persistent system state in a way
 /// that requires a rollback path to be recoverable.
 ///
 /// Destructive operations include:
 /// - All `file`, `registry`, `software`, and `system` category operations
 ///   (altering on-disk data, the Windows registry, installed packages, or
-///   running system tools / rebooting).
+///   running system tools / rebooting), EXCEPT strictly idempotent scan/repair
+///   `RUN_SYSTEM_TOOL` commands (`is_idempotent_system_tool`).
 /// - Persistent state-changing service and network operations:
 ///   `STOP_SERVICE`, `DISABLE_SERVICE`, and `SET_DNS_SERVER`.
 ///
@@ -396,6 +442,9 @@ pub fn is_read_only(op: &JfxOperation) -> bool {
 /// require restorative rollback coverage whenever a package performs a
 /// destructive operation.
 pub fn is_destructive(op: &JfxOperation) -> bool {
+  if let JfxOperation::RunSystemTool { tool, args } = op {
+    return !is_idempotent_system_tool(tool, args);
+  }
   matches!(
     operation_category(op),
     "file" | "registry" | "software" | "system"
@@ -744,5 +793,46 @@ mod tests {
     assert!(!is_destructive(&JfxOperation::KillProcess {
       name: "chrome".into()
     }));
+
+    // Idempotent scan/repair RUN_SYSTEM_TOOL invocations are non-destructive for VAL-02.
+    for (tool, args) in [
+      ("sfc", vec!["/scannow"]),
+      ("sfc", vec!["/verifyonly"]),
+      ("dism", vec!["/Online", "/Cleanup-Image", "/CheckHealth"]),
+      ("dism", vec!["/Online", "/Cleanup-Image", "/ScanHealth"]),
+      ("dism", vec!["/Online", "/Cleanup-Image", "/RestoreHealth"]),
+      ("chkdsk", vec!["/scan"]),
+      ("chkdsk", vec!["C:", "/scan"]),
+      ("ipconfig", vec!["/flushdns"]),
+    ] {
+      assert!(
+        !is_destructive(&JfxOperation::RunSystemTool {
+          tool: tool.into(),
+          args: args.into_iter().map(str::to_string).collect(),
+        }),
+        "expected idempotent RUN_SYSTEM_TOOL {tool} to be non-destructive"
+      );
+    }
+
+    // Mutating RUN_SYSTEM_TOOL invocations remain destructive (fail-closed).
+    for (tool, args) in [
+      (
+        "dism",
+        vec!["/Online", "/Cleanup-Image", "/StartComponentCleanup"],
+      ),
+      ("chkdsk", vec!["C:", "/f"]),
+      ("chkdsk", vec!["/scan", "/spotfix"]),
+      ("ipconfig", vec!["/release"]),
+      ("netsh", vec!["winsock", "reset"]),
+      ("cleanmgr", vec!["/d", "C:"]),
+    ] {
+      assert!(
+        is_destructive(&JfxOperation::RunSystemTool {
+          tool: tool.into(),
+          args: args.into_iter().map(str::to_string).collect(),
+        }),
+        "expected mutating RUN_SYSTEM_TOOL {tool} to be destructive"
+      );
+    }
   }
 }

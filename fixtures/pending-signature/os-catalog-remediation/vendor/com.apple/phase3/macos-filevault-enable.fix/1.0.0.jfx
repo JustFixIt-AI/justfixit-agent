@@ -1,0 +1,108 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.security.enable-filevault",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Audit FileVault Disk Encryption Status",
+    "description": "Report-only audit of macOS FileVault AES-256 disk encryption status (via fdesetup status) and root APFS volume metadata (via diskutil info /). Enabling FileVault requires interactive user password and recovery-key confirmation in System Settings, so this package makes no disk changes and reports guided instructions.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "security",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "filevault",
+      "encryption",
+      "security",
+      "disk",
+      "privacy",
+      "audit",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_FILE exists '/Library/Preferences/com.apple.fdesetup.plist' == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting read-only FileVault disk encryption audit'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Checking FileVault status via fdesetup'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'fdesetup' 'status'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Inspecting root volume filesystem metadata'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "RUN_SYSTEM_TOOL 'diskutil' 'info /'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 5,
+        "op": "LOG 'If FileVault is Off, enable it in: System Settings > Privacy & Security > FileVault > Turn On, and store your recovery key safely.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'FileVault audit complete (report-only; no system settings modified).'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_SYSTEM_TOOL 'fdesetup' 'status'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete: FileVault audit is read-only and made no changes.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists '/System/Library/CoreServices/SystemVersion.plist' == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE exists '/System/Library/CoreServices/SystemVersion.plist' == true",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 3
+  }
+}

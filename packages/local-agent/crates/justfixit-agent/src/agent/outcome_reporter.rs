@@ -108,35 +108,136 @@ impl OutcomeReporter {
   ///
   /// | Env var | Default | Purpose |
   /// |---------|---------|---------|
-  /// | `JUSTFIXIT_API_URL` | `https://api.justfixit.ai` | Cloud API base URL |
+  /// | `JUSTFIXIT_API_URL` | (none; explicit `JUSTFIXIT_USE_HOSTED_API=1` opts in) | Cloud API base URL |
   /// | `JUSTFIXIT_API_KEY` | (none) | Bearer token for auth |
   /// | `JUSTFIXIT_FEEDBACK_ENABLED` | `false` | Kill switch — OFF by default |
+  /// | `JUSTFIXIT_LOCAL_ONLY` | `false` | Zero-egress local-only mode |
   pub fn from_env() -> Self {
-    let api_url =
-      std::env::var("JUSTFIXIT_API_URL").unwrap_or_else(|_| "https://api.justfixit.ai".into());
-    let api_key = std::env::var("JUSTFIXIT_API_KEY")
+    let local_only_env = std::env::var("JUSTFIXIT_LOCAL_ONLY").ok();
+    let local_only = crate::mcp::server::is_truthy_env_flag(local_only_env.as_deref());
+    let api_url_env = std::env::var("JUSTFIXIT_API_URL").ok();
+    let use_hosted_env = std::env::var("JUSTFIXIT_USE_HOSTED_API").ok();
+    let api_key = std::env::var("JUSTFIXIT_API_KEY").ok();
+    let feedback_enabled = std::env::var("JUSTFIXIT_FEEDBACK_ENABLED")
+      .map(|v| v == "true" || v == "1")
+      .unwrap_or(false);
+    let resolved_url = crate::mcp::server::resolve_mcp_api_url(
+      api_url_env.as_deref(),
+      local_only,
+      crate::mcp::server::is_truthy_env_flag(use_hosted_env.as_deref()),
+    )
+    .ok()
+    .flatten();
+    let telemetry_enabled = crate::logging::otel::is_telemetry_enabled() && feedback_enabled;
+    Self::from_gated_config(
+      resolved_url.as_deref(),
+      api_key.as_deref(),
+      local_only,
+      telemetry_enabled,
+      None,
+    )
+  }
+
+  /// Create a reporter from runtime environment + `settings.json` strictly gated
+  /// on `!local_only && telemetry_enabled && api_url.is_some()`, without
+  /// requiring the legacy `JUSTFIXIT_FEEDBACK_ENABLED` opt-in when telemetry
+  /// itself is enabled.
+  ///
+  /// When `base_dir` is `Some`, reads `settings.json` and `installation_id`
+  /// exclusively from `base_dir` (isolating tests from `$HOME`).
+  pub fn from_runtime_env(base_dir: Option<&Path>) -> Self {
+    let local_only_env = std::env::var("JUSTFIXIT_LOCAL_ONLY").ok();
+    let jfx_telemetry_env = std::env::var("JUSTFIXIT_TELEMETRY").ok();
+    let dnt_env = std::env::var("DO_NOT_TRACK").ok();
+    let effective_base = base_dir
+      .map(PathBuf::from)
+      .or_else(|| dirs::home_dir().map(|h| h.join(".justfixit")));
+    let settings_path = effective_base.as_ref().map(|d| d.join("settings.json"));
+    let settings_json = settings_path
+      .as_deref()
+      .and_then(crate::privacy::read_settings_bounded_no_follow);
+    let local_only = crate::privacy::is_local_only_active_with(
+      local_only_env.as_deref(),
+      settings_path.as_deref(),
+    );
+    let telemetry_enabled = !local_only
+      && crate::logging::otel::evaluate_telemetry_opt_in_with_local_only(
+        jfx_telemetry_env.as_deref(),
+        dnt_env.as_deref(),
+        local_only_env.as_deref(),
+        settings_json.as_deref(),
+      );
+    let api_url_env = std::env::var("REPAIR_API_URL")
       .ok()
-      .map(SecretString::from);
-    let enabled = crate::logging::otel::is_telemetry_enabled()
-      && std::env::var("JUSTFIXIT_FEEDBACK_ENABLED")
-        .map(|v| v == "true" || v == "1")
-        .unwrap_or(false);
+      .or_else(|| std::env::var("JUSTFIXIT_API_URL").ok());
+    let use_hosted_env = std::env::var("JUSTFIXIT_USE_HOSTED_API").ok();
+    let resolved_url = crate::mcp::server::resolve_mcp_api_url(
+      api_url_env.as_deref(),
+      local_only,
+      crate::mcp::server::is_truthy_env_flag(use_hosted_env.as_deref()),
+    )
+    .ok()
+    .flatten();
+    let runtime_key = crate::routing::live::current_cloud_auth_token_exposed();
+    let env_key = std::env::var("JUSTFIXIT_API_KEY")
+      .ok()
+      .or_else(|| std::env::var("REPAIR_API_KEY").ok());
+    let api_key = runtime_key.or(env_key);
+    Self::from_gated_config(
+      resolved_url.as_deref(),
+      api_key.as_deref(),
+      local_only,
+      telemetry_enabled,
+      base_dir,
+    )
+  }
 
-    let base_dir = dirs::home_dir()
-      .unwrap_or_else(|| PathBuf::from("."))
-      .join(".justfixit");
-    let installation_id = get_or_create_installation_id(&base_dir);
+  /// Construct a reporter strictly gated on
+  /// `!local_only && telemetry_enabled && api_url.is_some()`.
+  ///
+  /// Invalid URLs fail closed (`enabled = false`). When disabled, no
+  /// `installation_id` file is created on disk and `report()` performs zero I/O.
+  pub fn from_gated_config(
+    api_url: Option<&str>,
+    api_key: Option<&str>,
+    local_only: bool,
+    telemetry_enabled: bool,
+    base_dir: Option<&Path>,
+  ) -> Self {
+    let valid_url = if !local_only && telemetry_enabled {
+      api_url
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .and_then(|u| crate::mcp::server::validate_api_url(u).ok())
+    } else {
+      None
+    };
+    let enabled = !local_only && telemetry_enabled && valid_url.is_some();
+    let installation_id = if enabled {
+      let dir = base_dir.map(PathBuf::from).unwrap_or_else(|| {
+        dirs::home_dir()
+          .unwrap_or_else(|| PathBuf::from("."))
+          .join(".justfixit")
+      });
+      get_or_create_installation_id(&dir)
+    } else {
+      String::new()
+    };
+    let clean_key = api_key
+      .map(str::trim)
+      .filter(|k| !k.is_empty())
+      .map(|k| SecretString::from(k.to_string()));
 
-    info!(
-        enabled,
-        api_url = %api_url,
-        has_key = api_key.is_some(),
-        "outcome reporter initialized"
+    debug!(
+      enabled,
+      has_url = valid_url.is_some(),
+      has_key = clean_key.is_some(),
+      "gated outcome reporter configured"
     );
 
     Self {
-      api_url,
-      api_key,
+      api_url: valid_url.unwrap_or_default(),
+      api_key: clean_key,
       installation_id,
       enabled,
       client: build_outcome_http_client(),
@@ -171,13 +272,40 @@ impl OutcomeReporter {
     let duration_ms = (fix_result.completed_at - fix_result.started_at)
       .num_milliseconds()
       .max(0) as u64;
+    self.build_outcome_from_parts(
+      &fix_result.status,
+      fix_result.rolled_back,
+      duration_ms,
+      health_after - health_before,
+      problem_sig,
+      fix_package_content,
+    )
+  }
 
+  /// Build an anonymized outcome record from individual execution fields.
+  ///
+  /// Useful for paths (such as IPC `FixRun`) that do not carry a full
+  /// [`ExecutionOutcome`] struct.
+  pub fn build_outcome_from_parts(
+    &self,
+    status: &ExecutionStatus,
+    rolled_back: bool,
+    duration_ms: u64,
+    health_delta: f64,
+    problem_sig: &str,
+    fix_package_content: &str,
+  ) -> OutcomeRecord {
+    let safe_delta = if health_delta.is_finite() {
+      health_delta.clamp(-100.0, 100.0)
+    } else {
+      0.0
+    };
     OutcomeRecord {
       problem_signature_hash: hash_identifier(problem_sig),
       fix_package_hash: hash_identifier(fix_package_content),
-      outcome_code: OutcomeCode::from_execution_status(&fix_result.status, fix_result.rolled_back),
-      duration_ms,
-      health_delta_score: health_after - health_before,
+      outcome_code: OutcomeCode::from_execution_status(status, rolled_back),
+      duration_ms: duration_ms.min(3_600_000),
+      health_delta_score: safe_delta,
       agent_version: env!("CARGO_PKG_VERSION").to_string(),
       os_family: OsFamily::current(),
       timestamp: chrono::Utc::now().to_rfc3339(),
@@ -190,12 +318,12 @@ impl OutcomeReporter {
   /// Errors are logged but never propagated — the agent must not crash
   /// because telemetry reporting failed.
   pub async fn report(&self, outcome: OutcomeRecord) -> Result<(), ReportError> {
-    if !self.enabled {
+    if !self.enabled || self.api_url.trim().is_empty() {
       debug!("outcome reporting disabled, skipping");
       return Ok(());
     }
 
-    let url = format!("{}/api/v1/outcomes", self.api_url);
+    let url = format!("{}/api/v1/outcomes", self.api_url.trim_end_matches('/'));
     debug!(url = %url, "sending outcome report");
 
     let mut req = self
@@ -277,8 +405,8 @@ pub fn hash_identifier(value: &str) -> String {
 pub fn get_or_create_installation_id(base_dir: &Path) -> String {
   let id_path = base_dir.join("installation_id");
 
-  // Try to read existing
-  if let Ok(contents) = std::fs::read_to_string(&id_path) {
+  // Try to read existing (bounded + O_NOFOLLOW; refuse symlinked files)
+  if let Some(contents) = crate::privacy::read_settings_bounded_no_follow(&id_path) {
     let trimmed = contents.trim().to_string();
     if uuid::Uuid::parse_str(&trimmed).is_ok() {
       debug!(id = %trimmed, "loaded existing installation ID");
@@ -290,9 +418,13 @@ pub fn get_or_create_installation_id(base_dir: &Path) -> String {
   // Generate new
   let new_id = uuid::Uuid::new_v4().to_string();
 
-  // Best-effort persist
+  // Best-effort persist (never write through a symlink)
   if let Err(e) = std::fs::create_dir_all(base_dir) {
     warn!(error = %e, "could not create justfixit config dir");
+    return new_id;
+  }
+  if std::fs::symlink_metadata(&id_path).is_ok_and(|m| m.file_type().is_symlink()) {
+    warn!(path = %id_path.display(), "refusing to overwrite symlinked installation_id");
     return new_id;
   }
   if let Err(e) = std::fs::write(&id_path, &new_id) {
@@ -541,5 +673,110 @@ mod tests {
 
     let result = reporter.report(record).await;
     assert!(result.is_ok(), "disabled reporter should succeed (no-op)");
+  }
+
+  #[tokio::test]
+  async fn gated_config_enforces_local_only_telemetry_and_api_url() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let base = tmp.path().join(".justfixit");
+
+    // 1. local_only = true disables even when telemetry_enabled = true and api_url is Some
+    let r_local = OutcomeReporter::from_gated_config(
+      Some("http://127.0.0.1:1"),
+      Some("tok"),
+      true,
+      true,
+      Some(&base),
+    );
+    assert!(!r_local.is_enabled());
+    assert_eq!(r_local.installation_id(), "");
+
+    // 2. telemetry_enabled = false disables even when !local_only and api_url is Some
+    let r_no_tel = OutcomeReporter::from_gated_config(
+      Some("http://127.0.0.1:1"),
+      Some("tok"),
+      false,
+      false,
+      Some(&base),
+    );
+    assert!(!r_no_tel.is_enabled());
+
+    // 3. api_url = None disables even when !local_only and telemetry_enabled = true
+    let r_no_url = OutcomeReporter::from_gated_config(None, Some("tok"), false, true, Some(&base));
+    assert!(!r_no_url.is_enabled());
+
+    // 4. Invalid/non-https off-loopback URL fails closed
+    let r_bad_url = OutcomeReporter::from_gated_config(
+      Some("http://evil.example.com"),
+      Some("tok"),
+      false,
+      true,
+      Some(&base),
+    );
+    assert!(!r_bad_url.is_enabled());
+    assert!(
+      !base.join("installation_id").exists(),
+      "disabled gated configs must not touch installation_id on disk"
+    );
+
+    // 5. All three gates satisfied -> enabled and persists installation_id in isolated base_dir
+    let r_ok = OutcomeReporter::from_gated_config(
+      Some("http://127.0.0.1:8080/"),
+      Some("tok"),
+      false,
+      true,
+      Some(&base),
+    );
+    assert!(r_ok.is_enabled());
+    assert!(uuid::Uuid::parse_str(r_ok.installation_id()).is_ok());
+    assert!(base.join("installation_id").exists());
+  }
+
+  #[tokio::test]
+  async fn gated_config_transmits_anonymized_outcome_when_enabled() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let base = tmp.path().join(".justfixit");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+      let (mut stream, _) = listener.accept().await.unwrap();
+      let mut buf = vec![0u8; 8192];
+      let n = stream.read(&mut buf).await.unwrap();
+      let req = String::from_utf8_lossy(&buf[..n]).to_string();
+      let resp = "HTTP/1.1 201 Created\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+      let _ = stream.write_all(resp.as_bytes()).await;
+      req
+    });
+
+    let reporter = OutcomeReporter::from_gated_config(
+      Some(&format!("http://{addr}")),
+      Some("test-bearer-tok"),
+      false,
+      true,
+      Some(&base),
+    );
+    let outcome = sample_outcome();
+    let record = reporter.build_outcome(
+      &outcome,
+      60.0,
+      90.0,
+      "/Users/alice/private-path",
+      "com.test.fix",
+    );
+    reporter.report(record).await.unwrap();
+
+    let raw_req = server.await.unwrap();
+    assert!(raw_req.starts_with("POST /api/v1/outcomes "));
+    assert!(
+      raw_req
+        .to_ascii_lowercase()
+        .contains("authorization: bearer test-bearer-tok")
+    );
+    assert!(!raw_req.contains("/Users/alice"));
+    assert!(!raw_req.contains("com.test.fix"));
   }
 }

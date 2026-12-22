@@ -28,9 +28,9 @@ use super::resilience::{
   is_signature_pack_revoked, load_kill_switch, load_or_create_device_id, load_verified_with_policy,
   purge_revoked_signature_packs, read_regular_file_if_present,
   read_reusable_signature_pack_with_policy, resolve_active_cache_dir, resolve_active_index_path,
-  save_kill_switch, save_reused_signature_pack, save_verified_signature_pack_with_policy,
-  should_accept_rollout, validate_catalog_freshness_and_sequence,
-  verify_catalog_signature_with_policy,
+  resolve_effective_self_hosted_catalog_with_policy, save_kill_switch, save_reused_signature_pack,
+  save_verified_signature_pack_with_policy, self_hosted_cache_base_dir, should_accept_rollout,
+  validate_catalog_freshness_and_sequence, verify_catalog_signature_with_policy,
 };
 use super::sync::{CatalogSync, SyncError, SyncReport};
 use justfixit_jfx::{HybridPublicKeyV2, SignatureVerificationPolicy};
@@ -80,24 +80,191 @@ pub const CATALOG_BASE_FILE: &str = "catalog-base-url";
 /// Maximum accepted byte length of `catalog-base-url` read from disk.
 const MAX_CATALOG_BASE_FILE_BYTES: u64 = 2048;
 
+/// Environment variable pointing to a local signed starter catalog directory
+/// containing `catalog.json`, detached signature sidecars (`catalog.json.sig`
+/// and/or `catalog.json.sig.v2` / `catalog.json.sig.v2.json`), and
+/// `packages/<id>/<version>.jfx`.
+pub const LOCAL_CATALOG_DIR_ENV: &str = "JUSTFIXIT_LOCAL_CATALOG_DIR";
+
+/// Maximum local `catalog.json` file size accepted during offline seeding (16 MiB).
+const MAX_LOCAL_CATALOG_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Maximum local `.jfx` package file size accepted during offline seeding (16 MiB).
+const MAX_LOCAL_PACKAGE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Maximum local detached Ed25519 signature sidecar size (1 KiB).
+const MAX_LOCAL_SIG_V1_BYTES: u64 = 1024;
+
+fn is_real_non_symlink_dir(path: &Path) -> bool {
+  std::fs::symlink_metadata(path)
+    .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
+}
+
+fn is_macos_app_bundle_exe_dir(exe_dir: &Path) -> bool {
+  let Some(dir_name) = exe_dir.file_name().and_then(|n| n.to_str()) else {
+    return false;
+  };
+  if !matches!(dir_name, "MacOS" | "Helpers") {
+    return false;
+  }
+  let Some(contents_dir) = exe_dir.parent() else {
+    return false;
+  };
+  if contents_dir.file_name().and_then(|n| n.to_str()) != Some("Contents") {
+    return false;
+  }
+  let Some(bundle_dir) = contents_dir.parent() else {
+    return false;
+  };
+  bundle_dir
+    .file_name()
+    .and_then(|n| n.to_str())
+    .is_some_and(|n| n.ends_with(".app"))
+    && is_real_non_symlink_dir(exe_dir)
+    && is_real_non_symlink_dir(contents_dir)
+    && is_real_non_symlink_dir(bundle_dir)
+}
+
+/// Resolve a local signed starter catalog directory for offline / `local_only`
+/// mode or fresh-install startup seeding.
+///
+/// Resolution order:
+/// 1. `JUSTFIXIT_LOCAL_CATALOG_DIR` environment variable (when non-empty).
+/// 2. `<exe_dir>/catalog` next to the running binary.
+/// 3. `<exe_dir>/../Resources/catalog` inside a macOS `.app` bundle
+///    (`*.app/Contents/MacOS` or `*.app/Contents/Helpers`).
+///
+/// Returns `None` if no candidate directory exists or if a candidate is a
+/// symlink or non-directory (fail-closed).
+pub fn resolve_local_catalog_dir() -> Option<PathBuf> {
+  let env_override = std::env::var(LOCAL_CATALOG_DIR_ENV).ok();
+  let exe_dir = std::env::current_exe()
+    .ok()
+    .and_then(|p| p.parent().map(Path::to_path_buf));
+  resolve_local_catalog_dir_from(env_override.as_deref(), exe_dir.as_deref())
+}
+
+/// Pure core of [`resolve_local_catalog_dir`], for deterministic unit testing.
+///
+/// If `env_override` is explicitly set (non-empty) to a missing, non-directory,
+/// or symlinked path, logs a warning and fails closed (`None`) rather than
+/// silently falling back to `<exe_dir>/catalog` or `../Resources/catalog`.
+pub fn resolve_local_catalog_dir_from(
+  env_override: Option<&str>,
+  exe_dir: Option<&Path>,
+) -> Option<PathBuf> {
+  if let Some(raw) = env_override.map(str::trim).filter(|s| !s.is_empty()) {
+    let candidate = PathBuf::from(raw);
+    if is_real_non_symlink_dir(&candidate) {
+      return Some(candidate);
+    }
+    warn!(
+      path = %candidate.display(),
+      "ignoring missing, non-directory, or symlinked local catalog directory override"
+    );
+    return None;
+  }
+  if let Some(dir) = exe_dir {
+    let candidate = dir.join("catalog");
+    if is_real_non_symlink_dir(&candidate) {
+      return Some(candidate);
+    }
+    if is_macos_app_bundle_exe_dir(dir)
+      && let Some(contents_dir) = dir.parent()
+    {
+      let resources_dir = contents_dir.join("Resources");
+      let bundle_catalog = resources_dir.join("catalog");
+      if is_real_non_symlink_dir(&resources_dir) && is_real_non_symlink_dir(&bundle_catalog) {
+        return Some(bundle_catalog);
+      }
+    }
+  }
+  None
+}
+
+/// Resolved catalog source target for [`SyncService`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedCatalogTarget {
+  /// Standard official JustFixIt catalog (uses compiled-in/rotated official trust anchor).
+  Official { catalog_url: String },
+  /// Explicit paired self-hosted catalog opt-in (`self_hosted_catalog_url` +
+  /// `self_hosted_public_key` in admin-owned `catalog-policy.json` for release,
+  /// or paired `JUSTFIXIT_SELF_HOSTED_*` env vars in debug/test) with trust
+  /// pinned exclusively to `config.public_key_hex`.
+  SelfHosted(justfixit_jfx::SelfHostedCatalogConfig),
+}
+
+/// Resolve the cloud catalog target against a validated [`CatalogPolicyConfig`]
+/// (official vs self-hosted pin).
+///
+/// **Fail-closed invariant:**
+/// - In release builds, self-hosted pins come exclusively from the root/admin-owned
+///   `catalog-policy.json`; unprivileged `JUSTFIXIT_SELF_HOSTED_*` env vars without
+///   a matching admin policy pin fail closed with an error (never trusting env and
+///   never silently falling back to the official catalog).
+/// - In debug/test builds, paired `JUSTFIXIT_SELF_HOSTED_*` env vars are accepted
+///   as a dev convenience and still fail closed if half-configured or malformed.
+pub fn resolve_catalog_target_with_policy(
+  policy: &CatalogPolicyConfig,
+) -> Result<ResolvedCatalogTarget, String> {
+  let home = dirs::home_dir().map(|h| h.join(".justfixit"));
+  let self_hosted = resolve_effective_self_hosted_catalog_with_policy(policy)?;
+  Ok(resolve_catalog_target_from(
+    self_hosted,
+    std::env::var("JUSTFIXIT_CATALOG_URL").ok().as_deref(),
+    home.as_deref(),
+  ))
+}
+
+/// Resolve the cloud catalog target by loading the system [`CatalogPolicyConfig`]
+/// (ignoring untrusted paths without DoS while failing closed on malformed
+/// admin-owned policies).
+pub fn resolve_catalog_target() -> Result<ResolvedCatalogTarget, String> {
+  let home = dirs::home_dir().map(|h| h.join(".justfixit"));
+  let self_hosted = super::resilience::resolve_effective_self_hosted_catalog()?;
+  Ok(resolve_catalog_target_from(
+    self_hosted,
+    std::env::var("JUSTFIXIT_CATALOG_URL").ok().as_deref(),
+    home.as_deref(),
+  ))
+}
+
+/// Pure core of [`resolve_catalog_target`], for deterministic tests.
+pub fn resolve_catalog_target_from(
+  self_hosted: Option<justfixit_jfx::SelfHostedCatalogConfig>,
+  env_override: Option<&str>,
+  data_dir: Option<&Path>,
+) -> ResolvedCatalogTarget {
+  if let Some(cfg) = self_hosted {
+    return ResolvedCatalogTarget::SelfHosted(cfg);
+  }
+  ResolvedCatalogTarget::Official {
+    catalog_url: resolve_catalog_url_from(env_override, data_dir),
+  }
+}
+
 /// Resolve the cloud catalog base URL the agent syncs FROM.
 ///
 /// `cache/sync.rs` appends `/catalog.json` and `/packages/{id}/{ver}.jfx`, so
 /// this must be the catalog's DIRECTORY on the update CDN. Order:
-///   1. `JUSTFIXIT_CATALOG_URL` (explicit override; the desktop sets it)
-///   2. `~/.justfixit/catalog-base-url` (written by the desktop bootstrap)
-///   3. [`DEFAULT_CATALOG_BASE`]
-///
-/// Before 0.1.3 the fallback was `{JUSTFIXIT_API_URL}/api/v1/packages`. The
-/// desktop always sets `JUSTFIXIT_API_URL`, and that endpoint needs auth the
-/// agent doesn't have, so every install polled a 401 and never synced a
-/// package.
+///   1. Paired `JUSTFIXIT_SELF_HOSTED_CATALOG_URL` + `JUSTFIXIT_SELF_HOSTED_PUBLIC_KEY`
+///      (fails closed returning `None` if half-configured or malformed; never
+///      silently falls back to the official catalog)
+///   2. `JUSTFIXIT_CATALOG_URL` (explicit override; the desktop sets it)
+///   3. `~/.justfixit/catalog-base-url` (written by the desktop bootstrap)
+///   4. [`DEFAULT_CATALOG_BASE`]
 pub fn resolve_catalog_url() -> Option<String> {
-  let home = dirs::home_dir().map(|h| h.join(".justfixit"));
-  Some(resolve_catalog_url_from(
-    std::env::var("JUSTFIXIT_CATALOG_URL").ok().as_deref(),
-    home.as_deref(),
-  ))
+  match resolve_catalog_target() {
+    Ok(ResolvedCatalogTarget::SelfHosted(cfg)) => Some(cfg.catalog_url),
+    Ok(ResolvedCatalogTarget::Official { catalog_url }) => Some(catalog_url),
+    Err(e) => {
+      tracing::error!(
+        error = %e,
+        "invalid self-hosted catalog configuration; refusing to fall back to official catalog"
+      );
+      None
+    }
+  }
 }
 
 fn normalize_base(url: &str) -> Option<String> {
@@ -141,6 +308,7 @@ pub struct SyncService {
   cache_base_dir: PathBuf,
   index_path: PathBuf,
   catalog_url: String,
+  self_hosted_pinned: Option<justfixit_jfx::SelfHostedCatalogConfig>,
   trusted_pubkey_hex: Option<String>,
   additional_pubkeys_hex: Vec<String>,
   trusted_hybrid_v2_keys: Vec<HybridPublicKeyV2>,
@@ -189,6 +357,7 @@ impl SyncService {
       cache_base_dir: cache_base_dir.to_path_buf(),
       index_path: index_path.to_path_buf(),
       catalog_url: catalog_url.to_string(),
+      self_hosted_pinned: None,
       trusted_pubkey_hex,
       additional_pubkeys_hex: Vec::new(),
       trusted_hybrid_v2_keys: Vec::new(),
@@ -201,22 +370,69 @@ impl SyncService {
     }
   }
 
+  /// Construct a sync service pinned exclusively to a validated self-hosted
+  /// catalog.
+  ///
+  /// - Namespaces the cache, `catalog.etag`, `kill_switch.json`, and A/B
+  ///   anti-rollback generation store under
+  ///   `<cache_base_dir>/self-hosted/<16-hex-sha256-of-url>` so switching between
+  ///   the official catalog and a self-hosted catalog (or between two self-hosted
+  ///   origins) never causes false anti-rollback rejections.
+  /// - Pins Ed25519 trust strictly to `config.public_key_hex`; official
+  ///   `rotation_public_keys`, official `hybrid_v2_public_keys`, and official
+  ///   `HybridV2Required` policy are NOT copied in by [`Self::with_policy`].
+  pub fn new_self_hosted(
+    cache_base_dir: &Path,
+    index_path: &Path,
+    config: justfixit_jfx::SelfHostedCatalogConfig,
+  ) -> Self {
+    let isolated_base = self_hosted_cache_base_dir(cache_base_dir, &config.catalog_url);
+    let mut svc = Self::new(
+      &isolated_base,
+      index_path,
+      &config.catalog_url,
+      Some(config.public_key_hex.clone()),
+    );
+    svc.self_hosted_pinned = Some(config);
+    svc
+  }
+
+  /// Return the effective cache/generation base directory used by this service
+  /// (`<base_dir>/self-hosted/<16-hex>` when self-hosted, else `<base_dir>`).
+  pub fn cache_base_dir(&self) -> &Path {
+    &self.cache_base_dir
+  }
+
   /// Apply a validated machine [`CatalogPolicyConfig`] (rollout ring,
   /// `require_signed_catalog`, Ed25519 key-rotation public keys, and hybrid v2
   /// keys + [`SignatureVerificationPolicy`]).
+  ///
+  /// When this service is pinned to a self-hosted catalog ([`Self::new_self_hosted`]),
+  /// official `policy.rotation_public_keys`, official `policy.hybrid_v2_public_keys`,
+  /// and official `policy.signature_policy` are intentionally NOT copied so trust
+  /// remains isolated exclusively to the self-hosted keys (`self_hosted_public_key`
+  /// and optional `self_hosted_hybrid_v2_public_keys`).
   pub fn with_policy(mut self, policy: &CatalogPolicyConfig) -> Self {
     self.rollout_ring = policy.rollout_ring;
     self.require_signed_catalog = policy.require_signed_catalog;
-    for key in &policy.rotation_public_keys {
-      let trimmed = key.trim().to_string();
-      if !trimmed.is_empty() && !self.additional_pubkeys_hex.contains(&trimmed) {
-        self.additional_pubkeys_hex.push(trimmed);
+    if self.self_hosted_pinned.is_some() {
+      self.additional_pubkeys_hex.clear();
+      self
+        .trusted_hybrid_v2_keys
+        .clone_from(&policy.self_hosted_hybrid_v2_public_keys);
+      self.signature_policy = policy.effective_self_hosted_signature_policy();
+    } else {
+      for key in &policy.rotation_public_keys {
+        let trimmed = key.trim().to_string();
+        if !trimmed.is_empty() && !self.additional_pubkeys_hex.contains(&trimmed) {
+          self.additional_pubkeys_hex.push(trimmed);
+        }
       }
+      self
+        .trusted_hybrid_v2_keys
+        .clone_from(&policy.hybrid_v2_public_keys);
+      self.signature_policy = policy.effective_signature_policy();
     }
-    self
-      .trusted_hybrid_v2_keys
-      .clone_from(&policy.hybrid_v2_public_keys);
-    self.signature_policy = policy.effective_signature_policy();
     self
   }
 
@@ -286,6 +502,664 @@ impl SyncService {
     }
   }
 
+  /// Seed the local package cache and FTS5 index from a local signed starter
+  /// catalog directory (`catalog.json`, detached `catalog.json.sig` /
+  /// `catalog.json.sig.v2`, `packages/<id>/<version>.jfx`, and optional
+  /// `signature-packs/<pack_id>/<version>.jfxsig.gz`) with **zero network
+  /// access**.
+  ///
+  /// Enforces the exact same fail-closed security controls as
+  /// [`Self::sync_and_reindex`]:
+  /// - Symlink-safe, FIFO-safe, bounded regular-file reads under `local_dir`.
+  /// - Mandatory detached cryptographic catalog signature verification via
+  ///   [`verify_catalog_signature_with_policy`] (unsigned local catalogs always
+  ///   fail closed).
+  /// - Positive anti-rollback sequence (`sequence > 0`), explicit `expires_at`
+  ///   freshness deadline, and quarantine enforcement via
+  ///   [`validate_catalog_freshness_and_sequence`].
+  /// - Rollout ring/cohort gating and signed kill-switch / revocation checks.
+  /// - Per-package SHA-256 digest check + load-time signature & identity
+  ///   verification via [`load_verified_with_policy`].
+  /// - Atomic A/B [`GenerationStore`] staging, FTS5 `reindex`, and promotion
+  ///   so any tampered, missing, or symlinked artifact leaves the active cache
+  ///   completely untouched.
+  pub fn seed_from_local_dir(&self, local_dir: &Path) -> Result<SyncReport, SyncServiceError> {
+    let mut report = SyncReport::default();
+
+    if !is_real_non_symlink_dir(local_dir) {
+      warn!(
+        path = %local_dir.display(),
+        "local starter catalog path is missing, symlinked, or not a directory; failing closed"
+      );
+      report.skipped_reason = Some("local_catalog_invalid_dir".into());
+      return Ok(report);
+    }
+
+    let catalog_path = local_dir.join("catalog.json");
+    let catalog_raw =
+      match read_regular_file_if_present(local_dir, &catalog_path, MAX_LOCAL_CATALOG_BYTES) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => {
+          warn!(
+            path = %catalog_path.display(),
+            "local starter catalog missing catalog.json; skipping"
+          );
+          report.skipped_reason = Some("local_catalog_missing".into());
+          return Ok(report);
+        }
+        Err(e) => {
+          warn!(
+            path = %catalog_path.display(),
+            error = %e,
+            "local starter catalog.json failed safe-read validation; failing closed"
+          );
+          report.skipped_reason = Some("local_catalog_unsafe_file".into());
+          return Ok(report);
+        }
+      };
+
+    let catalog: Catalog = match serde_json::from_slice(&catalog_raw) {
+      Ok(c) => c,
+      Err(e) => {
+        warn!(error = %e, "local starter catalog.json is invalid JSON; failing closed");
+        report.skipped_reason = Some("local_catalog_invalid_json".into());
+        return Ok(report);
+      }
+    };
+
+    let catalog_sig = match read_regular_file_if_present(
+      local_dir,
+      &local_dir.join("catalog.json.sig"),
+      MAX_LOCAL_SIG_V1_BYTES,
+    ) {
+      Ok(sig) => sig,
+      Err(e) => {
+        warn!(error = %e, "local starter catalog.json.sig failed safe-read validation; failing closed");
+        report.skipped_reason = Some("local_catalog_signature_read_failed".into());
+        return Ok(report);
+      }
+    };
+    let catalog_sig_v2 = match read_regular_file_if_present(
+      local_dir,
+      &local_dir.join("catalog.json.sig.v2"),
+      justfixit_jfx::MAX_ENVELOPE_V2_HEADER_BYTES as u64,
+    ) {
+      Ok(Some(sig)) => Some(sig),
+      Ok(None) => match read_regular_file_if_present(
+        local_dir,
+        &local_dir.join("catalog.json.sig.v2.json"),
+        justfixit_jfx::MAX_ENVELOPE_V2_HEADER_BYTES as u64,
+      ) {
+        Ok(sig) => sig,
+        Err(e) => {
+          warn!(error = %e, "local starter catalog.json.sig.v2.json failed safe-read validation; failing closed");
+          report.skipped_reason = Some("local_catalog_signature_read_failed".into());
+          return Ok(report);
+        }
+      },
+      Err(e) => {
+        warn!(error = %e, "local starter catalog.json.sig.v2 failed safe-read validation; failing closed");
+        report.skipped_reason = Some("local_catalog_signature_read_failed".into());
+        return Ok(report);
+      }
+    };
+
+    // Local starter catalogs MUST ALWAYS be cryptographically signed.
+    let trusted_keys = self.all_trusted_keys();
+    if self.signature_policy.requires_hybrid_v2() {
+      if catalog_sig_v2.is_none() {
+        warn!(
+          "local starter catalog.json.sig.v2 missing under HybridV2Required policy; failing closed"
+        );
+        report.skipped_reason = Some("missing_catalog_signature_v2".into());
+        return Ok(report);
+      }
+    } else if catalog_sig.is_none() && catalog_sig_v2.is_none() {
+      warn!("local starter catalog missing detached signature sidecar; failing closed");
+      report.skipped_reason = Some("missing_catalog_signature".into());
+      return Ok(report);
+    }
+
+    if let Err(e) = verify_catalog_signature_with_policy(
+      &catalog_raw,
+      catalog_sig.as_deref(),
+      catalog_sig_v2.as_deref(),
+      &trusted_keys,
+      &self.trusted_hybrid_v2_keys,
+      self.signature_policy,
+    ) {
+      warn!(error = %e, "local starter catalog signature verification REJECTED; failing closed");
+      report.skipped_reason = Some("invalid_catalog_signature".into());
+      return Ok(report);
+    }
+
+    if catalog.sequence == 0 {
+      warn!(
+        local_dir = %local_dir.display(),
+        "local starter catalog has sequence=0; failing closed"
+      );
+      report.skipped_reason = Some("missing_catalog_sequence".into());
+      return Ok(report);
+    }
+    if catalog.expires_at.is_none() {
+      warn!(
+        local_dir = %local_dir.display(),
+        sequence = catalog.sequence,
+        "local starter catalog missing expires_at; failing closed"
+      );
+      report.skipped_reason = Some("missing_catalog_expiration".into());
+      return Ok(report);
+    }
+
+    let mut gen_store = match GenerationStore::open(&self.cache_base_dir) {
+      Ok(g) => g,
+      Err(e) => {
+        warn!(error = %e, "failed to open A/B generation store during local seed; failing closed");
+        report.skipped_reason = Some("generation_store_error".into());
+        return Ok(report);
+      }
+    };
+    let watermark = gen_store.anti_rollback_watermark();
+    let quarantined = gen_store.state().quarantined_sequences.clone();
+
+    if let Err(e) =
+      validate_catalog_freshness_and_sequence(&catalog, watermark, &quarantined, chrono::Utc::now())
+    {
+      match &e {
+        super::catalog::CatalogSecurityError::CatalogExpired { expires_at } => {
+          warn!(
+            local_dir = %local_dir.display(),
+            expires_at = %expires_at,
+            sequence = catalog.sequence,
+            error = %e,
+            "local starter catalog REJECTED (expired); failing closed without mutating active cache"
+          );
+          report.skipped_reason = Some("catalog_security_rejected: expired".into());
+        }
+        _ => {
+          warn!(
+            local_dir = %local_dir.display(),
+            error = %e,
+            sequence = catalog.sequence,
+            "local starter catalog freshness/anti-rollback check REJECTED; failing closed"
+          );
+          report.skipped_reason = Some(format!("catalog_security_rejected: {e}"));
+        }
+      }
+      return Ok(report);
+    }
+
+    if !should_accept_rollout(
+      &catalog.rollout,
+      self.rollout_ring,
+      &self.device_id,
+      catalog.sequence,
+    ) {
+      info!(
+        catalog_ring = ?catalog.rollout.ring,
+        device_ring = ?self.rollout_ring,
+        percentage = catalog.rollout.percentage,
+        sequence = catalog.sequence,
+        "local starter catalog skipped: endpoint not in rollout ring/cohort"
+      );
+      report.skipped_reason = Some("rollout_ineligible".into());
+      return Ok(report);
+    }
+
+    // Mirror cloud sync parity: immediately after catalog signature, sequence,
+    // freshness, and rollout verification, record `last_verified_sequence`,
+    // persist the effective kill switch, and purge revoked packages/signature
+    // packs from both legacy cache and the active A/B slot — BEFORE checking
+    // `halt_catalog_sync`, `already_active`, or staging downstream packages so
+    // an older signed catalog can never be replayed to erase revocations or halts.
+    let cache_dir = self.cache_base_dir.join("cache");
+    let mut legacy_cache = PackageCache::new(&self.cache_base_dir)?;
+    let prev_watermark = gen_store.anti_rollback_watermark();
+    let effective_kill_switch = if catalog.sequence > prev_watermark {
+      catalog.kill_switch.clone()
+    } else {
+      let existing_ks = match load_kill_switch(&cache_dir) {
+        Ok(ks) => ks,
+        Err(e) => {
+          warn!(error = %e, "kill_switch.json unreadable during local seed; failing closed");
+          report.skipped_reason = Some("kill_switch_unreadable".into());
+          return Ok(report);
+        }
+      };
+      existing_ks.merge_strengthened(&catalog.kill_switch)
+    };
+
+    if let Err(e) = gen_store.record_verified_sequence(catalog.sequence) {
+      warn!(error = %e, "failed to persist verified catalog sequence during local seed; failing closed");
+      report.skipped_reason = Some("generation_store_error".into());
+      return Ok(report);
+    }
+
+    if let Err(e) = save_kill_switch(&cache_dir, &effective_kill_switch) {
+      warn!(error = %e, "failed to persist kill_switch.json during local seed; failing closed");
+      report.skipped_reason = Some("kill_switch_persist_error".into());
+      return Ok(report);
+    }
+
+    let mut failures = 0usize;
+
+    let mut active_slot_cache = if gen_store.has_active_content_slot() {
+      match PackageCache::new_in_dir(&gen_store.active_cache_dir(), &cache_dir) {
+        Ok(c) => Some(c),
+        Err(e) => {
+          warn!(error = %e, "failed to open active A/B slot cache for local revocation purge");
+          failures += 1;
+          None
+        }
+      }
+    } else {
+      None
+    };
+
+    for rev in &effective_kill_switch.revoked_packages {
+      let mut removed_count = 0usize;
+      if rev.versions.is_empty() {
+        match legacy_cache.remove_package(&rev.package_id, None) {
+          Ok(n) => removed_count += n,
+          Err(e) => {
+            warn!(package = %rev.package_id, error = %e, "failed to purge revoked package during local seed");
+            failures += 1;
+          }
+        }
+        if let Some(ref mut slot_cache) = active_slot_cache {
+          match slot_cache.remove_package(&rev.package_id, None) {
+            Ok(n) => removed_count += n,
+            Err(e) => {
+              warn!(package = %rev.package_id, error = %e, "failed to purge revoked package from active slot during local seed");
+              failures += 1;
+            }
+          }
+        }
+      } else {
+        for v in &rev.versions {
+          match legacy_cache.remove_package(&rev.package_id, Some(v)) {
+            Ok(n) => removed_count += n,
+            Err(e) => {
+              warn!(package = %rev.package_id, version = %v, error = %e, "failed to purge revoked package version during local seed");
+              failures += 1;
+            }
+          }
+          if let Some(ref mut slot_cache) = active_slot_cache {
+            match slot_cache.remove_package(&rev.package_id, Some(v)) {
+              Ok(n) => removed_count += n,
+              Err(e) => {
+                warn!(package = %rev.package_id, version = %v, error = %e, "failed to purge revoked package version from active slot during local seed");
+                failures += 1;
+              }
+            }
+          }
+        }
+      }
+      if removed_count > 0 && !report.packages_revoked.contains(&rev.package_id) {
+        warn!(
+          package = %rev.package_id,
+          removed_files = removed_count,
+          reason = %rev.reason,
+          "purged revoked package from local cache during local seed"
+        );
+        report.packages_revoked.push(rev.package_id.clone());
+      }
+    }
+
+    if !report.packages_revoked.is_empty() {
+      if let Some(ref slot_cache) = active_slot_cache {
+        Self::reindex_to(&gen_store.active_index_path(), slot_cache.cache_dir())?;
+        if self.index_path != gen_store.active_index_path()
+          && let Err(e) = self.reindex(slot_cache.cache_dir())
+        {
+          warn!(error = %e, "failed to mirror post-revocation index to legacy path during local seed");
+        }
+      } else {
+        self.reindex(&cache_dir)?;
+      }
+    }
+
+    if !effective_kill_switch.revoked_signature_packs.is_empty() {
+      let mut pack_dirs = vec![cache_dir.join("signature-packs")];
+      if gen_store.state().active_sequence > 0 {
+        pack_dirs.push(gen_store.active_signature_packs_dir());
+      }
+      for dir in pack_dirs {
+        match purge_revoked_signature_packs(&dir, &effective_kill_switch) {
+          Ok(purged) => {
+            for pid in purged {
+              if !report.signature_packs_revoked.contains(&pid) {
+                report.signature_packs_revoked.push(pid);
+              }
+            }
+          }
+          Err(e) => {
+            warn!(error = %e, dir = %dir.display(), "failed to purge revoked signature packs during local seed");
+            failures += 1;
+          }
+        }
+      }
+    }
+
+    if effective_kill_switch.halt_catalog_sync {
+      warn!(
+        sequence = catalog.sequence,
+        "signed kill switch halt_catalog_sync=true; local starter catalog seed halted"
+      );
+      report.skipped_reason = Some("kill_switch_halt_sync".into());
+      return Ok(report);
+    }
+
+    if gen_store.state().active_sequence >= catalog.sequence {
+      if let Ok(active_cache) = resolve_active_cache_dir(&self.cache_base_dir)
+        && resolve_active_index_path(&self.cache_base_dir).is_err()
+      {
+        let slot_idx = gen_store.active_index_path();
+        let is_symlink = std::fs::symlink_metadata(&slot_idx)
+          .map(|m| m.file_type().is_symlink())
+          .unwrap_or(false);
+        if is_symlink {
+          report.skipped_reason = Some("generation_store_error".into());
+          return Ok(report);
+        }
+        Self::reindex_to(&slot_idx, &active_cache)?;
+        if self.index_path != slot_idx
+          && let Err(e) = self.reindex(&active_cache)
+        {
+          warn!(error = %e, "failed to mirror active A/B index to legacy path during local seed");
+        }
+      }
+      report.skipped_reason = Some("local_catalog_already_active".into());
+      return Ok(report);
+    }
+
+    let staging_dir = match gen_store.prepare_staging_slot() {
+      Ok(dir) => dir,
+      Err(e) => {
+        warn!(
+          error = %e,
+          "skipping local starter catalog staging (active generation not yet confirmed healthy)"
+        );
+        report.skipped_reason = Some("unconfirmed_active_generation".into());
+        return Ok(report);
+      }
+    };
+
+    let staging_cache_dir = staging_dir.join("cache");
+    let staging_sig_packs_dir = staging_dir.join("signature-packs");
+    if let Err(e) = ensure_safe_dir_under(&staging_dir, &staging_cache_dir)
+      .and_then(|()| ensure_safe_dir_under(&staging_dir, &staging_sig_packs_dir))
+    {
+      warn!(error = %e, "failed to prepare staging A/B slot subdirectories for local seed");
+      report.skipped_reason = Some("generation_store_error".into());
+      return Ok(report);
+    }
+
+    let existing_active = PackageCache::open_active(&self.cache_base_dir).ok();
+    let mut staging_cache = PackageCache::new_in_dir(&staging_cache_dir, &cache_dir)?;
+
+    for (pkg_id, entry) in &catalog.packages {
+      for (ver, ver_entry) in &entry.versions {
+        if let Some(reason) = effective_kill_switch.revocation_reason(pkg_id, ver) {
+          warn!(
+            package = %pkg_id,
+            version = %ver,
+            reason = %reason,
+            "skipping local seed of revoked package"
+          );
+          continue;
+        }
+        if let Err(e) = super::package_cache::split_package_id(pkg_id)
+          .and_then(|_| super::package_cache::validate_package_version(ver))
+        {
+          warn!(
+            package = %pkg_id,
+            version = %ver,
+            error = %e,
+            "local starter catalog contains unsafe package identifier or version; rejecting"
+          );
+          failures += 1;
+          continue;
+        }
+
+        let pkg_path = local_dir
+          .join("packages")
+          .join(pkg_id)
+          .join(format!("{ver}.jfx"));
+        let bytes =
+          match read_regular_file_if_present(local_dir, &pkg_path, MAX_LOCAL_PACKAGE_BYTES) {
+            Ok(Some(b)) => b,
+            Ok(None) => {
+              warn!(
+                package = %pkg_id,
+                version = %ver,
+                path = %pkg_path.display(),
+                "local starter catalog package file missing; failing staging"
+              );
+              failures += 1;
+              continue;
+            }
+            Err(e) => {
+              warn!(
+                package = %pkg_id,
+                version = %ver,
+                path = %pkg_path.display(),
+                error = %e,
+                "local starter catalog package failed safe-read validation; rejecting"
+              );
+              failures += 1;
+              continue;
+            }
+          };
+
+        if !hash_matches(&bytes, &ver_entry.hash) {
+          warn!(
+            package = %pkg_id,
+            version = %ver,
+            "local starter catalog package digest mismatch; rejecting"
+          );
+          failures += 1;
+          continue;
+        }
+
+        if let Err(e) = self.verify_signature(pkg_id, ver, &bytes) {
+          warn!(
+            package = %pkg_id,
+            version = %ver,
+            error = %e,
+            "local starter catalog package signature verification REJECTED"
+          );
+          failures += 1;
+          continue;
+        }
+
+        let is_update = existing_active
+          .as_ref()
+          .and_then(|active| active.catalog().get_package(pkg_id))
+          .is_some();
+
+        if let Err(e) = staging_cache.save_package(
+          pkg_id,
+          ver,
+          entry.tier,
+          &ver_entry.platforms,
+          &ver_entry.arch,
+          &bytes,
+        ) {
+          warn!(
+            package = %pkg_id,
+            version = %ver,
+            error = %e,
+            "failed to stage verified local starter package"
+          );
+          failures += 1;
+          continue;
+        }
+
+        if is_update {
+          if !report.packages_updated.contains(pkg_id) {
+            report.packages_updated.push(pkg_id.clone());
+          }
+        } else if !report.packages_added.contains(pkg_id) {
+          report.packages_added.push(pkg_id.clone());
+        }
+      }
+    }
+
+    // Verify-before-decompress any ring-eligible signature packs bundled in `local_dir`.
+    for (pack_id, pack_entry) in &catalog.signature_packs {
+      if is_signature_pack_revoked(&effective_kill_switch, pack_id, Some(&pack_entry.version)) {
+        continue;
+      }
+      if pack_entry.ring < self.rollout_ring {
+        continue;
+      }
+      if pack_entry.format != "jfxsig-v1"
+        || pack_entry.size_bytes == 0
+        || pack_entry.size_bytes > MAX_COMPRESSED_PACK_BYTES as u64
+        || !super::resilience::is_safe_pack_segment(pack_id)
+        || !super::resilience::is_safe_pack_segment(&pack_entry.version)
+      {
+        warn!(
+          pack_id = %pack_id,
+          version = %pack_entry.version,
+          "local starter catalog contains invalid signature pack metadata; failing closed"
+        );
+        failures += 1;
+        continue;
+      }
+      let pack_dir = local_dir.join("signature-packs").join(pack_id);
+      let gz_path = pack_dir.join(format!("{}.jfxsig.gz", pack_entry.version));
+      let gz_bytes = match read_regular_file_if_present(
+        local_dir,
+        &gz_path,
+        MAX_COMPRESSED_PACK_BYTES as u64,
+      ) {
+        Ok(Some(b)) => b,
+        Ok(None) => {
+          warn!(pack_id = %pack_id, path = %gz_path.display(), "local signature pack missing");
+          failures += 1;
+          continue;
+        }
+        Err(e) => {
+          warn!(pack_id = %pack_id, error = %e, "local signature pack failed safe-read validation");
+          failures += 1;
+          continue;
+        }
+      };
+      if gz_bytes.len() as u64 != pack_entry.size_bytes
+        || !hash_matches(&gz_bytes, &pack_entry.hash)
+      {
+        warn!(pack_id = %pack_id, "local signature pack size or digest mismatch; rejecting");
+        failures += 1;
+        continue;
+      }
+      let sig_v1 = match read_regular_file_if_present(
+        local_dir,
+        &pack_dir.join(format!("{}.jfxsig.gz.sig", pack_entry.version)),
+        MAX_LOCAL_SIG_V1_BYTES,
+      ) {
+        Ok(s) => s,
+        Err(e) => {
+          warn!(pack_id = %pack_id, error = %e, "local signature pack .sig failed safe-read validation");
+          failures += 1;
+          continue;
+        }
+      };
+      let sig_v2 = match read_regular_file_if_present(
+        local_dir,
+        &pack_dir.join(format!("{}.jfxsig.gz.sig.v2", pack_entry.version)),
+        justfixit_jfx::MAX_ENVELOPE_V2_HEADER_BYTES as u64,
+      ) {
+        Ok(s) => s,
+        Err(e) => {
+          warn!(pack_id = %pack_id, error = %e, "local signature pack .sig.v2 failed safe-read validation");
+          failures += 1;
+          continue;
+        }
+      };
+      if let Err(e) = save_verified_signature_pack_with_policy(
+        &staging_sig_packs_dir,
+        pack_id,
+        &pack_entry.version,
+        &pack_entry.hash,
+        &gz_bytes,
+        sig_v1.as_deref(),
+        sig_v2.as_deref(),
+        &trusted_keys,
+        &self.trusted_hybrid_v2_keys,
+        self.signature_policy,
+      ) {
+        warn!(pack_id = %pack_id, error = %e, "local signature pack verification REJECTED");
+        failures += 1;
+        continue;
+      }
+      if !report.signature_packs_added.contains(pack_id) {
+        report.signature_packs_added.push(pack_id.clone());
+      }
+    }
+
+    if failures > 0 {
+      warn!(
+        failures,
+        path = %local_dir.display(),
+        "local starter catalog verification incomplete; active slot untouched"
+      );
+      report.packages_added.clear();
+      report.packages_updated.clear();
+      report.signature_packs_added.clear();
+      report.skipped_reason = Some("local_catalog_verification_failed".into());
+      return Ok(report);
+    }
+
+    let staging_index_path = staging_dir.join("jfx-index.db");
+    if let Err(e) = staging_cache
+      .catalog()
+      .save(&staging_cache_dir.join("catalog.json"))
+    {
+      warn!(error = %e, "failed to persist staged local cache catalog.json; skipping promotion");
+      report.skipped_reason = Some("generation_stage_write_error".into());
+      return Ok(report);
+    }
+    let write_ok = atomic_write_checked(&staging_dir.join("catalog.json"), &catalog_raw)
+      .and_then(|()| match &catalog_sig {
+        Some(sig) => atomic_write_checked(&staging_dir.join("catalog.json.sig"), sig),
+        None => Ok(()),
+      })
+      .and_then(|()| match &catalog_sig_v2 {
+        Some(sig_v2) => atomic_write_checked(&staging_dir.join("catalog.json.sig.v2"), sig_v2),
+        None => Ok(()),
+      });
+    if let Err(e) = write_ok {
+      warn!(error = %e, "failed to write staged local catalog artifacts; skipping promotion");
+      report.skipped_reason = Some("generation_stage_write_error".into());
+      return Ok(report);
+    }
+
+    Self::reindex_to(&staging_index_path, staging_cache.cache_dir())?;
+    if let Err(e) = gen_store.promote_staging(catalog.sequence) {
+      warn!(error = %e, "failed to promote locally seeded A/B generation slot");
+      report.skipped_reason = Some("generation_promote_error".into());
+      return Ok(report);
+    }
+    if self.index_path != gen_store.active_index_path()
+      && let Err(e) = self.reindex(&gen_store.active_cache_dir())
+    {
+      warn!(error = %e, "failed to mirror locally seeded A/B index to legacy path");
+    }
+
+    info!(
+      path = %local_dir.display(),
+      added = report.packages_added.len(),
+      updated = report.packages_updated.len(),
+      signature_packs_added = report.signature_packs_added.len(),
+      sequence = catalog.sequence,
+      active_slot = %gen_store.active_slot().dir_name(),
+      "local starter catalog seed + reindex complete (zero network egress)"
+    );
+    Ok(report)
+  }
+
   /// Run one sync cycle: pull the catalog, verify detached signature +
   /// anti-rollback + freshness + rollout ring + kill switch, verify+cache new
   /// packages, promote A/B generation, then re-index the cache.
@@ -296,7 +1170,11 @@ impl SyncService {
   pub async fn sync_and_reindex(&self) -> Result<SyncReport, SyncServiceError> {
     let cache_dir = self.cache_base_dir.join("cache");
     let mut cache = PackageCache::new(&self.cache_base_dir)?;
-    let mut sync = CatalogSync::new(&self.catalog_url, &cache_dir);
+    let mut sync = if let Some(ref sh_cfg) = self.self_hosted_pinned {
+      CatalogSync::new_self_hosted(sh_cfg, &cache_dir)
+    } else {
+      CatalogSync::new(&self.catalog_url, &cache_dir)
+    };
 
     // 1. Check for updates (ETag-conditional). Even when nothing changed on the
     //    CDN (HTTP 304) or we are offline, rebuild a missing/empty jfx-index.db
@@ -884,6 +1762,10 @@ impl SyncService {
           failures,
           "staged A/B catalog sync incomplete; active slot untouched and ETag not saved"
         );
+        report.packages_added.clear();
+        report.packages_updated.clear();
+        report.signature_packs_added.clear();
+        report.skipped_reason = Some("catalog_package_verification_failed".into());
       }
 
       info!(
@@ -1451,15 +2333,9 @@ impl SyncService {
   }
 }
 
-/// Does `bytes` hash to the catalog's `sha256:<hex>` value?
+/// Does `bytes` match the catalog's `sha256:<64-hex>` or `sha384:<96-hex>` digest?
 fn hash_matches(bytes: &[u8], catalog_hash: &str) -> bool {
-  use sha2::{Digest, Sha256};
-  let want = catalog_hash.strip_prefix("sha256:").unwrap_or(catalog_hash);
-  let got: String = Sha256::digest(bytes)
-    .iter()
-    .map(|b| format!("{b:02x}"))
-    .collect();
-  got.eq_ignore_ascii_case(want)
+  super::sync::package_digest_matches(bytes, catalog_hash)
 }
 
 // ---------------------------------------------------------------------------
@@ -1489,7 +2365,14 @@ pub async fn run_sync_loop_with_soak(
     "catalog sync loop started"
   );
 
-  let mut last_promoted_at: Option<Instant> = None;
+  let mut last_promoted_at: Option<Instant> = GenerationStore::open(&service.cache_base_dir)
+    .ok()
+    .filter(|g| {
+      g.state().active_sequence > 0
+        && !g.state().last_known_good_confirmed
+        && g.state().pending_boot_count == 0
+    })
+    .map(|_| Instant::now());
 
   let run_once_with_soak = |promoted_at: &mut Option<Instant>| {
     if let Some(ts) = *promoted_at {
@@ -4574,5 +5457,1361 @@ mod hybrid_v2_runtime_tests {
       "404 for both .sig and .sig.v2 MUST fail closed under HybridV2Required even when require_signed_catalog=false"
     );
     assert!(report.packages_added.is_empty());
+  }
+
+  #[tokio::test]
+  async fn sync_accepts_cloud_ce_v2_signed_catalog_with_sha384_sequence_expires_and_dot_json_sidecar()
+   {
+    use sha2::Sha384;
+
+    let sh_key = SigningKey::generate(&mut OsRng);
+    let sh_pub = hex(&sh_key.verifying_key().to_bytes());
+    let hybrid_key = HybridKeyPairV2::generate("self-hosted-pqc-2026").unwrap();
+
+    let build_cloud_ce_catalog = |pkg_bytes: &[u8]| -> (Vec<u8>, Vec<u8>) {
+      let pkg_sha384 = hex(&Sha384::digest(pkg_bytes));
+      let expires_at = (chrono::Utc::now() + chrono::Duration::days(30)).to_rfc3339();
+      let catalog_raw = serde_json::to_vec(&serde_json::json!({
+        "version": 2,
+        "digest_alg": "sha384",
+        "sequence": 1,
+        "updated_at": chrono::Utc::now().to_rfc3339(),
+        "expires_at": expires_at,
+        "packages": {
+          "com.generic.dns-cache.flush": {
+            "latest": "1.0.0",
+            "tier": 2,
+            "name": "Flush DNS Cache",
+            "description": "Flushes the DNS resolver cache",
+            "category": "network",
+            "tags": ["dns", "flush"],
+            "versions": {
+              "1.0.0": {
+                "hash": format!("sha384:{pkg_sha384}"),
+                "size_kb": 1,
+                "platforms": ["macos", "windows", "linux"],
+                "arch": ["x64", "arm64"],
+                "min_agent": "0.1.0"
+              }
+            }
+          }
+        }
+      }))
+      .unwrap();
+      let cat_digest = Sha384::digest(&catalog_raw);
+      let mut v2_ed_input =
+        Vec::with_capacity(super::super::catalog::CATALOG_SIG_DOMAIN_V2.len() + cat_digest.len());
+      v2_ed_input.extend_from_slice(super::super::catalog::CATALOG_SIG_DOMAIN_V2);
+      v2_ed_input.extend_from_slice(&cat_digest);
+      let ed_sig_hex = format!("{}\n", hex(&sh_key.sign(&v2_ed_input).to_bytes()));
+      (catalog_raw, ed_sig_hex.into_bytes())
+    };
+
+    // 1. Ed25519-only Cloud CE catalog (v2 domain SHA-384 catalog sig + sha384 package hash +
+    //    Ed25519-signed package, no hybrid v2 sidecar):
+    let ed_pkg_bytes = {
+      let body = serde_json::json!({
+        "jfx_version": "1.0",
+        "package_id": "com.generic.dns-cache.flush",
+        "version": "1.0.0",
+        "metadata": {
+          "name": "Flush DNS Cache",
+          "description": "Flushes the DNS resolver cache",
+          "category": "network",
+          "platform": ["macos", "windows", "linux"],
+          "tags": ["dns", "flush"]
+        },
+        "diagnostics": { "detection_rules": ["CHECK_DNS resolves 'www.google.com' == false"] },
+        "execution": { "steps": [] },
+        "rollback": { "steps": [] }
+      });
+      let content_hash = justfixit_jfx::recompute_content_hash(&body).unwrap();
+      let sig = hex(&sh_key.sign(content_hash.as_bytes()).to_bytes());
+      let mut full = body;
+      full.as_object_mut().unwrap().insert(
+        "signatures".into(),
+        serde_json::json!({
+          "platform": { "signer": "self-hosted", "signature": sig, "certificate": "cert" },
+          "content_hash": content_hash
+        }),
+      );
+      serde_json::to_vec(&full).unwrap()
+    };
+    let (ed_catalog_raw, ed_sig_bytes) = build_cloud_ce_catalog(&ed_pkg_bytes);
+
+    let mut ed_routes = HashMap::new();
+    ed_routes.insert("/catalog.json".into(), ed_catalog_raw);
+    ed_routes.insert("/catalog.json.sig".into(), ed_sig_bytes);
+    ed_routes.insert(
+      "/packages/com.generic.dns-cache.flush/1.0.0.jfx".into(),
+      ed_pkg_bytes,
+    );
+    let ed_base = spawn_routes_server(ed_routes).await;
+
+    let sh_cfg = justfixit_jfx::validate_self_hosted_catalog_config_with_policy(
+      Some(&ed_base),
+      Some(&sh_pub),
+      true,
+      false,
+    )
+    .unwrap()
+    .unwrap();
+
+    let dir_ed = tempfile::tempdir().unwrap();
+    let svc_ed =
+      SyncService::new_self_hosted(dir_ed.path(), &dir_ed.path().join("jfx-index.db"), sh_cfg)
+        .with_require_signed_catalog(true);
+
+    let report_ed = svc_ed.sync_and_reindex().await.unwrap();
+    assert!(
+      report_ed.skipped_reason.is_none(),
+      "Cloud CE v2 Ed25519 + sha384 catalog must verify and sync cleanly: {:?}",
+      report_ed.skipped_reason
+    );
+    assert_eq!(
+      report_ed.packages_added,
+      vec!["com.generic.dns-cache.flush".to_string()]
+    );
+
+    // 2. Hybrid PQC v2 Cloud CE catalog serving `/catalog.json.sig.v2.json`
+    //    (404 on `/catalog.json.sig.v2` so fallback to `.v2.json` is exercised):
+    let dual_pkg_bytes = serde_json::to_vec(&build_dual_signed_pkg(
+      &sh_key,
+      &hybrid_key,
+      HybridDomain::Jfx,
+    ))
+    .unwrap();
+    let (hybrid_catalog_raw, hybrid_ed_sig_bytes) = build_cloud_ce_catalog(&dual_pkg_bytes);
+    let hybrid_env = justfixit_jfx::sign_hybrid_v2(
+      justfixit_jfx::HybridDomain::Catalog,
+      &hybrid_catalog_raw,
+      &hybrid_key,
+    )
+    .unwrap();
+    let hybrid_env_json = serde_json::to_vec(&hybrid_env).unwrap();
+
+    let mut hybrid_routes = HashMap::new();
+    hybrid_routes.insert("/catalog.json".into(), hybrid_catalog_raw);
+    hybrid_routes.insert("/catalog.json.sig".into(), hybrid_ed_sig_bytes);
+    hybrid_routes.insert("/catalog.json.sig.v2.json".into(), hybrid_env_json);
+    hybrid_routes.insert(
+      "/packages/com.generic.dns-cache.flush/1.0.0.jfx".into(),
+      dual_pkg_bytes,
+    );
+    let hybrid_base = spawn_routes_server(hybrid_routes).await;
+
+    let sh_cfg_hybrid = justfixit_jfx::validate_self_hosted_catalog_config_with_policy(
+      Some(&hybrid_base),
+      Some(&sh_pub),
+      true,
+      false,
+    )
+    .unwrap()
+    .unwrap();
+
+    let dir_hybrid = tempfile::tempdir().unwrap();
+    let svc_hybrid = SyncService::new_self_hosted(
+      dir_hybrid.path(),
+      &dir_hybrid.path().join("jfx-index.db"),
+      sh_cfg_hybrid,
+    )
+    .with_require_signed_catalog(true)
+    .with_hybrid_v2_keys(vec![hybrid_key.public_key().clone()]);
+
+    let report_hybrid = svc_hybrid.sync_and_reindex().await.unwrap();
+    assert!(
+      report_hybrid.skipped_reason.is_none(),
+      "Cloud CE Hybrid PQC v2 catalog at .sig.v2.json must verify and sync cleanly: {:?}",
+      report_hybrid.skipped_reason
+    );
+    assert_eq!(
+      report_hybrid.packages_added,
+      vec!["com.generic.dns-cache.flush".to_string()]
+    );
+  }
+
+  #[tokio::test]
+  async fn self_hosted_sync_service_isolates_official_rotation_and_hybrid_v2_keys_and_namespaces_watermarks()
+   {
+    use sha2::Sha384;
+
+    let sh_key = SigningKey::generate(&mut OsRng);
+    let sh_pub = hex(&sh_key.verifying_key().to_bytes());
+    let official_key = SigningKey::generate(&mut OsRng);
+    let official_pub = hex(&official_key.verifying_key().to_bytes());
+    let official_rot = SigningKey::generate(&mut OsRng);
+    let official_rot_pub = hex(&official_rot.verifying_key().to_bytes());
+    let official_hybrid = HybridKeyPairV2::generate("official-pqc-2026").unwrap();
+
+    // 1. Official policy with official rotation key + official hybrid v2 key + HybridV2Required:
+    let official_policy = CatalogPolicyConfig {
+      require_signed_catalog: true,
+      rotation_public_keys: vec![official_rot_pub.clone()],
+      hybrid_v2_public_keys: vec![official_hybrid.public_key().clone()],
+      signature_policy: Some(SignatureVerificationPolicy::HybridV2Required),
+      ..CatalogPolicyConfig::default()
+    };
+
+    // Build an Ed25519-only Cloud CE catalog at sequence = 1
+    let ed_pkg_bytes = {
+      let body = serde_json::json!({
+        "jfx_version": "1.0",
+        "package_id": "com.generic.dns-cache.flush",
+        "version": "1.0.0",
+        "metadata": {
+          "name": "Flush DNS Cache",
+          "description": "Flushes the DNS resolver cache",
+          "category": "network",
+          "platform": ["macos", "windows", "linux"],
+          "tags": ["dns", "flush"]
+        },
+        "diagnostics": { "detection_rules": ["CHECK_DNS resolves 'www.google.com' == false"] },
+        "execution": { "steps": [] },
+        "rollback": { "steps": [] }
+      });
+      let content_hash = justfixit_jfx::recompute_content_hash(&body).unwrap();
+      let sig = hex(&sh_key.sign(content_hash.as_bytes()).to_bytes());
+      let mut full = body;
+      full.as_object_mut().unwrap().insert(
+        "signatures".into(),
+        serde_json::json!({
+          "platform": { "signer": "self-hosted", "signature": sig, "certificate": "cert" },
+          "content_hash": content_hash
+        }),
+      );
+      serde_json::to_vec(&full).unwrap()
+    };
+    let pkg_sha384 = hex(&Sha384::digest(&ed_pkg_bytes));
+    let expires_at = (chrono::Utc::now() + chrono::Duration::days(30)).to_rfc3339();
+    let sh_cat_raw = serde_json::to_vec(&serde_json::json!({
+      "version": 2,
+      "digest_alg": "sha384",
+      "sequence": 1,
+      "updated_at": chrono::Utc::now().to_rfc3339(),
+      "expires_at": expires_at,
+      "packages": {
+        "com.generic.dns-cache.flush": {
+          "latest": "1.0.0",
+          "tier": 2,
+          "versions": {
+            "1.0.0": {
+              "hash": format!("sha384:{pkg_sha384}"),
+              "size_kb": 1,
+              "platforms": ["macos", "windows", "linux"],
+              "min_agent": "0.1.0"
+            }
+          }
+        }
+      }
+    }))
+    .unwrap();
+    let sh_cat_digest = Sha384::digest(&sh_cat_raw);
+    let mut sh_sig_input =
+      Vec::with_capacity(super::super::catalog::CATALOG_SIG_DOMAIN_V2.len() + sh_cat_digest.len());
+    sh_sig_input.extend_from_slice(super::super::catalog::CATALOG_SIG_DOMAIN_V2);
+    sh_sig_input.extend_from_slice(&sh_cat_digest);
+    let sh_sig_hex = format!("{}\n", hex(&sh_key.sign(&sh_sig_input).to_bytes()));
+
+    let mut sh_routes = HashMap::new();
+    sh_routes.insert("/catalog.json".into(), sh_cat_raw);
+    sh_routes.insert("/catalog.json.sig".into(), sh_sig_hex.into_bytes());
+    sh_routes.insert(
+      "/packages/com.generic.dns-cache.flush/1.0.0.jfx".into(),
+      ed_pkg_bytes,
+    );
+    let sh_base = spawn_routes_server(sh_routes).await;
+
+    let sh_cfg = justfixit_jfx::validate_self_hosted_catalog_config_with_policy(
+      Some(&sh_base),
+      Some(&sh_pub),
+      true,
+      false,
+    )
+    .unwrap()
+    .unwrap();
+
+    // 2. Advance the OFFICIAL anti-rollback watermark to sequence = 50 in `dir.path()`
+    let dir = tempfile::tempdir().unwrap();
+    {
+      let mut official_store = GenerationStore::open(dir.path()).unwrap();
+      official_store.record_verified_sequence(50).unwrap();
+      assert_eq!(official_store.anti_rollback_watermark(), 50);
+    }
+
+    // 3. Self-hosted SyncService applied with `official_policy` MUST:
+    //    - contain ZERO official rotation keys
+    //    - contain ZERO official hybrid v2 keys
+    //    - NOT inherit official HybridV2Required
+    //    - sync Ed25519-only Cloud CE catalog at sequence = 1 without false rollback rejection
+    //    - leave official watermark untouched at 50
+    let svc = SyncService::new_self_hosted(dir.path(), &dir.path().join("jfx-index.db"), sh_cfg)
+      .with_policy(&official_policy);
+
+    assert_eq!(svc.all_trusted_keys(), vec![sh_pub]);
+    assert!(!svc.all_trusted_keys().contains(&official_rot_pub));
+    assert!(!svc.all_trusted_keys().contains(&official_pub));
+    assert!(
+      svc.trusted_hybrid_v2_keys.is_empty(),
+      "self-hosted SyncService must contain zero official hybrid v2 keys"
+    );
+    assert_eq!(
+      svc.signature_policy,
+      SignatureVerificationPolicy::DualTransition {
+        require_v2_when_present: true
+      }
+    );
+    assert_ne!(svc.cache_base_dir(), dir.path());
+
+    let report = svc.sync_and_reindex().await.unwrap();
+    assert!(
+      report.skipped_reason.is_none(),
+      "self-hosted sequence=1 catalog must sync cleanly despite official watermark=50 and official HybridV2Required: {:?}",
+      report.skipped_reason
+    );
+    assert_eq!(
+      report.packages_added,
+      vec!["com.generic.dns-cache.flush".to_string()]
+    );
+
+    // Official watermark remains 50; self-hosted isolated watermark is 1
+    let official_after = GenerationStore::open(dir.path()).unwrap();
+    assert_eq!(official_after.anti_rollback_watermark(), 50);
+    let sh_after = GenerationStore::open(svc.cache_base_dir()).unwrap();
+    assert_eq!(sh_after.anti_rollback_watermark(), 1);
+  }
+
+  /// Blocking-A E2E regression: proves a self-hosted Cloud CE sync writes into
+  /// `<root>/self-hosted/<16-hex>` AND runtime readers (`CacheFixResolver`,
+  /// `PackageCache::open_active`, and `ExecutionGates` kill-switch enforcement)
+  /// read from that exact namespaced dir — never falling back to an old official
+  /// generation in `<root>`, and enforcing revocations/halts published by the
+  /// self-hosted server without mutating official `<root>/cache/kill_switch.json`.
+  #[tokio::test]
+  async fn self_hosted_sync_wires_fix_resolver_package_cache_and_kill_switch_to_namespaced_dir() {
+    use crate::agent::executor::{ConsentGate, ExecutionGates};
+    use crate::agent::fix_resolver::{CacheFixResolver, FixResolver};
+    use ed25519_dalek::{Signer, SigningKey};
+    use sha2::{Digest, Sha384};
+
+    let dir = tempfile::tempdir().unwrap();
+    let official_key = SigningKey::from_bytes(&[0x51u8; 32]);
+    let official_pub = hex(&official_key.verifying_key().to_bytes());
+    let sh_key = SigningKey::from_bytes(&[0x52u8; 32]);
+    let sh_pub = hex(&sh_key.verifying_key().to_bytes());
+
+    let make_ed_pkg = |package_id: &str, version: &str, key: &SigningKey| -> Vec<u8> {
+      let body = serde_json::json!({
+        "jfx_version": "1.0",
+        "package_id": package_id,
+        "version": version,
+        "metadata": {
+          "name": format!("Test {package_id}"),
+          "description": "Self-hosted E2E test package",
+          "author": "self-hosted-test",
+          "category": "network",
+          "risk_level": "low",
+          "estimated_time_minutes": 1,
+          "requires_reboot": false,
+          "tier": "community",
+          "platform": ["macos", "windows", "linux"],
+          "tags": ["dns", "test"]
+        },
+        "diagnostics": {
+          "detection_rules": ["CHECK_DNS resolves 'www.google.com' == false"],
+          "applies_when": "ANY"
+        },
+        "prerequisites": [],
+        "execution": {
+          "steps": [
+            { "step": 1, "op": "FLUSH_DNS", "on_fail": "ABORT", "timeout_seconds": 15 }
+          ]
+        },
+        "rollback": { "steps": [] },
+        "verification": {
+          "success_criteria": ["CHECK_DNS resolves 'www.google.com' == true"],
+          "timeout_minutes": 1
+        }
+      });
+      let content_hash = justfixit_jfx::recompute_content_hash(&body).unwrap();
+      let sig = hex(&key.sign(content_hash.as_bytes()).to_bytes());
+      let mut full = body;
+      full.as_object_mut().unwrap().insert(
+        "signatures".into(),
+        serde_json::json!({
+          "platform": { "signer": "test", "signature": sig, "certificate": "cert" },
+          "content_hash": content_hash
+        }),
+      );
+      serde_json::to_vec(&full).unwrap()
+    };
+
+    // 1. Seed `<root>` with an official package (`com.official.only@1.0.0`) and
+    //    official watermark = 50 + non-halting official `kill_switch.json`.
+    let official_pkg = make_ed_pkg("com.official.only", "1.0.0", &official_key);
+    {
+      let mut official_cache = PackageCache::new(dir.path()).unwrap();
+      official_cache
+        .save_package(
+          "com.official.only",
+          "1.0.0",
+          2,
+          &["macos".into(), "windows".into(), "linux".into()],
+          &[],
+          &official_pkg,
+        )
+        .unwrap();
+      let mut official_store = GenerationStore::open(dir.path()).unwrap();
+      official_store.record_verified_sequence(50).unwrap();
+    }
+
+    // 2. Serve a self-hosted Cloud CE catalog (seq=1) containing `com.selfhosted.dns.flush@1.0.0`.
+    let sh_pkg = make_ed_pkg("com.selfhosted.dns.flush", "1.0.0", &sh_key);
+    let sh_pkg_sha384 = hex(&Sha384::digest(&sh_pkg));
+    let sh_cat_v1 = serde_json::to_vec(&serde_json::json!({
+      "version": 2,
+      "digest_alg": "sha384",
+      "sequence": 1,
+      "updated_at": "2026-12-12T00:00:00Z",
+      "expires_at": "2030-01-01T00:00:00Z",
+      "packages": {
+        "com.selfhosted.dns.flush": {
+          "latest": "1.0.0",
+          "tier": 2,
+          "versions": {
+            "1.0.0": {
+              "hash": format!("sha384:{sh_pkg_sha384}"),
+              "size_kb": 1,
+              "platforms": ["macos", "windows", "linux"],
+              "min_agent": "0.1.0"
+            }
+          }
+        }
+      }
+    }))
+    .unwrap();
+    let sign_ce_v2 = |cat_bytes: &[u8]| -> Vec<u8> {
+      let digest = Sha384::digest(cat_bytes);
+      let mut msg =
+        Vec::with_capacity(super::super::catalog::CATALOG_SIG_DOMAIN_V2.len() + digest.len());
+      msg.extend_from_slice(super::super::catalog::CATALOG_SIG_DOMAIN_V2);
+      msg.extend_from_slice(&digest);
+      format!("{}\n", hex(&sh_key.sign(&msg).to_bytes())).into_bytes()
+    };
+
+    let mut routes_v1 = HashMap::new();
+    routes_v1.insert("/catalog.json".into(), sh_cat_v1.clone());
+    routes_v1.insert("/catalog.json.sig".into(), sign_ce_v2(&sh_cat_v1));
+    routes_v1.insert(
+      "/packages/com.selfhosted.dns.flush/1.0.0.jfx".into(),
+      sh_pkg.clone(),
+    );
+    let sh_base = spawn_routes_server(routes_v1).await;
+
+    let sh_cfg = justfixit_jfx::validate_self_hosted_catalog_config_with_policy(
+      Some(&sh_base),
+      Some(&sh_pub),
+      true,
+      false,
+    )
+    .unwrap()
+    .unwrap();
+
+    // 3. Sync self-hosted catalog (seq=1) -> populates `<root>/self-hosted/<16-hex>`.
+    let svc =
+      SyncService::new_self_hosted(dir.path(), &dir.path().join("jfx-index.db"), sh_cfg.clone());
+    let rep1 = svc.sync_and_reindex().await.unwrap();
+    assert!(rep1.skipped_reason.is_none());
+    assert_eq!(
+      rep1.packages_added,
+      vec!["com.selfhosted.dns.flush".to_string()]
+    );
+
+    let effective_base =
+      crate::cache::resilience::resolve_effective_catalog_base_dir_for(dir.path(), Some(&sh_cfg));
+    assert_eq!(effective_base, svc.cache_base_dir());
+    assert_ne!(effective_base, dir.path());
+
+    // 4. Runtime readers read from `<root>/self-hosted/<16-hex>` and NEVER fall back to `<root>`:
+    let resolver = CacheFixResolver::new_for_self_hosted(dir.path().to_path_buf(), sh_cfg.clone());
+    let loaded_sh = resolver
+      .resolve_wire("com.selfhosted.dns.flush", &sh_pub)
+      .await
+      .expect("wire package present")
+      .expect("self-hosted package verifies from namespaced active cache");
+    assert_eq!(loaded_sh.package_id, "com.selfhosted.dns.flush");
+
+    let official_leak = resolver
+      .resolve_wire("com.official.only", &official_pub)
+      .await
+      .expect("error returned for missing package");
+    assert!(
+      official_leak.is_err(),
+      "self-hosted resolver must NEVER fall back to official packages in <root>"
+    );
+
+    let active_sh_cache = PackageCache::open_active(&effective_base).unwrap();
+    assert!(
+      active_sh_cache
+        .load_by_id("com.selfhosted.dns.flush", None)
+        .is_ok()
+    );
+    assert!(
+      active_sh_cache
+        .load_by_id("com.official.only", None)
+        .is_err()
+    );
+
+    let gates_before = ExecutionGates::new(
+      None,
+      ConsentGate::token("test-consent".into(), "test-consent".into()),
+    )
+    .with_catalog_kill_switch_for(dir.path(), Some(&sh_cfg), true);
+    assert!(
+      gates_before
+        .check_package("com.selfhosted.dns.flush", "1.0.0")
+        .is_ok(),
+      "unrevoked self-hosted package should pass gates before kill switch"
+    );
+
+    // 5. Persist a self-hosted kill switch (halt_all_auto_fixes + revoke package)
+    //    into the namespaced cache dir via `save_kill_switch`.
+    crate::cache::resilience::save_kill_switch(
+      &effective_base.join("cache"),
+      &crate::cache::catalog::KillSwitch {
+        halt_all_auto_fixes: true,
+        halt_catalog_sync: false,
+        revoked_packages: vec![crate::cache::catalog::RevokedPackage {
+          package_id: "com.selfhosted.dns.flush".into(),
+          versions: vec!["1.0.0".into()],
+          reason: "revoked by self-hosted operator".into(),
+        }],
+        revoked_signature_packs: Vec::new(),
+      },
+    )
+    .unwrap();
+
+    // 6. Both ExecutionGates AND CacheFixResolver enforce the namespaced kill switch fail-closed!
+    let gates_after = ExecutionGates::new(
+      None,
+      ConsentGate::token("test-consent".into(), "test-consent".into()),
+    )
+    .with_catalog_kill_switch_for(dir.path(), Some(&sh_cfg), true);
+    assert!(
+      gates_after
+        .check_package("com.selfhosted.dns.flush", "1.0.0")
+        .is_err(),
+      "namespaced kill_switch.json must block self-hosted execution"
+    );
+    let revoked_resolve = resolver
+      .resolve_wire("com.selfhosted.dns.flush", &sh_pub)
+      .await
+      .expect("revocation returns Err");
+    assert!(
+      revoked_resolve.is_err(),
+      "namespaced kill_switch.json must block CacheFixResolver from loading revoked package"
+    );
+
+    // Official `<root>` kill switch remains completely unaffected!
+    let official_gates = ExecutionGates::new(
+      None,
+      ConsentGate::token("test-consent".into(), "test-consent".into()),
+    )
+    .with_catalog_kill_switch_for(dir.path(), None, true);
+    assert!(
+      official_gates
+        .check_package("com.official.only", "1.0.0")
+        .is_ok(),
+      "self-hosted kill switch must not contaminate official <root>/cache/kill_switch.json"
+    );
+  }
+
+  #[tokio::test]
+  async fn ab_http_sync_surfaces_package_verification_failure_and_accepts_signed_package() {
+    use ed25519_dalek::{Signer, SigningKey};
+    use sha2::{Digest, Sha384};
+
+    let sh_key = SigningKey::from_bytes(&[0x61u8; 32]);
+    let wrong_key = SigningKey::from_bytes(&[0x62u8; 32]);
+    let sh_pub = hex(&sh_key.verifying_key().to_bytes());
+
+    let make_pkg = |pkg_id: &str, signer: Option<&SigningKey>| -> Vec<u8> {
+      let mut body = serde_json::json!({
+        "jfx_version": "1.0",
+        "package_id": pkg_id,
+        "version": "1.0.0",
+        "metadata": {
+          "name": format!("Test {pkg_id}"),
+          "description": "HTTP sync package verification test",
+          "category": "network",
+          "platform": ["macos", "windows", "linux"],
+          "tags": ["dns"]
+        },
+        "diagnostics": {
+          "detection_rules": ["CHECK_DNS resolves 'dns.google' == false"],
+          "applies_when": "ANY"
+        },
+        "prerequisites": [],
+        "execution": {
+          "steps": [
+            { "step": 1, "op": "FLUSH_DNS", "on_fail": "ABORT", "timeout_seconds": 15 }
+          ]
+        },
+        "rollback": { "steps": [] },
+        "verification": {
+          "success_criteria": ["CHECK_DNS resolves 'dns.google' == true"],
+          "timeout_minutes": 1
+        }
+      });
+      let content_hash = justfixit_jfx::recompute_content_hash(&body).unwrap();
+      let sigs = if let Some(key) = signer {
+        let sig = hex(&key.sign(content_hash.as_bytes()).to_bytes());
+        serde_json::json!({
+          "content_hash": content_hash,
+          "signature_format": "ed25519",
+          "platform": { "signer": "cloud-ce-catalog", "signature": sig, "certificate": "" }
+        })
+      } else {
+        serde_json::json!({ "content_hash": content_hash })
+      };
+      body
+        .as_object_mut()
+        .unwrap()
+        .insert("signatures".into(), sigs);
+      serde_json::to_vec(&body).unwrap()
+    };
+
+    let sign_ce_v2 = |cat_bytes: &[u8]| -> Vec<u8> {
+      let digest = Sha384::digest(cat_bytes);
+      let mut msg =
+        Vec::with_capacity(super::super::catalog::CATALOG_SIG_DOMAIN_V2.len() + digest.len());
+      msg.extend_from_slice(super::super::catalog::CATALOG_SIG_DOMAIN_V2);
+      msg.extend_from_slice(&digest);
+      format!("{}\n", hex(&sh_key.sign(&msg).to_bytes())).into_bytes()
+    };
+
+    let build_catalog = |seq: u64, entries: &[(&str, &[u8])]| -> Vec<u8> {
+      let mut pkgs = serde_json::Map::new();
+      for (pkg_id, bytes) in entries {
+        let sha = hex(&Sha384::digest(bytes));
+        pkgs.insert(
+          (*pkg_id).into(),
+          serde_json::json!({
+            "latest": "1.0.0",
+            "tier": 2,
+            "versions": {
+              "1.0.0": {
+                "hash": format!("sha384:{sha}"),
+                "size_kb": 1,
+                "platforms": ["macos", "windows", "linux"],
+                "min_agent": "0.1.0"
+              }
+            }
+          }),
+        );
+      }
+      serde_json::to_vec(&serde_json::json!({
+        "version": 2,
+        "digest_alg": "sha384",
+        "sequence": seq,
+        "updated_at": "2026-12-12T00:00:00Z",
+        "expires_at": "2099-01-01T00:00:00Z",
+        "packages": pkgs
+      }))
+      .unwrap()
+    };
+
+    let valid_dns_pkg = make_pkg("com.example.dns.flush", Some(&sh_key));
+    let unsigned_pkg = make_pkg("com.example.unsigned", None);
+    let wrong_sig_pkg = make_pkg("com.example.bad.sig", Some(&wrong_key));
+
+    // 1. Unsigned package fails closed and clears staged report fields + sets skipped_reason
+    let cat_unsigned = build_catalog(
+      1,
+      &[
+        ("com.example.dns.flush", &valid_dns_pkg),
+        ("com.example.unsigned", &unsigned_pkg),
+      ],
+    );
+    let mut routes_unsigned = HashMap::new();
+    routes_unsigned.insert("/catalog.json".into(), cat_unsigned.clone());
+    routes_unsigned.insert("/catalog.json.sig".into(), sign_ce_v2(&cat_unsigned));
+    routes_unsigned.insert(
+      "/packages/com.example.dns.flush/1.0.0.jfx".into(),
+      valid_dns_pkg.clone(),
+    );
+    routes_unsigned.insert(
+      "/packages/com.example.unsigned/1.0.0.jfx".into(),
+      unsigned_pkg,
+    );
+    let base_unsigned = spawn_routes_server(routes_unsigned).await;
+    let cfg_unsigned = justfixit_jfx::validate_self_hosted_catalog_config_with_policy(
+      Some(&base_unsigned),
+      Some(&sh_pub),
+      true,
+      false,
+    )
+    .unwrap()
+    .unwrap();
+    let dir_unsigned = tempfile::tempdir().unwrap();
+    let svc_unsigned = SyncService::new_self_hosted(
+      dir_unsigned.path(),
+      &dir_unsigned.path().join("jfx-index.db"),
+      cfg_unsigned,
+    );
+    let rep_unsigned = svc_unsigned.sync_and_reindex().await.unwrap();
+    assert_eq!(
+      rep_unsigned.skipped_reason.as_deref(),
+      Some("catalog_package_verification_failed")
+    );
+    assert!(
+      rep_unsigned.packages_added.is_empty(),
+      "unpromoted A/B sync must not report staged packages_added: {:?}",
+      rep_unsigned.packages_added
+    );
+    assert_eq!(rep_unsigned.packages_updated.len(), 0);
+    assert_eq!(rep_unsigned.signature_packs_added.len(), 0);
+    assert_eq!(
+      GenerationStore::open(svc_unsigned.cache_base_dir())
+        .unwrap()
+        .state()
+        .active_sequence,
+      0
+    );
+
+    // 2. Wrong-key package signature also surfaces catalog_package_verification_failed
+    let cat_wrong = build_catalog(1, &[("com.example.bad.sig", &wrong_sig_pkg)]);
+    let mut routes_wrong = HashMap::new();
+    routes_wrong.insert("/catalog.json".into(), cat_wrong.clone());
+    routes_wrong.insert("/catalog.json.sig".into(), sign_ce_v2(&cat_wrong));
+    routes_wrong.insert(
+      "/packages/com.example.bad.sig/1.0.0.jfx".into(),
+      wrong_sig_pkg,
+    );
+    let base_wrong = spawn_routes_server(routes_wrong).await;
+    let cfg_wrong = justfixit_jfx::validate_self_hosted_catalog_config_with_policy(
+      Some(&base_wrong),
+      Some(&sh_pub),
+      true,
+      false,
+    )
+    .unwrap()
+    .unwrap();
+    let dir_wrong = tempfile::tempdir().unwrap();
+    let svc_wrong = SyncService::new_self_hosted(
+      dir_wrong.path(),
+      &dir_wrong.path().join("jfx-index.db"),
+      cfg_wrong,
+    );
+    let rep_wrong = svc_wrong.sync_and_reindex().await.unwrap();
+    assert_eq!(
+      rep_wrong.skipped_reason.as_deref(),
+      Some("catalog_package_verification_failed")
+    );
+    assert_eq!(rep_wrong.packages_added.len(), 0);
+
+    // 3. Valid signed HTTP sync succeeds cleanly with skipped_reason: None
+    let cat_ok = build_catalog(1, &[("com.example.dns.flush", &valid_dns_pkg)]);
+    let mut routes_ok = HashMap::new();
+    routes_ok.insert("/catalog.json".into(), cat_ok.clone());
+    routes_ok.insert("/catalog.json.sig".into(), sign_ce_v2(&cat_ok));
+    routes_ok.insert(
+      "/packages/com.example.dns.flush/1.0.0.jfx".into(),
+      valid_dns_pkg,
+    );
+    let base_ok = spawn_routes_server(routes_ok).await;
+    let cfg_ok = justfixit_jfx::validate_self_hosted_catalog_config_with_policy(
+      Some(&base_ok),
+      Some(&sh_pub),
+      true,
+      false,
+    )
+    .unwrap()
+    .unwrap();
+    let dir_ok = tempfile::tempdir().unwrap();
+    let svc_ok =
+      SyncService::new_self_hosted(dir_ok.path(), &dir_ok.path().join("jfx-index.db"), cfg_ok);
+    let rep_ok = svc_ok.sync_and_reindex().await.unwrap();
+    assert!(
+      rep_ok.skipped_reason.is_none(),
+      "expected None skipped_reason, got {:?}",
+      rep_ok.skipped_reason
+    );
+    assert_eq!(
+      rep_ok.packages_added,
+      vec!["com.example.dns.flush".to_string()]
+    );
+  }
+}
+
+#[cfg(test)]
+mod local_catalog_seed_tests {
+  use super::*;
+  use crate::cache::catalog::CATALOG_SIG_DOMAIN;
+  use ed25519_dalek::{Signer, SigningKey};
+  use sha2::{Digest, Sha256};
+
+  fn hex_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+  }
+
+  fn sha256_hex(data: &[u8]) -> String {
+    hex_bytes(&Sha256::digest(data))
+  }
+
+  fn sign_catalog_v1(key: &SigningKey, catalog_raw: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(CATALOG_SIG_DOMAIN.len() + catalog_raw.len());
+    payload.extend_from_slice(CATALOG_SIG_DOMAIN);
+    payload.extend_from_slice(catalog_raw);
+    hex_bytes(&key.sign(&payload).to_bytes()).into_bytes()
+  }
+
+  fn signed_local_package(signing_key: &SigningKey, package_id: &str, version: &str) -> Vec<u8> {
+    let body = serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": package_id,
+      "version": version,
+      "metadata": {
+        "name": "Local Starter DNS Flush",
+        "description": "Flushes DNS cache offline from a verified starter catalog",
+        "category": "network",
+        "platform": ["macos", "windows", "linux"],
+        "tags": ["dns", "flush", "starter"]
+      },
+      "diagnostics": { "detection_rules": ["CHECK_DNS resolves 'www.google.com' == false"] },
+      "execution": { "steps": [{ "step": 1, "op": "FLUSH_DNS", "on_fail": "CONTINUE" }] },
+      "rollback": { "steps": [{ "step": 1, "op": "LOG 'rollback'", "on_fail": "CONTINUE" }] }
+    });
+    let content_hash = justfixit_jfx::recompute_content_hash(&body).unwrap();
+    let sig_hex = hex_bytes(&signing_key.sign(content_hash.as_bytes()).to_bytes());
+    let mut full = body;
+    full.as_object_mut().unwrap().insert(
+      "signatures".into(),
+      serde_json::json!({
+        "platform": { "signer": "justfixit.ai", "signature": sig_hex, "certificate": "cert" },
+        "content_hash": content_hash
+      }),
+    );
+    serde_json::to_vec_pretty(&full).unwrap()
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn write_signed_local_catalog(
+    local_dir: &Path,
+    signing_key: &SigningKey,
+    sequence: u64,
+    expires_at: &str,
+    package_id: &str,
+    version: &str,
+    pkg_bytes: &[u8],
+    write_sig: bool,
+  ) {
+    let pkg_dir = local_dir.join("packages").join(package_id);
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    std::fs::write(pkg_dir.join(format!("{version}.jfx")), pkg_bytes).unwrap();
+
+    let catalog = serde_json::json!({
+      "version": 1,
+      "updated_at": "2026-12-12T00:00:00Z",
+      "sequence": sequence,
+      "expires_at": expires_at,
+      "rollout": { "ring": "production", "percentage": 100, "min_soak_hours": 0 },
+      "packages": {
+        package_id: {
+          "tier": 1,
+          "latest": version,
+          "versions": {
+            version: {
+              "hash": format!("sha256:{}", sha256_hex(pkg_bytes)),
+              "size_kb": 1,
+              "platforms": ["macos", "windows", "linux"],
+              "arch": ["x86_64", "aarch64"],
+              "min_agent": "0.1.0"
+            }
+          }
+        }
+      }
+    });
+    let cat_raw = serde_json::to_vec_pretty(&catalog).unwrap();
+    std::fs::write(local_dir.join("catalog.json"), &cat_raw).unwrap();
+    if write_sig {
+      let sig = sign_catalog_v1(signing_key, &cat_raw);
+      std::fs::write(local_dir.join("catalog.json.sig"), sig).unwrap();
+    }
+  }
+
+  #[test]
+  fn resolve_local_catalog_dir_prefers_env_falls_back_to_exe_dir_and_rejects_symlinks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let env_dir = root.join("env-catalog");
+    let exe_dir = root.join("bin");
+    let exe_catalog = exe_dir.join("catalog");
+    std::fs::create_dir_all(&env_dir).unwrap();
+    std::fs::create_dir_all(&exe_catalog).unwrap();
+
+    // 1. Explicit env override takes precedence over <exe_dir>/catalog.
+    assert_eq!(
+      resolve_local_catalog_dir_from(Some(env_dir.to_str().unwrap()), Some(&exe_dir)),
+      Some(env_dir.clone())
+    );
+
+    // 2. When env is unset/empty, falls back to <exe_dir>/catalog.
+    assert_eq!(
+      resolve_local_catalog_dir_from(None, Some(&exe_dir)),
+      Some(exe_catalog.clone())
+    );
+    assert_eq!(
+      resolve_local_catalog_dir_from(Some("   "), Some(&exe_dir)),
+      Some(exe_catalog.clone())
+    );
+
+    // 3. Explicit missing env override fails closed (does NOT silently fall back).
+    let missing = root.join("does-not-exist");
+    assert_eq!(
+      resolve_local_catalog_dir_from(Some(missing.to_str().unwrap()), Some(&exe_dir)),
+      None
+    );
+
+    // 4. Symlinked directory is rejected fail-closed.
+    #[cfg(unix)]
+    {
+      let link_dir = root.join("symlink-catalog");
+      std::os::unix::fs::symlink(&env_dir, &link_dir).unwrap();
+      assert_eq!(
+        resolve_local_catalog_dir_from(Some(link_dir.to_str().unwrap()), Some(&exe_dir)),
+        None,
+        "symlinked JUSTFIXIT_LOCAL_CATALOG_DIR must fail closed"
+      );
+    }
+  }
+
+  #[test]
+  fn resolve_local_catalog_dir_checks_macos_app_bundle_resources_catalog() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+
+    let app_contents = root.join("JustFixIt.app").join("Contents");
+    let macos_dir = app_contents.join("MacOS");
+    let helpers_dir = app_contents.join("Helpers");
+    let resources_dir = app_contents.join("Resources");
+    let resources_catalog = resources_dir.join("catalog");
+    std::fs::create_dir_all(&macos_dir).unwrap();
+    std::fs::create_dir_all(&helpers_dir).unwrap();
+    std::fs::create_dir_all(&resources_catalog).unwrap();
+
+    // 1. Falls back to ../Resources/catalog for both Contents/MacOS and Contents/Helpers.
+    assert_eq!(
+      resolve_local_catalog_dir_from(None, Some(&macos_dir)),
+      Some(resources_catalog.clone())
+    );
+    assert_eq!(
+      resolve_local_catalog_dir_from(None, Some(&helpers_dir)),
+      Some(resources_catalog.clone())
+    );
+
+    // 2. <exe_dir>/catalog takes precedence over ../Resources/catalog.
+    let exe_catalog = macos_dir.join("catalog");
+    std::fs::create_dir_all(&exe_catalog).unwrap();
+    assert_eq!(
+      resolve_local_catalog_dir_from(None, Some(&macos_dir)),
+      Some(exe_catalog)
+    );
+
+    // 3. Explicit missing env override fails closed instead of falling back to Resources/catalog.
+    let missing = root.join("missing-env-catalog");
+    assert_eq!(
+      resolve_local_catalog_dir_from(Some(missing.to_str().unwrap()), Some(&helpers_dir)),
+      None
+    );
+
+    // 4. Non-.app directory does not probe ../Resources/catalog.
+    let non_app_bin = root.join("plain-dir").join("Contents").join("MacOS");
+    let non_app_res_cat = root
+      .join("plain-dir")
+      .join("Contents")
+      .join("Resources")
+      .join("catalog");
+    std::fs::create_dir_all(&non_app_bin).unwrap();
+    std::fs::create_dir_all(&non_app_res_cat).unwrap();
+    assert_eq!(
+      resolve_local_catalog_dir_from(None, Some(&non_app_bin)),
+      None
+    );
+
+    // 5. Symlinked Resources/catalog inside .app bundle fails closed.
+    #[cfg(unix)]
+    {
+      let outside = root.join("outside-catalog");
+      std::fs::create_dir_all(&outside).unwrap();
+      std::fs::remove_dir(&resources_catalog).unwrap();
+      std::os::unix::fs::symlink(&outside, &resources_catalog).unwrap();
+      assert_eq!(
+        resolve_local_catalog_dir_from(None, Some(&helpers_dir)),
+        None,
+        "symlinked ../Resources/catalog must fail closed"
+      );
+    }
+  }
+
+  #[test]
+  fn seed_from_local_dir_valid_signed_catalog_promotes_and_indexes_with_zero_http() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let base_dir = root.join("agent-data");
+    let local_dir = root.join("starter-catalog");
+    std::fs::create_dir_all(&base_dir).unwrap();
+    std::fs::create_dir_all(&local_dir).unwrap();
+
+    let key = SigningKey::from_bytes(&[0x11u8; 32]);
+    let pub_hex = hex_bytes(&key.verifying_key().to_bytes());
+    let pkg_id = "com.generic.dns-cache.flush";
+    let pkg_bytes = signed_local_package(&key, pkg_id, "1.0.0");
+    write_signed_local_catalog(
+      &local_dir,
+      &key,
+      1,
+      "2099-01-01T00:00:00Z",
+      pkg_id,
+      "1.0.0",
+      &pkg_bytes,
+      true,
+    );
+
+    // Intentionally pass an unreachable/empty catalog URL to prove ZERO HTTP happens.
+    let index_path = base_dir.join("jfx-index.db");
+    let svc =
+      SyncService::new(&base_dir, &index_path, "", Some(pub_hex)).with_require_signed_catalog(true);
+    let report = svc.seed_from_local_dir(&local_dir).unwrap();
+
+    assert!(
+      report.skipped_reason.is_none(),
+      "valid signed local catalog must seed cleanly, got: {:?}",
+      report.skipped_reason
+    );
+    assert_eq!(report.packages_added, vec![pkg_id.to_string()]);
+    assert_eq!(report.bytes_downloaded, 0);
+
+    // Active cache and A/B generation store must reflect promoted sequence 1.
+    let gen_store = GenerationStore::open(&base_dir).unwrap();
+    assert_eq!(gen_store.state().active_sequence, 1);
+    let active_cache = PackageCache::open_active(&base_dir).unwrap();
+    let loaded = active_cache.load_by_id(pkg_id, None).unwrap();
+    assert_eq!(loaded, pkg_bytes);
+    let active_index = resolve_active_index_path(&base_dir).unwrap();
+    assert!(std::fs::metadata(&active_index).unwrap().len() > 0);
+    assert!(std::fs::metadata(&index_path).unwrap().len() > 0);
+
+    // Re-seeding the exact same sequence is an idempotent no-op.
+    let second = svc.seed_from_local_dir(&local_dir).unwrap();
+    assert_eq!(
+      second.skipped_reason.as_deref(),
+      Some("local_catalog_already_active")
+    );
+  }
+
+  #[test]
+  fn seed_from_local_dir_rejects_unsigned_tampered_and_symlinked_without_poisoning_active_cache() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let base_dir = root.join("agent-data");
+    std::fs::create_dir_all(&base_dir).unwrap();
+
+    let key = SigningKey::from_bytes(&[0x22u8; 32]);
+    let pub_hex = hex_bytes(&key.verifying_key().to_bytes());
+    let good_pkg_id = "com.generic.dns-cache.flush";
+    let good_pkg_bytes = signed_local_package(&key, good_pkg_id, "1.0.0");
+
+    // Seed a legitimate sequence=5 catalog first and confirm it as LKG so
+    // subsequent bad local catalogs can be tested against an active cache.
+    let good_dir = root.join("good-catalog");
+    std::fs::create_dir_all(&good_dir).unwrap();
+    write_signed_local_catalog(
+      &good_dir,
+      &key,
+      5,
+      "2099-01-01T00:00:00Z",
+      good_pkg_id,
+      "1.0.0",
+      &good_pkg_bytes,
+      true,
+    );
+    let index_path = base_dir.join("jfx-index.db");
+    let svc =
+      SyncService::new(&base_dir, &index_path, "", Some(pub_hex)).with_require_signed_catalog(true);
+    let seeded = svc.seed_from_local_dir(&good_dir).unwrap();
+    assert_eq!(seeded.packages_added, vec![good_pkg_id.to_string()]);
+    GenerationStore::open(&base_dir)
+      .unwrap()
+      .confirm_healthy_boot()
+      .unwrap();
+
+    let assert_active_unpoisoned = || {
+      let gen_store = GenerationStore::open(&base_dir).unwrap();
+      assert_eq!(gen_store.state().active_sequence, 5);
+      let active_cache = PackageCache::open_active(&base_dir).unwrap();
+      assert_eq!(
+        active_cache.load_by_id(good_pkg_id, None).unwrap(),
+        good_pkg_bytes
+      );
+      assert!(
+        active_cache
+          .load_by_id("com.evil.poison.pkg", None)
+          .is_err()
+      );
+    };
+
+    // 1. Unsigned local catalog (missing catalog.json.sig) must fail closed.
+    let unsigned_dir = root.join("unsigned-catalog");
+    std::fs::create_dir_all(&unsigned_dir).unwrap();
+    let evil_pkg = signed_local_package(&key, "com.evil.poison.pkg", "1.0.0");
+    write_signed_local_catalog(
+      &unsigned_dir,
+      &key,
+      6,
+      "2099-01-01T00:00:00Z",
+      "com.evil.poison.pkg",
+      "1.0.0",
+      &evil_pkg,
+      false,
+    );
+    let r_unsigned = svc.seed_from_local_dir(&unsigned_dir).unwrap();
+    assert_eq!(
+      r_unsigned.skipped_reason.as_deref(),
+      Some("missing_catalog_signature")
+    );
+    assert!(r_unsigned.packages_added.is_empty());
+    assert_active_unpoisoned();
+
+    // 2. Wrong signing key / tampered catalog signature must fail closed.
+    let wrong_key = SigningKey::from_bytes(&[0x99u8; 32]);
+    let bad_sig_dir = root.join("bad-sig-catalog");
+    std::fs::create_dir_all(&bad_sig_dir).unwrap();
+    write_signed_local_catalog(
+      &bad_sig_dir,
+      &wrong_key,
+      6,
+      "2099-01-01T00:00:00Z",
+      "com.evil.poison.pkg",
+      "1.0.0",
+      &evil_pkg,
+      true,
+    );
+    let r_bad_sig = svc.seed_from_local_dir(&bad_sig_dir).unwrap();
+    assert_eq!(
+      r_bad_sig.skipped_reason.as_deref(),
+      Some("invalid_catalog_signature")
+    );
+    assert_active_unpoisoned();
+
+    // 3. Valid catalog signature but tampered .jfx package bytes (digest/sig mismatch).
+    let tampered_pkg_dir = root.join("tampered-pkg-catalog");
+    std::fs::create_dir_all(&tampered_pkg_dir).unwrap();
+    write_signed_local_catalog(
+      &tampered_pkg_dir,
+      &key,
+      6,
+      "2099-01-01T00:00:00Z",
+      "com.evil.poison.pkg",
+      "1.0.0",
+      &evil_pkg,
+      true,
+    );
+    std::fs::write(
+      tampered_pkg_dir
+        .join("packages")
+        .join("com.evil.poison.pkg")
+        .join("1.0.0.jfx"),
+      b"{\"tampered\": true}",
+    )
+    .unwrap();
+    let r_tampered = svc.seed_from_local_dir(&tampered_pkg_dir).unwrap();
+    assert_eq!(
+      r_tampered.skipped_reason.as_deref(),
+      Some("local_catalog_verification_failed")
+    );
+    assert!(r_tampered.packages_added.is_empty());
+    assert_active_unpoisoned();
+
+    // 4. Expired local catalog must fail closed.
+    let expired_dir = root.join("expired-catalog");
+    std::fs::create_dir_all(&expired_dir).unwrap();
+    write_signed_local_catalog(
+      &expired_dir,
+      &key,
+      6,
+      "2020-01-01T00:00:00Z",
+      "com.evil.poison.pkg",
+      "1.0.0",
+      &evil_pkg,
+      true,
+    );
+    let r_expired = svc.seed_from_local_dir(&expired_dir).unwrap();
+    assert_eq!(
+      r_expired.skipped_reason.as_deref(),
+      Some("catalog_security_rejected: expired"),
+      "expected explicit expired rejection reason, got: {:?}",
+      r_expired.skipped_reason
+    );
+    assert_eq!(r_expired.packages_added.len(), 0);
+    assert_active_unpoisoned();
+
+    // 5. Anti-rollback: sequence < active_sequence (4 < 5) must fail closed.
+    let rollback_dir = root.join("rollback-catalog");
+    std::fs::create_dir_all(&rollback_dir).unwrap();
+    write_signed_local_catalog(
+      &rollback_dir,
+      &key,
+      4,
+      "2099-01-01T00:00:00Z",
+      "com.evil.poison.pkg",
+      "1.0.0",
+      &evil_pkg,
+      true,
+    );
+    let r_rollback = svc.seed_from_local_dir(&rollback_dir).unwrap();
+    assert!(
+      r_rollback
+        .skipped_reason
+        .as_deref()
+        .is_some_and(|s| s.starts_with("catalog_security_rejected:")),
+      "rollback sequence must fail closed, got: {:?}",
+      r_rollback.skipped_reason
+    );
+    assert_active_unpoisoned();
+
+    // 6. Symlinked catalog directory and symlinked package file must fail closed.
+    #[cfg(unix)]
+    {
+      let symlink_root = root.join("symlink-root");
+      std::os::unix::fs::symlink(&good_dir, &symlink_root).unwrap();
+      let r_sym_root = svc.seed_from_local_dir(&symlink_root).unwrap();
+      assert_eq!(
+        r_sym_root.skipped_reason.as_deref(),
+        Some("local_catalog_invalid_dir")
+      );
+      assert_active_unpoisoned();
+
+      let symlink_pkg_dir = root.join("symlink-pkg-catalog");
+      std::fs::create_dir_all(&symlink_pkg_dir).unwrap();
+      write_signed_local_catalog(
+        &symlink_pkg_dir,
+        &key,
+        7,
+        "2099-01-01T00:00:00Z",
+        "com.evil.poison.pkg",
+        "1.0.0",
+        &evil_pkg,
+        true,
+      );
+      let outside_pkg = root.join("outside.jfx");
+      std::fs::write(&outside_pkg, &evil_pkg).unwrap();
+      let target_pkg = symlink_pkg_dir
+        .join("packages")
+        .join("com.evil.poison.pkg")
+        .join("1.0.0.jfx");
+      std::fs::remove_file(&target_pkg).unwrap();
+      std::os::unix::fs::symlink(&outside_pkg, &target_pkg).unwrap();
+      let r_sym_pkg = svc.seed_from_local_dir(&symlink_pkg_dir).unwrap();
+      assert_eq!(
+        r_sym_pkg.skipped_reason.as_deref(),
+        Some("local_catalog_verification_failed")
+      );
+      assert_active_unpoisoned();
+    }
+  }
+
+  #[test]
+  fn seed_from_local_dir_records_sequence_persists_kill_switch_and_purges_revocations_before_halt()
+  {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let base_dir = root.join("agent-ks");
+    let seed_dir = root.join("seed-v1");
+    let halt_dir = root.join("seed-v2-halt");
+    std::fs::create_dir_all(&base_dir).unwrap();
+    std::fs::create_dir_all(&seed_dir).unwrap();
+    std::fs::create_dir_all(&halt_dir).unwrap();
+
+    let key = SigningKey::from_bytes(&[0x44u8; 32]);
+    let pub_hex = hex_bytes(&key.verifying_key().to_bytes());
+    let pkg_id = "com.generic.dns-cache.flush";
+    let pkg_bytes = signed_local_package(&key, pkg_id, "1.0.0");
+
+    // 1. Seed valid signed catalog sequence=5 and confirm healthy boot.
+    write_signed_local_catalog(
+      &seed_dir,
+      &key,
+      5,
+      "2099-01-01T00:00:00Z",
+      pkg_id,
+      "1.0.0",
+      &pkg_bytes,
+      true,
+    );
+    let index_path = base_dir.join("jfx-index.db");
+    let svc =
+      SyncService::new(&base_dir, &index_path, "", Some(pub_hex)).with_require_signed_catalog(true);
+    let seeded = svc.seed_from_local_dir(&seed_dir).unwrap();
+    assert_eq!(seeded.packages_added, vec![pkg_id.to_string()]);
+    GenerationStore::open(&base_dir)
+      .unwrap()
+      .confirm_healthy_boot()
+      .unwrap();
+
+    // 2. Apply a signed local catalog sequence=6 carrying halt_catalog_sync=true
+    //    AND revoking `pkg_id` (even without shipping package bytes).
+    let halt_catalog = serde_json::json!({
+      "version": 1,
+      "updated_at": "2026-12-12T01:00:00Z",
+      "sequence": 6,
+      "expires_at": "2099-01-01T00:00:00Z",
+      "rollout": { "ring": "production", "percentage": 100, "min_soak_hours": 0 },
+      "kill_switch": {
+        "halt_all_auto_fixes": true,
+        "halt_catalog_sync": true,
+        "revoked_packages": [
+          { "package_id": pkg_id, "versions": [], "reason": "emergency recall" }
+        ]
+      },
+      "packages": {}
+    });
+    let halt_raw = serde_json::to_vec_pretty(&halt_catalog).unwrap();
+    std::fs::write(halt_dir.join("catalog.json"), &halt_raw).unwrap();
+    std::fs::write(
+      halt_dir.join("catalog.json.sig"),
+      sign_catalog_v1(&key, &halt_raw),
+    )
+    .unwrap();
+
+    let report = svc.seed_from_local_dir(&halt_dir).unwrap();
+    assert_eq!(
+      report.skipped_reason.as_deref(),
+      Some("kill_switch_halt_sync")
+    );
+    assert_eq!(report.packages_revoked, vec![pkg_id.to_string()]);
+
+    // Anti-rollback watermark advanced to 6, kill switch persisted, and revoked package purged.
+    let gen_store = GenerationStore::open(&base_dir).unwrap();
+    assert_eq!(gen_store.anti_rollback_watermark(), 6);
+    assert!(svc.is_auto_fix_halted());
+    let ks = load_kill_switch(&base_dir.join("cache")).unwrap();
+    assert!(ks.halt_catalog_sync);
+    assert!(ks.is_package_revoked(pkg_id, "1.0.0"));
+    let active_cache = PackageCache::open_active(&base_dir).unwrap();
+    assert!(
+      active_cache.load_by_id(pkg_id, None).is_err(),
+      "revoked package must be purged from active slot even when halt_catalog_sync=true"
+    );
+
+    // 3. Replaying older sequence=5 catalog MUST fail closed (cannot clear kill switch).
+    let replay = svc.seed_from_local_dir(&seed_dir).unwrap();
+    assert!(
+      replay
+        .skipped_reason
+        .as_deref()
+        .is_some_and(|s| s.starts_with("catalog_security_rejected:")),
+      "replaying sequence=5 after halt sequence=6 must fail closed, got: {:?}",
+      replay.skipped_reason
+    );
   }
 }

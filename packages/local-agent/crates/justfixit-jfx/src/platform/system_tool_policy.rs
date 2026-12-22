@@ -6,9 +6,7 @@
 //! (`PlatformTranslator::translate`) reject destructive, security-weakening,
 //! or persistence-modifying invocations regardless of caller.
 
-use super::{
-  TranslateError, validate_adapter_name, validate_system_tool_args, validate_windows_registry_path,
-};
+use super::{TranslateError, validate_adapter_name, validate_system_tool_args};
 
 /// Maximum number of expanded arguments accepted for `RUN_SYSTEM_TOOL`.
 pub const MAX_SYSTEM_TOOL_ARGS: usize = 16;
@@ -98,35 +96,6 @@ pub const CRITICAL_SERVICES: &[&str] = &[
   "apparmor",
 ];
 
-/// Additional protected Linux systemd units blocked from mutating `systemctl`
-/// verbs (`stop`, `disable`, `restart`, `reload`).
-const EXTRA_PROTECTED_SYSTEMD_UNITS: &[&str] = &[
-  "ssh",
-  "iptables",
-  "ip6tables",
-  "nftables",
-  "systemd-journald-dev-log",
-  "systemd-journald-audit",
-  "selinux",
-  "fail2ban",
-  "clamav-daemon",
-  "clamav-freshclam",
-  "crowdsec",
-  "polkit",
-  "dbus",
-  "systemd-logind",
-  "systemd-udevd",
-  "systemd-udevd-control",
-  "systemd-udevd-kernel",
-  "justfixit-helper",
-  "justfixit-agent",
-];
-
-/// Systemd unit-type suffixes stripped during unit normalization.
-const SYSTEMD_UNIT_TYPE_SUFFIXES: &[&str] = &[
-  ".service", ".socket", ".target", ".timer", ".path", ".mount", ".scope", ".slice",
-];
-
 /// Critical OS kernel, session, security, and init processes that must never be
 /// terminated via `KILL_PROCESS` (case-insensitive, with or without `.exe`).
 pub const CRITICAL_PROCESSES: &[&str] = &[
@@ -170,6 +139,9 @@ pub const CRITICAL_REGISTRY_PATTERNS: &[&str] = &[
   r"services\mpssvc",
   r"services\securityhealthservice",
   r"windows defender\exclusions",
+  r"policies\microsoft\windows defender",
+  r"policies\system\enablelua",
+  r"policies\system\consentpromptbehavioradmin",
   r"\sam",
   r"\security",
   "bcd00000000",
@@ -187,80 +159,39 @@ pub const MIN_DELETE_REGISTRY_SEGMENTS: usize = 3;
 /// Trims whitespace, ASCII-lowercases, strips known systemd unit-type suffixes
 /// (`.service`, `.socket`, etc.), and strips `@...` template instance suffixes.
 pub fn normalize_service_name(name: &str) -> String {
-  let lower = name.trim().to_ascii_lowercase();
-  let mut base = lower.as_str();
-  for suffix in SYSTEMD_UNIT_TYPE_SUFFIXES {
-    if let Some(stripped) = base.strip_suffix(suffix) {
-      base = stripped;
-      break;
-    }
-  }
-  if let Some((prefix, _)) = base.split_once('@') {
-    base = prefix;
-  }
-  base.to_string()
+  crate::policy::normalize_service_name(name)
 }
 
 /// Returns `true` if `name` matches any entry in [`CRITICAL_SERVICES`]
-/// (case-insensitive, after systemd suffix normalization).
+/// (case-insensitive, after systemd/launchd/instance normalization).
 pub fn is_critical_service(name: &str) -> bool {
-  let normalized = normalize_service_name(name);
-  CRITICAL_SERVICES.contains(&normalized.as_str())
+  crate::policy::is_critical_service(name)
 }
 
-/// Returns `true` if `name` is `cryptsvc` — the sole critical Windows service
-/// that official Windows Update cache reset procedures stop transiently and
-/// immediately restart in both execution and rollback.
+/// Returns `true` if `name` is eligible for transient paired `STOP_SERVICE` + `START_SERVICE`
+/// (`cryptsvc` or `wuauserv`).
 ///
-/// `DISABLE_SERVICE` is ALWAYS forbidden on `cryptsvc`.
+/// `DISABLE_SERVICE` and `RESTART_SERVICE` are ALWAYS forbidden on transient-exempt services.
 pub fn is_transient_stop_exempt_service(name: &str) -> bool {
-  normalize_service_name(name) == "cryptsvc"
+  crate::policy::is_transient_stop_exempt_service(name)
 }
 
-/// Returns `true` if `unit` is a `.target` unit or matches a system
-/// power-state/runlevel target in [`POWER_OR_RUNLEVEL_SYSTEMD_TARGETS`].
+/// Returns `true` if `unit` is a forbidden `.target` / `.slice` unit or matches a system
+/// shutdown / `debug-shell` unit.
 pub fn is_forbidden_systemd_target(unit: &str) -> bool {
-  let lower = unit.trim().to_ascii_lowercase();
-  if lower.ends_with(".target") {
-    return true;
-  }
-  let normalized = normalize_service_name(&lower);
-  POWER_OR_RUNLEVEL_SYSTEMD_TARGETS.contains(&normalized.as_str())
+  crate::policy::is_forbidden_systemd_target(unit)
 }
 
 /// Returns `true` if `unit` is protected from mutating `systemctl` verbs
-/// (`stop`, `disable`, `restart`, `reload`) or `STOP_SERVICE`/`DISABLE_SERVICE`.
+/// (`stop`, `disable`, `restart`, `reload`, `mask`, `kill`) or `STOP_SERVICE`/`RESTART_SERVICE`/`DISABLE_SERVICE`.
 pub fn is_protected_systemd_unit(unit: &str) -> bool {
-  let normalized = normalize_service_name(unit);
-  CRITICAL_SERVICES.contains(&normalized.as_str())
-    || EXTRA_PROTECTED_SYSTEMD_UNITS.contains(&normalized.as_str())
+  crate::policy::is_protected_systemd_unit(unit)
 }
 
 /// Returns `true` if `name` matches any entry in [`CRITICAL_PROCESSES`]
 /// (case-insensitive, with or without a trailing `.exe` suffix).
 pub fn is_critical_process(name: &str) -> bool {
-  let lower = name.trim().to_ascii_lowercase();
-  let stripped = lower.strip_suffix(".exe").unwrap_or(&lower);
-  CRITICAL_PROCESSES.contains(&stripped)
-}
-
-/// Check whether `haystack` (already lowercase with `\` separators) contains
-/// `pattern` aligned on registry key segment boundaries so `\sam` matches
-/// `hklm\sam` and `hklm\sam\domains` without false-positiving on `\sample`.
-fn contains_registry_segment_pattern(haystack: &str, pattern: &str) -> bool {
-  let bytes = haystack.as_bytes();
-  let mut search_start = 0usize;
-  while let Some(rel_idx) = haystack[search_start..].find(pattern) {
-    let idx = search_start + rel_idx;
-    let end = idx + pattern.len();
-    let left_ok = pattern.starts_with('\\') || idx == 0 || bytes[idx - 1] == b'\\';
-    let right_ok = end == bytes.len() || bytes[end] == b'\\';
-    if left_ok && right_ok {
-      return true;
-    }
-    search_start = idx + 1;
-  }
-  false
+  crate::policy::is_critical_process(name)
 }
 
 /// Returns `true` if a Windows registry key path (or optional value name)
@@ -270,66 +201,36 @@ fn contains_registry_segment_pattern(haystack: &str, pattern: &str) -> bool {
 /// matching so bypass attempts like `CurrentVersion\\Run`, `Services\\WinDefend`,
 /// `Windows Defender\/Exclusions`, or `HKLM\ \SAM` are always caught.
 pub fn is_critical_registry_target(path: &str, value_name: Option<&str>) -> bool {
-  let normalized = path
-    .split(['\\', '/'])
-    .map(str::trim)
-    .filter(|s| !s.is_empty())
-    .map(str::to_ascii_lowercase)
-    .collect::<Vec<_>>()
-    .join("\\");
-
-  if CRITICAL_REGISTRY_PATTERNS
-    .iter()
-    .any(|pat| contains_registry_segment_pattern(&normalized, pat))
-  {
-    return true;
-  }
-
-  if let Some(val) = value_name {
-    let val_lower = val.trim().to_ascii_lowercase();
-    if val_lower == "appinit_dlls" {
-      return true;
-    }
-  }
-
-  false
+  crate::policy::validate_mutating_registry_target(path, value_name, None, false).is_err()
 }
 
 /// Validate a Windows registry target for `SET_REGISTRY` (valid hive + non-critical target).
 pub fn validate_set_registry_target(path: &str, value_name: &str) -> Result<(), TranslateError> {
-  validate_windows_registry_path(path)?;
-  if is_critical_registry_target(path, Some(value_name)) {
-    return Err(TranslateError::InvalidArgument(format!(
-      "SET_REGISTRY on protected persistence/security registry target '{path}\\{value_name}' is forbidden"
-    )));
-  }
-  Ok(())
+  crate::policy::validate_mutating_registry_target(path, Some(value_name), None, false)
+    .map(|_| ())
+    .map_err(TranslateError::InvalidArgument)
+}
+
+/// Validate a Windows registry target for `SET_REGISTRY` with optional data value
+/// (supports Defender re-enablement `= 0` check while blocking all other Defender writes).
+pub fn validate_set_registry_target_with_value(
+  path: &str,
+  value_name: &str,
+  write_value: &str,
+) -> Result<(), TranslateError> {
+  crate::policy::validate_mutating_registry_target(path, Some(value_name), Some(write_value), false)
+    .map(|_| ())
+    .map_err(TranslateError::InvalidArgument)
 }
 
 /// Validate a Windows registry target for `DELETE_REGISTRY`:
-/// - Must be a valid Windows registry hive path.
-/// - Must have at least [`MIN_DELETE_REGISTRY_SEGMENTS`] (`HIVE\Sub1\Sub2`) so
-///   hive roots and top-level subtrees (`HKLM\SYSTEM`, `HKLM\SOFTWARE`,
-///   `HKCU\Software`) cannot be deleted.
-/// - Must not target a critical persistence/security/credential key.
+/// - Must be a valid Windows registry hive path (normalizing `ControlSet001..999`).
+/// - Must have at least `3` segments (`>= 4` for `HKLM\SOFTWARE\*` & `HKLM\SYSTEM\*`).
+/// - Must not target or delete an ancestor of a critical/sensitive registry subtree.
 pub fn validate_delete_registry_target(path: &str) -> Result<(), TranslateError> {
-  validate_windows_registry_path(path)?;
-  if path
-    .split(['\\', '/'])
-    .filter(|s| !s.trim().is_empty())
-    .count()
-    < MIN_DELETE_REGISTRY_SEGMENTS
-  {
-    return Err(TranslateError::InvalidArgument(format!(
-      "DELETE_REGISTRY path '{path}' must have at least {MIN_DELETE_REGISTRY_SEGMENTS} segments (HIVE\\Sub1\\Sub2)"
-    )));
-  }
-  if is_critical_registry_target(path, None) {
-    return Err(TranslateError::InvalidArgument(format!(
-      "DELETE_REGISTRY on protected persistence/security registry key '{path}' is forbidden"
-    )));
-  }
-  Ok(())
+  crate::policy::validate_mutating_registry_target(path, None, None, true)
+    .map(|_| ())
+    .map_err(TranslateError::InvalidArgument)
 }
 
 /// Validate a `diskutil` / `mdutil` target operand: `/`, `[\/dev\/]diskN[sM]*`,
@@ -566,28 +467,10 @@ pub fn validate_system_tool_invocation(
     }
 
     "socketfilterfw" => {
-      if lower_args.iter().any(|a| a.contains('=')) {
-        return reject(format!(
-          "blocked getopt '=' syntax in socketfilterfw arguments: '{}'",
-          args.join(" ")
-        ));
-      }
-      let allowed = matches!(
-        refs.as_slice(),
-        ["--getglobalstate" | "--getstealthmode" | "--getallowsigned" | "--listapps"]
-          | ["--setglobalstate", "on"]
-          | [
-            "--setallowsigned" | "--setallowsignedapp" | "--setstealthmode",
-            "on" | "off"
-          ]
-      );
-      if !allowed {
-        return reject(format!(
-          "blocked non-allowlisted socketfilterfw arguments: '{}'",
-          args.join(" ")
-        ));
-      }
-      Ok(())
+      let raw_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+      crate::policy::validate_socketfilterfw_args(&raw_refs)
+        .map(|_| ())
+        .map_err(TranslateError::InvalidArgument)
     }
 
     "fdesetup" => {
@@ -938,6 +821,20 @@ pub fn validate_system_tool_invocation(
           }
         }
         "reset-failed" => {
+          let unit_arg = if args.len() == 2 {
+            Some(args[1].as_str())
+          } else if args.len() == 3 {
+            Some(args[2].as_str())
+          } else {
+            None
+          };
+          if let Some(u) = unit_arg {
+            if is_forbidden_systemd_target(u) {
+              return reject(format!(
+                "blocked systemctl 'reset-failed' on forbidden systemd target/unit '{u}'"
+              ));
+            }
+          }
           let ok = args.len() == 1
             || (args.len() == 2 && is_safe_unit_identifier(&args[1]))
             || (args.len() == 3 && args[1] == "--" && is_safe_unit_identifier(&args[2]));
@@ -1633,6 +1530,18 @@ mod tests {
     assert!(is_critical_registry_target(
       r"HKLM\SOFTWARE\Microsoft\Windows Defender\/Exclusions",
       None
+    ));
+    assert!(is_critical_registry_target(
+      r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
+      Some("EnableLUA")
+    ));
+    assert!(is_critical_registry_target(
+      r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\EnableLUA",
+      None
+    ));
+    assert!(!is_critical_registry_target(
+      r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
+      Some("VerboseStatus")
     ));
   }
 

@@ -1,0 +1,111 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.apt-fix.broken",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Broken APT Packages",
+    "description": "Repairs broken APT package installations on Debian/Ubuntu-based Linux systems. Reconfigures partially installed packages using dpkg, runs apt --fix-broken install to resolve dependency issues, clears the apt cache, and updates the package database. Resolves errors like 'dpkg was interrupted', 'unmet dependencies', and general apt/dpkg lock or corruption issues.",
+    "author": "justfixit.ai",
+    "platform": [
+      "linux"
+    ],
+    "category": "software-repair",
+    "risk_level": "medium",
+    "estimated_time_minutes": 10,
+    "requires_reboot": false,
+    "tags": [
+      "apt",
+      "dpkg",
+      "packages",
+      "broken",
+      "dependencies",
+      "ubuntu",
+      "debian",
+      "linux"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "CHECK_FILE exists '/usr/bin/apt' == true",
+      "CHECK_PROCESS running 'dpkg' == true"
+    ]
+  },
+  "prerequisites": [
+    "CHECK_DISK space '/' 2"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Stopping hung apt/dpkg processes'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "STOP_PROCESS 'apt'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "STOP_PROCESS 'dpkg'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Phase 2: Repairing broken APT package state'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "REPAIR_PACKAGE 'apt'",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 7,
+        "op": "UPDATE_PACKAGE 'apt'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "op": "LOG 'APT broken packages repair completed.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "REPAIR_PACKAGE 'apt'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Re-ran APT package state repair during rollback.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS running 'apt' == false",
+      "CHECK_PROCESS running 'dpkg' == false",
+      "CHECK_FILE exists '/usr/bin/apt' == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS running 'dpkg' == false",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

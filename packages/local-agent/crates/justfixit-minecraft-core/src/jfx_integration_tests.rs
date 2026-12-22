@@ -169,7 +169,7 @@ fn parse_jfx_file(content: &str) -> JfxPackageSpec {
 #[test]
 fn test_full_jvm_memory_tuner_pipeline() {
   let jfx_content = include_str!(
-    "../../../../../fixtures/structured/experimental/com.minecraft/jvm-memory-tuner.fix/1.0.0.jfx"
+    "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/jvm-memory-tuner.fix/1.0.0.jfx"
   );
   let package = parse_jfx_file(jfx_content);
 
@@ -718,7 +718,7 @@ fn test_guide_mode_skips_execution() {
 #[test]
 fn test_parse_and_validate_jvm_memory_tuner() {
   let content = include_str!(
-    "../../../../../fixtures/structured/experimental/com.minecraft/jvm-memory-tuner.fix/1.0.0.jfx"
+    "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/jvm-memory-tuner.fix/1.0.0.jfx"
   );
   let package = parse_jfx_file(content);
   assert_eq!(package.package_id, "com.minecraft.jvm-memory-tuner.fix");
@@ -740,7 +740,7 @@ fn test_parse_and_validate_jvm_memory_tuner() {
 #[test]
 fn test_parse_and_validate_java_version() {
   let content = include_str!(
-    "../../../../../fixtures/structured/experimental/com.minecraft/java-version.fix/1.0.0.jfx"
+    "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/java-version.fix/1.0.0.jfx"
   );
   let package = parse_jfx_file(content);
   assert_eq!(package.package_id, "com.minecraft.java-version.fix");
@@ -762,7 +762,7 @@ fn test_parse_and_validate_java_version() {
 #[test]
 fn test_parse_and_validate_loader_mismatch() {
   let content = include_str!(
-    "../../../../../fixtures/structured/experimental/com.minecraft/loader-mismatch.fix/1.0.0.jfx"
+    "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/loader-mismatch.fix/1.0.0.jfx"
   );
   let package = parse_jfx_file(content);
   assert_eq!(package.package_id, "com.minecraft.loader-mismatch.fix");
@@ -784,7 +784,7 @@ fn test_parse_and_validate_loader_mismatch() {
 #[test]
 fn test_parse_and_validate_missing_dependency() {
   let content = include_str!(
-    "../../../../../fixtures/structured/experimental/com.minecraft/missing-dependency.fix/1.0.0.jfx"
+    "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/missing-dependency.fix/1.0.0.jfx"
   );
   let package = parse_jfx_file(content);
   assert_eq!(package.package_id, "com.minecraft.missing-dependency.fix");
@@ -806,7 +806,7 @@ fn test_parse_and_validate_missing_dependency() {
 #[test]
 fn test_parse_and_validate_mod_version_updater() {
   let content = include_str!(
-    "../../../../../fixtures/structured/experimental/com.minecraft/mod-version-updater.fix/1.0.0.jfx"
+    "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/mod-version-updater.fix/1.0.0.jfx"
   );
   let package = parse_jfx_file(content);
   assert_eq!(package.package_id, "com.minecraft.mod-version-updater.fix");
@@ -1457,7 +1457,7 @@ fn test_execution_outcome_serializable() {
 #[test]
 fn test_parse_and_validate_corrupt_world() {
   let content = include_str!(
-    "../../../../../fixtures/structured/experimental/com.minecraft/corrupt-world.fix/1.0.0.jfx"
+    "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/corrupt-world.fix/1.0.0.jfx"
   );
   let package = parse_jfx_file(content);
   assert_eq!(package.package_id, "com.minecraft.corrupt-world.fix");
@@ -1534,7 +1534,7 @@ fn test_full_corrupt_world_pipeline() {
     .expect("write level.dat_old");
 
   let jfx_content = include_str!(
-    "../../../../../fixtures/structured/experimental/com.minecraft/corrupt-world.fix/1.0.0.jfx"
+    "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/corrupt-world.fix/1.0.0.jfx"
   );
   let package = parse_jfx_file(jfx_content);
 
@@ -1590,7 +1590,7 @@ fn test_corrupt_world_rollback_on_missing_backup() {
   // No level.dat_old - COPY_FILE will fail, triggering rollback
 
   let jfx_content = include_str!(
-    "../../../../../fixtures/structured/experimental/com.minecraft/corrupt-world.fix/1.0.0.jfx"
+    "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/corrupt-world.fix/1.0.0.jfx"
   );
   let package = parse_jfx_file(jfx_content);
 
@@ -1609,7 +1609,7 @@ fn test_corrupt_world_rollback_on_missing_backup() {
 #[test]
 fn test_parse_and_validate_shader_crash() {
   let content = include_str!(
-    "../../../../../fixtures/structured/experimental/com.minecraft/shader-crash.fix/1.0.0.jfx"
+    "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/shader-crash.fix/1.0.0.jfx"
   );
   let package = parse_jfx_file(content);
   assert_eq!(package.package_id, "com.minecraft.shader-crash.fix");
@@ -1725,7 +1725,7 @@ fn test_shader_crash_with_native_handler() {
     .expect("write shader pack 2");
 
   let jfx_content = include_str!(
-    "../../../../../fixtures/structured/experimental/com.minecraft/shader-crash.fix/1.0.0.jfx"
+    "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/shader-crash.fix/1.0.0.jfx"
   );
   let package = parse_jfx_file(jfx_content);
 
@@ -1773,43 +1773,43 @@ fn test_all_seven_minecraft_packages_valid() {
     (
       "jvm-memory-tuner",
       include_str!(
-        "../../../../../fixtures/structured/experimental/com.minecraft/jvm-memory-tuner.fix/1.0.0.jfx"
+        "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/jvm-memory-tuner.fix/1.0.0.jfx"
       ),
     ),
     (
       "java-version",
       include_str!(
-        "../../../../../fixtures/structured/experimental/com.minecraft/java-version.fix/1.0.0.jfx"
+        "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/java-version.fix/1.0.0.jfx"
       ),
     ),
     (
       "loader-mismatch",
       include_str!(
-        "../../../../../fixtures/structured/experimental/com.minecraft/loader-mismatch.fix/1.0.0.jfx"
+        "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/loader-mismatch.fix/1.0.0.jfx"
       ),
     ),
     (
       "missing-dependency",
       include_str!(
-        "../../../../../fixtures/structured/experimental/com.minecraft/missing-dependency.fix/1.0.0.jfx"
+        "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/missing-dependency.fix/1.0.0.jfx"
       ),
     ),
     (
       "mod-version-updater",
       include_str!(
-        "../../../../../fixtures/structured/experimental/com.minecraft/mod-version-updater.fix/1.0.0.jfx"
+        "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/mod-version-updater.fix/1.0.0.jfx"
       ),
     ),
     (
       "corrupt-world",
       include_str!(
-        "../../../../../fixtures/structured/experimental/com.minecraft/corrupt-world.fix/1.0.0.jfx"
+        "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/corrupt-world.fix/1.0.0.jfx"
       ),
     ),
     (
       "shader-crash",
       include_str!(
-        "../../../../../fixtures/structured/experimental/com.minecraft/shader-crash.fix/1.0.0.jfx"
+        "../../../../../fixtures/minecraft-dsl/experimental/com.minecraft/shader-crash.fix/1.0.0.jfx"
       ),
     ),
   ];

@@ -129,7 +129,7 @@ pub fn run(cli: &Cli, path_arg: Option<&str>, severity_filter: Option<&str>) -> 
   if report.issues.is_empty() { 0 } else { 1 }
 }
 
-fn resolve_instance_path(path_arg: Option<&str>) -> Option<String> {
+pub(crate) fn resolve_instance_path(path_arg: Option<&str>) -> Option<String> {
   if let Some(p) = path_arg {
     return Some(p.to_string());
   }

@@ -3,10 +3,13 @@
 //! Coordinates crash parsing, mod scanning, and memory tuning into a
 //! unified diagnostic report. Uses I/O traits for WASM compatibility.
 
+use crate::config_validator;
 use crate::crash_parser::{self, CrashReport, FailureType};
+use crate::launcher_version::normalize_launcher_version_id;
 use crate::log_parser;
 use crate::memory_tuner::MemoryTuner;
 use crate::mod_scanner::{ModInfo, ModScanner};
+use crate::mod_version_updater::ModVersionChecker;
 use crate::{
   ArchiveReader, DiagnosticIssue, DiagnosticReport, FileSystem, IssueCategory, IssueSeverity,
   RepairSuggestion,
@@ -30,6 +33,7 @@ impl MinecraftDiagnostics {
     let mut mods_scanned = 0;
     let mut minecraft_version: Option<String> = None;
     let mut loader_type: Option<String> = None;
+    let mut saw_unsupported_class_version = false;
 
     // 1. Parse crash reports
     let crash_dir = format!("{}/crash-reports", instance_path);
@@ -41,6 +45,9 @@ impl MinecraftDiagnostics {
             if minecraft_version.is_none() {
               minecraft_version.clone_from(&report.minecraft_version);
             }
+            if report.failure_type == FailureType::UnsupportedClassVersionError {
+              saw_unsupported_class_version = true;
+            }
             analyze_crash_report(report, &mut issues, &mut suggestions);
           }
         }
@@ -50,6 +57,17 @@ impl MinecraftDiagnostics {
       }
     } else {
       debug!("no crash-reports directory found");
+    }
+
+    // 1a. Fall back to launcher_profiles.json for MC version and loader hint
+    // when crash reports did not carry one.
+    if minecraft_version.is_none()
+      && let Some((ver, loader_hint)) = detect_from_launcher_profiles(instance_path, fs)
+    {
+      minecraft_version = Some(ver);
+      if loader_type.is_none() {
+        loader_type = loader_hint;
+      }
     }
 
     // 1b. Read the game log.
@@ -73,13 +91,41 @@ impl MinecraftDiagnostics {
       debug!("no logs/latest.log found");
     }
 
+    if saw_unsupported_class_version
+      && !issues
+        .iter()
+        .any(|i| i.category == IssueCategory::JavaVersion)
+    {
+      issues.push(DiagnosticIssue {
+        severity: IssueSeverity::Critical,
+        category: IssueCategory::JavaVersion,
+        description:
+          "UnsupportedClassVersionError: installed Java runtime is older than this Minecraft version requires."
+            .to_string(),
+        affected_mods: Vec::new(),
+      });
+    }
+
     // 2. Scan mods
     let mods_dir = format!("{}/mods", instance_path);
     if fs.is_directory(&mods_dir) {
       let scanner = ModScanner::new();
-      match scanner.scan_directory(&mods_dir, fs, ar) {
-        Ok(mods) => {
+      match scanner.scan_directory_with_corrupt(&mods_dir, fs, ar) {
+        Ok((mods, corrupt_jars)) => {
           mods_scanned = mods.len();
+
+          if !corrupt_jars.is_empty() {
+            let names: Vec<String> = corrupt_jars.iter().map(|c| c.file_name.clone()).collect();
+            issues.push(DiagnosticIssue {
+              severity: IssueSeverity::Critical,
+              category: IssueCategory::CrashDetected,
+              description: format!(
+                "Corrupt or truncated mod JAR(s) detected in mods/: {}",
+                names.join(", ")
+              ),
+              affected_mods: names,
+            });
+          }
 
           let fabric_mods: Vec<&ModInfo> = mods.iter().filter(|m| m.loader == "fabric").collect();
           let forge_mods: Vec<&ModInfo> = mods
@@ -116,6 +162,54 @@ impl MinecraftDiagnostics {
             loader_type = Some("forge".to_string());
           }
 
+          // Detect duplicate mod IDs directly from mods/ when not already emitted from latest.log.
+          if !issues
+            .iter()
+            .any(|i| i.category == IssueCategory::ModConflict)
+          {
+            let mut id_counts: std::collections::BTreeMap<&str, usize> =
+              std::collections::BTreeMap::new();
+            for m in &mods {
+              if !m.id.is_empty() && m.id != "unknown" {
+                *id_counts.entry(m.id.as_str()).or_insert(0) += 1;
+              }
+            }
+            let dup_ids: Vec<String> = id_counts
+              .into_iter()
+              .filter(|(_, count)| *count > 1)
+              .map(|(id, _)| id.to_string())
+              .collect();
+            if !dup_ids.is_empty() {
+              issues.push(DiagnosticIssue {
+                severity: IssueSeverity::Critical,
+                category: IssueCategory::ModConflict,
+                description: format!("Duplicate mod(s) detected in mods/: {}", dup_ids.join(", ")),
+                affected_mods: dup_ids,
+              });
+            }
+          }
+
+          // Detect MC-version mismatches directly from mod metadata when not already emitted from latest.log.
+          if let Some(ref mc_ver) = minecraft_version
+            && !issues
+              .iter()
+              .any(|i| i.category == IssueCategory::VersionIncompatibility)
+          {
+            let mismatches = ModVersionChecker::new().check_mod_versions(&mods, mc_ver);
+            if !mismatches.is_empty() {
+              let mod_ids: Vec<String> = mismatches.iter().map(|m| m.mod_id.clone()).collect();
+              issues.push(DiagnosticIssue {
+                severity: IssueSeverity::Critical,
+                category: IssueCategory::VersionIncompatibility,
+                description: format!(
+                  "Incompatible mod version(s) for Minecraft {mc_ver}: {}",
+                  mod_ids.join(", ")
+                ),
+                affected_mods: mod_ids,
+              });
+            }
+          }
+
           check_dependencies(&mods, &mut issues, &mut suggestions);
 
           let tuner = MemoryTuner::new();
@@ -141,6 +235,16 @@ impl MinecraftDiagnostics {
       }
     }
 
+    // 3. Validate config/*.json and config/*.toml syntax directly
+    for cfg in config_validator::validate_config_directory(instance_path, fs) {
+      issues.push(DiagnosticIssue {
+        severity: IssueSeverity::Critical,
+        category: IssueCategory::CrashDetected,
+        description: format!("Corrupt config file '{}': {}", cfg.relative_path, cfg.error),
+        affected_mods: vec![cfg.relative_path],
+      });
+    }
+
     DiagnosticReport {
       instance_path: instance_path.to_string(),
       minecraft_version,
@@ -150,6 +254,36 @@ impl MinecraftDiagnostics {
       crash_reports_analyzed,
       mods_scanned,
     }
+  }
+}
+
+fn detect_from_launcher_profiles(
+  instance_path: &str,
+  fs: &dyn FileSystem,
+) -> Option<(String, Option<String>)> {
+  let clean_root = instance_path.trim_end_matches(['/', '\\']);
+  let profiles_path = format!("{clean_root}/launcher_profiles.json");
+  let text = fs.read_file_text(&profiles_path)?;
+  let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+  let profiles = json.get("profiles")?.as_object()?;
+  let mut best_ver: Option<&str> = None;
+  let mut best_time: Option<&str> = None;
+  for profile in profiles.values() {
+    let last_used = profile.get("lastUsed").and_then(|v| v.as_str());
+    let Some(ver) = profile.get("lastVersionId").and_then(|v| v.as_str()) else {
+      continue;
+    };
+    if best_time.is_none() || last_used > best_time {
+      best_ver = Some(ver);
+      best_time = last_used;
+    }
+  }
+  let raw_ver = best_ver?;
+  let (mc_ver, loader_hint) = normalize_launcher_version_id(raw_ver);
+  if mc_ver.is_empty() {
+    None
+  } else {
+    Some((mc_ver, loader_hint))
   }
 }
 
@@ -542,5 +676,105 @@ Details:
     assert_eq!(IssueCategory::JavaVersion.to_string(), "Java Version");
     assert_eq!(IssueCategory::LoaderMismatch.to_string(), "Loader Mismatch");
     assert_eq!(IssueCategory::OutOfMemory.to_string(), "Out of Memory");
+  }
+
+  fn write_fabric_mod_jar(dir: &std::path::Path, filename: &str, json: &str) {
+    use std::io::Write;
+    let file = std::fs::File::create(dir.join(filename)).expect("create jar");
+    let mut zip = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default();
+    zip
+      .start_file("fabric.mod.json", opts)
+      .expect("start entry");
+    zip.write_all(json.as_bytes()).expect("write json");
+    zip.finish().expect("finish zip");
+  }
+
+  #[test]
+  fn diagnoses_corrupt_jars_duplicates_version_mismatch_and_bad_config_without_logs() {
+    let tmp = TempDir::new().expect("temp dir");
+    let mods_dir = tmp.path().join("mods");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&mods_dir).expect("create mods dir");
+    std::fs::create_dir_all(&config_dir).expect("create config dir");
+
+    std::fs::write(
+      tmp.path().join("launcher_profiles.json"),
+      r#"{"profiles":{"p":{"lastUsed":"2026-10-17T10:00:00Z","lastVersionId":"fabric-loader-0.15.7-1.20.4"}}}"#,
+    )
+    .expect("write profiles");
+
+    // 0-byte and truncated mod jars
+    std::fs::write(mods_dir.join("empty.jar"), b"").expect("write 0-byte jar");
+    std::fs::write(mods_dir.join("truncated.jar"), b"PK\x03\x04truncated").expect("write bad zip");
+
+    // Duplicate sodium jars + outdated iris jar
+    write_fabric_mod_jar(
+      &mods_dir,
+      "sodium-0.5.3.jar",
+      r#"{"id":"sodium","version":"0.5.3","depends":{"minecraft":"~1.20.4"}}"#,
+    );
+    write_fabric_mod_jar(
+      &mods_dir,
+      "sodium-0.5.8.jar",
+      r#"{"id":"sodium","version":"0.5.8","depends":{"minecraft":"~1.20.4"}}"#,
+    );
+    write_fabric_mod_jar(
+      &mods_dir,
+      "iris-1.6.4.jar",
+      r#"{"id":"iris","version":"1.6.4","depends":{"minecraft":"~1.19.2"}}"#,
+    );
+
+    // Truncated JSON config + valid TOML config
+    std::fs::write(config_dir.join("sodium-options.json"), "{\"quality\": {")
+      .expect("write truncated json");
+    std::fs::write(config_dir.join("cloth-config.toml"), "enabled = true\n")
+      .expect("write valid toml");
+
+    let fs = NativeFs;
+    let ar = NativeArchive;
+    let report = MinecraftDiagnostics::diagnose(
+      &tmp.path().display().to_string(),
+      16 * 1024 * 1024 * 1024,
+      &fs,
+      &ar,
+    );
+
+    assert_eq!(report.minecraft_version.as_deref(), Some("1.20.4"));
+    assert!(
+      report.issues.iter().any(|i| {
+        i.category == IssueCategory::CrashDetected
+          && i.description.contains("Corrupt or truncated mod JAR")
+          && i.affected_mods.contains(&"empty.jar".to_string())
+          && i.affected_mods.contains(&"truncated.jar".to_string())
+      }),
+      "expected corrupt mod jar issue: {:?}",
+      report.issues
+    );
+    assert!(
+      report
+        .issues
+        .iter()
+        .any(|i| i.category == IssueCategory::ModConflict
+          && i.affected_mods.contains(&"sodium".to_string())),
+      "expected duplicate mod conflict: {:?}",
+      report.issues
+    );
+    assert!(
+      report.issues.iter().any(|i| {
+        i.category == IssueCategory::VersionIncompatibility
+          && i.affected_mods.contains(&"iris".to_string())
+      }),
+      "expected version incompatibility: {:?}",
+      report.issues
+    );
+    assert!(
+      report.issues.iter().any(|i| {
+        i.category == IssueCategory::CrashDetected
+          && i.description.contains("config/sodium-options.json")
+      }),
+      "expected corrupt config issue: {:?}",
+      report.issues
+    );
   }
 }

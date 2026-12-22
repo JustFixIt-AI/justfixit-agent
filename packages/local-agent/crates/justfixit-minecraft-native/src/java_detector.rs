@@ -80,19 +80,29 @@ impl JavaDetector {
       parts.get(2).copied().unwrap_or(0),
     );
 
-    if major >= 1 && (minor > 21 || (minor == 21 && patch >= 10)) {
-      // 1.21.10+ requires Java 21
+    if major > 1 || (major == 1 && (minor > 20 || (minor == 20 && patch >= 5))) {
+      // 1.20.5+ requires Java 21
       21
-    } else if major >= 1 && minor >= 17 {
-      // 1.17+ requires Java 17
+    } else if major == 1 && minor >= 17 {
+      // 1.17 through 1.20.4 requires Java 17
       17
-    } else if major >= 1 && minor >= 12 {
-      // 1.12+ works with Java 8
-      8
     } else {
       // Very old versions, Java 8 is fine
       8
     }
+  }
+
+  /// Return the closest compatible installed Java runtime for `minecraft_version`.
+  pub fn select_compatible_installation<'a>(
+    &self,
+    minecraft_version: &str,
+    installations: &'a [JavaInstallation],
+  ) -> Option<&'a JavaInstallation> {
+    let required = Self::required_java_version(minecraft_version);
+    installations
+      .iter()
+      .filter(|j| j.major_version >= required)
+      .min_by_key(|j| (j.major_version, !j.is_jdk))
   }
 
   /// Check compatibility between installed Java and a Minecraft version.
@@ -103,10 +113,7 @@ impl JavaDetector {
   ) -> JavaCompatibility {
     let required = Self::required_java_version(minecraft_version);
 
-    let best_match = installations
-      .iter()
-      .filter(|j| j.major_version >= required)
-      .min_by_key(|j| j.major_version);
+    let best_match = self.select_compatible_installation(minecraft_version, installations);
 
     let installed_major = best_match.map(|j| j.major_version);
     let compatible = best_match.is_some();
@@ -191,6 +198,21 @@ impl JavaDetector {
             }
           }
         }
+      }
+    }
+
+    // Check Homebrew OpenJDK locations (macOS only)
+    for brew_home in [
+      "/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home",
+      "/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home",
+      "/usr/local/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home",
+      "/usr/local/opt/openjdk/libexec/openjdk.jdk/Contents/Home",
+    ] {
+      let path = PathBuf::from(brew_home);
+      if path.is_dir()
+        && let Some(install) = self.probe_java_home(&path)
+      {
+        installations.push(install);
       }
     }
 
@@ -282,7 +304,7 @@ impl JavaDetector {
 
   /// Probe a Java home directory for version information by reading the
   /// `release` file.
-  fn probe_java_home(&self, java_home: &Path) -> Option<JavaInstallation> {
+  pub fn probe_java_home(&self, java_home: &Path) -> Option<JavaInstallation> {
     let release_file = java_home.join("release");
     if !release_file.exists() {
       debug!(path = %java_home.display(), "no release file found");
@@ -347,16 +369,19 @@ mod tests {
     assert_eq!(JavaDetector::required_java_version("1.12.2"), 8);
     assert_eq!(JavaDetector::required_java_version("1.7.10"), 8);
 
-    // 1.17+ = Java 17
+    // 1.17 - 1.20.4 = Java 17
     assert_eq!(JavaDetector::required_java_version("1.17"), 17);
     assert_eq!(JavaDetector::required_java_version("1.17.1"), 17);
     assert_eq!(JavaDetector::required_java_version("1.18.2"), 17);
     assert_eq!(JavaDetector::required_java_version("1.19"), 17);
     assert_eq!(JavaDetector::required_java_version("1.20.4"), 17);
-    assert_eq!(JavaDetector::required_java_version("1.21.5"), 17);
-    assert_eq!(JavaDetector::required_java_version("1.21.9"), 17);
 
-    // 1.21.10+ = Java 21
+    // 1.20.5+ = Java 21
+    assert_eq!(JavaDetector::required_java_version("1.20.5"), 21);
+    assert_eq!(JavaDetector::required_java_version("1.20.6"), 21);
+    assert_eq!(JavaDetector::required_java_version("1.21.0"), 21);
+    assert_eq!(JavaDetector::required_java_version("1.21.5"), 21);
+    assert_eq!(JavaDetector::required_java_version("1.21.9"), 21);
     assert_eq!(JavaDetector::required_java_version("1.21.10"), 21);
     assert_eq!(JavaDetector::required_java_version("1.21.11"), 21);
     assert_eq!(JavaDetector::required_java_version("1.22.0"), 21);
@@ -421,10 +446,15 @@ mod tests {
   #[test]
   fn test_check_compatibility_no_java() {
     let detector = JavaDetector::new();
-    let compat = detector.check_compatibility("1.21.5", &[]);
+    let compat = detector.check_compatibility("1.20.4", &[]);
     assert!(!compat.compatible);
     assert_eq!(compat.required_java_major, 17);
     assert_eq!(compat.installed_java_major, None);
+
+    let compat_21 = detector.check_compatibility("1.20.5", &[]);
+    assert!(!compat_21.compatible);
+    assert_eq!(compat_21.required_java_major, 21);
+    assert_eq!(compat_21.installed_java_major, None);
   }
 
   #[test]
@@ -463,7 +493,7 @@ mod tests {
   #[test]
   fn test_generate_fix_steps_compatible() {
     let compat = JavaCompatibility {
-      minecraft_version: "1.21.5".to_string(),
+      minecraft_version: "1.20.4".to_string(),
       required_java_major: 17,
       installed_java_major: Some(17),
       compatible: true,

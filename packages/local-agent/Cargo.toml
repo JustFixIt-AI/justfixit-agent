@@ -204,8 +204,9 @@ windows = { version = "0.58", features = [
 ] }
 winreg = "0.55"
 
-# XML parsing & embedded SQLite persistence
+# XML/plist parsing & embedded SQLite persistence
 quick-xml = "0.37"
+plist = "1"
 rusqlite = { version = "0.32", features = ["bundled", "modern_sqlite"] }
 
 # Testing (workspace dev-dependencies)

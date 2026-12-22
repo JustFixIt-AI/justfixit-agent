@@ -32,6 +32,14 @@ pub enum LoaderError {
   #[error("signature rejected: {0}")]
   SignatureRejected(String),
 
+  /// The package matched the compiled-in or verified remote revocation list.
+  #[error("package {package_id}@{version} is revoked: {reason}")]
+  PackageRevoked {
+    package_id: String,
+    version: String,
+    reason: String,
+  },
+
   /// No trusted public key is configured, so no package can be trusted.
   /// Fail-closed: production load paths refuse to load rather than skip
   /// verification.
@@ -108,7 +116,18 @@ pub fn load_verified_bytes_with_policy(
     return Err(LoaderError::NoTrustedKey);
   }
   justfixit_jfx::load_verified_with_policy(data, v1_trusted_pubkeys_hex, v2_trusted_keys, policy)
-    .map_err(|e| LoaderError::SignatureRejected(e.to_string()))
+    .map_err(|e| match e {
+      justfixit_jfx::LoaderError::PackageRevoked {
+        package_id,
+        version,
+        reason,
+      } => LoaderError::PackageRevoked {
+        package_id,
+        version,
+        reason,
+      },
+      other => LoaderError::SignatureRejected(other.to_string()),
+    })
 }
 
 /// Testable inner verifier — accepts the trusted public key explicitly rather
@@ -120,8 +139,18 @@ fn load_verified_bytes_with_key(
   trusted_pubkey_hex: Option<&str>,
 ) -> Result<LoadedPackage, LoaderError> {
   let trusted_hex = trusted_pubkey_hex.ok_or(LoaderError::NoTrustedKey)?;
-  justfixit_jfx::load_verified(data, trusted_hex)
-    .map_err(|e| LoaderError::SignatureRejected(e.to_string()))
+  justfixit_jfx::load_verified(data, trusted_hex).map_err(|e| match e {
+    justfixit_jfx::LoaderError::PackageRevoked {
+      package_id,
+      version,
+      reason,
+    } => LoaderError::PackageRevoked {
+      package_id,
+      version,
+      reason,
+    },
+    other => LoaderError::SignatureRejected(other.to_string()),
+  })
 }
 
 /// Resolve the trusted Ed25519 public key (64-char hex) from configuration.

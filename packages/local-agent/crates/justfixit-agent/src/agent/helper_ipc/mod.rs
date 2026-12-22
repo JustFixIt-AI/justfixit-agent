@@ -30,6 +30,8 @@ mod unix_transport;
 mod windows_transport;
 
 use std::path::PathBuf;
+#[cfg(any(debug_assertions, test, feature = "dev"))]
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -37,7 +39,9 @@ use tokio::sync::watch;
 use crate::ExecutionOutcome;
 
 pub use protocol::{
-  HelperRequest, HelperResponse, HelperRuntimeLimits, HelperUndoResult, validate_undo_handle,
+  ElevatedConsentMode, ElevatedConsentProof, HELPER_REPLAY_CACHE_CAPACITY, HelperRequest,
+  HelperResponse, HelperRuntimeLimits, HelperUndoResult, MAX_CONSENT_GRANT_FILE_BYTES,
+  MAX_ELEVATED_CONSENT_CLOCK_SKEW_SECS, MAX_ELEVATED_CONSENT_TTL_SECS, validate_undo_handle,
 };
 
 /// Prefix applied to `undo_handle` values created by the privileged helper so
@@ -73,8 +77,17 @@ pub struct HelperServerConfig {
   /// so release builds always enforce the compiled-in trust anchor.
   #[cfg(any(debug_assertions, test, feature = "dev"))]
   pub trusted_key_override: Option<String>,
-  /// Whether this is the production multi-user system endpoint (`AU` + Medium-IL
-  /// pipe DACL/SACL or `0o666` Unix socket) vs. a private single-user test endpoint.
+  /// Optional injectable OS-native authorization prompter override for dev/test
+  /// harnesses so Tier-3/destructive tests remain deterministic without GUI prompts.
+  #[cfg(any(debug_assertions, test, feature = "dev"))]
+  pub os_auth_prompter_override: Option<Arc<dyn crate::agent::elevated_runner::OsAuthPrompter>>,
+  /// Optional base directory override for caller consent receipts and local
+  /// `settings.json` (`<dir>/consent-grants/<nonce>.json`) in dev/test harnesses.
+  #[cfg(any(debug_assertions, test, feature = "dev"))]
+  pub consent_grants_base_dir_override: Option<PathBuf>,
+  /// Whether this is the production system endpoint (`AU` + Medium-IL pipe
+  /// DACL/SACL, or a `0o666` Unix socket that serves only `uid 0` and the active
+  /// console user) vs. a private single-user test endpoint.
   pub production_mode: bool,
   /// Validated size limits, concurrency caps, and timeouts.
   pub limits: HelperRuntimeLimits,
@@ -100,6 +113,10 @@ impl HelperServerConfig {
       undo_base_dir,
       #[cfg(any(debug_assertions, test, feature = "dev"))]
       trusted_key_override: None,
+      #[cfg(any(debug_assertions, test, feature = "dev"))]
+      os_auth_prompter_override: None,
+      #[cfg(any(debug_assertions, test, feature = "dev"))]
+      consent_grants_base_dir_override: None,
       production_mode: true,
       limits: HelperRuntimeLimits::default(),
     };
@@ -111,13 +128,22 @@ impl HelperServerConfig {
   ///
   /// # Errors
   /// Returns a descriptive error if `endpoint` is empty, `undo_base_dir` is
-  /// empty, or [`HelperRuntimeLimits::validate`] fails.
+  /// empty, dev/test overrides are supplied in `production_mode`, or
+  /// [`HelperRuntimeLimits::validate`] fails.
   pub fn validate(&self) -> Result<(), String> {
     if self.endpoint.trim().is_empty() {
       return Err("helper endpoint must not be empty".into());
     }
     if self.undo_base_dir.as_os_str().is_empty() {
       return Err("helper undo_base_dir must not be empty".into());
+    }
+    #[cfg(any(debug_assertions, test, feature = "dev"))]
+    if self.production_mode
+      && (self.trusted_key_override.is_some()
+        || self.os_auth_prompter_override.is_some()
+        || self.consent_grants_base_dir_override.is_some())
+    {
+      return Err("dev/test overrides are forbidden when production_mode is true".into());
     }
     self.limits.validate()
   }
@@ -346,36 +372,46 @@ impl HelperClient {
     self.probe_backup_scope_support().await.is_some()
   }
 
-  /// Probe helper liveness and whether it enforces `backup_scope`.
+  /// Probe helper liveness and whether it enforces `backup_scope` and
+  /// mandatory [`ElevatedConsentProof`] binding (`(supports_backup_scope, requires_consent_proof)`).
   ///
-  /// Returns `None` if the helper is unavailable, `Some(true)` if the helper
-  /// supports `backup_scope`, and `Some(false)` if an older pre-
-  /// helper daemon is installed (in which case callers MUST NOT delegate
-  /// `SkipMalwareSafe` or `TargetedFiles` to it).
-  pub async fn probe_backup_scope_support(&self) -> Option<bool> {
+  /// Returns `None` if the helper is unavailable.
+  pub async fn probe_capabilities(&self) -> Option<(bool, bool)> {
     match self
       .send(&HelperRequest::Health, self.limits.connect_timeout)
       .await
     {
       Ok(HelperResponse::Health {
         supports_backup_scope,
+        requires_consent_proof,
         ..
-      }) => Some(supports_backup_scope),
+      }) => Some((supports_backup_scope, requires_consent_proof)),
       _ => None,
     }
   }
 
+  /// Probe helper liveness and whether it enforces `backup_scope`.
+  ///
+  /// Returns `None` if the helper is unavailable, `Some(true)` if the helper
+  /// supports `backup_scope`, and `Some(false)` if an older
+  /// helper daemon is installed.
+  pub async fn probe_backup_scope_support(&self) -> Option<bool> {
+    self.probe_capabilities().await.map(|(s, _)| s)
+  }
+
   /// Submit a signed JFX package (or exact canonical pure-system step batch)
-  /// for elevated execution using [`crate::agent::snapshot::BackupScope::FullMachine`].
+  /// for elevated execution using [`crate::agent::snapshot::BackupScope::FullMachine`]
+  /// and a mandatory single-use [`ElevatedConsentProof`].
   ///
   /// # Errors
-  /// Returns an error if transport, signature/hash verification, split-batch
-  /// policy, kill switch, or execution fails.
+  /// Returns an error if transport, consent binding, signature/hash verification,
+  /// split-batch policy, kill switch, or execution fails.
   pub async fn execute_signed_package(
     &self,
     package_json: String,
     expected_content_hash: String,
     step_indices: Option<Vec<usize>>,
+    consent_proof: ElevatedConsentProof,
   ) -> Result<ExecutionOutcome, String> {
     self
       .execute_signed_package_with_scope(
@@ -383,22 +419,25 @@ impl HelperClient {
         expected_content_hash,
         step_indices,
         crate::agent::snapshot::BackupScope::FullMachine,
+        consent_proof,
       )
       .await
   }
 
   /// Submit a signed JFX package (or exact canonical pure-system step batch)
-  /// for elevated execution with an explicit [`crate::agent::snapshot::BackupScope`].
+  /// for elevated execution with an explicit [`crate::agent::snapshot::BackupScope`]
+  /// and mandatory single-use [`ElevatedConsentProof`].
   ///
   /// # Errors
-  /// Returns an error if transport, signature/hash verification, split-batch
-  /// policy, kill switch, or execution fails.
+  /// Returns an error if transport, consent binding, signature/hash verification,
+  /// split-batch policy, kill switch, or execution fails.
   pub async fn execute_signed_package_with_scope(
     &self,
     package_json: String,
     expected_content_hash: String,
     step_indices: Option<Vec<usize>>,
     backup_scope: crate::agent::snapshot::BackupScope,
+    consent_proof: ElevatedConsentProof,
   ) -> Result<ExecutionOutcome, String> {
     match self
       .send(
@@ -407,6 +446,7 @@ impl HelperClient {
           expected_content_hash,
           step_indices,
           backup_scope: Some(backup_scope),
+          consent_proof: Box::new(consent_proof),
         },
         self.limits.exec_timeout,
       )

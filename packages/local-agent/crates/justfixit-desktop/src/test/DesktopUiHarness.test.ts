@@ -9,6 +9,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/svelte";
 
 import {
+  createKidModeMockHandlers,
   getInvokeCalls,
   resetTauriMocks,
   setInvokeHandler,
@@ -59,6 +60,7 @@ function resetAllStores(): void {
   bootstrap.ollamaRunning = false;
   bootstrap.modelDownloading = false;
   bootstrap.showModelOptIn = false;
+  bootstrap.localOnly = false;
 
   consent.accepted = false;
   consent.acceptedAt = null;
@@ -108,7 +110,10 @@ function resetAllStores(): void {
 
   kidmode.state = "off";
   kidmode.parentEmail = "";
-  kidmode.parentVerified = false;
+  kidmode.hasParentPin = false;
+  kidmode.failedAttempts = 0;
+  kidmode.lockoutRemainingMs = 0;
+  kidmode.unlockRemainingMs = 0;
   kidmode.loading = false;
 
   knowledge.status = null;
@@ -299,84 +304,116 @@ describe("Onboarding view", () => {
 // ---------------------------------------------------------------------------
 describe("AgeGate & ParentDashboard views", () => {
   it("handles under-16 and 16+ flows", async () => {
+    const mockKid = createKidModeMockHandlers();
+    setInvokeHandlers(mockKid.handlers);
+
     const onComplete = vi.fn();
     const first = render(AgeGate, { props: { onComplete } });
+    // Under-16 requires 6-12 char parent PIN setup before activating Kid Mode
     await fireEvent.click(screen.getByTestId("age-gate-under-16"));
-    expect(kidmode.isKidMode).toBe(true);
+    expect(kidmode.isKidMode).toBe(false);
+    expect(screen.getByTestId("age-gate-pin")).toBeInTheDocument();
+    await fireEvent.input(screen.getByTestId("age-gate-pin"), {
+      target: { value: "482910" },
+    });
+    await fireEvent.click(screen.getByTestId("age-gate-skip-for-now"));
+    await waitFor(() => expect(kidmode.isKidMode).toBe(true));
+    expect(kidmode.hasParentPin).toBe(true);
     expect(onComplete).toHaveBeenCalledTimes(1);
     first.unmount();
 
+    kidmode.state = "off";
     const second = render(AgeGate, { props: { onComplete } });
     await fireEvent.click(screen.getByTestId("age-gate-16-plus"));
-    expect(kidmode.state).toBe("off");
+    await waitFor(() => expect(kidmode.state).toBe("off"));
     expect(onComplete).toHaveBeenCalledTimes(2);
     second.unmount();
   });
 
   it("activates Kid Mode when parent saves email or skips", async () => {
+    const mockKid = createKidModeMockHandlers();
+    setInvokeHandlers(mockKid.handlers);
+
     const onComplete = vi.fn();
     const r1 = render(AgeGate, { props: { onComplete } });
     await fireEvent.click(screen.getByTestId("age-gate-i-m-a-parent"));
 
     // Invalid email rejected
     const input = screen.getByTestId("age-gate-email");
+    const pinInput = screen.getByTestId("age-gate-pin");
     await fireEvent.input(input, { target: { value: "not-an-email" } });
+    await fireEvent.input(pinInput, { target: { value: "123456" } });
     await fireEvent.click(screen.getByTestId("age-gate-save-email"));
     expect(screen.getByText(/doesn't look like an email/i)).toBeInTheDocument();
 
-    // Valid email activates Kid Mode + shows Continue
+    // Valid email + mandatory 6-char PIN activates Kid Mode + shows Continue
     await fireEvent.input(input, { target: { value: "parent@example.com" } });
     await fireEvent.click(screen.getByTestId("age-gate-save-email"));
-    expect(kidmode.isKidMode).toBe(true);
+    await waitFor(() => expect(kidmode.isKidMode).toBe(true));
     expect(kidmode.parentEmail).toBe("parent@example.com");
+    expect(kidmode.hasParentPin).toBe(true);
 
-    await fireEvent.click(screen.getByTestId("age-gate-continue"));
+    await fireEvent.click(await screen.findByTestId("age-gate-continue"));
     expect(onComplete).toHaveBeenCalledTimes(1);
     expect(kidmode.isKidMode).toBe(true);
     r1.unmount();
 
-    // Parent Skip also activates Kid Mode
-    kidmode.deactivate();
+    // Parent Skip email (with mandatory 6-char PIN) also activates Kid Mode
+    const mockKid2 = createKidModeMockHandlers();
+    setInvokeHandlers(mockKid2.handlers);
+    kidmode.state = "off";
     const r2 = render(AgeGate, { props: { onComplete } });
     await fireEvent.click(screen.getByTestId("age-gate-i-m-a-parent"));
+    await fireEvent.input(screen.getByTestId("age-gate-pin"), {
+      target: { value: "567890" },
+    });
     await fireEvent.click(screen.getByTestId("age-gate-skip-for-now"));
-    expect(kidmode.isKidMode).toBe(true);
+    await waitFor(() => expect(kidmode.isKidMode).toBe(true));
     expect(onComplete).toHaveBeenCalledTimes(2);
     r2.unmount();
   });
 
-  it("runs scheduleDataCleanup on kidmode.init() and handles ParentDashboard controls", async () => {
-    // Expired 31-day-old kid data is cleaned up automatically on init()
-    const thirtyOneDaysAgo = Date.now() - 31 * 24 * 60 * 60 * 1000;
+  it("scrubs legacy localStorage keys on init() and handles ParentDashboard controls", async () => {
     localStorage.setItem("justfixit:kidMode", "kid");
-    localStorage.setItem("justfixit:parentEmail", "old@example.com");
-    localStorage.setItem("justfixit:kidDiagHistory", JSON.stringify([{ title: "Old fix", timestamp: thirtyOneDaysAgo, success: true }]));
-    localStorage.setItem("justfixit:kidLastCleanup", String(thirtyOneDaysAgo));
+    localStorage.setItem("justfixit:parentPinHash", "v2-pbkdf2:100000:abc:def");
+    localStorage.setItem("justfixit:parentPinLockout", "{}");
+
+    const mockKid = createKidModeMockHandlers({
+      enabled: true,
+      pin: "246810",
+      parentEmail: "parent@example.com",
+      activity: [{ title: "Fixed Minecraft RAM", timestamp: Date.now(), success: true }],
+    });
+    setInvokeHandlers(mockKid.handlers);
 
     await kidmode.init();
-    expect(localStorage.getItem("justfixit:kidDiagHistory")).toBeNull();
-    expect(localStorage.getItem("justfixit:parentEmail")).toBeNull();
-
-    // Seed active Kid Mode data for ParentDashboard
-    kidmode.activateKidMode();
-    localStorage.setItem(
-      "justfixit:kidDiagHistory",
-      JSON.stringify([{ title: "Fixed Minecraft RAM", timestamp: Date.now(), success: true }]),
-    );
+    expect(localStorage.getItem("justfixit:kidMode")).toBeNull();
+    expect(localStorage.getItem("justfixit:parentPinHash")).toBeNull();
+    expect(localStorage.getItem("justfixit:parentPinLockout")).toBeNull();
+    expect(kidmode.isKidMode).toBe(true);
 
     const onBack = vi.fn();
     render(ParentDashboard, { props: { onBack } });
 
+    // Locked behind Parental PIN gate until verified
+    expect(screen.getByTestId("parent-gate")).toBeInTheDocument();
+    expect(screen.queryByTestId("parent-dashboard-turn-off-kid-mode")).not.toBeInTheDocument();
+
+    // Unlock with valid 6-char PIN
+    await fireEvent.input(screen.getByTestId("parent-gate-pin-input"), {
+      target: { value: "246810" },
+    });
+    await fireEvent.click(screen.getByTestId("parent-gate-unlock"));
+
     expect(await screen.findByText("Fixed Minecraft RAM")).toBeInTheDocument();
 
-    // Delete All Kid Mode Data
+    // Delete All Kid Mode Data wipes local activity & parent email
     await fireEvent.click(screen.getByTestId("parent-dashboard-delete-data"));
-    expect(localStorage.getItem("justfixit:kidDiagHistory")).toBeNull();
-    expect(screen.getByText(/No fixes have been run in kid mode yet/i)).toBeInTheDocument();
+    expect(await screen.findByText(/No fixes have been run in kid mode yet/i)).toBeInTheDocument();
 
     // Turn Off Kid Mode
     await fireEvent.click(screen.getByTestId("parent-dashboard-turn-off-kid-mode"));
-    expect(kidmode.isKidMode).toBe(false);
+    await waitFor(() => expect(kidmode.isKidMode).toBe(false));
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 });
@@ -600,18 +637,24 @@ describe("Diagnosis & ProblemCard views", () => {
     await fireEvent.click(undoBtn);
     await waitFor(() => expect(diagnosis.problems[0].rolled_back).toBe(true));
 
-    // Reset p1 unfixed so Fix All (2) button is visible, then exercise Cancel & Confirm modal
+    // Reset p1 unfixed so Fix All (2) button is visible, then exercise pre-proposed Cancel & Opt-in Confirm modal
     diagnosis.problems = [
       { ...diagnosis.problems[0], fixed: false, rolled_back: false },
       { ...diagnosis.problems[1], fixed: false, rolled_back: false },
     ];
     const fixAllHeaderBtn = await screen.findByTestId("diagnosis-fix-all-header");
     await fireEvent.click(fixAllHeaderBtn);
+    await screen.findByTestId("batch-consent-dialog");
+    expect(screen.getByTestId("diagnosis-fix-all")).toBeDisabled();
     await fireEvent.click(screen.getByTestId("diagnosis-cancel"));
     expect(screen.queryByTestId("diagnosis-fix-all")).not.toBeInTheDocument();
 
     await fireEvent.click(fixAllHeaderBtn);
-    await fireEvent.click(screen.getByTestId("diagnosis-fix-all"));
+    const selectAllBtn = await screen.findByTestId("batch-consent-select-all");
+    await fireEvent.click(selectAllBtn);
+    const confirmBatchBtn = screen.getByTestId("diagnosis-fix-all");
+    expect(confirmBatchBtn).not.toBeDisabled();
+    await fireEvent.click(confirmBatchBtn);
     await waitFor(() => expect(diagnosis.problems.every((p) => p.fixed)).toBe(true));
 
     // Done button resets diagnosis and navigates back
@@ -880,7 +923,7 @@ describe("Minecraft view", () => {
 
     // Fix My Minecraft -> Fix It -> Undo Fix -> Done -> Header Back
     await fireEvent.click(screen.getByTestId("minecraft-fix-my-minecraft"));
-    await fireEvent.click(await screen.findByTestId("minecraft-fix-it"));
+    await fireEvent.click(await screen.findByTestId("minecraft-fix-it-mc-1"));
     await fireEvent.click(await screen.findByTestId("minecraft-undo"));
     expect(await screen.findByText(/Fix undone/i)).toBeInTheDocument();
 
@@ -923,7 +966,7 @@ describe("Settings, ActivityFeed, & Licenses views", () => {
       refresh_catalog: () => "Updated to 2026.12.06 — 42 fixes available.",
     });
 
-    kidmode.activateKidMode();
+    kidmode.state = "kid";
 
     const onBack = vi.fn();
     const onLicenses = vi.fn();
@@ -1182,9 +1225,11 @@ describe("Settings, ActivityFeed, & Licenses views", () => {
     });
 
     const toggle = (await screen.findByTestId("settings-local-only")) as HTMLInputElement;
-    expect(toggle).not.toBeChecked();
     window.dispatchEvent(new Event("focus"));
     await waitFor(() => expect(getInvokeCalls("get_egress_flags").length).toBe(1));
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(toggle).toBeDisabled();
+    expect(screen.getByTestId("settings-local-only-env-note")).toBeInTheDocument();
     expect(getInvokeCalls("get_billing_info").length).toBe(0);
     expect(screen.queryByTestId("settings-billing-section")).not.toBeInTheDocument();
     expect(screen.queryByTestId("settings-manage-billing")).not.toBeInTheDocument();

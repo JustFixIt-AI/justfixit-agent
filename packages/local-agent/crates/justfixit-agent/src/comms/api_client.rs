@@ -17,6 +17,7 @@ use crate::security::http_bounds::{
 use crate::security::tls::{CertPinConfig, TlsConfig, configure_pinned_client};
 use crate::{ExecutionOutcome, JfxPackage};
 use chrono::{DateTime, Utc};
+use justfixit_types::WireJfxPackage;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info};
@@ -317,8 +318,22 @@ impl ApiClient {
       .map_err(|e| ApiClientError::ParseFailed(e.to_string()))
   }
 
-  /// Fetch a JFX package by ID from the Repair API.
-  pub async fn fetch_package(&self, package_id: &str) -> Result<JfxPackage, ApiClientError> {
+  /// Canonical 52-operation JFX 1.0 entry point: fetch and validate a
+  /// [`WireJfxPackage`] (preserving full metadata, diagnostics, rollback,
+  /// verification, and signature envelopes) by ID from `GET /api/v1/fix/{id}`.
+  ///
+  /// Accepts either Cloud CE's `{ "recommended": <WireJfxPackage>, ... }`
+  /// envelope OR a bare `<WireJfxPackage>`, validating against the JFX 1.0
+  /// schema and constrained operation vocabulary fail-closed.
+  pub async fn fetch_wire_package(
+    &self,
+    package_id: &str,
+  ) -> Result<WireJfxPackage, ApiClientError> {
+    let raw = self.fetch_fix_json(package_id).await?;
+    parse_wire_fix_package_response(raw)
+  }
+
+  async fn fetch_fix_json(&self, package_id: &str) -> Result<serde_json::Value, ApiClientError> {
     let url = self.endpoint(&format!("/api/v1/fix/{package_id}"));
     debug!(url = %url, "fetching JFX package");
 
@@ -339,7 +354,7 @@ impl ApiClient {
       });
     }
 
-    read_json_bounded::<JfxPackage>(resp, self.max_response_bytes)
+    read_json_bounded::<serde_json::Value>(resp, self.max_response_bytes)
       .await
       .map_err(|e| ApiClientError::ParseFailed(e.to_string()))
   }
@@ -456,6 +471,72 @@ impl ApiClient {
 pub struct DiagnosticsResponse {
   pub session_id: String,
   pub recommended_packages: Vec<String>,
+}
+
+/// Unwrap an optional Cloud CE `{ "recommended": <object>, ... }` envelope,
+/// failing closed if `"recommended"` is present but not a JSON object.
+fn unwrap_recommended_candidate(
+  mut raw: serde_json::Value,
+) -> Result<(serde_json::Value, bool), ApiClientError> {
+  if let Some(obj) = raw.as_object_mut()
+    && let Some(recommended) = obj.remove("recommended")
+  {
+    if !recommended.is_object() {
+      return Err(ApiClientError::ParseFailed(
+        "invalid recommended fix envelope: 'recommended' must be a JSON object".into(),
+      ));
+    }
+    return Ok((recommended, true));
+  }
+  if !raw.is_object() {
+    return Err(ApiClientError::ParseFailed(
+      "fix response must be a JSON object".into(),
+    ));
+  }
+  Ok((raw, false))
+}
+
+/// Validate a JFX 1.0 JSON candidate against the full 52-operation JFX 1.0
+/// schema and constrained operation vocabulary fail-closed.
+fn validate_wire_jfx_value(candidate: &serde_json::Value) -> Result<(), ApiClientError> {
+  let validation = justfixit_jfx::validate_package(candidate)
+    .map_err(|e| ApiClientError::ParseFailed(format!("JFX 1.0 validation error: {e}")))?;
+  if !validation.is_valid {
+    let summary = validation
+      .errors
+      .iter()
+      .take(5)
+      .map(|e| format!("{}: {}", e.path, e.message))
+      .collect::<Vec<_>>()
+      .join("; ");
+    return Err(ApiClientError::ParseFailed(format!(
+      "wire JFX package failed schema/vocabulary validation: {summary}"
+    )));
+  }
+  Ok(())
+}
+
+/// Parse and validate a `GET /api/v1/fix/{id}` JSON response body into a
+/// [`WireJfxPackage`], accepting either Cloud CE's
+/// `{ "recommended": <WireJfxPackage>, ... }` envelope or a bare
+/// `<WireJfxPackage>`.
+///
+/// Validates the candidate against the full 52-operation JFX 1.0 schema and
+/// constrained vocabulary via [`justfixit_jfx::validate_package`] before
+/// deserializing, failing closed on forbidden operations (such as
+/// `RUN_COMMAND`) or schema violations.
+fn parse_wire_fix_package_response(
+  raw: serde_json::Value,
+) -> Result<WireJfxPackage, ApiClientError> {
+  let (candidate, from_envelope) = unwrap_recommended_candidate(raw)?;
+  validate_wire_jfx_value(&candidate)?;
+  serde_json::from_value::<WireJfxPackage>(candidate).map_err(|e| {
+    if from_envelope {
+      ApiClientError::ParseFailed(format!("invalid recommended WireJfxPackage: {e}"))
+    } else {
+      ApiClientError::ParseFailed(format!("invalid WireJfxPackage: {e}"))
+    }
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -800,5 +881,123 @@ mod tests {
       other => panic!("expected ParseFailed due to size cap, got {other:?}"),
     }
     let _ = srv_big.await;
+  }
+
+  /// Exact Cloud CE JFX 1.0 wire package payload matching
+  /// `packages/cloud-ce/examples/sample-fixes/com.example.dns.flush.jfx.json`.
+  const CLOUD_CE_WIRE_FIX_JSON: &str = r#"{
+    "jfx_version": "1.0",
+    "package_id": "com.example.dns.flush",
+    "version": "1.0.0",
+    "metadata": {
+      "name": "Flush DNS Resolver Cache",
+      "description": "Clears stale local DNS resolver cache entries when websites fail to resolve despite an active network connection.",
+      "author": "justfixit-community",
+      "platform": ["windows", "macos", "linux"],
+      "category": "network",
+      "risk_level": "low",
+      "estimated_time_minutes": 1,
+      "requires_reboot": false,
+      "tags": ["dns", "network", "cache", "connectivity", "wifi"],
+      "tier": "community"
+    },
+    "diagnostics": {
+      "detection_rules": ["CHECK_DNS resolves 'dns.google' == false"],
+      "applies_when": "ANY"
+    },
+    "prerequisites": [],
+    "execution": {
+      "pre_flight": [
+        { "step": 1, "op": "LOG 'Starting DNS resolver cache flush'", "on_fail": "CONTINUE" }
+      ],
+      "steps": [
+        { "step": 1, "op": "FLUSH_DNS", "on_fail": "ABORT", "timeout_seconds": 15 },
+        { "step": 2, "op": "LOG 'DNS resolver cache flush completed'", "on_fail": "CONTINUE" }
+      ],
+      "post_flight": [
+        { "step": 1, "op": "VERIFY CHECK_DNS resolves 'dns.google' == true ON_FAIL LOG_WARNING", "on_fail": "LOG_WARNING" }
+      ]
+    },
+    "rollback": {
+      "steps": [
+        { "step": 1, "op": "LOG 'DNS cache flush is idempotent; no rollback required'", "on_fail": "CONTINUE" }
+      ]
+    },
+    "verification": {
+      "success_criteria": ["CHECK_DNS resolves 'dns.google' == true"],
+      "timeout_minutes": 2
+    },
+    "signatures": {
+      "content_hash": "sha256:9e83790e1030762b05d899fe54736e1328add8b335f5c777831e1a44a3568ee7"
+    }
+  }"#;
+
+  #[tokio::test]
+  async fn fetch_wire_package_accepts_real_cloud_ce_wire_envelope_and_bare_packages() {
+    let dns_wire_val: serde_json::Value = serde_json::from_str(CLOUD_CE_WIRE_FIX_JSON).unwrap();
+
+    // 1. Real Cloud CE `GET /api/v1/fix/:id` response envelope carrying the shipped
+    //    `com.example.dns.flush.jfx.json` (52-op JFX 1.0 wire format: FLUSH_DNS + LOG).
+    let ce_dns_envelope = serde_json::to_string(&serde_json::json!({
+      "recommended": dns_wire_val,
+      "alternatives": [],
+      "risk_score": 0.15,
+      "confirmation_token": "v2.payload.mac"
+    }))
+    .unwrap();
+    let ce_dns_static: &'static str = Box::leak(ce_dns_envelope.into_boxed_str());
+    let (base_wire, srv_wire) = spawn_mock_alert_server("200 OK", ce_dns_static).await;
+    let client_wire = build_test_client(base_wire, "tok");
+    let wire_pkg = client_wire
+      .fetch_wire_package("com.example.dns.flush")
+      .await
+      .unwrap();
+    assert_eq!(wire_pkg.jfx_version, "1.0");
+    assert_eq!(wire_pkg.package_id, "com.example.dns.flush");
+    assert_eq!(wire_pkg.version, "1.0.0");
+    assert_eq!(wire_pkg.metadata.name, "Flush DNS Resolver Cache");
+    assert_eq!(wire_pkg.execution.steps.len(), 2);
+    assert_eq!(wire_pkg.rollback.steps.len(), 1);
+    let _ = srv_wire.await.unwrap();
+
+    // 2. Bare JFX 1.0 wire JSON via `fetch_wire_package`
+    let (base_bare_wire, srv_bare_wire) =
+      spawn_mock_alert_server("200 OK", CLOUD_CE_WIRE_FIX_JSON).await;
+    let client_bare_wire = build_test_client(base_bare_wire, "tok");
+    let bare_wire_pkg = client_bare_wire
+      .fetch_wire_package("com.example.dns.flush")
+      .await
+      .unwrap();
+    assert_eq!(bare_wire_pkg.package_id, "com.example.dns.flush");
+    assert_eq!(bare_wire_pkg.execution.steps.len(), 2);
+    let _ = srv_bare_wire.await.unwrap();
+
+    // 3. Invalid envelope (`recommended: null`) fails closed with ParseFailed
+    let (base_bad, srv_bad) =
+      spawn_mock_alert_server("200 OK", r#"{"recommended":null,"alternatives":[]}"#).await;
+    let client_bad = build_test_client(base_bad, "tok");
+    assert!(matches!(
+      client_bad.fetch_wire_package("com.example.dns.flush").await,
+      Err(ApiClientError::ParseFailed(_))
+    ));
+    let _ = srv_bad.await.unwrap();
+
+    // 4. Wire package carrying forbidden `RUN_COMMAND` fails closed in `fetch_wire_package`
+    let mut evil_wire: serde_json::Value = serde_json::from_str(CLOUD_CE_WIRE_FIX_JSON).unwrap();
+    evil_wire["execution"]["steps"][0]["op"] = serde_json::json!("RUN_COMMAND 'rm -rf /'");
+    let evil_env = serde_json::to_string(&serde_json::json!({
+      "recommended": evil_wire,
+      "alternatives": []
+    }))
+    .unwrap();
+    let evil_static_1: &'static str = Box::leak(evil_env.into_boxed_str());
+    let (base_evil_1, srv_evil_1) = spawn_mock_alert_server("200 OK", evil_static_1).await;
+    assert!(matches!(
+      build_test_client(base_evil_1, "tok")
+        .fetch_wire_package("com.example.dns.flush")
+        .await,
+      Err(ApiClientError::ParseFailed(_))
+    ));
+    let _ = srv_evil_1.await.unwrap();
   }
 }

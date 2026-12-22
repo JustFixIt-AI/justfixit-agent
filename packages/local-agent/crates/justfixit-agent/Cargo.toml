@@ -21,6 +21,7 @@ webpki-roots = { workspace = true }
 tokio = { workspace = true }
 ed25519-dalek = { workspace = true }
 sha2 = { workspace = true }
+hex = { workspace = true }
 sysinfo = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
@@ -60,7 +61,9 @@ shlex = { workspace = true }
 subtle = { workspace = true }
 notify = { workspace = true }
 quick-xml = { workspace = true }
+plist = { workspace = true }
 rusqlite = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true
@@ -81,7 +84,6 @@ dev = []
 
 [dev-dependencies]
 tokio-test = { workspace = true }
-tempfile = { workspace = true }
 regex-lite = { workspace = true }
 justfixit-agent = { path = ".", default-features = false, features = ["dev"] }
 

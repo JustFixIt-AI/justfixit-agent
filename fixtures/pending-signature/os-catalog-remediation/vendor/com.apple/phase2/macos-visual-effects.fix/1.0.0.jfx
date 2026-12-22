@@ -1,0 +1,218 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.performance.reduce-visual-effects",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Speed Up macOS by Reducing Visual Effects",
+    "description": "Reduces macOS transparency, motion, window animations, and Mission Control animation duration to lower GPU and WindowServer overhead on sluggish Macs. Restarts Dock and SystemUIServer to apply immediately, verifies the updated setting, and rolls back cleanly.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "visual-effects",
+      "transparency",
+      "animation",
+      "performance",
+      "gpu",
+      "windowserver",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_DISK free '/' 10 == false",
+      "CHECK_PROCESS 'Dock' == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Reading current macOS visual accessibility preferences'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'read com.apple.universalaccess reduceTransparency'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'read com.apple.universalaccess reduceMotion'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 10
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Enabling Reduce Transparency'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'write com.apple.universalaccess reduceTransparency -bool true'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Enabling Reduce Motion'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'write com.apple.universalaccess reduceMotion -bool true'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Disabling automatic window animations'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'write NSGlobalDomain NSAutomaticWindowAnimationsEnabled -bool false'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Reducing Mission Control animation duration to 0.1s'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 8,
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'write com.apple.dock expose-animation-duration -float 0.1'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 9,
+        "op": "LOG 'Restarting Dock and SystemUIServer to apply visual preferences'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 10,
+        "op": "KILL_PROCESS 'Dock'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 11,
+        "op": "KILL_PROCESS 'SystemUIServer'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 12,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 13,
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'read com.apple.universalaccess reduceTransparency'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 14,
+        "op": "VERIFY CHECK_PROCESS 'Dock' == true ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 15,
+        "op": "LOG 'Visual effects reduced successfully.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'Dock'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Transparency, motion, and window animation settings updated.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Restoring default macOS visual effects'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'write com.apple.universalaccess reduceTransparency -bool false'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 3,
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'write com.apple.universalaccess reduceMotion -bool false'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 4,
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'delete NSGlobalDomain NSAutomaticWindowAnimationsEnabled'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 5,
+        "op": "RUN_SYSTEM_TOOL 'defaults' 'delete com.apple.dock expose-animation-duration'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 6,
+        "op": "KILL_PROCESS 'Dock'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 7,
+        "op": "KILL_PROCESS 'SystemUIServer'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 10
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Rollback complete: macOS visual effects restored to defaults.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS 'Dock' == true"
+    ],
+    "timeout_minutes": 3,
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'Dock' == true",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

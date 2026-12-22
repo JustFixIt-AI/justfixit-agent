@@ -48,8 +48,10 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
           let _ = window.show();
           let _ = window.set_focus();
         }
-        // Emit a typed Tauri event consumed by App.svelte (replaces dead window.__justfixit_check_now).
-        let _ = app.emit("tray:scan-now", ());
+        if !app.state::<crate::kid_mode::KidModeState>().0.is_locked() {
+          // Emit a typed Tauri event consumed by App.svelte (replaces dead window.__justfixit_check_now).
+          let _ = app.emit("tray:scan-now", ());
+        }
       }
       "open_app" => {
         if let Some(window) = app.get_webview_window("main") {

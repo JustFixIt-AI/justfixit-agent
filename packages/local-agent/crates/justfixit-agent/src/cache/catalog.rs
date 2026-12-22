@@ -3,6 +3,7 @@
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha384};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -302,9 +303,15 @@ pub struct VersionEntry {
 // ---------------------------------------------------------------------------
 
 /// Domain-separation prefix signed immediately ahead of raw `catalog.json` bytes
-/// so catalog signatures can never collide with signature packs or JFX packages
-/// under the shared Ed25519 root key.
+/// in v1 catalogs (`justfixit-catalog-v1\n || payload_bytes`) so catalog signatures
+/// can never collide with signature packs or JFX packages under the shared Ed25519
+/// root key.
 pub const CATALOG_SIG_DOMAIN: &[u8] = b"justfixit-catalog-v1\n";
+
+/// Domain-separation prefix signed immediately ahead of the raw 48-byte `SHA-384`
+/// digest of `catalog.json` in v2 / self-hosted Cloud CE catalogs
+/// (`justfixit-catalog-v2\n || SHA384(payload_bytes)`).
+pub const CATALOG_SIG_DOMAIN_V2: &[u8] = b"justfixit-catalog-v2\n";
 
 fn decode_hex_fixed<const N: usize>(hex_str: &str) -> Result<[u8; N], String> {
   let clean = hex_str.trim();
@@ -394,25 +401,64 @@ pub(crate) fn verify_domain_separated_signature(
   Err(CatalogSecurityError::InvalidSignature)
 }
 
-/// Verify raw `catalog.json` bytes (`CATALOG_SIG_DOMAIN || payload_bytes`)
-/// against a detached Ed25519 signature (`sig_bytes`) using a key-rotation set
-/// of trusted 64-hex Ed25519 public keys.
+/// Verify `catalog.json` bytes against a detached Ed25519 signature (`sig_bytes`)
+/// using a key-rotation set of trusted 64-hex Ed25519 public keys.
+///
+/// Accepts BOTH explicit catalog domain-separated Ed25519 formats:
+/// - v2 / Cloud CE: `CATALOG_SIG_DOMAIN_V2 || SHA384(payload_bytes)`
+///   (`b"justfixit-catalog-v2\n"` + raw 48-byte SHA-384 digest)
+/// - v1 (legacy official CDN): `CATALOG_SIG_DOMAIN || payload_bytes`
+///   (`b"justfixit-catalog-v1\n"` + raw `catalog.json` bytes)
 ///
 /// Uses `VerifyingKey::verify_strict` to reject malleable/small-order signatures
-/// and enforces explicit domain separation (`CATALOG_SIG_DOMAIN`) so raw-byte or
-/// cross-domain signatures fail closed.
+/// and fails closed on raw/undomained or cross-domain signatures (such as
+/// `justfixit-sigpack-v1\n`, `justfixit-sigpack-v2\n`, or `justfixit-jfx-v2\n`).
 /// Returns the matching trusted public key hex string on success.
 pub fn verify_catalog_signature(
   payload_bytes: &[u8],
   sig_bytes: &[u8],
   trusted_pubkeys_hex: &[String],
 ) -> Result<String, CatalogSecurityError> {
-  verify_domain_separated_signature(
-    CATALOG_SIG_DOMAIN,
-    payload_bytes,
-    sig_bytes,
-    trusted_pubkeys_hex,
-  )
+  if trusted_pubkeys_hex.is_empty() {
+    return Err(CatalogSecurityError::NoTrustedKeys);
+  }
+  let signature = parse_detached_ed25519_sig(sig_bytes)?;
+
+  let sha384_digest = Sha384::digest(payload_bytes);
+  let mut signed_v2 = Vec::with_capacity(CATALOG_SIG_DOMAIN_V2.len() + sha384_digest.len());
+  signed_v2.extend_from_slice(CATALOG_SIG_DOMAIN_V2);
+  signed_v2.extend_from_slice(&sha384_digest);
+
+  let mut signed_v1 =
+    Vec::with_capacity(CATALOG_SIG_DOMAIN.len().saturating_add(payload_bytes.len()));
+  signed_v1.extend_from_slice(CATALOG_SIG_DOMAIN);
+  signed_v1.extend_from_slice(payload_bytes);
+
+  let mut any_valid_key = false;
+  for pk_hex in trusted_pubkeys_hex {
+    let Ok(pk_bytes) = decode_hex_fixed::<32>(pk_hex) else {
+      tracing::warn!(
+        key_len = pk_hex.trim().len(),
+        "ignoring malformed trusted Ed25519 public key hex entry"
+      );
+      continue;
+    };
+    let Ok(verifying_key) = VerifyingKey::from_bytes(&pk_bytes) else {
+      tracing::warn!("ignoring invalid Ed25519 public key bytes in trusted key set");
+      continue;
+    };
+    any_valid_key = true;
+    if verifying_key.verify_strict(&signed_v2, &signature).is_ok()
+      || verifying_key.verify_strict(&signed_v1, &signature).is_ok()
+    {
+      return Ok(pk_hex.trim().to_ascii_lowercase());
+    }
+  }
+
+  if !any_valid_key {
+    return Err(CatalogSecurityError::NoTrustedKeys);
+  }
+  Err(CatalogSecurityError::InvalidSignature)
 }
 
 // ---------------------------------------------------------------------------
@@ -719,6 +765,68 @@ mod tests {
       sign_with_domain(&key, super::super::resilience::SIGPACK_SIG_DOMAIN, payload);
     assert!(matches!(
       verify_catalog_signature(payload, &wrong_domain_sig, std::slice::from_ref(&pk)),
+      Err(CatalogSecurityError::InvalidSignature)
+    ));
+
+    // Cross-domain v2 SHA-384 signatures (`justfixit-jfx-v2\n`, `justfixit-sigpack-v2\n`)
+    // and undomained raw SHA-384 digest signatures MUST fail closed for catalogs.
+    let digest = Sha384::digest(payload);
+    let raw_digest_sig = key.sign(&digest).to_bytes();
+    assert!(matches!(
+      verify_catalog_signature(payload, &raw_digest_sig, std::slice::from_ref(&pk)),
+      Err(CatalogSecurityError::InvalidSignature)
+    ));
+    let jfx_v2_sig = sign_with_domain(&key, b"justfixit-jfx-v2\n", &digest);
+    assert!(matches!(
+      verify_catalog_signature(payload, &jfx_v2_sig, std::slice::from_ref(&pk)),
+      Err(CatalogSecurityError::InvalidSignature)
+    ));
+    let sigpack_v2_sig = sign_with_domain(&key, b"justfixit-sigpack-v2\n", &digest);
+    assert!(matches!(
+      verify_catalog_signature(payload, &sigpack_v2_sig, std::slice::from_ref(&pk)),
+      Err(CatalogSecurityError::InvalidSignature)
+    ));
+  }
+
+  #[test]
+  fn verify_catalog_signature_accepts_cloud_ce_v2_sha384_domain_format() {
+    // Deterministic keypair and exact Cloud CE signing scheme:
+    // `justfixit-catalog-v2\n || SHA384(catalog_bytes)`.
+    let key = SigningKey::from_bytes(&[0x7au8; 32]);
+    let pk = hex(&key.verifying_key().to_bytes());
+    let payload = br#"{"version":2,"digest_alg":"sha384","sequence":1,"updated_at":"2026-12-12T00:00:00.000Z","expires_at":"2027-01-11T00:00:00.000Z","packages":{}}
+"#;
+
+    let digest = Sha384::digest(payload);
+    let sig_raw = sign_with_domain(&key, CATALOG_SIG_DOMAIN_V2, &digest);
+    let sig_hex = format!("{}\n", hex(&sig_raw));
+
+    // Golden cross-compatibility vector produced by `@justfixit/cloud-ce`
+    // `signArtifactBytes(payload, privPem, "catalog")` for seed `[0x7a; 32]`:
+    assert_eq!(
+      pk,
+      "ba42458e83ba7926ba8b8f3e9ab9caaf0f1c4918dda8c551084f7aeb1065b74b"
+    );
+    assert_eq!(
+      sig_hex.trim(),
+      "3decaac0d47186e8d547fd998a9f68bd7c2312af23266ab1d224a7cb8343cca40d405a9d69af75c0dc90c06000e2a2ef3d6f1372cb0d31f124925f5b4ff20708"
+    );
+
+    // Hex-encoded detached signature verifies (matches `catalog.json.sig` from Cloud CE)
+    let matched =
+      verify_catalog_signature(payload, sig_hex.as_bytes(), std::slice::from_ref(&pk)).unwrap();
+    assert_eq!(matched, pk);
+
+    // Raw 64-byte detached signature also verifies
+    let matched_raw =
+      verify_catalog_signature(payload, &sig_raw, std::slice::from_ref(&pk)).unwrap();
+    assert_eq!(matched_raw, pk);
+
+    // Tampering a single byte invalidates the SHA-384 pre-hash signature
+    let mut tampered = payload.to_vec();
+    tampered[0] = b' ';
+    assert!(matches!(
+      verify_catalog_signature(&tampered, sig_hex.as_bytes(), std::slice::from_ref(&pk)),
       Err(CatalogSecurityError::InvalidSignature)
     ));
   }

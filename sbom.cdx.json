@@ -2,9 +2,9 @@
  "bomFormat": "CycloneDX",
  "specVersion": "1.5",
  "version": 1,
- "serialNumber": "urn:uuid:81b0afd5-761c-4636-8046-dca95d0bf8f9",
+ "serialNumber": "urn:uuid:1105819c-1757-4dc9-8ede-d61532ad7b05",
  "metadata": {
-  "timestamp": "2026-12-11T06:45:18Z",
+  "timestamp": "2026-12-22T16:35:31Z",
   "tools": {
    "components": [
     {
@@ -26,7 +26,7 @@
    "properties": [
     {
      "name": "justfixit:source_commit",
-     "value": "a3d3f75e9f043244aecd716f5d7c0fa41af6681d"
+     "value": "f22b9a723b9286ef4c309d6f55a158dddd3e1ccd"
     }
    ]
   }
@@ -3649,9 +3649,9 @@
   {
    "type": "library",
    "name": "env_logger",
-   "version": "0.11.12",
-   "purl": "pkg:cargo/env_logger@0.11.12",
-   "bom-ref": "pkg:cargo/env_logger@0.11.12",
+   "version": "0.11.13",
+   "purl": "pkg:cargo/env_logger@0.11.13",
+   "bom-ref": "pkg:cargo/env_logger@0.11.13",
    "scope": "required",
    "licenses": [
     {
@@ -9993,9 +9993,9 @@
   {
    "type": "library",
    "name": "serde",
-   "version": "1.0.229",
-   "purl": "pkg:cargo/serde@1.0.229",
-   "bom-ref": "pkg:cargo/serde@1.0.229",
+   "version": "1.0.230",
+   "purl": "pkg:cargo/serde@1.0.230",
+   "bom-ref": "pkg:cargo/serde@1.0.230",
    "scope": "required",
    "licenses": [
     {
@@ -10019,9 +10019,9 @@
   {
    "type": "library",
    "name": "serde_core",
-   "version": "1.0.229",
-   "purl": "pkg:cargo/serde_core@1.0.229",
-   "bom-ref": "pkg:cargo/serde_core@1.0.229",
+   "version": "1.0.230",
+   "purl": "pkg:cargo/serde_core@1.0.230",
+   "bom-ref": "pkg:cargo/serde_core@1.0.230",
    "scope": "required",
    "licenses": [
     {
@@ -10032,9 +10032,9 @@
   {
    "type": "library",
    "name": "serde_derive",
-   "version": "1.0.229",
-   "purl": "pkg:cargo/serde_derive@1.0.229",
-   "bom-ref": "pkg:cargo/serde_derive@1.0.229",
+   "version": "1.0.230",
+   "purl": "pkg:cargo/serde_derive@1.0.230",
+   "bom-ref": "pkg:cargo/serde_derive@1.0.230",
    "scope": "required",
    "licenses": [
     {
@@ -10084,9 +10084,9 @@
   {
    "type": "library",
    "name": "serde_json",
-   "version": "1.0.154",
-   "purl": "pkg:cargo/serde_json@1.0.154",
-   "bom-ref": "pkg:cargo/serde_json@1.0.154",
+   "version": "1.0.157",
+   "purl": "pkg:cargo/serde_json@1.0.157",
+   "bom-ref": "pkg:cargo/serde_json@1.0.157",
    "scope": "required",
    "licenses": [
     {

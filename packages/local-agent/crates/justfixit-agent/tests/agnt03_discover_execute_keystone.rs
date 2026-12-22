@@ -204,8 +204,8 @@ fn router_over_fixtures(llm_called: Arc<AtomicBool>) -> DiagnosticRouter {
   let corpus = CorpusBuilder::open_in_memory().expect("open corpus");
   let count = index_jfx_packages(&corpus, &fixtures_packages_dir()).expect("index");
   assert!(
-    count >= 35,
-    "fixtures should index >= 35 signatures, got {count}"
+    count >= 33,
+    "fixtures should index >= 33 signatures, got {count}"
   );
 
   DiagnosticRouter::with_rag(

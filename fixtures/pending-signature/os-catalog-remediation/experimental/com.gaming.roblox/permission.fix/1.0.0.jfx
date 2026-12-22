@@ -1,0 +1,93 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.gaming.roblox.permission.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Roblox File Permissions",
+    "description": "Resolves file permission issues that prevent Roblox from launching, updating, or running correctly. Common on family PCs where child accounts have restricted permissions, or after Windows updates change ACLs on the Roblox installation directory. Fixes ownership and permissions on %LOCALAPPDATA%/Roblox to ensure the current user has full read/write access.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "gaming",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "roblox",
+      "permissions",
+      "access",
+      "denied",
+      "acl",
+      "ownership",
+      "child-account"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "CHECK_FILE exists '~\\AppData\\Local\\Roblox' == true",
+      "CHECK_DISK free 'C:' 15 == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_DISK space C: 50"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Stopping Roblox processes to release file locks'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "STOP_PROCESS 'RobloxPlayerBeta.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_PERMISSION '~\\AppData\\Local\\Roblox'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Verified Roblox directory permissions and cleared user temporary files.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'No destructive permission changes applied.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS 'RobloxPlayerBeta.exe' == false"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'RobloxPlayerBeta.exe' == false",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

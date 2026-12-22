@@ -168,7 +168,10 @@ async fn kill_switch_engaged_refuses_execution() {
   );
   let (signed, key) = sign_package_for_test(pkg);
 
-  let gates = ExecutionGates::new(Some(ks), ConsentGate::NotRequired);
+  let gates = ExecutionGates::new(
+    Some(ks),
+    ConsentGate::token("test-consent".into(), "test-consent".into()),
+  );
   // Even non-dry-run must be refused when the kill switch is engaged.
   let result = executor::execute_package_gated(&signed, &key, false, &gates).await;
   assert!(
@@ -198,7 +201,10 @@ async fn kill_switch_inactive_allows_execution() {
     }],
   );
   let (signed, key) = sign_package_for_test(pkg);
-  let gates = ExecutionGates::new(Some(ks), ConsentGate::NotRequired);
+  let gates = ExecutionGates::new(
+    Some(ks),
+    ConsentGate::token("test-consent".into(), "test-consent".into()),
+  );
   let result = executor::execute_package_gated(&signed, &key, true, &gates).await;
   assert!(
     result.is_ok(),

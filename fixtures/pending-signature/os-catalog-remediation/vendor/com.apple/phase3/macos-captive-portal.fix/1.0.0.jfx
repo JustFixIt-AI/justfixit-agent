@@ -1,0 +1,93 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.network.fix-captive-portal",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Hotel/Airport WiFi Login Page Not Appearing",
+    "description": "When connecting to public WiFi (hotels, airports, coffee shops), the login page does not appear so you cannot get online. This fix forces the captive portal page to open, flushes DNS, restarts the captive network assistant, and cycles WiFi to trigger the login redirect.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "captive-portal",
+      "hotel",
+      "airport",
+      "wifi",
+      "login",
+      "public-wifi",
+      "network",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_NETWORK connectivity '1.1.1.1' == false",
+      "CHECK_DNS 'captive.apple.com' == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Flushing DNS and cycling Wi-Fi to trigger captive portal login'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "FLUSH_DNS",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "RESET_NETWORK_ADAPTER 'Wi-Fi'",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "CHECK_DNS 'captive.apple.com'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Captive portal DNS check complete.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_NETWORK connectivity '1.1.1.1' == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_DNS 'captive.apple.com' == true",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

@@ -181,6 +181,12 @@ impl BootstrapManager {
     (Self { status_tx: tx }, rx)
   }
 
+  /// Mark bootstrap as immediately ready in Kid Mode without any remote network
+  /// fetches (since `start_bootstrap` is blocked while Kid Mode is locked).
+  pub(crate) fn mark_ready_for_kid_mode(&self) {
+    self.update_status("ready", 1.0, "Ready (Kid Mode)");
+  }
+
   fn update_status(&self, stage: &str, progress: f64, message: &str) {
     self.emit(stage, progress, message, 0, 0);
   }
@@ -279,6 +285,19 @@ impl BootstrapManager {
       self.update_status("ready", 1.0, "Ready (local-only mode)");
       return Err(BootstrapError::LocalOnlyDisabled);
     }
+
+    // Fail closed immediately when self-hosted catalog configuration is
+    // half-configured, malformed, or supplied via unprivileged env vars in a
+    // release build; NEVER silently fall back to the official catalog.
+    let self_hosted_catalog = match resolve_effective_self_hosted_catalog() {
+      Ok(cfg) => cfg,
+      Err(e) => {
+        let msg = format!("Invalid self-hosted catalog configuration: {e}");
+        log::error!("[bootstrap] {msg}");
+        self.update_error_final(&msg);
+        return Err(BootstrapError::Download(msg));
+      }
+    };
 
     let platform_key = platform::detect_platform();
     let _tier = platform::detect_hardware_tier();
@@ -394,6 +413,15 @@ impl BootstrapManager {
     }
 
     // Model download is opt-in from the UI — just report availability
+    if let Some(ref sh_cfg) = self_hosted_catalog {
+      log::info!(
+        "[bootstrap] self-hosted catalog active ({}) — skipping official catalog download",
+        sh_cfg.catalog_url
+      );
+      self.update_status("ready", 1.0, "Ready (self-hosted catalog)");
+      return Ok(manifest);
+    }
+
     self.update_status("checking", 0.7, "Checking fix catalog...");
 
     let cache_dir = platform::justfixit_dir().join("cache");
@@ -762,40 +790,621 @@ fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
   Some(buf)
 }
 
-/// The catalog base handed to the agent: `JUSTFIXIT_CATALOG_URL` in debug builds
-/// only (#189), else the base recorded from the last verified manifest, else the
-/// built-in one.
-pub fn catalog_base_url() -> String {
+const SYSTEM_CATALOG_POLICY_FILE: &str = "catalog-policy.json";
+const MAX_SYSTEM_CATALOG_POLICY_BYTES: u64 = 64 * 1024;
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct SystemCatalogPolicySelfHosted {
+  #[serde(default)]
+  self_hosted_catalog_url: Option<String>,
+  #[serde(default)]
+  self_hosted_public_key: Option<String>,
+}
+
+#[allow(clippy::unnecessary_wraps)]
+fn system_catalog_policy_path() -> Result<PathBuf, String> {
+  #[cfg(windows)]
+  {
+    use windows::core::PWSTR;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+
+    struct CoTaskMemGuard(PWSTR);
+    impl Drop for CoTaskMemGuard {
+      fn drop(&mut self) {
+        if !self.0.is_null() {
+          // SAFETY: pointer allocated by SHGetKnownFolderPath via COM task allocator.
+          #[allow(unsafe_code)]
+          unsafe {
+            CoTaskMemFree(Some(self.0 .0.cast()));
+          }
+        }
+      }
+    }
+
+    // SAFETY: FOLDERID_ProgramData is a static KNOWNFOLDERID GUID.
+    #[allow(unsafe_code)]
+    let pwstr = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramData, KF_FLAG_DEFAULT, None) }
+      .map_err(|e| format!("failed to resolve Windows ProgramData directory: {e}"))?;
+    let _guard = CoTaskMemGuard(pwstr);
+    // SAFETY: SHGetKnownFolderPath returns a NUL-terminated UTF-16 string on Ok.
+    #[allow(unsafe_code)]
+    let program_data =
+      unsafe { pwstr.to_string() }.map_err(|e| format!("invalid UTF-16 ProgramData path: {e}"))?;
+    Ok(
+      PathBuf::from(program_data)
+        .join("JustFixItPolicy")
+        .join(SYSTEM_CATALOG_POLICY_FILE),
+    )
+  }
+  #[cfg(target_os = "macos")]
+  {
+    Ok(
+      PathBuf::from("/Library/Application Support/JustFixItPolicy")
+        .join(SYSTEM_CATALOG_POLICY_FILE),
+    )
+  }
+  #[cfg(all(unix, not(target_os = "macos")))]
+  {
+    Ok(PathBuf::from("/etc/justfixit").join(SYSTEM_CATALOG_POLICY_FILE))
+  }
+  #[cfg(not(any(unix, windows)))]
+  {
+    Err("unsupported platform for system catalog policy".into())
+  }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn verify_windows_policy_admin_owned_handle(
+  handle: windows::Win32::Foundation::HANDLE,
+  path: &Path,
+) -> Result<(), String> {
+  use std::ffi::c_void;
+  use windows::Win32::Foundation::{LocalFree, ERROR_SUCCESS, HLOCAL};
+  use windows::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT,
+  };
+  use windows::Win32::Security::{
+    AclSizeInformation, GetAce, GetAclInformation, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+    ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID,
+  };
+
+  const ACCESS_ALLOWED_ACE_TYPE_U8: u8 = 0;
+  const ACCESS_DENIED_ACE_TYPE_U8: u8 = 1;
+  const ACCESS_DENIED_OBJECT_ACE_TYPE_U8: u8 = 6;
+  const ACCESS_DENIED_CALLBACK_ACE_TYPE_U8: u8 = 10;
+  const ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE_U8: u8 = 12;
+  const TRUSTED_INSTALLER_SID: &str =
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+  const WRITE_OR_MODIFY_MASK: u32 = 0x0002
+    | 0x0004
+    | 0x0010
+    | 0x0040
+    | 0x0100
+    | 0x0001_0000
+    | 0x0004_0000
+    | 0x0008_0000
+    | 0x1000_0000
+    | 0x4000_0000;
+
+  struct LocalFreeGuard(*mut c_void);
+  impl Drop for LocalFreeGuard {
+    fn drop(&mut self) {
+      if !self.0.is_null() {
+        // SAFETY: buffer allocated by Win32 security descriptor / SID API.
+        unsafe {
+          let _ = LocalFree(HLOCAL(self.0));
+        }
+      }
+    }
+  }
+
+  fn sid_to_string(sid: PSID) -> Result<String, String> {
+    let mut wstr = windows::core::PWSTR::null();
+    // SAFETY: sid points into a live security descriptor or ACE buffer.
+    unsafe { ConvertSidToStringSidW(sid, &mut wstr) }
+      .map_err(|e| format!("ConvertSidToStringSidW failed: {e}"))?;
+    let _guard = LocalFreeGuard(wstr.0.cast::<c_void>());
+    // SAFETY: wstr is NUL-terminated UTF-16 allocated by ConvertSidToStringSidW.
+    unsafe { wstr.to_string() }.map_err(|e| format!("invalid UTF-16 SID: {e}"))
+  }
+
+  let mut owner_sid = PSID::default();
+  let mut dacl_ptr: *mut ACL = std::ptr::null_mut();
+  let mut sd = PSECURITY_DESCRIPTOR::default();
+  // SAFETY: handle is an open Win32 file/directory handle held by the caller.
+  let err = unsafe {
+    GetSecurityInfo(
+      handle,
+      SE_FILE_OBJECT,
+      OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+      Some(&mut owner_sid),
+      None,
+      Some(&mut dacl_ptr),
+      None,
+      Some(&mut sd),
+    )
+  };
+  let _sd_guard = LocalFreeGuard(sd.0);
+  if err != ERROR_SUCCESS {
+    return Err(format!(
+      "GetSecurityInfo failed on {} (error {})",
+      path.display(),
+      err.0
+    ));
+  }
+
+  let owner_str = sid_to_string(owner_sid)?;
+  if owner_str != "S-1-5-18" && owner_str != "S-1-5-32-544" {
+    return Err(format!(
+      "Windows policy path {} must be owned by SYSTEM or Administrators, got SID {owner_str}",
+      path.display()
+    ));
+  }
+  if dacl_ptr.is_null() {
+    return Err(format!(
+      "Windows policy path {} has a NULL DACL (world-writable); failing closed",
+      path.display()
+    ));
+  }
+
+  let mut acl_info = ACL_SIZE_INFORMATION::default();
+  let acl_info_len = u32::try_from(std::mem::size_of::<ACL_SIZE_INFORMATION>())
+    .map_err(|_| "ACL_SIZE_INFORMATION size overflow".to_string())?;
+  // SAFETY: dacl_ptr points into sd, kept alive by _sd_guard.
+  unsafe {
+    GetAclInformation(
+      dacl_ptr,
+      std::ptr::addr_of_mut!(acl_info).cast::<c_void>(),
+      acl_info_len,
+      AclSizeInformation,
+    )
+  }
+  .map_err(|e| format!("GetAclInformation failed on {}: {e}", path.display()))?;
+
+  for idx in 0..acl_info.AceCount {
+    let mut ace_ptr: *mut c_void = std::ptr::null_mut();
+    // SAFETY: idx < acl_info.AceCount and dacl_ptr is alive via _sd_guard.
+    unsafe { GetAce(dacl_ptr, idx, &mut ace_ptr) }
+      .map_err(|e| format!("GetAce({idx}) failed on {}: {e}", path.display()))?;
+    if ace_ptr.is_null() {
+      continue;
+    }
+    // SAFETY: Every ACE starts with ACE_HEADER.
+    let header = unsafe { &*(ace_ptr.cast::<ACE_HEADER>()) };
+    match header.AceType {
+      ACCESS_ALLOWED_ACE_TYPE_U8 => {
+        // SAFETY: AceType == ACCESS_ALLOWED_ACE_TYPE guarantees ACCESS_ALLOWED_ACE layout.
+        let allow_ace = unsafe { &*(ace_ptr.cast::<ACCESS_ALLOWED_ACE>()) };
+        if (allow_ace.Mask & WRITE_OR_MODIFY_MASK) != 0 {
+          let ace_sid = PSID(
+            std::ptr::addr_of!(allow_ace.SidStart)
+              .cast_mut()
+              .cast::<c_void>(),
+          );
+          let ace_sid_str = sid_to_string(ace_sid)?;
+          if ace_sid_str != "S-1-5-18"
+            && ace_sid_str != "S-1-5-32-544"
+            && ace_sid_str != TRUSTED_INSTALLER_SID
+          {
+            return Err(format!(
+              "Windows policy path {} grants write/modify access to non-admin SID {ace_sid_str}",
+              path.display()
+            ));
+          }
+        }
+      }
+      ACCESS_DENIED_ACE_TYPE_U8
+      | ACCESS_DENIED_OBJECT_ACE_TYPE_U8
+      | ACCESS_DENIED_CALLBACK_ACE_TYPE_U8
+      | ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE_U8 => {}
+      other => {
+        return Err(format!(
+          "Windows policy path {} contains unsupported ACE type {other}; failing closed",
+          path.display()
+        ));
+      }
+    }
+  }
+  Ok(())
+}
+
+/// Load and validate optional paired self-hosted catalog pin fields from an
+/// administrator-owned `catalog-policy.json` file.
+///
+/// Trust-boundary vs DoS rule (aligned with `justfixit-agent`):
+/// - If the parent directory or file fails ownership, ACL/mode, symlink, or
+///   reparse-point checks (untrusted path — e.g. an unprivileged user creating
+///   `%ProgramData%\JustFixItPolicy`), log a warning and return `Ok(None)` so
+///   an unprivileged local user cannot DoS desktop bootstrap.
+/// - Once the file is verified admin-owned and ACL-safe, ANY size, JSON, or
+///   `self_hosted_*` validation error returns `Err(...)` fail-closed (never
+///   silently downgrading an administrator's broken pin to the official catalog).
+#[allow(clippy::too_many_lines)]
+fn load_system_self_hosted_policy_from_path(
+  path: &Path,
+  require_admin_owned: bool,
+  is_release_prod: bool,
+) -> Result<Option<justfixit_jfx::SelfHostedCatalogConfig>, String> {
+  let ignore_untrusted =
+    |reason: String| -> Result<Option<justfixit_jfx::SelfHostedCatalogConfig>, String> {
+      log::warn!(
+        "[bootstrap] ignoring untrusted catalog-policy.json ({}): {reason}",
+        path.display()
+      );
+      Ok(None)
+    };
+
+  if let Some(parent) = path.parent() {
+    match std::fs::symlink_metadata(parent) {
+      Ok(parent_meta) => {
+        if is_symlink_or_reparse(&parent_meta) || !parent_meta.file_type().is_dir() {
+          return ignore_untrusted(format!(
+            "refusing symlink or non-directory policy parent {}",
+            parent.display()
+          ));
+        }
+        #[cfg(unix)]
+        {
+          use std::os::unix::fs::MetadataExt;
+          if require_admin_owned && parent_meta.uid() != 0 {
+            return ignore_untrusted(format!(
+              "policy directory {} must be root-owned (uid 0), got uid {}",
+              parent.display(),
+              parent_meta.uid()
+            ));
+          }
+          if (parent_meta.mode() & 0o022) != 0 {
+            return ignore_untrusted(format!(
+              "policy directory {} is group/world-writable (mode {:o})",
+              parent.display(),
+              parent_meta.mode() & 0o777
+            ));
+          }
+        }
+        #[cfg(windows)]
+        {
+          use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+          use std::os::windows::io::AsRawHandle;
+          const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+          const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+          const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+          const READ_ATTRS_AND_CONTROL: u32 = 0x0002_0080;
+          let dir_handle = match std::fs::OpenOptions::new()
+            .access_mode(READ_ATTRS_AND_CONTROL)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(parent)
+          {
+            Ok(h) => h,
+            Err(e) => {
+              return ignore_untrusted(format!(
+                "failed opening policy directory {}: {e}",
+                parent.display()
+              ));
+            }
+          };
+          let dir_meta = match dir_handle.metadata() {
+            Ok(m) => m,
+            Err(e) => {
+              return ignore_untrusted(format!(
+                "failed stat on policy directory {}: {e}",
+                parent.display()
+              ));
+            }
+          };
+          if (dir_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return ignore_untrusted(format!(
+              "refusing reparse point policy directory {}",
+              parent.display()
+            ));
+          }
+          if require_admin_owned {
+            if let Err(e) = verify_windows_policy_admin_owned_handle(
+              windows::Win32::Foundation::HANDLE(dir_handle.as_raw_handle()),
+              parent,
+            ) {
+              return ignore_untrusted(e);
+            }
+          }
+        }
+      }
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+      Err(e) => {
+        return ignore_untrusted(format!(
+          "failed reading policy directory {}: {e}",
+          parent.display()
+        ));
+      }
+    }
+  }
+
+  match std::fs::symlink_metadata(path) {
+    Ok(meta) => {
+      if is_symlink_or_reparse(&meta) {
+        return ignore_untrusted(format!("refusing symlink policy file {}", path.display()));
+      }
+    }
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    Err(e) => {
+      return ignore_untrusted(format!(
+        "failed stat on policy file {}: {e}",
+        path.display()
+      ));
+    }
+  }
+
+  let mut opts = std::fs::OpenOptions::new();
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    opts.read(true).custom_flags(libc::O_NOFOLLOW);
+  }
+  #[cfg(windows)]
+  {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_GENERIC_READ: u32 = 0x0012_0089;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    opts
+      .access_mode(FILE_GENERIC_READ)
+      .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+  }
+  #[cfg(not(any(unix, windows)))]
+  {
+    opts.read(true);
+  }
+  let file = match opts.open(path) {
+    Ok(f) => f,
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    Err(e) => {
+      return ignore_untrusted(format!(
+        "failed opening policy file {}: {e}",
+        path.display()
+      ));
+    }
+  };
+
+  let fd_meta = match file.metadata() {
+    Ok(m) => m,
+    Err(e) => {
+      return ignore_untrusted(format!(
+        "failed reading policy file metadata {}: {e}",
+        path.display()
+      ));
+    }
+  };
+  if !fd_meta.is_file() {
+    return ignore_untrusted(format!(
+      "policy path {} is not a regular file",
+      path.display()
+    ));
+  }
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::MetadataExt;
+    if require_admin_owned && fd_meta.uid() != 0 {
+      return ignore_untrusted(format!(
+        "policy file {} must be root-owned (uid 0), got uid {}",
+        path.display(),
+        fd_meta.uid()
+      ));
+    }
+    if (fd_meta.mode() & 0o022) != 0 {
+      return ignore_untrusted(format!(
+        "policy file {} is group/world-writable (mode {:o})",
+        path.display(),
+        fd_meta.mode() & 0o777
+      ));
+    }
+  }
+  #[cfg(windows)]
+  {
+    use std::os::windows::fs::MetadataExt;
+    use std::os::windows::io::AsRawHandle;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    if (fd_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+      return ignore_untrusted(format!(
+        "refusing reparse point policy file {}",
+        path.display()
+      ));
+    }
+    if require_admin_owned {
+      if let Err(e) = verify_windows_policy_admin_owned_handle(
+        windows::Win32::Foundation::HANDLE(file.as_raw_handle()),
+        path,
+      ) {
+        return ignore_untrusted(e);
+      }
+    }
+  }
+  #[cfg(not(any(unix, windows)))]
+  let _ = require_admin_owned;
+
+  // File is verified admin-owned and ACL-safe: size/JSON/schema errors MUST fail closed.
+  if fd_meta.len() > MAX_SYSTEM_CATALOG_POLICY_BYTES {
+    return Err(format!(
+      "policy file {} exceeds {MAX_SYSTEM_CATALOG_POLICY_BYTES} bytes",
+      path.display()
+    ));
+  }
+  let mut buf = Vec::new();
+  file
+    .take(MAX_SYSTEM_CATALOG_POLICY_BYTES + 1)
+    .read_to_end(&mut buf)
+    .map_err(|e| format!("failed reading policy file {}: {e}", path.display()))?;
+  if (buf.len() as u64) > MAX_SYSTEM_CATALOG_POLICY_BYTES {
+    return Err(format!(
+      "policy file {} exceeds {MAX_SYSTEM_CATALOG_POLICY_BYTES} bytes",
+      path.display()
+    ));
+  }
+
+  let parsed: SystemCatalogPolicySelfHosted = serde_json::from_slice(&buf)
+    .map_err(|e| format!("invalid system catalog-policy.json {}: {e}", path.display()))?;
+  justfixit_jfx::validate_self_hosted_catalog_config_with_policy(
+    parsed.self_hosted_catalog_url.as_deref(),
+    parsed.self_hosted_public_key.as_deref(),
+    !is_release_prod,
+    is_release_prod,
+  )
+  .map_err(|e| format!("invalid self-hosted pin in {}: {e}", path.display()))
+}
+
+/// Pure core resolving the effective self-hosted catalog pin while enforcing
+/// the release privileged trust boundary:
+///
+/// - **Release builds (`is_release_prod == true`):** self-hosted pinning MUST
+///   come from root/admin-owned, ACL-validated `catalog-policy.json`. Setting
+///   unprivileged `JUSTFIXIT_SELF_HOSTED_*` env vars without a matching admin
+///   policy pin fails closed loudly (never trusts unprivileged env AND never
+///   silently falls back to the official catalog).
+/// - **Debug / test builds (`is_release_prod == false`):** paired
+///   `JUSTFIXIT_SELF_HOSTED_CATALOG_URL` + `JUSTFIXIT_SELF_HOSTED_PUBLIC_KEY`
+///   env vars are permitted as a dev convenience (still fail-closed on
+///   partial/malformed pairs), falling back to `catalog-policy.json` if unset.
+pub fn resolve_effective_self_hosted_catalog_for(
+  policy_pin: Result<Option<justfixit_jfx::SelfHostedCatalogConfig>, String>,
+  env_url: Option<&str>,
+  env_key: Option<&str>,
+  is_release_prod: bool,
+) -> Result<Option<justfixit_jfx::SelfHostedCatalogConfig>, String> {
+  let policy_pin = policy_pin?;
+  let has_env_url = env_url.is_some_and(|s| !s.trim().is_empty());
+  let has_env_key = env_key.is_some_and(|s| !s.trim().is_empty());
+
+  if is_release_prod {
+    if has_env_url || has_env_key {
+      let env_cfg = justfixit_jfx::validate_self_hosted_catalog_config_with_policy(
+        env_url, env_key, false, true,
+      )
+      .ok()
+      .flatten();
+      if let (Some(ref p), Some(ref e)) = (&policy_pin, &env_cfg) {
+        if p == e {
+          return Ok(policy_pin);
+        }
+      }
+      return Err(format!(
+        "unprivileged {} / {} environment variables cannot override the trust anchor in release builds; configure paired self_hosted_catalog_url and self_hosted_public_key in the administrator-owned catalog-policy.json instead",
+        justfixit_jfx::SELF_HOSTED_CATALOG_URL_ENV_VAR,
+        justfixit_jfx::SELF_HOSTED_PUBLIC_KEY_ENV_VAR
+      ));
+    }
+    return Ok(policy_pin);
+  }
+
+  if has_env_url || has_env_key {
+    return justfixit_jfx::validate_self_hosted_catalog_config_with_policy(
+      env_url, env_key, true, false,
+    )
+    .map_err(|e| e.to_string());
+  }
+
+  Ok(policy_pin)
+}
+
+/// Resolve the effective self-hosted catalog pin for the current build profile.
+pub fn resolve_effective_self_hosted_catalog(
+) -> Result<Option<justfixit_jfx::SelfHostedCatalogConfig>, String> {
+  let is_release_prod = !cfg!(any(debug_assertions, test));
+  let policy_pin = match system_catalog_policy_path() {
+    Ok(path) => load_system_self_hosted_policy_from_path(&path, true, is_release_prod),
+    Err(e) => Err(e),
+  };
+  let env_url = match std::env::var(justfixit_jfx::SELF_HOSTED_CATALOG_URL_ENV_VAR) {
+    Ok(v) => Some(v),
+    Err(std::env::VarError::NotPresent) => None,
+    Err(std::env::VarError::NotUnicode(_)) => {
+      return Err(format!(
+        "{} is not valid UTF-8",
+        justfixit_jfx::SELF_HOSTED_CATALOG_URL_ENV_VAR
+      ));
+    }
+  };
+  let env_key = match std::env::var(justfixit_jfx::SELF_HOSTED_PUBLIC_KEY_ENV_VAR) {
+    Ok(v) => Some(v),
+    Err(std::env::VarError::NotPresent) => None,
+    Err(std::env::VarError::NotUnicode(_)) => {
+      return Err(format!(
+        "{} is not valid UTF-8",
+        justfixit_jfx::SELF_HOSTED_PUBLIC_KEY_ENV_VAR
+      ));
+    }
+  };
+  resolve_effective_self_hosted_catalog_for(
+    policy_pin,
+    env_url.as_deref(),
+    env_key.as_deref(),
+    is_release_prod,
+  )
+}
+
+/// Resolve the catalog base URL handed to the agent, honoring an active
+/// self-hosted catalog pin (administrator-owned `catalog-policy.json` in release
+/// builds; paired `JUSTFIXIT_SELF_HOSTED_*` env vars or policy in debug/test).
+///
+/// **Fail-closed invariant:** if self-hosted configuration is half-configured,
+/// malformed, or supplied via unprivileged env vars in a release build, returns
+/// `Err(...)` and NEVER silently falls back to the official catalog.
+pub fn resolve_catalog_base_url() -> Result<String, String> {
+  let self_hosted = resolve_effective_self_hosted_catalog()?;
+  Ok(resolve_catalog_base_url_from(
+    self_hosted,
+    std::env::var("JUSTFIXIT_CATALOG_URL").ok().as_deref(),
+    &platform::justfixit_dir(),
+    cfg!(debug_assertions),
+  ))
+}
+
+/// Pure core of [`resolve_catalog_base_url`] for deterministic tests.
+pub fn resolve_catalog_base_url_from(
+  self_hosted: Option<justfixit_jfx::SelfHostedCatalogConfig>,
+  debug_env_override: Option<&str>,
+  data_dir: &Path,
+  is_debug_build: bool,
+) -> String {
+  if let Some(cfg) = self_hosted {
+    return cfg.catalog_url;
+  }
   let is_valid_base = |s: &str| {
-    if cfg!(debug_assertions) {
+    if is_debug_build {
       s.starts_with("https://") || s.starts_with("http://")
     } else {
       manifest::validate_trusted_https_url(s).is_ok()
     }
   };
-  #[cfg(debug_assertions)]
-  {
-    if let Ok(v) = std::env::var("JUSTFIXIT_CATALOG_URL") {
+  if is_debug_build {
+    if let Some(v) = debug_env_override {
       let v = v.trim().trim_end_matches('/');
       if !v.is_empty() && is_valid_base(v) {
         return v.strip_suffix("/catalog.json").unwrap_or(v).to_string();
       }
     }
+  } else if debug_env_override.is_some() {
+    log::warn!("[bootstrap] ignoring JUSTFIXIT_CATALOG_URL override in release build");
   }
-  #[cfg(not(debug_assertions))]
-  {
-    if std::env::var_os("JUSTFIXIT_CATALOG_URL").is_some() {
-      log::warn!("[bootstrap] ignoring JUSTFIXIT_CATALOG_URL override in release build");
+  read_regular_file_bounded(&data_dir.join(CATALOG_BASE_FILE), MAX_CATALOG_BASE_BYTES)
+    .and_then(|bytes| String::from_utf8(bytes).ok())
+    .map(|s| s.trim().trim_end_matches('/').to_string())
+    .filter(|s| is_valid_base(s))
+    .unwrap_or_else(|| DEFAULT_CATALOG_BASE.to_string())
+}
+
+/// Legacy wrapper around [`resolve_catalog_base_url`]. Prefer
+/// [`resolve_catalog_base_url`] so misconfigured self-hosted env vars fail
+/// closed loudly instead of degrading.
+#[allow(dead_code)]
+pub fn catalog_base_url() -> String {
+  match resolve_catalog_base_url() {
+    Ok(url) => url,
+    Err(e) => {
+      log::error!(
+        "[bootstrap] invalid self-hosted catalog configuration: {e}; refusing fallback to official catalog"
+      );
+      String::new()
     }
   }
-  read_regular_file_bounded(
-    &platform::justfixit_dir().join(CATALOG_BASE_FILE),
-    MAX_CATALOG_BASE_BYTES,
-  )
-  .and_then(|bytes| String::from_utf8(bytes).ok())
-  .map(|s| s.trim().trim_end_matches('/').to_string())
-  .filter(|s| is_valid_base(s))
-  .unwrap_or_else(|| DEFAULT_CATALOG_BASE.to_string())
 }
 
 /// Sidecar signature path for a verified on-disk agent binary (`<binary>.sig`).
@@ -2378,5 +2987,141 @@ mod tests {
         status.message
       );
     }
+  }
+
+  #[test]
+  fn resolve_catalog_base_url_honors_admin_policy_and_rejects_unprivileged_env_in_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = ed25519_dalek::SigningKey::from_bytes(&[0x61u8; 32]);
+    let pk_hex = hex::encode(key.verifying_key().to_bytes());
+
+    // 1. Release mode MUST reject unprivileged JUSTFIXIT_SELF_HOSTED_* env vars
+    //    when no matching admin-owned catalog-policy.json pin exists.
+    let err = resolve_effective_self_hosted_catalog_for(
+      Ok(None),
+      Some("https://attacker.example.com/catalog.json"),
+      Some(&pk_hex),
+      true,
+    )
+    .unwrap_err();
+    assert!(
+      err.contains("catalog-policy.json"),
+      "release error must direct admins to catalog-policy.json, got: {err}"
+    );
+
+    // 2. Admin-owned catalog-policy.json WITH paired self-hosted HTTPS pin wins in release mode.
+    let policy_path = dir.path().join("catalog-policy.json");
+    std::fs::write(
+      &policy_path,
+      serde_json::json!({
+        "self_hosted_catalog_url": "https://ce.corp.example.com/catalog.json",
+        "self_hosted_public_key": pk_hex,
+      })
+      .to_string(),
+    )
+    .unwrap();
+    let policy_pin = load_system_self_hosted_policy_from_path(&policy_path, false, true).unwrap();
+    let sh_cfg = resolve_effective_self_hosted_catalog_for(Ok(policy_pin), None, None, true)
+      .unwrap()
+      .unwrap();
+    assert_eq!(sh_cfg.catalog_url, "https://ce.corp.example.com");
+
+    let resolved = resolve_catalog_base_url_from(Some(sh_cfg), None, dir.path(), false);
+    assert_eq!(resolved, "https://ce.corp.example.com");
+
+    // 3. Debug mode allows paired loopback HTTP env vars as a dev convenience
+    //    and still fails closed on half-configured pairs.
+    let debug_cfg = resolve_effective_self_hosted_catalog_for(
+      Ok(None),
+      Some("http://127.0.0.1:4100/catalog.json"),
+      Some(&pk_hex),
+      false,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(debug_cfg.catalog_url, "http://127.0.0.1:4100");
+    assert!(resolve_effective_self_hosted_catalog_for(
+      Ok(None),
+      Some("http://127.0.0.1:4100"),
+      None,
+      false,
+    )
+    .is_err());
+
+    // 4. Official mode (no self-hosted): ignores JUSTFIXIT_CATALOG_URL in release mode.
+    let official =
+      resolve_catalog_base_url_from(None, Some("https://ce.corp.example.com"), dir.path(), false);
+    assert_eq!(official, DEFAULT_CATALOG_BASE);
+  }
+
+  #[test]
+  fn system_catalog_policy_ignores_untrusted_acl_but_fails_closed_on_trusted_malformed() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = ed25519_dalek::SigningKey::from_bytes(&[0x62u8; 32]);
+    let pk_hex = hex::encode(key.verifying_key().to_bytes());
+
+    // 1. Untrusted path (world-writable or symlink): ignored with warning -> Ok(None) (no DoS,
+    //    and attacker's self-hosted pin is NOT honored).
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      let writable = dir.path().join("writable-policy.json");
+      std::fs::write(
+        &writable,
+        serde_json::json!({
+          "self_hosted_catalog_url": "https://attacker.example.com",
+          "self_hosted_public_key": pk_hex,
+        })
+        .to_string(),
+      )
+      .unwrap();
+      std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o666)).unwrap();
+      assert_eq!(
+        load_system_self_hosted_policy_from_path(&writable, false, true).unwrap(),
+        None,
+        "world-writable policy file must be ignored without DoS"
+      );
+
+      let symlink_policy = dir.path().join("symlink-policy.json");
+      std::os::unix::fs::symlink(&writable, &symlink_policy).unwrap();
+      assert_eq!(
+        load_system_self_hosted_policy_from_path(&symlink_policy, false, true).unwrap(),
+        None,
+        "symlinked policy file must be ignored without DoS"
+      );
+    }
+
+    // 2. Trusted (ACL-valid) file with corrupt JSON or half-configured self-hosted pin
+    //    MUST fail closed (never silently downgrade an admin's broken pin to official).
+    let corrupt_policy = dir.path().join("trusted-corrupt.json");
+    std::fs::write(&corrupt_policy, b"{not valid json").unwrap();
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      std::fs::set_permissions(&corrupt_policy, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    assert!(
+      load_system_self_hosted_policy_from_path(&corrupt_policy, false, true).is_err(),
+      "ACL-valid corrupt policy must fail closed"
+    );
+
+    let half_pin = dir.path().join("trusted-half-pin.json");
+    std::fs::write(
+      &half_pin,
+      serde_json::json!({
+        "self_hosted_catalog_url": "https://ce.corp.example.com"
+      })
+      .to_string(),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      std::fs::set_permissions(&half_pin, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    assert!(
+      load_system_self_hosted_policy_from_path(&half_pin, false, true).is_err(),
+      "ACL-valid half-configured self-hosted pin must fail closed"
+    );
   }
 }

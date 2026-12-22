@@ -96,7 +96,7 @@ pub fn wire_package_uuid(loaded: &LoadedPackage) -> Uuid {
 /// so `RollbackPoint::create` backs up ONLY the active plan/slice targets.
 pub fn extract_wire_backup_targets_from_plan(plan: &JfxExecutionPlan) -> Vec<String> {
   let mut out: Vec<String> = Vec::new();
-  for step in &plan.steps {
+  for step in plan.pre_flight.iter().chain(plan.steps.iter()) {
     let Ok(parsed) = parse_operation(&step.op) else {
       continue;
     };
@@ -181,7 +181,7 @@ pub(crate) async fn execute_wire_package_inner(
   allow_elevation_delegation: bool,
 ) -> Result<ExecutionOutcome, ExecutorError> {
   // 0. Safety gates — local + remote catalog kill switch + consent, BEFORE anything else.
-  gates.check_package(&loaded.package_id, &loaded.version)?;
+  gates.check_package_for_mode(&loaded.package_id, &loaded.version, dry_run)?;
 
   // 1. Extract execution plan from Wire JSON.
   let plan = JfxExecutionPlan::from_raw(&loaded.raw).map_err(|e| {
@@ -225,7 +225,7 @@ pub(crate) async fn execute_wire_package_plan_with_undo_context(
   let pkg_uuid = wire_package_uuid(loaded);
 
   // 0. Safety gates — local + remote catalog kill switch + consent, BEFORE anything else.
-  gates.check_package(&loaded.package_id, &loaded.version)?;
+  gates.check_package_for_mode(&loaded.package_id, &loaded.version, dry_run)?;
 
   let steps_total = plan.steps.len() as u32;
   if plan.steps.is_empty() {
@@ -233,11 +233,23 @@ pub(crate) async fn execute_wire_package_plan_with_undo_context(
     return Err(ExecutorError::PreflightFailed(1));
   }
 
-  // 2. Static validation of all execution AND rollback steps (including capture
-  //    steps and IF lines) before touching the system.
-  validate_plan_steps(&plan.steps)?;
+  // 2. Static validation of all pre_flight, execution, and rollback steps (including
+  //    capture steps and IF lines) before touching the system.
+  let combined_exec_steps: Vec<JfxStep> = plan
+    .pre_flight
+    .iter()
+    .chain(plan.steps.iter())
+    .cloned()
+    .collect();
+  let allowed_transient_stops =
+    allowed_transient_stop_services_for_plan(&combined_exec_steps, &plan.rollback_steps);
+  if !plan.pre_flight.is_empty() {
+    validate_plan_steps_with_transient(&plan.pre_flight, &allowed_transient_stops)?;
+  }
+  validate_plan_steps_with_transient(&plan.steps, &allowed_transient_stops)?;
   if !plan.rollback_steps.is_empty() {
-    validate_plan_steps(&plan.rollback_steps)?;
+    let empty = std::collections::HashSet::new();
+    validate_plan_steps_with_transient(&plan.rollback_steps, &empty)?;
   }
 
   // 3. Dry-run returns BEFORE backup detection or snapshot creation (D-01).
@@ -272,12 +284,8 @@ pub(crate) async fn execute_wire_package_plan_with_undo_context(
   //     to ONE elevated child process (1 UAC / 1 macOS prompt total + real
   //     WMI VSS / APFS snapshot).
   if allow_elevation_delegation {
-    if let Some(delegated_result) = crate::agent::elevated_runner::try_delegate_elevated_execution(
-      loaded,
-      plan,
-      gates.backup_scope(),
-    )
-    .await
+    if let Some(delegated_result) =
+      crate::agent::elevated_runner::try_delegate_elevated_execution(loaded, plan, gates).await
     {
       return delegated_result;
     }
@@ -322,19 +330,45 @@ pub(crate) async fn execute_wire_package_plan_with_undo_context(
     "rollback point created (Wire JFX)"
   );
 
-  // 5. Execute steps with IF/END_IF, variable capture, and ON_FAIL policies.
+  // 5. Execute pre_flight checks and main steps with IF/END_IF, variable capture, and ON_FAIL policies.
   let translator = platform::detect_platform();
   let denied_cfg = DeniedPathsConfig::default();
-  let if_block_map = build_if_block_map(&plan.steps);
   let mut variables: BTreeMap<String, String> = BTreeMap::new();
   let mut changed_paths: Vec<String> = Vec::new();
   let mut registry_undo = RegistryUndoLog::new();
   let mut steps_completed: u32 = 0;
   let mut last_error: Option<String> = None;
-  let mut rolled_back = false;
+  let mut rolled_back = if !plan.pre_flight.is_empty()
+    && let Err(err) = execute_pre_flight_steps(
+      loaded,
+      &plan.pre_flight,
+      &allowed_transient_stops,
+      translator.as_ref(),
+      &denied_cfg,
+      &mut variables,
+      &mut changed_paths,
+      &mut registry_undo,
+    )
+    .await
+  {
+    last_error = Some(err);
+    attempt_rollback(
+      &snapshot_handle,
+      &changed_paths,
+      &mut registry_undo,
+      &plan.rollback_steps,
+      &variables,
+      translator.as_ref(),
+      &denied_cfg,
+    )
+    .await
+  } else {
+    false
+  };
 
+  let if_block_map = build_if_block_map(&plan.steps);
   let mut idx = 0;
-  while idx < plan.steps.len() {
+  while last_error.is_none() && idx < plan.steps.len() {
     let step = &plan.steps[idx];
     let step_num = (idx + 1) as u32;
     let raw_head = step.op.split_whitespace().next().unwrap_or("");
@@ -486,24 +520,25 @@ pub(crate) async fn execute_wire_package_plan_with_undo_context(
     // Split trailing `-> $var` capture BEFORE variable substitution so reusing
     // an already-bound variable name as a capture target is never substituted!
     let (core_op, trailing_capture) = split_trailing_capture(&step.op);
-    let resolved_core_op = match substitute_variables_checked(core_op, &variables) {
-      Ok(s) => s,
-      Err(reason) => {
-        error!(step = step_num, %reason, "blocked tainted variable substitution");
-        last_error = Some(reason);
-        rolled_back = attempt_rollback(
-          &snapshot_handle,
-          &changed_paths,
-          &mut registry_undo,
-          &plan.rollback_steps,
-          &variables,
-          translator.as_ref(),
-          &denied_cfg,
-        )
-        .await;
-        break;
-      }
-    };
+    let (resolved_core_op, parsed) =
+      match resolve_operation_for_execution(core_op, &variables, false) {
+        Ok(pair) => pair,
+        Err(reason) => {
+          error!(step = step_num, %reason, "step resolve/parse failed");
+          last_error = Some(format!("step {step_num}: {reason}"));
+          rolled_back = attempt_rollback(
+            &snapshot_handle,
+            &changed_paths,
+            &mut registry_undo,
+            &plan.rollback_steps,
+            &variables,
+            translator.as_ref(),
+            &denied_cfg,
+          )
+          .await;
+          break;
+        }
+      };
 
     // Re-check denied paths & sensitive read paths AFTER variable substitution.
     if operation_hits_denied_policy(&resolved_core_op, &denied_cfg) {
@@ -523,26 +558,6 @@ pub(crate) async fn execute_wire_package_plan_with_undo_context(
       .await;
       break;
     }
-
-    let parsed = match parse_operation(&resolved_core_op) {
-      Ok(p) => p,
-      Err(e) => {
-        let msg = format!("step {step_num} parse error: {e}");
-        warn!(%msg);
-        last_error = Some(msg);
-        rolled_back = attempt_rollback(
-          &snapshot_handle,
-          &changed_paths,
-          &mut registry_undo,
-          &plan.rollback_steps,
-          &variables,
-          translator.as_ref(),
-          &denied_cfg,
-        )
-        .await;
-        break;
-      }
-    };
     let capture_var_name = trailing_capture
       .map(str::to_string)
       .or_else(|| parsed.variable_capture.clone());
@@ -568,6 +583,7 @@ pub(crate) async fn execute_wire_package_plan_with_undo_context(
           &parsed.operation,
           translator.as_ref(),
           &denied_cfg,
+          &allowed_transient_stops,
           timeout,
           &mut changed_paths,
           &mut registry_undo,
@@ -806,8 +822,44 @@ fn materialize_rollback_step_op(op: &str, variables: &BTreeMap<String, String>) 
     let body = op.trim().strip_prefix(head).unwrap_or("").trim();
     return format!("LOG {}", substitute_log_variables(body, variables));
   }
-  if head.eq_ignore_ascii_case("IF") || head.eq_ignore_ascii_case("END_IF") {
+  if head.eq_ignore_ascii_case("IF") {
+    let cond = op.trim().strip_prefix(head).unwrap_or("").trim();
+    if let Some(var_name) = cond.strip_prefix('$')
+      && is_valid_var_name(var_name)
+    {
+      let is_set = variables.get(var_name).is_some_and(|v| !v.is_empty());
+      return if is_set {
+        "IF true".to_string()
+      } else {
+        "IF false".to_string()
+      };
+    }
     return op.to_string();
+  }
+  if head.eq_ignore_ascii_case("END_IF") {
+    return op.to_string();
+  }
+  if head.eq_ignore_ascii_case("SET_REGISTRY")
+    && let Ok(parsed) = parse_operation(op.trim())
+    && let JfxOperation::SetRegistry { path, key, value } = parsed.operation
+  {
+    let r_path = substitute_segment_checked(&path, variables).unwrap_or(path);
+    let r_key = substitute_segment_checked(&key, variables).unwrap_or(key);
+    let r_value = if let Some(var_name) = value.strip_prefix('$')
+      && is_valid_var_name(var_name)
+      && let Some(captured) = variables.get(var_name)
+    {
+      if justfixit_jfx::platform::validate_windows_registry_token(captured, true, "value").is_ok()
+        && !captured.contains('\'')
+      {
+        captured.clone()
+      } else {
+        return op.to_string();
+      }
+    } else {
+      substitute_segment_checked(&value, variables).unwrap_or(value)
+    };
+    return format!("SET_REGISTRY '{r_path}' '{r_key}' '{r_value}'");
   }
   substitute_variables_checked(op, variables).unwrap_or_else(|_| op.to_string())
 }
@@ -903,39 +955,26 @@ async fn execute_rollback_steps_internal(
       continue;
     }
     let (core_op, _) = split_trailing_capture(&step.op);
-    let resolved = match substitute_variables_checked(core_op, variables) {
-      Ok(s) => s,
+    let (resolved, parsed) = match resolve_operation_for_execution(core_op, variables, true) {
+      Ok(pair) => pair,
       Err(e) => {
         errors.push(format!("rollback step {step_num}: {e}"));
         idx += 1;
         continue;
       }
     };
-    if has_unresolved_var_ref(&resolved) {
-      errors.push(format!(
-        "rollback step {step_num}: unresolved variable reference in '{resolved}'"
-      ));
-      idx += 1;
-      continue;
-    }
     if operation_hits_denied_policy(&resolved, denied_cfg) {
       errors.push(format!("rollback step {step_num}: references denied path"));
       idx += 1;
       continue;
     }
-    let parsed = match parse_operation(&resolved) {
-      Ok(p) => p,
-      Err(e) => {
-        errors.push(format!("rollback step {step_num} parse error: {e}"));
-        idx += 1;
-        continue;
-      }
-    };
+    let empty_transient_stops = std::collections::HashSet::new();
     let timeout = Duration::from_secs(step.timeout_seconds.unwrap_or(DEFAULT_STEP_TIMEOUT_SECS));
     if let Err(e) = execute_single_operation(
       &parsed.operation,
       translator,
       denied_cfg,
+      &empty_transient_stops,
       timeout,
       &mut dummy_paths,
       &mut dummy_reg,
@@ -961,7 +1000,7 @@ async fn execute_rollback_steps_internal(
 // Static step validation
 // ---------------------------------------------------------------------------
 
-fn split_trailing_capture(raw: &str) -> (&str, Option<&str>) {
+pub(crate) fn split_trailing_capture(raw: &str) -> (&str, Option<&str>) {
   for sep in ["→", "->"] {
     if let Some((before, after)) = raw.rsplit_once(sep) {
       let candidate = after.trim();
@@ -1141,9 +1180,7 @@ fn operation_hits_denied_policy(op_str: &str, denied_cfg: &DeniedPathsConfig) ->
 /// operations on either side of `==`/`!=`, and sensitive/invalid Windows
 /// registry reads (`CheckRegistry` / `ReadRegistry`, e.g. `HKLM\SAM\...`).
 fn condition_expr_is_safe(cleaned: &str, denied_cfg: &DeniedPathsConfig) -> bool {
-  if condition_has_disallowed_var_position(cleaned)
-    || operation_hits_denied_policy(cleaned, denied_cfg)
-  {
+  if condition_has_disallowed_var_position(cleaned) {
     return false;
   }
 
@@ -1155,6 +1192,12 @@ fn condition_expr_is_safe(cleaned: &str, denied_cfg: &DeniedPathsConfig) -> bool
   } else {
     vec![cleaned]
   };
+  let is_var_predicate = sides
+    .first()
+    .is_some_and(|lhs| justfixit_jfx::predicate::is_valid_var_ref(lhs));
+  if !is_var_predicate && operation_hits_denied_policy(cleaned, denied_cfg) {
+    return false;
+  }
 
   for side in sides {
     let side_head = side.split_whitespace().next().unwrap_or("");
@@ -1180,7 +1223,90 @@ fn condition_expr_is_safe(cleaned: &str, denied_cfg: &DeniedPathsConfig) -> bool
   true
 }
 
-pub(crate) fn validate_plan_steps(steps: &[JfxStep]) -> Result<(), ExecutorError> {
+pub fn allowed_transient_stop_services_for_plan(
+  exec_steps: &[JfxStep],
+  rollback_steps: &[JfxStep],
+) -> std::collections::HashSet<String> {
+  let mut allowed = std::collections::HashSet::new();
+  if rollback_steps.is_empty() {
+    return allowed;
+  }
+  let Ok(pol) = justfixit_jfx::policy::policy() else {
+    return allowed;
+  };
+  for target_norm in &pol.services.transient_stop_exempt_services {
+    let matches_target = |raw: &str| {
+      native_ops::is_transient_stop_exempt_service(raw)
+        && justfixit_jfx::policy::normalize_service_name(raw) == *target_norm
+    };
+
+    let mut rb_depth = 0usize;
+    let mut rb_restores = false;
+    let mut rb_forbidden = false;
+    for step in rollback_steps {
+      let (core, _) = split_trailing_capture(&step.op);
+      let Ok(parsed) = parse_operation(core) else {
+        continue;
+      };
+      match &parsed.operation {
+        JfxOperation::If { .. } => rb_depth += 1,
+        JfxOperation::EndIf => rb_depth = rb_depth.saturating_sub(1),
+        JfxOperation::StopService { name }
+        | JfxOperation::DisableService { name }
+        | JfxOperation::RestartService { name }
+          if matches_target(name) =>
+        {
+          rb_forbidden = true;
+          break;
+        }
+        JfxOperation::StartService { name } if rb_depth == 0 && matches_target(name) => {
+          rb_restores = true;
+        }
+        _ => {}
+      }
+    }
+    if rb_forbidden || !rb_restores {
+      continue;
+    }
+
+    let mut exec_depth = 0usize;
+    let mut has_stop = false;
+    let mut unrestored = false;
+    for step in exec_steps {
+      let (core, _) = split_trailing_capture(&step.op);
+      let Ok(parsed) = parse_operation(core) else {
+        continue;
+      };
+      match &parsed.operation {
+        JfxOperation::If { .. } => exec_depth += 1,
+        JfxOperation::EndIf => exec_depth = exec_depth.saturating_sub(1),
+        JfxOperation::StopService { name } if matches_target(name) => {
+          has_stop = true;
+          unrestored = true;
+        }
+        JfxOperation::StartService { name } if exec_depth == 0 && matches_target(name) => {
+          unrestored = false;
+        }
+        _ => {}
+      }
+    }
+    if has_stop && !unrestored {
+      allowed.insert(target_norm.clone());
+    }
+  }
+  allowed
+}
+
+pub fn validate_plan_steps(steps: &[JfxStep]) -> Result<(), ExecutorError> {
+  let empty = std::collections::HashSet::new();
+  validate_plan_steps_with_transient(steps, &empty)
+}
+
+#[allow(clippy::implicit_hasher)]
+pub fn validate_plan_steps_with_transient(
+  steps: &[JfxStep],
+  allowed_transient_stops: &std::collections::HashSet<String>,
+) -> Result<(), ExecutorError> {
   let denied_cfg = DeniedPathsConfig::default();
   let mut errors = 0usize;
   for (i, step) in steps.iter().enumerate() {
@@ -1274,18 +1400,74 @@ pub(crate) fn validate_plan_steps(steps: &[JfxStep]) -> Result<(), ExecutorError
           warn!(step = i + 1, process = %name, "Wire JFX static check rejected invalid or protected process");
           errors += 1;
         }
-        JfxOperation::StopService { ref name } | JfxOperation::RestartService { ref name }
-          if validate_identifier(name, "service name").is_err()
-            || native_ops::is_protected_service(name) =>
+        JfxOperation::CheckProcess { ref name } | JfxOperation::WaitForProcess { ref name, .. }
+          if native_ops::validate_process_name(name).is_err() =>
         {
-          warn!(step = i + 1, service = %name, "Wire JFX static check rejected invalid or protected service");
+          warn!(step = i + 1, process = %name, "Wire JFX static check rejected invalid process operand");
           errors += 1;
         }
+        JfxOperation::StartService { ref name } | JfxOperation::EnableService { ref name }
+          if justfixit_jfx::policy::validate_service_operand(name).is_err()
+            || justfixit_jfx::policy::is_forbidden_systemd_target(name) =>
+        {
+          warn!(step = i + 1, service = %name, "Wire JFX static check rejected invalid or forbidden service target");
+          errors += 1;
+        }
+        JfxOperation::CheckService { ref name }
+          if justfixit_jfx::policy::validate_service_operand(name).is_err() =>
+        {
+          warn!(step = i + 1, service = %name, "Wire JFX static check rejected invalid CHECK_SERVICE operand");
+          errors += 1;
+        }
+        JfxOperation::RestartService { ref name }
+          if justfixit_jfx::policy::validate_service_operand(name).is_err()
+            || justfixit_jfx::policy::is_forbidden_systemd_target(name)
+            || native_ops::is_protected_service(name) =>
+        {
+          warn!(step = i + 1, service = %name, "Wire JFX static check rejected invalid or protected RESTART_SERVICE");
+          errors += 1;
+        }
+        JfxOperation::StopService { ref name } => {
+          let norm = justfixit_jfx::policy::normalize_service_name(name);
+          let paired_allowed = native_ops::is_transient_stop_exempt_service(name)
+            && allowed_transient_stops.contains(&norm);
+          if justfixit_jfx::policy::validate_service_operand(name).is_err()
+            || justfixit_jfx::policy::is_forbidden_systemd_target(name)
+            || (native_ops::is_protected_service(name) && !paired_allowed)
+          {
+            warn!(step = i + 1, service = %name, "Wire JFX static check rejected invalid or protected STOP_SERVICE");
+            errors += 1;
+          }
+        }
         JfxOperation::DisableService { ref name }
-          if validate_identifier(name, "service name").is_err()
+          if justfixit_jfx::policy::validate_service_operand(name).is_err()
+            || justfixit_jfx::policy::is_forbidden_systemd_target(name)
             || native_ops::is_protected_disable_service(name) =>
         {
           warn!(step = i + 1, service = %name, "Wire JFX static check rejected invalid or protected DISABLE_SERVICE");
+          errors += 1;
+        }
+        JfxOperation::InstallPackage {
+          ref name,
+          ref version,
+        }
+        | JfxOperation::UpdatePackage {
+          ref name,
+          ref version,
+        } => {
+          if justfixit_jfx::policy::validate_package_operand(name).is_err()
+            || version
+              .as_deref()
+              .is_some_and(|v| justfixit_jfx::policy::validate_package_version_operand(v).is_err())
+          {
+            warn!(step = i + 1, package = %name, "Wire JFX static check rejected invalid package operand");
+            errors += 1;
+          }
+        }
+        JfxOperation::UninstallPackage { ref name } | JfxOperation::RepairPackage { ref name }
+          if justfixit_jfx::policy::validate_package_operand(name).is_err() =>
+        {
+          warn!(step = i + 1, package = %name, "Wire JFX static check rejected invalid package operand");
           errors += 1;
         }
         JfxOperation::SetPermissions { ref path, ref mode }
@@ -1348,6 +1530,7 @@ async fn execute_single_operation(
   op: &JfxOperation,
   translator: &dyn platform::PlatformTranslator,
   denied_cfg: &DeniedPathsConfig,
+  allowed_transient_stops: &std::collections::HashSet<String>,
   timeout: Duration,
   changed_paths: &mut Vec<String>,
   registry_undo: &mut RegistryUndoLog,
@@ -1656,7 +1839,9 @@ async fn execute_single_operation(
           native_ops::NativeWindowsOutcome::Ok(out) => Ok(out),
           native_ops::NativeWindowsOutcome::AccessDenied => {
             let cmd = native_ops::build_windows_reg_query_command(hive, &subkey, None);
-            run_whitelisted_command(&cmd, timeout).await
+            run_whitelisted_command(&cmd, timeout)
+              .await
+              .map(|out| justfixit_jfx::interpreter::parse_reg_query_value_stdout(&out))
           }
           native_ops::NativeWindowsOutcome::AccessDeniedValue {
             hive: h,
@@ -1665,7 +1850,9 @@ async fn execute_single_operation(
           } => {
             let cmd =
               native_ops::build_windows_reg_query_command(h, &parent_subkey, Some(&value_name));
-            run_whitelisted_command(&cmd, timeout).await
+            run_whitelisted_command(&cmd, timeout)
+              .await
+              .map(|out| justfixit_jfx::interpreter::parse_reg_query_value_stdout(&out))
           }
           native_ops::NativeWindowsOutcome::Err(e) => Err(e),
         }
@@ -1674,7 +1861,9 @@ async fn execute_single_operation(
       {
         let _ = (hive, subkey);
         let cmd = translator.translate(op).map_err(|e| e.to_string())?;
-        run_whitelisted_command(&cmd, timeout).await
+        run_whitelisted_command(&cmd, timeout)
+          .await
+          .map(|out| justfixit_jfx::interpreter::parse_reg_query_value_stdout(&out))
       }
     }
     JfxOperation::SetRegistry { path, key, value } => {
@@ -1816,14 +2005,23 @@ async fn execute_single_operation(
     }
     JfxOperation::StopService { name } => {
       let clean_name = validate_identifier(name, "service name").map_err(|e| e.to_string())?;
-      if native_ops::is_protected_service(clean_name) {
+      let norm = justfixit_jfx::policy::normalize_service_name(clean_name);
+      let paired_allowed = native_ops::is_transient_stop_exempt_service(clean_name)
+        && allowed_transient_stops.contains(&norm);
+      if native_ops::is_protected_service(clean_name) && !paired_allowed {
         return Err(format!(
           "refusing to stop protected system service '{clean_name}'"
         ));
       }
       #[cfg(windows)]
       {
-        match native_ops::windows_scm::stop_service_native(clean_name, timeout).await {
+        match native_ops::windows_scm::stop_service_native_for_plan(
+          clean_name,
+          timeout,
+          paired_allowed,
+        )
+        .await
+        {
           native_ops::NativeWindowsOutcome::Ok(out) => Ok(out),
           native_ops::NativeWindowsOutcome::AccessDenied
           | native_ops::NativeWindowsOutcome::AccessDeniedValue { .. } => {
@@ -3678,7 +3876,7 @@ fn substitute_log_variables(input: &str, vars: &BTreeMap<String, String>) -> Str
   out
 }
 
-fn substitute_variables_checked(
+fn substitute_segment_checked(
   input: &str,
   vars: &BTreeMap<String, String>,
 ) -> Result<String, String> {
@@ -3719,6 +3917,70 @@ fn substitute_variables_checked(
     i += ch.len_utf8();
   }
   Ok(out)
+}
+
+fn substitute_variables_checked(
+  input: &str,
+  vars: &BTreeMap<String, String>,
+) -> Result<String, String> {
+  substitute_segment_checked(input, vars)
+}
+
+fn resolve_operation_for_execution(
+  raw_core_op: &str,
+  variables: &BTreeMap<String, String>,
+  reject_unresolved_vars: bool,
+) -> Result<(String, justfixit_jfx::parser::ParsedOperation), String> {
+  let trimmed = raw_core_op.trim();
+  let head = trimmed.split_whitespace().next().unwrap_or("");
+  if head.eq_ignore_ascii_case("SET_REGISTRY") {
+    let mut parsed = parse_operation(trimmed).map_err(|e| format!("parse error: {e}"))?;
+    if let JfxOperation::SetRegistry {
+      ref mut path,
+      ref mut key,
+      ref mut value,
+    } = parsed.operation
+    {
+      *path = substitute_segment_checked(path, variables)?;
+      *key = substitute_segment_checked(key, variables)?;
+      if let Some(var_name) = value.strip_prefix('$')
+        && is_valid_var_name(var_name)
+      {
+        if let Some(captured) = variables.get(var_name) {
+          justfixit_jfx::platform::validate_windows_registry_token(captured, true, "value")
+            .map_err(|e| e.to_string())?;
+          *value = captured.clone();
+        } else if reject_unresolved_vars {
+          return Err(format!(
+            "unresolved variable reference '${var_name}' in SET_REGISTRY value"
+          ));
+        }
+      } else {
+        *value = substitute_segment_checked(value, variables)?;
+        if reject_unresolved_vars && has_unresolved_var_ref(value) {
+          return Err(format!(
+            "unresolved variable reference in SET_REGISTRY value '{value}'"
+          ));
+        }
+      }
+      if reject_unresolved_vars && (has_unresolved_var_ref(path) || has_unresolved_var_ref(key)) {
+        return Err(format!(
+          "unresolved variable reference in SET_REGISTRY target '{path}\\{key}'"
+        ));
+      }
+      let safe_value_for_policy = if value.contains('\'') { "_" } else { value };
+      let display_op = format!("SET_REGISTRY '{path}' '{key}' '{safe_value_for_policy}'");
+      return Ok((display_op, parsed));
+    }
+    return Ok((trimmed.to_string(), parsed));
+  }
+
+  let resolved = substitute_variables_checked(trimmed, variables)?;
+  if reject_unresolved_vars && has_unresolved_var_ref(&resolved) {
+    return Err(format!("unresolved variable reference in '{resolved}'"));
+  }
+  let parsed = parse_operation(&resolved).map_err(|e| format!("parse error: {e}"))?;
+  Ok((resolved, parsed))
 }
 
 /// Strip one outer pair of `'...'` or `"..."` ONLY when the entire string is
@@ -3943,10 +4205,12 @@ async fn eval_readonly_op_outcome(
   }
   let mut dummy = Vec::new();
   let mut dummy_reg_undo = RegistryUndoLog::new();
+  let empty_transient_stops = std::collections::HashSet::new();
   match execute_single_operation(
     &parsed.operation,
     translator,
     denied_cfg,
+    &empty_transient_stops,
     Duration::from_secs(15),
     &mut dummy,
     &mut dummy_reg_undo,
@@ -4057,9 +4321,9 @@ async fn evaluate_condition(
   if let Some(var_name) = trimmed.strip_prefix('$')
     && is_valid_var_name(var_name)
   {
-    return variables
-      .get(var_name)
-      .is_some_and(|v| !v.is_empty() && !v.eq_ignore_ascii_case("false") && v != "0");
+    // Non-empty captured values (including `"0"` and `"false"` from READ_REGISTRY) are truthy;
+    // explicit comparisons should use `$var == '0'` / `$var != 'false'`.
+    return variables.get(var_name).is_some_and(|v| !v.is_empty());
   }
 
   matches!(
@@ -4104,6 +4368,167 @@ async fn collect_current_health() -> HealthScore {
       HealthScore::new(50)
     }
   }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_pre_flight_steps(
+  loaded: &LoadedPackage,
+  pre_flight: &[JfxStep],
+  allowed_transient_stops: &std::collections::HashSet<String>,
+  translator: &dyn platform::PlatformTranslator,
+  denied_cfg: &DeniedPathsConfig,
+  variables: &mut BTreeMap<String, String>,
+  changed_paths: &mut Vec<String>,
+  registry_undo: &mut RegistryUndoLog,
+) -> Result<(), String> {
+  let if_block_map = build_if_block_map(pre_flight);
+  let mut idx = 0;
+  while idx < pre_flight.len() {
+    let step = &pre_flight[idx];
+    let step_num = idx + 1;
+    let raw_head = step.op.split_whitespace().next().unwrap_or("");
+
+    if raw_head.eq_ignore_ascii_case("END_IF") {
+      idx += 1;
+      continue;
+    }
+
+    if raw_head.eq_ignore_ascii_case("IF") {
+      let raw_cond = step.op.trim().strip_prefix(raw_head).unwrap_or("").trim();
+      if evaluate_condition(raw_cond, variables, translator, denied_cfg).await {
+        idx += 1;
+      } else {
+        idx = if_block_map.get(&idx).map_or(idx + 1, |&end| end + 1);
+      }
+      continue;
+    }
+
+    if raw_head.eq_ignore_ascii_case("LOG") {
+      let body = step.op.trim().strip_prefix(raw_head).unwrap_or("").trim();
+      let (msg_part, capture_var) = split_trailing_capture(body);
+      let substituted = substitute_log_variables(msg_part, variables);
+      let cleaned_msg = substituted.trim().trim_matches('\'').trim_matches('"');
+      info!(jfx_log = %cleaned_msg, "JFX LOG (pre_flight)");
+      if let Some(var_name) = capture_var
+        && is_valid_var_name(var_name)
+      {
+        variables.insert(var_name.to_string(), cleaned_msg.to_string());
+      }
+      idx += 1;
+      continue;
+    }
+
+    if raw_head.eq_ignore_ascii_case("VERIFY") {
+      let body = step.op.trim().strip_prefix(raw_head).unwrap_or("").trim();
+      let (criteria_expr, inline_on_fail) = split_trailing_on_fail(body);
+      let on_fail = inline_on_fail.unwrap_or_else(|| parse_on_fail_policy(step.on_fail.as_deref()));
+      let max_attempts = match on_fail {
+        OnFailPolicy::Retry { max_attempts } => max_attempts.max(1) + 1,
+        _ => 1,
+      };
+      let mut verify_ok = false;
+      let mut verify_err = String::new();
+      for attempt in 1..=max_attempts {
+        match evaluate_verify_criterion(criteria_expr, variables, translator, denied_cfg).await {
+          Ok(_) => {
+            verify_ok = true;
+            break;
+          }
+          Err(err) => {
+            verify_err = err;
+            if attempt < max_attempts {
+              tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+          }
+        }
+      }
+      if verify_ok {
+        idx += 1;
+        continue;
+      }
+      match on_fail {
+        OnFailPolicy::Continue | OnFailPolicy::Skip => {
+          warn!(
+            package_id = %loaded.package_id,
+            step = step_num,
+            error = %verify_err,
+            "Wire JFX pre_flight VERIFY failed with CONTINUE/SKIP — proceeding"
+          );
+          idx += 1;
+          continue;
+        }
+        _ => {
+          return Err(format!(
+            "pre_flight VERIFY step {step_num} failed: {verify_err}"
+          ));
+        }
+      }
+    }
+
+    if has_disallowed_var_position(&step.op) {
+      return Err(format!(
+        "pre_flight step {step_num} refused: variable interpolation is forbidden in operation verb or tool name"
+      ));
+    }
+
+    let (core_op, trailing_capture) = split_trailing_capture(&step.op);
+    let (resolved_core_op, parsed) = resolve_operation_for_execution(core_op, variables, false)
+      .map_err(|e| format!("pre_flight step {step_num} {e}"))?;
+    if operation_hits_denied_policy(&resolved_core_op, denied_cfg) {
+      return Err(format!(
+        "pre_flight step {step_num} refused: resolved operation references denied/sensitive path"
+      ));
+    }
+    let capture_var_name = trailing_capture
+      .map(str::to_string)
+      .or_else(|| parsed.variable_capture.clone());
+    let on_fail = parsed
+      .on_fail
+      .clone()
+      .unwrap_or_else(|| parse_on_fail_policy(step.on_fail.as_deref()));
+    let timeout = Duration::from_secs(step.timeout_seconds.unwrap_or(DEFAULT_STEP_TIMEOUT_SECS));
+
+    let res = if let JfxOperation::Verify { ref criteria } = parsed.operation {
+      evaluate_verify_criterion(criteria, variables, translator, denied_cfg).await
+    } else {
+      execute_single_operation(
+        &parsed.operation,
+        translator,
+        denied_cfg,
+        allowed_transient_stops,
+        timeout,
+        changed_paths,
+        registry_undo,
+      )
+      .await
+    };
+
+    match res {
+      Ok(stdout) => {
+        if let Some(ref var_name) = capture_var_name
+          && is_valid_var_name(var_name)
+        {
+          variables.insert(var_name.clone(), stdout.trim().to_string());
+        }
+        idx += 1;
+      }
+      Err(err) => match on_fail {
+        OnFailPolicy::Continue | OnFailPolicy::Skip => {
+          warn!(
+            package_id = %loaded.package_id,
+            step = step_num,
+            error = %err,
+            "Wire JFX pre_flight step failed with CONTINUE/SKIP — proceeding"
+          );
+          idx += 1;
+        }
+        _ => {
+          return Err(format!("pre_flight step {step_num} failed: {err}"));
+        }
+      },
+    }
+  }
+  Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -4741,6 +5166,244 @@ Aktiviert      Verbunden        Dediziert        WLAN\r\n";
     assert!(
       !sentinel.exists(),
       "SkipMalwareSafe must NOT replay rollback_steps (would re-introduce malware)"
+    );
+  }
+
+  #[tokio::test]
+  async fn execute_single_operation_enforces_paired_transient_stop_service() {
+    let translator = platform::detect_platform();
+    let denied_cfg = DeniedPathsConfig::default();
+    let mut changed_paths = Vec::new();
+    let mut registry_undo = RegistryUndoLog::new();
+    let empty = std::collections::HashSet::new();
+
+    // Unpaired STOP_SERVICE on wuauserv MUST fail closed at runtime before touching SCM/translator.
+    let err = execute_single_operation(
+      &JfxOperation::StopService {
+        name: "wuauserv".into(),
+      },
+      translator.as_ref(),
+      &denied_cfg,
+      &empty,
+      Duration::from_secs(1),
+      &mut changed_paths,
+      &mut registry_undo,
+    )
+    .await
+    .expect_err("unpaired STOP_SERVICE wuauserv must fail closed at runtime");
+    assert!(
+      err.contains("refusing to stop protected system service"),
+      "got: {err}"
+    );
+
+    // Paired plan-level transient stops MUST clear the protected-service guard for `wuauserv`
+    // while unconditionally critical services (`WinDefend`) still fail closed even if present.
+    let mut paired = std::collections::HashSet::new();
+    paired.insert("wuauserv".to_string());
+    let defender_err = execute_single_operation(
+      &JfxOperation::StopService {
+        name: "WinDefend".into(),
+      },
+      translator.as_ref(),
+      &denied_cfg,
+      &paired,
+      Duration::from_secs(1),
+      &mut changed_paths,
+      &mut registry_undo,
+    )
+    .await
+    .expect_err("unconditionally critical WinDefend must still fail closed");
+    assert!(
+      defender_err.contains("refusing to stop protected system service"),
+      "got: {defender_err}"
+    );
+
+    // Using a short 0s/non-Windows command or verifying guard passage on Windows: assert that if an
+    // error happens on a non-Windows CI host for `wuauserv`, it is NEVER the protected-service guard.
+    #[cfg(not(windows))]
+    {
+      let res = execute_single_operation(
+        &JfxOperation::StopService {
+          name: "wuauserv".into(),
+        },
+        translator.as_ref(),
+        &denied_cfg,
+        &paired,
+        Duration::from_secs(1),
+        &mut changed_paths,
+        &mut registry_undo,
+      )
+      .await;
+      if let Err(e) = res {
+        assert!(
+          !e.contains("refusing to stop protected system service"),
+          "paired wuauserv must not be rejected by runtime protected-service guard: {e}"
+        );
+      }
+    }
+  }
+
+  #[tokio::test]
+  async fn bare_var_truthiness_and_if_rollback_materialization() {
+    let mut vars = BTreeMap::new();
+    vars.insert("prev_reg_zero".to_string(), "0".to_string());
+    vars.insert("prev_reg_false".to_string(), "false".to_string());
+    vars.insert("prev_reg_empty".to_string(), String::new());
+
+    let translator = platform::detect_platform();
+    let denied_cfg = DeniedPathsConfig::default();
+    assert!(
+      evaluate_condition("$prev_reg_zero", &vars, translator.as_ref(), &denied_cfg).await,
+      "captured DWORD '0' must be truthy for IF $prev_reg_<idx>"
+    );
+    assert!(
+      evaluate_condition("$prev_reg_false", &vars, translator.as_ref(), &denied_cfg).await,
+      "captured 'false' string must be truthy for IF $prev_reg_<idx>"
+    );
+    assert!(
+      !evaluate_condition("$prev_reg_empty", &vars, translator.as_ref(), &denied_cfg).await,
+      "empty variable must evaluate false"
+    );
+    assert!(
+      !evaluate_condition("$prev_reg_missing", &vars, translator.as_ref(), &denied_cfg).await,
+      "unset variable must evaluate false"
+    );
+
+    assert_eq!(
+      materialize_rollback_step_op("IF $prev_reg_zero", &vars),
+      "IF true"
+    );
+    assert_eq!(
+      materialize_rollback_step_op("IF $prev_reg_missing", &vars),
+      "IF false"
+    );
+    assert_eq!(materialize_rollback_step_op("END_IF", &vars), "END_IF");
+    assert_eq!(
+      materialize_rollback_step_op("IF CHECK_FILE exists '/tmp/example.bak' == false", &vars),
+      "IF CHECK_FILE exists '/tmp/example.bak' == false"
+    );
+  }
+
+  #[tokio::test]
+  async fn pre_flight_backup_targets_transient_stops_log_and_verify_behave_fail_closed() {
+    #[cfg(windows)]
+    let preflight_target = "C:\\Temp\\pre-flight-target.txt";
+    #[cfg(not(windows))]
+    let preflight_target = "/tmp/pre-flight-target.txt";
+    #[cfg(windows)]
+    let verify_missing_target = "C:\\Temp\\does-not-exist-preflight-verify.txt";
+    #[cfg(not(windows))]
+    let verify_missing_target = "/tmp/does-not-exist-preflight-verify.txt";
+
+    let raw = serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": "com.test.preflight-parity",
+      "version": "1.0.0",
+      "execution": {
+        "pre_flight": [
+          { "step": 1, "op": format!("DELETE_FILE '{preflight_target}'"), "on_fail": "CONTINUE" }
+        ],
+        "steps": [
+          { "step": 1, "op": "LOG 'main'", "on_fail": "ABORT" }
+        ]
+      },
+      "rollback": { "steps": [{ "step": 1, "op": "LOG 'rb'", "on_fail": "LOG_WARNING" }] }
+    });
+    let plan = JfxExecutionPlan::from_raw(&raw).expect("valid plan");
+    let targets = extract_wire_backup_targets_from_plan(&plan);
+    assert!(
+      targets.iter().any(|t| t.contains("pre-flight-target.txt")),
+      "extract_wire_backup_targets_from_plan must include pre_flight paths, got: {targets:?}"
+    );
+
+    // Unpaired STOP_SERVICE cryptsvc in pre_flight must NOT grant transient stop allowance.
+    let unpaired_raw = serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": "com.test.preflight-cryptsvc",
+      "version": "1.0.0",
+      "execution": {
+        "pre_flight": [
+          { "step": 1, "op": "STOP_SERVICE 'cryptsvc'", "on_fail": "ABORT" }
+        ],
+        "steps": [
+          { "step": 1, "op": "LOG 'main'", "on_fail": "ABORT" }
+        ]
+      },
+      "rollback": { "steps": [{ "step": 1, "op": "START_SERVICE 'cryptsvc'", "on_fail": "LOG_WARNING" }] }
+    });
+    let unpaired_plan = JfxExecutionPlan::from_raw(&unpaired_raw).expect("valid plan");
+    let combined: Vec<JfxStep> = unpaired_plan
+      .pre_flight
+      .iter()
+      .chain(unpaired_plan.steps.iter())
+      .cloned()
+      .collect();
+    assert_eq!(
+      allowed_transient_stop_services_for_plan(&combined, &unpaired_plan.rollback_steps).len(),
+      0,
+      "unpaired STOP_SERVICE cryptsvc in pre_flight must fail closed"
+    );
+
+    // LOG (with quote/space-bearing $var) and VERIFY (with inner quotes & ON_FAIL CONTINUE)
+    let loaded =
+      loaded_from_steps(serde_json::json!([{ "step": 1, "op": "LOG 'main'", "on_fail": "ABORT" }]));
+    let translator = platform::detect_platform();
+    let denied_cfg = DeniedPathsConfig::default();
+    let allowed = std::collections::HashSet::new();
+    let mut vars = BTreeMap::from([("note".to_string(), "quote 'hello' world".to_string())]);
+    let mut changed = Vec::new();
+    let mut reg_undo = RegistryUndoLog::new();
+    let pf = vec![
+      JfxStep {
+        step: 1,
+        op: "LOG 'Note: $note' → $captured_note".into(),
+        on_fail: Some("CONTINUE".into()),
+        timeout_seconds: None,
+        verify: None,
+      },
+      JfxStep {
+        step: 2,
+        op: format!("VERIFY CHECK_FILE exists '{verify_missing_target}' ON_FAIL CONTINUE"),
+        on_fail: Some("CONTINUE".into()),
+        timeout_seconds: None,
+        verify: None,
+      },
+    ];
+    execute_pre_flight_steps(
+      &loaded,
+      &pf,
+      &allowed,
+      translator.as_ref(),
+      &denied_cfg,
+      &mut vars,
+      &mut changed,
+      &mut reg_undo,
+    )
+    .await
+    .expect("LOG with quoted $var and VERIFY ON_FAIL CONTINUE should pass in pre_flight");
+    assert_eq!(
+      vars.get("captured_note").map(String::as_str),
+      Some("Note: quote 'hello' world")
+    );
+  }
+
+  #[test]
+  fn set_registry_space_value_resolves_for_execution_and_undo_materialization() {
+    let vars = BTreeMap::from([("prev_reg_1".to_string(), "Program Files".to_string())]);
+    let raw = "SET_REGISTRY 'HKCU\\Software\\TestApp' 'InstallRoot' '$prev_reg_1'";
+    let (_, parsed) = resolve_operation_for_execution(raw, &vars, true).expect("resolved op");
+    assert_eq!(
+      parsed.operation,
+      JfxOperation::SetRegistry {
+        path: "HKCU\\Software\\TestApp".into(),
+        key: "InstallRoot".into(),
+        value: "Program Files".into(),
+      }
+    );
+    let materialized = materialize_rollback_step_op(raw, &vars);
+    assert_eq!(
+      materialized,
+      "SET_REGISTRY 'HKCU\\Software\\TestApp' 'InstallRoot' 'Program Files'"
     );
   }
 }

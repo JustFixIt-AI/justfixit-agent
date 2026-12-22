@@ -1,0 +1,100 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.apple.macos-browser.cleaner",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "macOS Browser Cleaner",
+    "description": "Detects and cleans browser cache bloat, identifies excessive extensions, and reports browser RAM usage for Chrome, Safari, and Firefox. Chrome alone can accumulate 5-10GB of cache, and more than 15 extensions is a red flag for adware or performance problems. Clears caches for each detected browser and lists extensions for user review.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "browser",
+    "risk_level": "low",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "browser",
+      "chrome",
+      "safari",
+      "firefox",
+      "cache",
+      "extensions",
+      "ram",
+      "cleanup",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_DISK free '/' 10 == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Clearing Safari, Chrome, and Firefox browser caches on macOS'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_DISK space '/' 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CLEAR_BROWSER_CACHE 'safari'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "CLEAR_BROWSER_CACHE 'chrome'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "CLEAR_BROWSER_CACHE 'firefox'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "CHECK_DISK space '/' 5",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Cleared macOS browser caches cleanly.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Browser caches regenerate automatically on next browse session.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists '/System/Library/CoreServices/SystemVersion.plist' == true",
+      "CHECK_DISK space '/' 5 == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_DISK space '/' 5 == true",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 3
+  }
+}

@@ -6,7 +6,9 @@
 //!   `(mode & 0o022) == 0` in production mode, and re-verifies the bound socket
 //!   inode before `chmod`.
 //! - Server authenticates every client via kernel `SO_PEERCRED` / `LOCAL_PEERCRED`
-//!   (`stream.peer_cred().uid()`).
+//!   (`stream.peer_cred().uid()`) and, in production mode, serves only `uid 0`
+//!   and the user of the active local console session; every other local account
+//!   is disconnected before any request is read.
 //! - Client refuses symlinks/non-sockets and verifies both socket file owner
 //!   and kernel `peer_cred().uid()` are `0` (or current user in test mode).
 
@@ -33,6 +35,47 @@ use super::protocol::{
 fn current_euid() -> u32 {
   // SAFETY: `geteuid` is a thread-safe POSIX syscall with no preconditions.
   unsafe { libc::geteuid() }
+}
+
+/// Parse `ACTIVE_UID=<uid>` from a systemd-logind seat state file.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn parse_logind_active_uid(content: &str) -> Option<u32> {
+  content
+    .lines()
+    .find_map(|line| line.strip_prefix("ACTIVE_UID="))
+    .and_then(|v| v.trim().parse::<u32>().ok())
+}
+
+/// Uid of the user who owns the active local console session, if any.
+///
+/// macOS: owner of `/dev/console` (root while the login window is shown).
+/// Linux: `ACTIVE_UID` of logind `seat0`, read from a root-owned regular file.
+fn active_console_uid() -> Option<u32> {
+  #[cfg(target_os = "macos")]
+  {
+    std::fs::metadata("/dev/console").ok().map(|m| m.uid())
+  }
+  #[cfg(not(target_os = "macos"))]
+  {
+    let path = Path::new("/run/systemd/seats/seat0");
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() || meta.uid() != 0 || (meta.mode() & 0o022) != 0 {
+      return None;
+    }
+    parse_logind_active_uid(&std::fs::read_to_string(path).ok()?)
+  }
+}
+
+/// Fail-closed caller policy for the helper socket.
+///
+/// Production mode serves `uid 0` and the active console user only; when the
+/// console user is unknown or root, only `uid 0` is served. Private test
+/// endpoints (`0o600` socket) keep serving the socket owner.
+fn is_authorized_caller(caller_uid: u32, production_mode: bool, console_uid: Option<u32>) -> bool {
+  if caller_uid == 0 || !production_mode {
+    return true;
+  }
+  console_uid == Some(caller_uid)
 }
 
 struct SocketFileGuard(PathBuf);
@@ -121,10 +164,7 @@ pub(super) async fn run_server(
   std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(sock_mode))
     .map_err(|e| format!("failed to set helper socket permissions: {e}"))?;
 
-  let state = Arc::new(HelperServerState {
-    config,
-    exec_lock: Mutex::new(()),
-  });
+  let state = Arc::new(HelperServerState::new(config));
   let sem = Arc::new(Semaphore::new(limits.max_concurrent_connections));
   let per_caller = Arc::new(PerCallerLimiter::new(limits.max_per_caller_connections));
   let mut tasks: JoinSet<()> = JoinSet::new();
@@ -145,6 +185,13 @@ pub(super) async fn run_server(
               warn!("privileged helper rejected client: peer_cred unavailable");
               continue;
             };
+            if !is_authorized_caller(cred.uid(), production_mode, active_console_uid()) {
+              warn!(
+                uid = cred.uid(),
+                "privileged helper rejected client: caller is neither root nor the active console user"
+              );
+              continue;
+            }
             let caller = CallerIdentity { uid: cred.uid() };
             let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
               warn!("privileged helper connection limit reached; rejecting client");
@@ -233,4 +280,41 @@ pub(super) async fn send_request(
   })
   .await
   .map_err(|_| "privileged helper request timed out".to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{is_authorized_caller, parse_logind_active_uid};
+
+  #[test]
+  fn production_accepts_root_and_active_console_user() {
+    assert!(is_authorized_caller(0, true, Some(501)));
+    assert!(is_authorized_caller(0, true, None));
+    assert!(is_authorized_caller(501, true, Some(501)));
+  }
+
+  #[test]
+  fn production_rejects_other_local_users() {
+    assert!(!is_authorized_caller(502, true, Some(501)));
+    assert!(!is_authorized_caller(65534, true, Some(501)));
+  }
+
+  #[test]
+  fn production_rejects_non_root_when_console_user_unknown_or_root() {
+    assert!(!is_authorized_caller(501, true, None));
+    assert!(!is_authorized_caller(501, true, Some(0)));
+  }
+
+  #[test]
+  fn private_test_endpoint_keeps_serving_socket_owner() {
+    assert!(is_authorized_caller(501, false, None));
+  }
+
+  #[test]
+  fn parses_logind_seat_active_uid() {
+    let seat = "IS_SEAT0=1\nACTIVE=3\nACTIVE_UID=1000\nSESSIONS=3\n";
+    assert_eq!(parse_logind_active_uid(seat), Some(1000));
+    assert_eq!(parse_logind_active_uid("IS_SEAT0=1\nSESSIONS=\n"), None);
+    assert_eq!(parse_logind_active_uid("ACTIVE_UID=abc\n"), None);
+  }
 }

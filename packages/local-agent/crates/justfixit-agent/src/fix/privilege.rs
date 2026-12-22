@@ -1043,7 +1043,7 @@ impl PrivilegeEscalation {
   /// `SHGetKnownFolderPath(FOLDERID_System)` with full non-reparse ancestor
   /// verification.
   #[cfg(windows)]
-  fn verified_windows_system32_dir() -> Result<std::path::PathBuf, PrivilegeError> {
+  pub(crate) fn verified_windows_system32_dir() -> Result<std::path::PathBuf, PrivilegeError> {
     use windows::Win32::UI::Shell::FOLDERID_System;
     Self::known_windows_folder(&FOLDERID_System).ok_or_else(|| {
       PrivilegeError::ExecutionFailed(
@@ -1223,6 +1223,26 @@ impl PrivilegeEscalation {
       "elevated Windows command",
     )
     .await
+  }
+
+  /// Trigger an explicit interactive Windows UAC authorization prompt without
+  /// mutating OS state by launching the verified `justfixit-agent --version`
+  /// binary via `ShellExecuteExW("runas")`.
+  #[cfg(windows)]
+  pub(crate) async fn run_windows_uac_prompt_version(
+    verified_exe: std::path::PathBuf,
+    working_dir: std::path::PathBuf,
+  ) -> Result<(), PrivilegeError> {
+    let params_str = Self::quote_windows_argv(&["--version".to_string()])?;
+    let _ = Self::run_windows_uac_process(
+      verified_exe.to_string_lossy().into_owned(),
+      params_str,
+      working_dir.to_string_lossy().into_owned(),
+      WINDOWS_UAC_WAIT_TIMEOUT_MS,
+      "Tier-3 authorization prompt",
+    )
+    .await?;
+    Ok(())
   }
 
   /// Shared Win32 `ShellExecuteExW("runas")` launcher with STA COM
@@ -1703,36 +1723,43 @@ impl PrivilegeEscalation {
     Ok(out)
   }
 
+  /// Return the canonical OS SID string (`S-1-5-...`) for the current Windows process user.
+  #[cfg(windows)]
+  pub fn current_user_sid() -> Result<String, String> {
+    crate::comms::ipc_server::current_user_sid_string_for_helper().map_err(|e| e.to_string())
+  }
+
   /// Validate arguments passed to [`Self::execute_self_elevated`].
   ///
   /// Permits ONLY the exact Phase 1A/1B signed-package CLI shape:
-  /// `--execute-signed-package <pkg> --expected-content-hash <sha256:hex> --result-out <out> [--steps <1,2,3>] [--backup-scope <scope>]`.
+  /// `--execute-signed-package <pkg> --expected-content-hash <sha256:hex> --result-out <out> --consent-grant-file <grant> [--steps <1,2,3>] [--backup-scope <scope>]`.
   ///
   /// Rejects arbitrary flags, control characters, relative/UNC/drive-relative
   /// paths, `..` traversal components, malformed content hashes, non-`.json`
-  /// result outputs, malformed `--steps` masks, invalid `--backup-scope`
+  /// result/consent outputs, malformed `--steps` masks, invalid `--backup-scope`
   /// values, and colliding input/output paths.
   pub(crate) fn validate_self_elevated_args(args: &[String]) -> Result<(), PrivilegeError> {
-    let base_ok = args.len() >= 6
+    let base_ok = args.len() >= 8
       && args[0] == "--execute-signed-package"
       && args[2] == "--expected-content-hash"
-      && args[4] == "--result-out";
+      && args[4] == "--result-out"
+      && args[6] == "--consent-grant-file";
     let (steps_arg, scope_arg) = if !base_ok {
       return Err(PrivilegeError::ExecutionFailed(
-        "self-elevation only permits --execute-signed-package <pkg> --expected-content-hash <sha256:hex> --result-out <out> [--steps <csv>] [--backup-scope <scope>]"
+        "self-elevation only permits --execute-signed-package <pkg> --expected-content-hash <sha256:hex> --result-out <out> --consent-grant-file <grant> [--steps <csv>] [--backup-scope <scope>]"
           .into(),
       ));
     } else {
       match args.len() {
-        6 => (None, None),
-        8 if args[6] == "--steps" => (Some(&args[7]), None),
-        8 if args[6] == "--backup-scope" => (None, Some(&args[7])),
-        10 if args[6] == "--steps" && args[8] == "--backup-scope" => {
-          (Some(&args[7]), Some(&args[9]))
+        8 => (None, None),
+        10 if args[8] == "--steps" => (Some(&args[9]), None),
+        10 if args[8] == "--backup-scope" => (None, Some(&args[9])),
+        12 if args[8] == "--steps" && args[10] == "--backup-scope" => {
+          (Some(&args[9]), Some(&args[11]))
         }
         _ => {
           return Err(PrivilegeError::ExecutionFailed(
-            "self-elevation only permits --execute-signed-package <pkg> --expected-content-hash <sha256:hex> --result-out <out> [--steps <csv>] [--backup-scope <scope>]"
+            "self-elevation only permits --execute-signed-package <pkg> --expected-content-hash <sha256:hex> --result-out <out> --consent-grant-file <grant> [--steps <csv>] [--backup-scope <scope>]"
               .into(),
           ));
         }
@@ -1752,7 +1779,11 @@ impl PrivilegeEscalation {
       ));
     }
 
-    for (label, raw) in [("package path", &args[1]), ("result path", &args[5])] {
+    for (label, raw) in [
+      ("package path", &args[1]),
+      ("result path", &args[5]),
+      ("consent grant path", &args[7]),
+    ] {
       if raw.is_empty()
         || raw.chars().any(char::is_control)
         || raw.starts_with('-')
@@ -1795,17 +1826,31 @@ impl PrivilegeEscalation {
         "self-elevation result path must end with .json".into(),
       ));
     }
-
-    let same_path = if cfg!(windows) {
-      args[1]
-        .replace('/', "\\")
-        .eq_ignore_ascii_case(&args[5].replace('/', "\\"))
-    } else {
-      args[1] == args[5]
-    };
-    if same_path {
+    if !args[7].to_ascii_lowercase().ends_with(".json") {
       return Err(PrivilegeError::ExecutionFailed(
-        "self-elevation package path and result output path must differ".into(),
+        "self-elevation consent grant path must end with .json".into(),
+      ));
+    }
+
+    let norm = |s: &str| {
+      if cfg!(windows) {
+        s.replace('/', "\\").to_ascii_lowercase()
+      } else {
+        s.to_string()
+      }
+    };
+    let p_pkg = norm(&args[1]);
+    let p_out = norm(&args[5]);
+    let p_grant = norm(&args[7]);
+    if p_pkg == p_out || p_pkg == p_grant || p_out == p_grant {
+      return Err(PrivilegeError::ExecutionFailed(
+        "self-elevation package, result output, and consent grant paths must all differ".into(),
+      ));
+    }
+    if std::path::Path::new(&p_out).parent() != std::path::Path::new(&p_grant).parent() {
+      return Err(PrivilegeError::ExecutionFailed(
+        "self-elevation consent grant file must reside in the same staging directory as --result-out"
+          .into(),
       ));
     }
 
@@ -2058,7 +2103,7 @@ impl PrivilegeEscalation {
     }
 
     Self::run_windows_uac_process(
-      exe_path.to_string_lossy().into_owned(),
+      validated_exe,
       params_str,
       sys32_dir,
       WINDOWS_SELF_ELEVATED_TIMEOUT_MS,
@@ -2790,9 +2835,17 @@ mod tests {
   #[test]
   fn validate_self_elevated_args_enforces_exact_signed_package_shape() {
     #[cfg(unix)]
-    let (good_pkg, good_out) = ("/tmp/run-1/package.jfx", "/tmp/run-1/result.json");
+    let (good_pkg, good_out, good_grant) = (
+      "/tmp/run-1/package.jfx",
+      "/tmp/run-1/result.json",
+      "/tmp/run-1/consent.json",
+    );
     #[cfg(windows)]
-    let (good_pkg, good_out) = (r"C:\Temp\run-1\package.jfx", r"C:\Temp\run-1\result.json");
+    let (good_pkg, good_out, good_grant) = (
+      r"C:\Temp\run-1\package.jfx",
+      r"C:\Temp\run-1\result.json",
+      r"C:\Temp\run-1\consent.json",
+    );
     let good_hash = format!("sha256:{}", "a".repeat(64));
 
     assert!(
@@ -2803,6 +2856,8 @@ mod tests {
         good_hash.clone(),
         "--result-out".to_string(),
         good_out.to_string(),
+        "--consent-grant-file".to_string(),
+        good_grant.to_string(),
       ])
       .is_ok()
     );
@@ -2814,21 +2869,33 @@ mod tests {
         good_hash.clone(),
         "--result-out".to_string(),
         good_out.to_string(),
+        "--consent-grant-file".to_string(),
+        good_grant.to_string(),
         "--steps".to_string(),
         "2,3,5".to_string(),
       ])
       .is_ok()
     );
 
-    // Reject arbitrary flags, extra args, bad hashes, non-.json outputs,
-    // relative paths, traversal, UNC, colliding paths, and control chars.
+    // Reject missing --consent-grant-file, arbitrary flags, extra args, bad hashes,
+    // non-.json outputs/grants, relative paths, traversal, UNC, colliding paths, and control chars.
     let bad_cases: Vec<Vec<&str>> = vec![
       vec!["--fix-file", good_pkg],
       vec![
         "--execute-signed-package",
         good_pkg,
+        "--expected-content-hash",
+        &good_hash,
         "--result-out",
         good_out,
+      ],
+      vec![
+        "--execute-signed-package",
+        good_pkg,
+        "--result-out",
+        good_out,
+        "--consent-grant-file",
+        good_grant,
       ],
       vec![
         "--execute-signed-package",
@@ -2837,6 +2904,8 @@ mod tests {
         "sha256:short",
         "--result-out",
         good_out,
+        "--consent-grant-file",
+        good_grant,
       ],
       vec![
         "--execute-signed-package",
@@ -2844,6 +2913,18 @@ mod tests {
         "--expected-content-hash",
         &good_hash,
         "--result-out",
+        "/tmp/run-1/not-json.txt",
+        "--consent-grant-file",
+        good_grant,
+      ],
+      vec![
+        "--execute-signed-package",
+        good_pkg,
+        "--expected-content-hash",
+        &good_hash,
+        "--result-out",
+        good_out,
+        "--consent-grant-file",
         "/tmp/run-1/not-json.txt",
       ],
       vec![
@@ -2853,6 +2934,28 @@ mod tests {
         &good_hash,
         "--result-out",
         good_out,
+        "--consent-grant-file",
+        "relative/consent.json",
+      ],
+      vec![
+        "--execute-signed-package",
+        good_pkg,
+        "--expected-content-hash",
+        &good_hash,
+        "--result-out",
+        good_out,
+        "--consent-grant-file",
+        good_out,
+      ],
+      vec![
+        "--execute-signed-package",
+        good_pkg,
+        "--expected-content-hash",
+        &good_hash,
+        "--result-out",
+        good_out,
+        "--consent-grant-file",
+        good_grant,
         "--debug",
       ],
       vec![
@@ -2862,6 +2965,8 @@ mod tests {
         &good_hash,
         "--result-out",
         good_out,
+        "--consent-grant-file",
+        good_grant,
       ],
       vec![
         "--execute-signed-package",
@@ -2870,6 +2975,8 @@ mod tests {
         &good_hash,
         "--result-out",
         good_pkg,
+        "--consent-grant-file",
+        good_grant,
       ],
       vec![
         "--execute-signed-package",
@@ -2878,6 +2985,8 @@ mod tests {
         &good_hash,
         "--result-out",
         good_out,
+        "--consent-grant-file",
+        good_grant,
       ],
       vec![
         "--execute-signed-package",
@@ -2886,6 +2995,8 @@ mod tests {
         &good_hash,
         "--result-out",
         good_out,
+        "--consent-grant-file",
+        good_grant,
       ],
       vec![
         "--execute-signed-package",
@@ -2894,6 +3005,8 @@ mod tests {
         &good_hash,
         "--result-out",
         good_out,
+        "--consent-grant-file",
+        good_grant,
       ],
       vec![
         "--execute-signed-package",
@@ -2902,6 +3015,8 @@ mod tests {
         &good_hash,
         "--result-out",
         good_out,
+        "--consent-grant-file",
+        good_grant,
         "--steps",
         "0,1",
       ],
@@ -2912,6 +3027,8 @@ mod tests {
         &good_hash,
         "--result-out",
         good_out,
+        "--consent-grant-file",
+        good_grant,
         "--steps",
         "3,2",
       ],
@@ -2922,6 +3039,8 @@ mod tests {
         &good_hash,
         "--result-out",
         good_out,
+        "--consent-grant-file",
+        good_grant,
         "--steps",
         "1;whoami",
       ],
@@ -2932,6 +3051,8 @@ mod tests {
         &good_hash,
         "--result-out",
         good_out,
+        "--consent-grant-file",
+        good_grant,
         "--backup-scope",
         "unknown_mode",
       ],
@@ -2942,6 +3063,8 @@ mod tests {
         &good_hash,
         "--result-out",
         good_out,
+        "--consent-grant-file",
+        good_grant,
         "--backup-scope",
         "targeted_files",
         "--steps",
@@ -2964,6 +3087,8 @@ mod tests {
         &good_hash,
         "--result-out",
         good_out,
+        "--consent-grant-file",
+        good_grant,
         "--backup-scope",
         valid_scope,
       ]
@@ -2982,6 +3107,8 @@ mod tests {
         &good_hash,
         "--result-out",
         good_out,
+        "--consent-grant-file",
+        good_grant,
         "--steps",
         "1,2",
         "--backup-scope",
@@ -2995,6 +3122,29 @@ mod tests {
         "expected acceptance for {with_steps_and_scope:?}"
       );
     }
+
+    // Mismatched --consent-grant-file parent directory MUST be rejected.
+    let mismatched_grant_dir = [
+      "--execute-signed-package",
+      good_pkg,
+      "--expected-content-hash",
+      &good_hash,
+      "--result-out",
+      good_out,
+      "--consent-grant-file",
+      if cfg!(windows) {
+        r"C:\Temp\other-dir\consent.json"
+      } else {
+        "/tmp/other-dir/consent.json"
+      },
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect::<Vec<_>>();
+    assert!(
+      PrivilegeEscalation::validate_self_elevated_args(&mismatched_grant_dir).is_err(),
+      "mismatched --consent-grant-file parent directory must fail closed"
+    );
 
     assert!(PrivilegeEscalation::is_agent_self_executable(
       std::path::Path::new("/Applications/JustFixIt.app/Contents/MacOS/justfixit-agent")

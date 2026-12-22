@@ -91,7 +91,80 @@ const DEFAULT_HANDLERS: Record<string, InvokeHandler> = {
     counts_by_category: {},
     oldest_expiry: null,
   }),
+  privacy_cleaner_list_vault_entries: () => [],
   minecraft_detect_instances: () => [],
+  kid_mode_status: () => ({
+    enabled: false,
+    locked: false,
+    unlocked: false,
+    has_pin: false,
+    failed_attempts: 0,
+    lockout_remaining_ms: 0,
+    unlock_remaining_ms: 0,
+    parent_email: null,
+  }),
+  kid_mode_enroll: (args) => ({
+    enabled: true,
+    locked: true,
+    unlocked: false,
+    has_pin: true,
+    failed_attempts: 0,
+    lockout_remaining_ms: 0,
+    unlock_remaining_ms: 0,
+    parent_email: typeof args?.parentEmail === "string" ? args.parentEmail : null,
+  }),
+  kid_mode_set_pin: () => ({
+    enabled: true,
+    locked: false,
+    unlocked: true,
+    has_pin: true,
+    failed_attempts: 0,
+    lockout_remaining_ms: 0,
+    unlock_remaining_ms: 600_000,
+    parent_email: null,
+  }),
+  kid_mode_unlock: () => ({
+    enabled: true,
+    locked: false,
+    unlocked: true,
+    has_pin: true,
+    failed_attempts: 0,
+    lockout_remaining_ms: 0,
+    unlock_remaining_ms: 600_000,
+    parent_email: null,
+  }),
+  kid_mode_lock: () => ({
+    enabled: true,
+    locked: true,
+    unlocked: false,
+    has_pin: true,
+    failed_attempts: 0,
+    lockout_remaining_ms: 0,
+    unlock_remaining_ms: 0,
+    parent_email: null,
+  }),
+  kid_mode_disable: () => ({
+    enabled: false,
+    locked: false,
+    unlocked: false,
+    has_pin: false,
+    failed_attempts: 0,
+    lockout_remaining_ms: 0,
+    unlock_remaining_ms: 0,
+    parent_email: null,
+  }),
+  kid_mode_record_activity: () => null,
+  kid_mode_get_activity: () => [],
+  kid_mode_delete_data: () => ({
+    enabled: true,
+    locked: false,
+    unlocked: true,
+    has_pin: true,
+    failed_attempts: 0,
+    lockout_remaining_ms: 0,
+    unlock_remaining_ms: 600_000,
+    parent_email: null,
+  }),
 };
 
 /** Mocked `@tauri-apps/api/core` `invoke`. */
@@ -166,4 +239,157 @@ export function resetTauriMocks(): void {
   commandHandlers.clear();
   eventListeners.clear();
   mockedAppVersion = "0.1.5";
+}
+
+export interface KidModeMockOptions {
+  enabled?: boolean;
+  pin?: string | null;
+  parentEmail?: string | null;
+  nowMs?: () => number;
+  activity?: Array<{ title: string; timestamp: number; success: boolean }>;
+}
+
+/**
+ * Stateful in-memory simulation of the Rust `kid_mode_*` backend for Vitest.
+ * Mirrors 6-12 char PIN enforcement, exponential lockout, and 10m unlock TTL
+ * without touching `localStorage` or native Rust IPC.
+ */
+export function createKidModeMockHandlers(opts: KidModeMockOptions = {}) {
+  const now = opts.nowMs ?? (() => Date.now());
+  let enabled = opts.enabled ?? false;
+  let storedPin: string | null = opts.pin ?? null;
+  let parentEmail: string | null = opts.parentEmail ?? null;
+  let failedAttempts = 0;
+  let lockedUntilMs = 0;
+  let unlockedUntilMs = 0;
+  let activity = [...(opts.activity ?? [])];
+
+  const lockoutFor = (failures: number) => {
+    if (failures < 3) return 0;
+    if (failures === 3) return 30_000;
+    if (failures === 4) return 120_000;
+    if (failures === 5) return 600_000;
+    return 1_800_000;
+  };
+
+  const status = () => {
+    const t = now();
+    if (!enabled || t >= unlockedUntilMs) {
+      unlockedUntilMs = 0;
+    }
+    const unlockRemaining = enabled && unlockedUntilMs > t ? unlockedUntilMs - t : 0;
+    const unlocked = enabled && unlockRemaining > 0;
+    return {
+      enabled,
+      locked: enabled && !unlocked,
+      unlocked,
+      has_pin: storedPin !== null,
+      failed_attempts: failedAttempts,
+      lockout_remaining_ms: lockedUntilMs > t ? lockedUntilMs - t : 0,
+      unlock_remaining_ms: unlockRemaining,
+      parent_email: parentEmail,
+    };
+  };
+
+  const validatePin = (pin: string) => {
+    const trimmed = pin.trim();
+    if (/[\s\u0000-\u001F\u007F]/.test(trimmed) || trimmed.length < 6 || trimmed.length > 12) {
+      throw new Error("Parent PIN must be 6 to 12 characters.");
+    }
+    return trimmed;
+  };
+
+  const handlers: Record<string, InvokeHandler> = {
+    kid_mode_status: () => status(),
+    kid_mode_enroll: (args) => {
+      if (enabled && now() >= unlockedUntilMs) {
+        throw new Error("Kid Mode is already active.");
+      }
+      storedPin = validatePin(String(args?.pin ?? ""));
+      enabled = true;
+      failedAttempts = 0;
+      lockedUntilMs = 0;
+      unlockedUntilMs = 0;
+      if (typeof args?.parentEmail === "string" && args.parentEmail.trim()) {
+        parentEmail = args.parentEmail.trim();
+      }
+      return status();
+    },
+    kid_mode_set_pin: (args) => {
+      if (enabled && now() >= unlockedUntilMs) {
+        throw new Error("Parent verification is required to change the Parent PIN.");
+      }
+      storedPin = validatePin(String(args?.pin ?? ""));
+      failedAttempts = 0;
+      lockedUntilMs = 0;
+      return status();
+    },
+    kid_mode_unlock: (args) => {
+      if (!enabled) throw new Error("Kid Mode is not enabled.");
+      const t = now();
+      if (lockedUntilMs > t) {
+        throw new Error("Too many incorrect attempts.");
+      }
+      const candidate = String(args?.pin ?? "").trim();
+      if (!storedPin || candidate !== storedPin) {
+        failedAttempts += 1;
+        const dur = lockoutFor(failedAttempts);
+        lockedUntilMs = dur > 0 ? t + dur : 0;
+        throw new Error(dur > 0 ? "Too many incorrect attempts." : "Incorrect Parent PIN.");
+      }
+      failedAttempts = 0;
+      lockedUntilMs = 0;
+      unlockedUntilMs = t + 600_000;
+      return status();
+    },
+    kid_mode_lock: () => {
+      unlockedUntilMs = 0;
+      return status();
+    },
+    kid_mode_disable: () => {
+      if (enabled && now() >= unlockedUntilMs) {
+        throw new Error("Parent verification is required to turn off Kid Mode.");
+      }
+      enabled = false;
+      storedPin = null;
+      parentEmail = null;
+      failedAttempts = 0;
+      lockedUntilMs = 0;
+      unlockedUntilMs = 0;
+      activity = [];
+      return status();
+    },
+    kid_mode_record_activity: (args) => {
+      if (!enabled) return null;
+      activity = [
+        {
+          title: String(args?.title ?? "Minecraft check"),
+          timestamp: now(),
+          success: Boolean(args?.success),
+        },
+        ...activity,
+      ].slice(0, 50);
+      return null;
+    },
+    kid_mode_get_activity: () => {
+      if (enabled && now() >= unlockedUntilMs) {
+        throw new Error("Parent verification is required.");
+      }
+      return [...activity];
+    },
+    kid_mode_delete_data: () => {
+      if (enabled && now() >= unlockedUntilMs) {
+        throw new Error("Parent verification is required.");
+      }
+      activity = [];
+      parentEmail = null;
+      return status();
+    },
+  };
+
+  return {
+    handlers,
+    getActivity: () => [...activity],
+    getStoredPin: () => storedPin,
+  };
 }

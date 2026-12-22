@@ -1,0 +1,199 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.windows-update.reset",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Reset Windows Update Components",
+    "description": "Resets Windows Update components by stopping update-related services (BITS, wuauserv, cryptsvc, msiserver), clearing the SoftwareDistribution\\Download and System32\\catroot2 caches natively, repairing the component store via DISM, resetting Winsock, and restarting all services. This resolves stuck updates, error codes 0x80070002, 0x80070003, 0x80240034, and other Windows Update failures.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "system-update",
+    "risk_level": "medium",
+    "estimated_time_minutes": 10,
+    "requires_reboot": true,
+    "tags": [
+      "windows-update",
+      "stuck",
+      "reset",
+      "cache",
+      "BITS",
+      "wuauserv",
+      "error"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_SERVICE status 'wuauserv' == 'stopped'",
+      "CHECK_SERVICE status 'bits' == 'stopped'",
+      "CHECK_SERVICE status 'cryptsvc' == 'stopped'"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK space C: 2",
+    "CHECK_NETWORK connectivity 'windowsupdate.microsoft.com'"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting Windows Update components reset'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Creating system restore point'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "STOP_SERVICE 'bits'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "STOP_SERVICE 'wuauserv'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "STOP_SERVICE 'cryptsvc'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "STOP_SERVICE 'msiserver'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "LOG 'All update services stopped'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "RESET_WINDOWS_UPDATE_CACHE",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 7,
+        "op": "RUN_SYSTEM_TOOL 'dism' '/Online /Cleanup-Image /RestoreHealth'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 600
+      },
+      {
+        "step": 8,
+        "op": "RUN_SYSTEM_TOOL 'netsh' 'winsock reset'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 9,
+        "op": "START_SERVICE 'bits'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 10,
+        "op": "START_SERVICE 'wuauserv'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 11,
+        "op": "START_SERVICE 'cryptsvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 12,
+        "op": "START_SERVICE 'msiserver'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 13,
+        "op": "LOG 'Windows Update components reset complete'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'wuauserv' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_SERVICE status 'bits' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Windows Update reset complete. Please reboot and try updating again.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'bits'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'wuauserv'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "START_SERVICE 'cryptsvc'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "START_SERVICE 'msiserver'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Rollback complete - Windows Update services restarted'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'wuauserv' == 'running'",
+      "CHECK_SERVICE status 'bits' == 'running'",
+      "CHECK_SERVICE status 'cryptsvc' == 'running'",
+      "CHECK_FILE exists 'C:\\Windows\\SoftwareDistribution' == true"
+    ],
+    "timeout_minutes": 10,
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_SERVICE status 'wuauserv' == 'running'",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'bits' == 'running'",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  }
+}

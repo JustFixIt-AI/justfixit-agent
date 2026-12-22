@@ -24,9 +24,16 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, error, info, warn};
 
 // Canonical types from sibling modules
-use super::operations::JfxOperation;
+use super::operations::{JfxOperation, is_known_operation};
 use super::parser::{OnFailPolicy, ParsedOperation};
-use super::platform::PlatformCommand;
+use super::platform::{
+  PlatformCommand, validate_windows_registry_path, validate_windows_registry_token,
+};
+use super::predicate::{
+  DiagnosticCommandOutput, evaluate_predicate_comparison,
+  evaluate_predicate_comparison_with_disk_threshold, is_valid_var_name, normalize_diagnostic_value,
+  parse_condition_predicate, parse_safe_scalar_literal,
+};
 
 // ---------------------------------------------------------------------------
 // Traits for dependency injection
@@ -227,9 +234,42 @@ pub struct JfxStep {
 #[derive(Debug, Clone)]
 pub struct JfxExecutionPlan {
   pub package_id: String,
+  pub pre_flight: Vec<JfxStep>,
   pub steps: Vec<JfxStep>,
   pub rollback_steps: Vec<JfxStep>,
   pub verify_criteria: Vec<String>,
+}
+
+fn parse_pre_flight_steps(
+  raw: Option<&serde_json::Value>,
+) -> Result<Vec<JfxStep>, InterpreterError> {
+  let Some(raw_val) = raw else {
+    return Ok(Vec::new());
+  };
+  if raw_val.is_null() {
+    return Ok(Vec::new());
+  }
+  let arr = raw_val
+    .as_array()
+    .ok_or_else(|| InterpreterError::Package("execution.pre_flight must be an array".into()))?;
+  let mut steps = Vec::with_capacity(arr.len());
+  for (idx, item) in arr.iter().enumerate() {
+    if let Some(op) = item.as_str() {
+      steps.push(JfxStep {
+        step: idx + 1,
+        op: op.to_string(),
+        on_fail: None,
+        timeout_seconds: None,
+        verify: None,
+      });
+    } else {
+      let step = serde_json::from_value::<JfxStep>(item.clone()).map_err(|e| {
+        InterpreterError::Package(format!("invalid execution.pre_flight[{idx}]: {e}"))
+      })?;
+      steps.push(step);
+    }
+  }
+  Ok(steps)
 }
 
 impl JfxExecutionPlan {
@@ -248,6 +288,8 @@ impl JfxExecutionPlan {
     let execution = obj
       .get("execution")
       .ok_or_else(|| InterpreterError::Package("missing execution block".into()))?;
+
+    let pre_flight = parse_pre_flight_steps(execution.get("pre_flight"))?;
 
     let steps: Vec<JfxStep> = execution
       .get("steps")
@@ -268,6 +310,7 @@ impl JfxExecutionPlan {
 
     Ok(Self {
       package_id,
+      pre_flight,
       steps,
       rollback_steps,
       verify_criteria,
@@ -316,34 +359,61 @@ const FORBIDDEN_SUBSTITUTION_CHARS: &[char] = &[
   '%', '→',
 ];
 
-/// Return `true` iff `name` is a valid variable identifier (`[A-Za-z_][A-Za-z0-9_]*`).
-fn is_valid_var_name(name: &str) -> bool {
-  let mut bytes = name.bytes();
-  let Some(first) = bytes.next() else {
-    return false;
-  };
-  (first.is_ascii_alphabetic() || first == b'_')
-    && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+/// Extract a single datum from Windows `reg.exe query` stdout when exactly
+/// one `REG_<TYPE>` line is present; otherwise return trimmed stdout verbatim.
+pub fn parse_reg_query_value_stdout(raw: &str) -> String {
+  const REG_TYPES: [&str; 7] = [
+    "REG_EXPAND_SZ",
+    "REG_MULTI_SZ",
+    "REG_DWORD",
+    "REG_QWORD",
+    "REG_BINARY",
+    "REG_NONE",
+    "REG_SZ",
+  ];
+  let mut matches = Vec::new();
+  for raw_line in raw.lines() {
+    let line = raw_line.trim_end();
+    if !(line.starts_with(' ') || line.starts_with('\t')) {
+      continue;
+    }
+    let trimmed_start = line.trim_start();
+    if trimmed_start.is_empty() {
+      continue;
+    }
+    for ty in REG_TYPES {
+      if let Some(pos) = trimmed_start.find(ty)
+        && pos > 0
+      {
+        let before = &trimmed_start[..pos];
+        let after = &trimmed_start[pos + ty.len()..];
+        let valid_sep_before = before.ends_with("  ") || before.ends_with('\t');
+        let valid_sep_after = after.is_empty() || after.starts_with(' ') || after.starts_with('\t');
+        if valid_sep_before && valid_sep_after {
+          let data = after.trim();
+          matches.push(if data == "(value not set)" {
+            String::new()
+          } else {
+            data.to_string()
+          });
+          break;
+        }
+      }
+    }
+  }
+  if matches.len() == 1 {
+    return matches.into_iter().next().unwrap_or_default();
+  }
+  raw.trim().to_string()
 }
 
-/// Replace `$var_name` references with stored values in a single left-to-right pass.
-///
-/// Uses full identifier-boundary matching (`[A-Za-z0-9_]+`) so `$a` never collides
-/// with `$ab` and substituted text is never re-scanned.
-///
-/// For non-`LOG` operations, rejects any referenced variable whose runtime value
-/// contains control chars, whitespace (prevents second-order argument splitting),
-/// variable-capture arrows (`→` / `->`), or shell/quoting metacharacters (#187, #188).
-fn substitute_variables_checked(
-  input: &str,
+fn substitute_segment_checked(
+  segment: &str,
   vars: &IndexMap<String, String>,
+  allow_tainted: bool,
 ) -> Result<String, String> {
-  let is_log = input
-    .split_whitespace()
-    .next()
-    .is_some_and(|op| op.eq_ignore_ascii_case("LOG"));
-  let bytes = input.as_bytes();
-  let mut out = String::with_capacity(input.len());
+  let bytes = segment.as_bytes();
+  let mut out = String::with_capacity(segment.len());
   let mut i = 0;
 
   while i < bytes.len() {
@@ -354,9 +424,9 @@ fn substitute_variables_checked(
         end += 1;
       }
       if end > start {
-        let name = &input[start..end];
+        let name = &segment[start..end];
         if let Some(value) = vars.get(name) {
-          if !is_log
+          if !allow_tainted
             && (value.chars().any(|c| {
               c.is_control() || c.is_whitespace() || FORBIDDEN_SUBSTITUTION_CHARS.contains(&c)
             }) || value.contains("->"))
@@ -371,13 +441,47 @@ fn substitute_variables_checked(
         }
       }
     }
-    let Some(ch) = input[i..].chars().next() else {
+    let Some(ch) = segment[i..].chars().next() else {
       break;
     };
     out.push(ch);
     i += ch.len_utf8();
   }
 
+  Ok(out)
+}
+
+/// Replace `$var_name` references in operation arguments with stored values in
+/// a single left-to-right pass.
+///
+/// Never substitutes inside the leading operation name (token 0) so variables
+/// cannot mutate opcodes. Uses full identifier-boundary matching (`[A-Za-z0-9_]+`)
+/// so `$a` never collides with `$ab` and substituted text is never re-scanned.
+///
+/// For non-`LOG` operations, rejects any referenced variable whose runtime value
+/// contains control chars, whitespace (prevents second-order argument splitting),
+/// variable-capture arrows (`→` / `->`), or shell/quoting metacharacters (#187, #188).
+fn substitute_variables_checked(
+  input: &str,
+  vars: &IndexMap<String, String>,
+) -> Result<String, String> {
+  let bytes = input.as_bytes();
+  let mut op_start = 0;
+  while op_start < bytes.len() && bytes[op_start].is_ascii_whitespace() {
+    op_start += 1;
+  }
+  let mut op_end = op_start;
+  while op_end < bytes.len() && !bytes[op_end].is_ascii_whitespace() {
+    op_end += 1;
+  }
+  let op_name = &input[op_start..op_end];
+  let is_log = op_name.eq_ignore_ascii_case("LOG");
+
+  let mut out = String::with_capacity(input.len() + 16);
+  // Preserve leading whitespace and opcode untouched.
+  out.push_str(&input[..op_end]);
+  let resolved_body = substitute_segment_checked(&input[op_end..], vars, is_log)?;
+  out.push_str(&resolved_body);
   Ok(out)
 }
 
@@ -504,6 +608,137 @@ impl JfxInterpreter {
       None
     };
 
+    // Execute pre_flight steps BEFORE main steps so captured `$var`s flow into
+    // `steps` and `rollback_steps`, honoring `IF`/`END_IF` and `ON_FAIL CONTINUE/SKIP`.
+    if !plan.pre_flight.is_empty() {
+      let pre_if_map = build_if_block_map(&plan.pre_flight);
+      let mut pi = 0;
+      while pi < plan.pre_flight.len() {
+        let pstep = &plan.pre_flight[pi];
+        let step_start = Instant::now();
+        let raw_op_name = pstep.op.split_whitespace().next().unwrap_or("");
+
+        if raw_op_name == "END_IF" {
+          pi += 1;
+          continue;
+        }
+        if raw_op_name == "IF" {
+          let raw_condition = pstep.op.trim().strip_prefix("IF").unwrap_or("").trim();
+          if self.evaluate_condition(raw_condition, &variables).await {
+            pi += 1;
+          } else {
+            pi = pre_if_map.get(&pi).map_or(pi + 1, |&end| end + 1);
+          }
+          continue;
+        }
+
+        let resolved_pair = if raw_op_name == "VERIFY" {
+          self
+            .parser
+            .parse(&pstep.op)
+            .map(|parsed| (pstep.op.clone(), parsed))
+        } else {
+          self.resolve_and_parse_step(&pstep.op, &variables)
+        };
+        let (resolved_op, pre_parsed) = match resolved_pair {
+          Ok(pair) => pair,
+          Err(InterpreterError::Parse(message)) => {
+            output_log.push(StepLog {
+              step_index: pi,
+              operation: pstep.op.clone(),
+              command: String::new(),
+              stdout: String::new(),
+              stderr: message.clone(),
+              exit_code: -1,
+              duration: step_start.elapsed(),
+              outcome: StepOutcome::Failed,
+            });
+            return ExecutionResult {
+              success: false,
+              steps_completed: 0,
+              steps_total: plan.steps.len(),
+              steps_skipped: 0,
+              error: Some(message),
+              output_log,
+              rollback_performed: false,
+              total_duration: start.elapsed(),
+              snapshot_id,
+            };
+          }
+          Err(e) => {
+            let reason = e.to_string();
+            output_log.push(StepLog {
+              step_index: pi,
+              operation: pstep.op.clone(),
+              command: String::new(),
+              stdout: String::new(),
+              stderr: reason.clone(),
+              exit_code: -1,
+              duration: step_start.elapsed(),
+              outcome: StepOutcome::Blocked,
+            });
+            return ExecutionResult {
+              success: false,
+              steps_completed: 0,
+              steps_total: plan.steps.len(),
+              steps_skipped: 0,
+              error: Some(reason),
+              output_log,
+              rollback_performed: false,
+              total_duration: start.elapsed(),
+              snapshot_id,
+            };
+          }
+        };
+
+        match self
+          .execute_step(pi, pstep, &resolved_op, pre_parsed, &mut variables)
+          .await
+        {
+          StepExecutionResult::Success(log) | StepExecutionResult::Skipped(log) => {
+            output_log.push(log);
+            pi += 1;
+          }
+          StepExecutionResult::Failed(log, OnFailPolicy::Continue | OnFailPolicy::Skip) => {
+            warn!(
+              step = pi,
+              "pre_flight step failed with CONTINUE/SKIP — proceeding"
+            );
+            output_log.push(log);
+            pi += 1;
+          }
+          StepExecutionResult::Failed(log, _) => {
+            output_log.push(log);
+            return ExecutionResult {
+              success: false,
+              steps_completed: 0,
+              steps_total: plan.steps.len(),
+              steps_skipped: 0,
+              error: Some(format!("pre_flight step {pi} failed")),
+              output_log,
+              rollback_performed: false,
+              total_duration: start.elapsed(),
+              snapshot_id,
+            };
+          }
+          StepExecutionResult::Blocked(log) => {
+            output_log.push(log);
+            return ExecutionResult {
+              success: false,
+              steps_completed: 0,
+              steps_total: plan.steps.len(),
+              steps_skipped: 0,
+              error: Some(format!("pre_flight step {pi} blocked by safety pipeline")),
+              output_log,
+              rollback_performed: false,
+              total_duration: start.elapsed(),
+              snapshot_id,
+            };
+          }
+        }
+      }
+    }
+
     // Pre-scan IF/END_IF block boundaries
     let if_block_map = build_if_block_map(&plan.steps);
 
@@ -619,9 +854,75 @@ impl JfxInterpreter {
         continue;
       }
 
-      let resolved_op = match substitute_variables_checked(&step.op, &variables) {
-        Ok(s) => s,
-        Err(reason) => {
+      // Preserve raw VERIFY operations so `$var` predicates are evaluated directly
+      // inside `evaluate_condition` without pre-substitution mangling or execution.
+      let resolved_pair = if raw_op_name == "VERIFY" {
+        self
+          .parser
+          .parse(&step.op)
+          .map(|parsed| (step.op.clone(), parsed))
+      } else {
+        self.resolve_and_parse_step(&step.op, &variables)
+      };
+      let (resolved_op, pre_parsed) = match resolved_pair {
+        Ok(pair) => pair,
+        Err(InterpreterError::Parse(message)) => {
+          output_log.push(StepLog {
+            step_index: i,
+            operation: step.op.clone(),
+            command: String::new(),
+            stdout: String::new(),
+            stderr: message.clone(),
+            exit_code: -1,
+            duration: step_start.elapsed(),
+            outcome: StepOutcome::Failed,
+          });
+          // Let explicit ON_FAIL SKIP / CONTINUE / ROLLBACK apply cleanly on parse errors.
+          let on_fail = parse_on_fail_policy(step.on_fail.as_deref());
+          match on_fail {
+            OnFailPolicy::Continue => {
+              steps_completed += 1;
+              i += 1;
+              continue;
+            }
+            OnFailPolicy::Skip => {
+              steps_skipped += 1;
+              i += 1;
+              continue;
+            }
+            OnFailPolicy::Rollback => {
+              self
+                .execute_rollback(&plan.rollback_steps, &variables)
+                .await;
+              return ExecutionResult {
+                success: false,
+                steps_completed,
+                steps_total: plan.steps.len(),
+                steps_skipped,
+                error: Some(message),
+                output_log,
+                rollback_performed: true,
+                total_duration: start.elapsed(),
+                snapshot_id,
+              };
+            }
+            _ => {
+              return ExecutionResult {
+                success: false,
+                steps_completed,
+                steps_total: plan.steps.len(),
+                steps_skipped,
+                error: Some(message),
+                output_log,
+                rollback_performed: false,
+                total_duration: start.elapsed(),
+                snapshot_id,
+              };
+            }
+          }
+        }
+        Err(err) => {
+          let reason = err.to_string();
           warn!(step = i, %reason, "blocked tainted variable substitution");
           output_log.push(StepLog {
             step_index: i,
@@ -651,7 +952,7 @@ impl JfxInterpreter {
       info!(step = i, op = %resolved_op, "executing step");
 
       let step_result = self
-        .execute_step(i, step, &resolved_op, &mut variables)
+        .execute_step(i, step, &resolved_op, pre_parsed.clone(), &mut variables)
         .await;
 
       match step_result {
@@ -717,7 +1018,7 @@ impl JfxInterpreter {
               for attempt in 1..=max_attempts {
                 debug!(step = i, attempt, "retry attempt");
                 let retry_result = self
-                  .execute_step(i, step, &resolved_op, &mut variables)
+                  .execute_step(i, step, &resolved_op, pre_parsed.clone(), &mut variables)
                   .await;
                 match retry_result {
                   StepExecutionResult::Success(log) => {
@@ -866,109 +1167,220 @@ impl JfxInterpreter {
     }
   }
 
-  /// Evaluate an IF / VERIFY condition. Returns true if the condition is met.
+  /// Resolve `$var` references and parse an operation into a `ParsedOperation`.
   ///
-  /// Handles `$var == rhs` and `$var` directly against `variables` BEFORE any
-  /// variable substitution so captured text can never be executed as a JFX command (#188).
+  /// For `SET_REGISTRY`, parses before substitution so single `$var` registry data
+  /// containing printable spaces (e.g. `"Program Files"`) binds cleanly into the
+  /// data slot after `validate_windows_registry_token`, while keeping `path`/`key` strict.
+  fn resolve_and_parse_step(
+    &self,
+    raw_op: &str,
+    variables: &IndexMap<String, String>,
+  ) -> Result<(String, ParsedOperation), InterpreterError> {
+    let trimmed = raw_op.trim();
+    let head = trimmed.split_whitespace().next().unwrap_or("");
+    if head.eq_ignore_ascii_case("SET_REGISTRY") {
+      let mut parsed = self.parser.parse(trimmed)?;
+      if let JfxOperation::SetRegistry {
+        ref mut path,
+        ref mut key,
+        ref mut value,
+      } = parsed.operation
+      {
+        *path = substitute_segment_checked(path, variables, false)
+          .map_err(InterpreterError::SafetyBlocked)?;
+        *key = substitute_segment_checked(key, variables, false)
+          .map_err(InterpreterError::SafetyBlocked)?;
+        if let Some(var_name) = value.strip_prefix('$')
+          && is_valid_var_name(var_name)
+          && let Some(captured) = variables.get(var_name)
+        {
+          validate_windows_registry_token(captured, true, "value")
+            .map_err(|e| InterpreterError::SafetyBlocked(e.to_string()))?;
+          *value = captured.clone();
+        } else {
+          *value = substitute_segment_checked(value, variables, false)
+            .map_err(InterpreterError::SafetyBlocked)?;
+        }
+        let display_op = format!("SET_REGISTRY '{path}' '{key}' '{value}'");
+        return Ok((display_op, parsed));
+      }
+      return Ok((trimmed.to_string(), parsed));
+    }
+
+    let resolved =
+      substitute_variables_checked(raw_op, variables).map_err(InterpreterError::SafetyBlocked)?;
+    let parsed = self.parser.parse(&resolved)?;
+    Ok((resolved, parsed))
+  }
+
+  /// Evaluate an IF / VERIFY / `step.verify` / `verification.success_criteria`
+  /// condition. Returns `true` iff the condition is met (fail-closed).
+  ///
+  /// Supports:
+  /// - Direct `$var` existence checks and `$var` comparisons (`==`, `!=`, `in`,
+  ///   `not in`, `>`, `>=`, `<`, `<=`) evaluated against `variables` BEFORE any
+  ///   substitution so captured text can never be executed as a JFX op (#188).
+  /// - Read-only diagnostic JFX operations (`CHECK_SERVICE`, `CHECK_PROCESS`,
+  ///   `CHECK_FILE`, `CHECK_DISK`, `CHECK_NETWORK`, `CHECK_REGISTRY`,
+  ///   `CHECK_DNS`, `CHECK_PORT`, `GET_OS_VERSION`, etc.), both bare (exit code 0)
+  ///   and with comparison predicates evaluated against normalized stdout/status.
+  /// - Simple scalar literal comparisons (e.g. `'ok' == 'ok'`, `10 > 5`).
+  ///
+  /// Unrecognized operations, non-read-only operations, tainted variables, safety
+  /// blocks, and execution errors always return `false`.
   async fn evaluate_condition(
     &self,
     condition: &str,
     variables: &IndexMap<String, String>,
   ) -> bool {
-    let condition = condition.trim();
-
-    // Check for variable comparison: $var == value
-    if let Some((lhs, rhs)) = condition.split_once("==") {
-      let lhs = lhs.trim();
-      let rhs = rhs.trim().trim_matches('"').trim_matches('\'');
-      if let Some(var_name) = lhs.strip_prefix('$') {
-        if is_valid_var_name(var_name) {
-          return variables.get(var_name).is_some_and(|v| v.trim() == rhs);
-        }
+    let predicate = match parse_condition_predicate(condition) {
+      Ok(p) => p,
+      Err(reason) => {
+        warn!(condition, reason, "invalid IF/VERIFY condition predicate");
         return false;
       }
-      return lhs == rhs;
-    }
-
-    // Check for variable existence: $var (never falls through to command execution)
-    if let Some(var_name) = condition.strip_prefix('$') {
-      let var_name = var_name.trim();
-      return is_valid_var_name(var_name) && variables.get(var_name).is_some_and(|v| !v.is_empty());
-    }
-
-    // Substitute variables into diagnostic command arguments safely
-    let Ok(resolved_cond) = substitute_variables_checked(condition, variables) else {
-      warn!(condition, "blocked tainted variable in IF/VERIFY condition");
-      return false;
     };
 
-    // Try running the condition as a read-only diagnostic command (#188)
-    let Ok(parsed) = self.parser.parse(&resolved_cond) else {
-      return false;
-    };
+    let lhs = predicate.lhs.trim();
 
-    if !crate::operations::is_read_only(&parsed.operation) {
-      warn!(
-        operation = parsed.operation.operation_name(),
-        "blocked non-read-only operation inside IF/VERIFY condition"
+    // 1. Direct `$var` lookup BEFORE any substitution (never executes variable values)
+    if let Some(var_name) = lhs.strip_prefix('$') {
+      if !is_valid_var_name(var_name) {
+        return false;
+      }
+      let actual = variables.get(var_name).map(|v| v.trim());
+      return evaluate_predicate_comparison(None, actual, None, &predicate);
+    }
+
+    // 2. Known JFX operation on LHS: must be read-only diagnostic, executed zero-shell
+    let first_token = lhs.split_whitespace().next().unwrap_or("");
+    if is_known_operation(first_token) {
+      let Ok(resolved_lhs) = substitute_variables_checked(lhs, variables) else {
+        warn!(condition, "blocked tainted variable in IF/VERIFY condition");
+        return false;
+      };
+
+      let Ok(parsed) = self.parser.parse(&resolved_lhs) else {
+        return false;
+      };
+
+      if !crate::operations::is_read_only(&parsed.operation) {
+        warn!(
+          operation = parsed.operation.operation_name(),
+          "blocked non-read-only operation inside IF/VERIFY condition"
+        );
+        return false;
+      }
+
+      let Ok(cmd) = self.translator.translate(&parsed.operation) else {
+        return false;
+      };
+
+      if cmd.executable == "noop" {
+        warn!(
+          operation = parsed.operation.operation_name(),
+          "diagnostic operation translated to noop; failing closed"
+        );
+        return false;
+      }
+
+      if let SafetyVerdict::Block { reason } = self.safety.check(&cmd) {
+        warn!(%reason, "condition/verify command blocked by safety pipeline");
+        return false;
+      }
+
+      if self.config.dry_run {
+        debug!(condition = %resolved_lhs, "dry-run: assuming IF/VERIFY condition true");
+        return true;
+      }
+
+      let Ok(result) = self.executor.execute(&cmd, self.config.step_timeout).await else {
+        return false;
+      };
+
+      let op_name = parsed.operation.operation_name();
+      let disk_min_gb = match &parsed.operation {
+        JfxOperation::CheckDisk { min_gb, .. } => min_gb.map(f64::from),
+        _ => None,
+      };
+      let normalized = normalize_diagnostic_value(
+        op_name,
+        DiagnosticCommandOutput {
+          exit_code: result.exit_code,
+          stdout: &result.stdout,
+          stderr: &result.stderr,
+        },
       );
-      return false;
+      return evaluate_predicate_comparison_with_disk_threshold(
+        Some(op_name),
+        Some(&normalized),
+        Some(result.exit_code),
+        disk_min_gb,
+        &predicate,
+      );
     }
 
-    let Ok(cmd) = self.translator.translate(&parsed.operation) else {
-      return false;
-    };
-
-    if let SafetyVerdict::Block { reason } = self.safety.check(&cmd) {
-      warn!(%reason, "condition/verify command blocked by safety pipeline");
-      return false;
+    // 3. Simple scalar literal comparison (unrecognized multi-word ops fail closed)
+    if predicate.operator.is_some() {
+      if let Ok((lhs_val, _)) = parse_safe_scalar_literal(lhs) {
+        return evaluate_predicate_comparison(None, Some(&lhs_val), None, &predicate);
+      }
     }
 
-    if self.config.dry_run {
-      debug!(condition = %resolved_cond, "dry-run: assuming IF condition true");
-      return true;
-    }
-
-    match self.executor.execute(&cmd, self.config.step_timeout).await {
-      Ok(result) => result.exit_code == 0,
-      Err(_) => false,
-    }
+    false
   }
 
-  /// Execute a single step (parse → translate → safety → autonomy → execute → verify).
+  /// Execute a single step (translate → safety → autonomy → execute → verify).
   #[allow(clippy::too_many_lines)]
   async fn execute_step(
     &self,
     index: usize,
     step: &JfxStep,
     resolved_op: &str,
+    parsed: ParsedOperation,
     variables: &mut IndexMap<String, String>,
   ) -> StepExecutionResult {
     let step_start = Instant::now();
-    let on_fail = parse_on_fail_policy(step.on_fail.as_deref());
     let timeout = step
       .timeout_seconds
       .map_or(self.config.step_timeout, Duration::from_secs);
 
-    // 1. Parse
-    let parsed = match self.parser.parse(resolved_op) {
-      Ok(p) => p,
-      Err(e) => {
-        return StepExecutionResult::Failed(
-          StepLog {
-            step_index: index,
-            operation: resolved_op.to_string(),
-            command: String::new(),
-            stdout: String::new(),
-            stderr: e.to_string(),
-            exit_code: -1,
-            duration: step_start.elapsed(),
-            outcome: StepOutcome::Failed,
-          },
-          on_fail,
-        );
-      }
+    // Prefer step.on_fail when explicitly set; fall back to inline ON_FAIL from op string.
+    let on_fail = match step.on_fail.as_deref() {
+      Some(raw) => parse_on_fail_policy(Some(raw)),
+      None => parsed.on_fail.clone().unwrap_or(OnFailPolicy::Abort),
     };
+
+    // Handle VERIFY inline by evaluating the read-only predicate expression
+    if let JfxOperation::Verify { criteria } = &parsed.operation {
+      let verify_ok = self.evaluate_condition(criteria, variables).await;
+      if verify_ok {
+        return StepExecutionResult::Success(StepLog {
+          step_index: index,
+          operation: resolved_op.to_string(),
+          command: format!("VERIFY {criteria}"),
+          stdout: "true".into(),
+          stderr: String::new(),
+          exit_code: 0,
+          duration: step_start.elapsed(),
+          outcome: StepOutcome::Success,
+        });
+      }
+      return StepExecutionResult::Failed(
+        StepLog {
+          step_index: index,
+          operation: resolved_op.to_string(),
+          command: format!("VERIFY {criteria}"),
+          stdout: String::new(),
+          stderr: format!("VERIFY failed: {criteria}"),
+          exit_code: 1,
+          duration: step_start.elapsed(),
+          outcome: StepOutcome::Failed,
+        },
+        on_fail,
+      );
+    }
 
     // Handle WAIT
     if let JfxOperation::Wait { seconds } = &parsed.operation {
@@ -1071,7 +1483,7 @@ impl JfxInterpreter {
       });
     }
 
-    let exec_result = match self.executor.execute(&cmd, timeout).await {
+    let mut exec_result = match self.executor.execute(&cmd, timeout).await {
       Ok(r) => r,
       Err(e) => {
         return StepExecutionResult::Failed(
@@ -1089,6 +1501,36 @@ impl JfxInterpreter {
         );
       }
     };
+
+    // Fallback for `READ_REGISTRY '<Key>\<ValueName>'`: if `reg.exe query <path>` fails,
+    // split the trailing leaf as a registry value name and retry `reg.exe query <parent> /v <value>`.
+    if exec_result.exit_code != 0
+      && self.translator.platform_name() == "windows"
+      && let JfxOperation::ReadRegistry { path } = &parsed.operation
+      && let Some((parent_key, value_name)) = path.rsplit_once('\\')
+      && !parent_key.is_empty()
+      && !value_name.is_empty()
+      && let Ok(valid_parent) = validate_windows_registry_path(parent_key)
+      && let Ok(valid_name) = validate_windows_registry_token(value_name, false, "value_name")
+    {
+      let fallback_cmd = PlatformCommand {
+        executable: "reg.exe".into(),
+        args: vec![
+          "query".into(),
+          valid_parent.to_string(),
+          "/v".into(),
+          valid_name.to_string(),
+        ],
+        requires_admin: false,
+        description: format!("Read registry value {valid_parent}\\{valid_name}"),
+      };
+      if self.safety.check(&fallback_cmd) == SafetyVerdict::Allow
+        && let Ok(fallback_res) = self.executor.execute(&fallback_cmd, timeout).await
+        && fallback_res.exit_code == 0
+      {
+        exec_result = fallback_res;
+      }
+    }
 
     // 6. Check exit code
     if exec_result.exit_code != 0 {
@@ -1109,7 +1551,11 @@ impl JfxInterpreter {
 
     // 7. Capture variable if → $var
     if let Some(ref var_name) = parsed.variable_capture {
-      let value = exec_result.stdout.trim().to_string();
+      let value = if matches!(parsed.operation, JfxOperation::ReadRegistry { .. }) {
+        parse_reg_query_value_stdout(&exec_result.stdout)
+      } else {
+        exec_result.stdout.trim().to_string()
+      };
       debug!(var = var_name, value, "captured variable");
       variables.insert(var_name.clone(), value);
     }
@@ -1156,11 +1602,51 @@ impl JfxInterpreter {
     let mut logs = Vec::new();
     info!(steps = rollback_steps.len(), "executing rollback");
 
-    for (i, step) in rollback_steps.iter().enumerate() {
+    let if_block_map = build_if_block_map(rollback_steps);
+    let mut i = 0;
+    while i < rollback_steps.len() {
+      let step = &rollback_steps[i];
       let step_start = Instant::now();
-      let resolved_op = match substitute_variables_checked(&step.op, variables) {
-        Ok(s) => s,
-        Err(reason) => {
+      let raw_op_name = step.op.split_whitespace().next().unwrap_or("");
+
+      if raw_op_name.eq_ignore_ascii_case("END_IF") {
+        i += 1;
+        continue;
+      }
+      if raw_op_name.eq_ignore_ascii_case("IF") {
+        let raw_condition = step
+          .op
+          .trim()
+          .strip_prefix(raw_op_name)
+          .unwrap_or("")
+          .trim();
+        if self.evaluate_condition(raw_condition, variables).await {
+          i += 1;
+        } else {
+          i = if_block_map.get(&i).map_or(i + 1, |&end| end + 1);
+        }
+        continue;
+      }
+
+      let (resolved_op, parsed) = match self.resolve_and_parse_step(&step.op, variables) {
+        Ok(pair) => pair,
+        Err(InterpreterError::Parse(message)) => {
+          warn!(step = i, error = %message, "rollback step parse failed");
+          logs.push(StepLog {
+            step_index: 1000 + i, // offset to distinguish rollback steps
+            operation: step.op.clone(),
+            command: String::new(),
+            stdout: String::new(),
+            stderr: message,
+            exit_code: -1,
+            duration: step_start.elapsed(),
+            outcome: StepOutcome::RolledBack,
+          });
+          i += 1;
+          continue;
+        }
+        Err(err) => {
+          let reason = err.to_string();
           warn!(step = i, %reason, "rollback step blocked: tainted variable substitution");
           logs.push(StepLog {
             step_index: 1000 + i,
@@ -1172,27 +1658,15 @@ impl JfxInterpreter {
             duration: step_start.elapsed(),
             outcome: StepOutcome::Blocked,
           });
+          i += 1;
           continue;
         }
       };
 
-      let parsed = match self.parser.parse(&resolved_op) {
-        Ok(p) => p,
-        Err(e) => {
-          warn!(step = i, error = %e, "rollback step parse failed");
-          logs.push(StepLog {
-            step_index: 1000 + i, // offset to distinguish rollback steps
-            operation: resolved_op,
-            command: String::new(),
-            stdout: String::new(),
-            stderr: e.to_string(),
-            exit_code: -1,
-            duration: step_start.elapsed(),
-            outcome: StepOutcome::RolledBack,
-          });
-          continue;
-        }
-      };
+      // Advance index by default for loop iterations below; any early continue
+      // jumps to the next step cleanly.
+      let step_idx = i;
+      i += 1;
 
       // Handle WAIT / LOG inline in rollback just as in execute_step
       if let JfxOperation::Wait { seconds } = &parsed.operation {
@@ -1200,7 +1674,7 @@ impl JfxInterpreter {
           tokio::time::sleep(Duration::from_secs(u64::from(*seconds))).await;
         }
         logs.push(StepLog {
-          step_index: 1000 + i,
+          step_index: 1000 + step_idx,
           operation: resolved_op,
           command: format!("WAIT {seconds}s"),
           stdout: String::new(),
@@ -1212,9 +1686,9 @@ impl JfxInterpreter {
         continue;
       }
       if let JfxOperation::Log { message } = &parsed.operation {
-        info!(step = 1000 + i, message, "JFX rollback LOG");
+        info!(step = 1000 + step_idx, message, "JFX rollback LOG");
         logs.push(StepLog {
-          step_index: 1000 + i,
+          step_index: 1000 + step_idx,
           operation: resolved_op,
           command: format!("LOG: {message}"),
           stdout: message.clone(),
@@ -1229,9 +1703,9 @@ impl JfxInterpreter {
       let cmd = match self.translator.translate(&parsed.operation) {
         Ok(c) => c,
         Err(e) => {
-          warn!(step = i, error = %e, "rollback step translate failed");
+          warn!(step = step_idx, error = %e, "rollback step translate failed");
           logs.push(StepLog {
-            step_index: 1000 + i,
+            step_index: 1000 + step_idx,
             operation: resolved_op,
             command: String::new(),
             stdout: String::new(),
@@ -1248,9 +1722,9 @@ impl JfxInterpreter {
 
       // Enforce safety pipeline on rollback steps (#188)
       if let SafetyVerdict::Block { reason } = self.safety.check(&cmd) {
-        warn!(step = i, %reason, "rollback step blocked by safety pipeline");
+        warn!(step = step_idx, %reason, "rollback step blocked by safety pipeline");
         logs.push(StepLog {
-          step_index: 1000 + i,
+          step_index: 1000 + step_idx,
           operation: resolved_op,
           command: command_str,
           stdout: String::new(),
@@ -1263,10 +1737,10 @@ impl JfxInterpreter {
       }
 
       // Enforce autonomy gate on rollback steps (#188 — prevents Supervised/Tiered bypass)
-      if let Err(reason) = self.check_autonomy(1000 + i, &parsed, &cmd).await {
-        warn!(step = i, %reason, "rollback step blocked by autonomy gate");
+      if let Err(reason) = self.check_autonomy(1000 + step_idx, &parsed, &cmd).await {
+        warn!(step = step_idx, %reason, "rollback step blocked by autonomy gate");
         logs.push(StepLog {
-          step_index: 1000 + i,
+          step_index: 1000 + step_idx,
           operation: resolved_op,
           command: command_str,
           stdout: String::new(),
@@ -1280,9 +1754,9 @@ impl JfxInterpreter {
 
       // Honor dry-run mode on rollback steps (#188)
       if self.config.dry_run {
-        info!(step = i, command = %command_str, "dry-run: would execute rollback step");
+        info!(step = step_idx, command = %command_str, "dry-run: would execute rollback step");
         logs.push(StepLog {
-          step_index: 1000 + i,
+          step_index: 1000 + step_idx,
           operation: resolved_op,
           command: command_str,
           stdout: "[dry-run]".into(),
@@ -1297,7 +1771,7 @@ impl JfxInterpreter {
       match self.executor.execute(&cmd, self.config.step_timeout).await {
         Ok(result) => {
           logs.push(StepLog {
-            step_index: 1000 + i,
+            step_index: 1000 + step_idx,
             operation: resolved_op,
             command: command_str,
             stdout: result.stdout,
@@ -1308,9 +1782,9 @@ impl JfxInterpreter {
           });
         }
         Err(e) => {
-          warn!(step = i, error = %e, "rollback step execution failed");
+          warn!(step = step_idx, error = %e, "rollback step execution failed");
           logs.push(StepLog {
-            step_index: 1000 + i,
+            step_index: 1000 + step_idx,
             operation: resolved_op,
             command: command_str,
             stdout: String::new(),
@@ -1665,6 +2139,7 @@ mod tests {
   fn simple_plan(steps: Vec<JfxStep>) -> JfxExecutionPlan {
     JfxExecutionPlan {
       package_id: "com.test.pkg".into(),
+      pre_flight: vec![],
       steps,
       rollback_steps: vec![],
       verify_criteria: vec![],
@@ -2404,7 +2879,7 @@ mod tests {
         // Verify criterion
         Ok(CommandResult {
           exit_code: 0,
-          stdout: "pass".into(),
+          stdout: "running".into(),
           stderr: String::new(),
         }),
       ]),
@@ -2701,7 +3176,7 @@ mod tests {
         // Verify check
         Ok(CommandResult {
           exit_code: 0,
-          stdout: "pass".into(),
+          stdout: "running".into(),
           stderr: String::new(),
         }),
       ]),
@@ -3266,5 +3741,705 @@ mod tests {
     vars.insert("ab".to_string(), "full_value".to_string());
     let resolved = substitute_variables_checked("DELETE_FILE /tmp/$ab/$a", &vars).unwrap();
     assert_eq!(resolved, "DELETE_FILE /tmp/full_value/short");
+  }
+
+  // ── VERIFY & diagnostic comparison predicates ──
+
+  struct RealParser;
+
+  impl OperationParser for RealParser {
+    fn parse(&self, raw: &str) -> Result<ParsedOperation, InterpreterError> {
+      crate::parser::parse_operation(raw).map_err(|e| InterpreterError::Parse(e.to_string()))
+    }
+  }
+
+  struct DiagMockTranslator;
+
+  impl PlatformTranslator for DiagMockTranslator {
+    fn translate(&self, op: &JfxOperation) -> Result<PlatformCommand, InterpreterError> {
+      let (executable, args) = match op {
+        JfxOperation::CheckService { name } => ("check_service", vec![name.clone()]),
+        JfxOperation::CheckProcess { name } => ("check_process", vec![name.clone()]),
+        JfxOperation::CheckFile { path } => ("check_file", vec![path.clone()]),
+        JfxOperation::CheckDisk { path, .. } => (
+          "check_disk",
+          vec![path.clone().unwrap_or_else(|| "/".into())],
+        ),
+        JfxOperation::CheckNetwork { target } => (
+          "check_network",
+          vec![target.clone().unwrap_or_else(|| "8.8.8.8".into())],
+        ),
+        JfxOperation::CheckDns { domain } => (
+          "check_dns",
+          vec![domain.clone().unwrap_or_else(|| "example.com".into())],
+        ),
+        JfxOperation::CheckPort { port } => ("check_port", vec![port.to_string()]),
+        JfxOperation::GetOsVersion => ("get_os_version", vec![]),
+        JfxOperation::RestartService { name } => ("restart_service", vec![name.clone()]),
+        JfxOperation::StartService { name } => ("start_service", vec![name.clone()]),
+        JfxOperation::FlushDns => ("flush_dns", vec![]),
+        JfxOperation::DeleteFile { path } => ("delete_file", vec![path.clone()]),
+        _ => ("noop", vec![]),
+      };
+      Ok(PlatformCommand {
+        executable: executable.into(),
+        args,
+        requires_admin: false,
+        description: op.operation_name().into(),
+      })
+    }
+
+    fn platform_name(&self) -> &'static str {
+      "test"
+    }
+  }
+
+  fn make_real_interpreter(
+    executor: MockExecutor,
+    safety: MockSafety,
+    config: InterpreterConfig,
+  ) -> (JfxInterpreter, Arc<MockExecutor>) {
+    let exec = Arc::new(executor);
+    let interpreter = JfxInterpreter::new(
+      Box::new(RealParser),
+      Box::new(DiagMockTranslator),
+      Box::new(MockExecutorWrapper(exec.clone())),
+      Box::new(safety),
+      config,
+    );
+    (interpreter, exec)
+  }
+
+  #[tokio::test]
+  async fn bug108_verify_step_passes_and_fails_with_rollback() {
+    // 1. Passing VERIFY with Windows sc.exe style output
+    let (interp_pass, exec_pass) = make_real_interpreter(
+      MockExecutor::new(vec![Ok(CommandResult {
+        exit_code: 0,
+        stdout: "SERVICE_NAME: WinDefend\n        STATE              : 4  RUNNING\n".into(),
+        stderr: String::new(),
+      })]),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+    let pass_plan = simple_plan(vec![step_with_on_fail(
+      1,
+      "VERIFY CHECK_SERVICE status 'WinDefend' == 'running' ON_FAIL ROLLBACK",
+      "ROLLBACK",
+    )]);
+    let pass_res = interp_pass.execute(&pass_plan).await;
+    assert!(pass_res.success);
+    assert!(!pass_res.rollback_performed);
+    assert_eq!(exec_pass.get_commands(), vec!["check_service WinDefend"]);
+
+    // 2. Failing VERIFY (exit 0, stdout 'stopped') triggers ON_FAIL ROLLBACK
+    let (interp_fail, exec_fail) = make_real_interpreter(
+      MockExecutor::new(vec![
+        // RESTART_SERVICE Spooler
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "ok".into(),
+          stderr: String::new(),
+        }),
+        // VERIFY CHECK_SERVICE status 'Spooler' == 'running' -> returns 'stopped'
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "stopped".into(),
+          stderr: String::new(),
+        }),
+        // Rollback START_SERVICE Spooler
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "started".into(),
+          stderr: String::new(),
+        }),
+      ]),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+    let mut fail_plan = simple_plan(vec![
+      step_with_on_fail(1, "RESTART_SERVICE 'Spooler'", "ABORT"),
+      step_with_on_fail(
+        2,
+        "VERIFY CHECK_SERVICE status 'Spooler' == 'running' ON_FAIL ROLLBACK",
+        "ROLLBACK",
+      ),
+      step(3, "LOG 'must not run'"),
+    ]);
+    fail_plan.rollback_steps = vec![step(1, "START_SERVICE 'Spooler'")];
+    let fail_res = interp_fail.execute(&fail_plan).await;
+    assert!(!fail_res.success);
+    assert!(fail_res.rollback_performed);
+    assert_eq!(fail_res.steps_completed, 1);
+    assert_eq!(
+      exec_fail.get_commands(),
+      vec![
+        "restart_service Spooler",
+        "check_service Spooler",
+        "start_service Spooler"
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn bug108_if_and_verify_evaluate_diagnostic_predicates_eq_ne_in_and_numeric() {
+    let (interp, exec) = make_real_interpreter(
+      MockExecutor::new(vec![
+        // IF CHECK_SERVICE status 'WinDefend' == 'running' -> true
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "running".into(),
+          stderr: String::new(),
+        }),
+        // Inner step 1: FLUSH_DNS
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "ok".into(),
+          stderr: String::new(),
+        }),
+        // IF CHECK_SERVICE status 'Spooler' != 'stopped' -> false (is stopped)
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "stopped".into(),
+          stderr: String::new(),
+        }),
+        // IF GET_OS_VERSION in ['windows-10', 'windows-11'] -> true
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "windows-11".into(),
+          stderr: String::new(),
+        }),
+        // Inner step 2: START_SERVICE MatchedIn
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "ok".into(),
+          stderr: String::new(),
+        }),
+        // IF CHECK_DISK space / > 10 -> true (stdout 25)
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "25".into(),
+          stderr: String::new(),
+        }),
+        // Inner step 3: START_SERVICE MatchedGt
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "ok".into(),
+          stderr: String::new(),
+        }),
+        // IF CHECK_DISK space / < 10 -> false (stdout 25)
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "25".into(),
+          stderr: String::new(),
+        }),
+        // VERIFY CHECK_PROCESS running 'Mail' == false -> exit 1 means not running => true
+        Ok(CommandResult {
+          exit_code: 1,
+          stdout: String::new(),
+          stderr: String::new(),
+        }),
+      ]),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+
+    let plan = simple_plan(vec![
+      step(1, "IF CHECK_SERVICE status 'WinDefend' == 'running'"),
+      step(2, "FLUSH_DNS"),
+      step(3, "END_IF"),
+      step(4, "IF CHECK_SERVICE status 'Spooler' != 'stopped'"),
+      step(5, "START_SERVICE 'ShouldBeSkipped'"),
+      step(6, "END_IF"),
+      step(7, "IF GET_OS_VERSION in ['windows-10', 'windows-11']"),
+      step(8, "START_SERVICE 'MatchedIn'"),
+      step(9, "END_IF"),
+      step(10, "IF CHECK_DISK space / > 10"),
+      step(11, "START_SERVICE 'MatchedGt'"),
+      step(12, "END_IF"),
+      step(13, "IF CHECK_DISK space / < 10"),
+      step(14, "START_SERVICE 'ShouldSkipLt'"),
+      step(15, "END_IF"),
+      step_with_on_fail(16, "VERIFY CHECK_PROCESS running 'Mail' == false", "ABORT"),
+    ]);
+
+    let result = interp.execute(&plan).await;
+    assert!(result.success, "error: {:?}", result.error);
+    let cmds = exec.get_commands();
+    assert!(cmds.iter().any(|c| c == "flush_dns "));
+    assert!(cmds.iter().any(|c| c == "start_service MatchedIn"));
+    assert!(cmds.iter().any(|c| c == "start_service MatchedGt"));
+    assert!(!cmds.iter().any(|c| c.contains("ShouldBeSkipped")));
+    assert!(!cmds.iter().any(|c| c.contains("ShouldSkipLt")));
+  }
+
+  #[tokio::test]
+  async fn bug108_verification_success_criteria_executes_diagnostic_predicates() {
+    // Passing verification criteria
+    let (interp_ok, exec_ok) = make_real_interpreter(
+      MockExecutor::new(vec![
+        // Step 1
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "ok".into(),
+          stderr: String::new(),
+        }),
+        // Criterion 1: CHECK_SERVICE status 'WinDefend' == 'running'
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "running".into(),
+          stderr: String::new(),
+        }),
+        // Criterion 2: CHECK_PROCESS running 'MsMpEng.exe' == true
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "MsMpEng.exe 1234".into(),
+          stderr: String::new(),
+        }),
+      ]),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+    let mut ok_plan = simple_plan(vec![step(1, "RESTART_SERVICE 'WinDefend'")]);
+    ok_plan.verify_criteria = vec![
+      "CHECK_SERVICE status 'WinDefend' == 'running'".into(),
+      "CHECK_PROCESS running 'MsMpEng.exe' == true".into(),
+    ];
+    let ok_res = interp_ok.execute(&ok_plan).await;
+    assert!(ok_res.success);
+    assert_eq!(exec_ok.get_call_count(), 3);
+
+    // Failing verification criterion even with exit_code == 0
+    let (interp_fail, _) = make_real_interpreter(
+      MockExecutor::new(vec![
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "ok".into(),
+          stderr: String::new(),
+        }),
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "stopped".into(),
+          stderr: String::new(),
+        }),
+      ]),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+    let mut fail_plan = simple_plan(vec![step(1, "RESTART_SERVICE 'WinDefend'")]);
+    fail_plan.verify_criteria = vec!["CHECK_SERVICE status 'WinDefend' == 'running'".into()];
+    let fail_res = interp_fail.execute(&fail_plan).await;
+    assert!(!fail_res.success);
+    assert_eq!(fail_res.error.as_deref(), Some("verification failed"));
+  }
+
+  #[tokio::test]
+  async fn bug108_predicates_fail_closed_on_unrecognized_mutating_missing_and_error_cases() {
+    // 1. Mutating op with predicate in VERIFY must NEVER execute
+    let (interp_mut, exec_mut) = make_real_interpreter(
+      MockExecutor::always_succeed(),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+    let mut_plan = simple_plan(vec![step_with_on_fail(
+      1,
+      "VERIFY DELETE_FILE '/tmp/evil' == 'ok'",
+      "ABORT",
+    )]);
+    let mut_res = interp_mut.execute(&mut_plan).await;
+    assert!(!mut_res.success);
+    assert_eq!(exec_mut.get_call_count(), 0);
+
+    // 2. Unrecognized op in IF fails closed without executing
+    let (interp_unk, exec_unk) = make_real_interpreter(
+      MockExecutor::always_succeed(),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+    let unk_plan = simple_plan(vec![
+      step(1, "IF BOGUS_OP foo == 'bar'"),
+      step(2, "FLUSH_DNS"),
+      step(3, "END_IF"),
+    ]);
+    let unk_res = interp_unk.execute(&unk_plan).await;
+    assert!(unk_res.success);
+    assert_eq!(exec_unk.get_call_count(), 0);
+    assert_eq!(unk_res.steps_skipped, 3);
+
+    // 3. Executor error fails closed even for `!=` and `== false`
+    let (interp_err, _) = make_real_interpreter(
+      MockExecutor::new(vec![Err(InterpreterError::Execution(
+        "spawn failed".into(),
+      ))]),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+    let err_plan = simple_plan(vec![step_with_on_fail(
+      1,
+      "VERIFY CHECK_SERVICE status 'WinDefend' != 'stopped'",
+      "ABORT",
+    )]);
+    let err_res = interp_err.execute(&err_plan).await;
+    assert!(!err_res.success);
+
+    // 4. Empty / non-numeric output fails closed on numeric `< 10`
+    let (interp_nan, _) = make_real_interpreter(
+      MockExecutor::new(vec![Ok(CommandResult {
+        exit_code: 0,
+        stdout: String::new(),
+        stderr: String::new(),
+      })]),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+    let nan_plan = simple_plan(vec![step_with_on_fail(
+      1,
+      "VERIFY CHECK_DISK space / < 10",
+      "ABORT",
+    )]);
+    let nan_res = interp_nan.execute(&nan_plan).await;
+    assert!(!nan_res.success);
+
+    // 5. Variable & simple literal comparisons still work; unset $var fails closed for `!=`
+    let (interp_var, _) = make_real_interpreter(
+      MockExecutor::new(vec![Ok(CommandResult {
+        exit_code: 0,
+        stdout: "15".into(),
+        stderr: String::new(),
+      })]),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+    let var_plan = simple_plan(vec![
+      step(1, "GET_OS_VERSION → $ver"),
+      step(2, "IF $ver >= 10"),
+      step(3, "IF 'ok' == 'ok'"),
+      step(4, "LOG matched"),
+      step(5, "END_IF"),
+      step(6, "END_IF"),
+      step(7, "IF $missing != 'stopped'"),
+      step(8, "LOG should_skip"),
+      step(9, "END_IF"),
+    ]);
+    let var_res = interp_var.execute(&var_plan).await;
+    assert!(var_res.success);
+    assert_eq!(var_res.steps_completed, 6);
+    assert_eq!(var_res.steps_skipped, 3);
+  }
+
+  #[tokio::test]
+  async fn bug108_check_dns_empty_exit_zero_and_check_disk_real_df_table_fail_closed() {
+    // 1. `dig +short bad.example` exits 0 with empty stdout -> MUST fail VERIFY and trigger ROLLBACK
+    let (interp_dns, exec_dns) = make_real_interpreter(
+      MockExecutor::new(vec![
+        // CHECK_DNS resolves 'bad.example' -> exit 0, empty stdout (NXDOMAIN)
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: String::new(),
+          stderr: String::new(),
+        }),
+        // Rollback FLUSH_DNS
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "ok".into(),
+          stderr: String::new(),
+        }),
+      ]),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+    let mut dns_plan = simple_plan(vec![step_with_on_fail(
+      1,
+      "VERIFY CHECK_DNS resolves 'bad.example' == true ON_FAIL ROLLBACK",
+      "ROLLBACK",
+    )]);
+    dns_plan.rollback_steps = vec![step(1, "FLUSH_DNS")];
+    let dns_res = interp_dns.execute(&dns_plan).await;
+    assert!(
+      !dns_res.success,
+      "empty dig +short stdout with exit 0 must not pass CHECK_DNS == true"
+    );
+    assert!(dns_res.rollback_performed);
+    assert_eq!(
+      exec_dns.get_commands(),
+      vec!["check_dns bad.example", "flush_dns "]
+    );
+
+    // 2. Real multi-line `df -g /` table: 2 GiB free fails `CHECK_DISK space / 50 == true` and rolls back
+    let df_low = "Filesystem     1G-blocks Used Available Capacity iused ifree %iused  Mounted on\n\
+                  /dev/disk3s1s1       460  458         2    99%    404k  2.2G    0%   /";
+    let (interp_low, exec_low) = make_real_interpreter(
+      MockExecutor::new(vec![
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: df_low.into(),
+          stderr: String::new(),
+        }),
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "ok".into(),
+          stderr: String::new(),
+        }),
+      ]),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+    let mut low_plan = simple_plan(vec![step_with_on_fail(
+      1,
+      "VERIFY CHECK_DISK space / 50 == true ON_FAIL ROLLBACK",
+      "ROLLBACK",
+    )]);
+    low_plan.rollback_steps = vec![step(1, "FLUSH_DNS")];
+    let low_res = interp_low.execute(&low_plan).await;
+    assert!(!low_res.success);
+    assert!(low_res.rollback_performed);
+    assert_eq!(exec_low.get_commands(), vec!["check_disk /", "flush_dns "]);
+
+    // 3. Real multi-line `df -g /` table: 215 GiB free passes `CHECK_DISK space / 50 == true` and `> 100`
+    let df_high = "Filesystem     1G-blocks Used Available Capacity iused ifree %iused  Mounted on\n\
+                   /dev/disk3s1s1       460   10       215     5%    404k  2.2G    0%   /";
+    let (interp_high, _) = make_real_interpreter(
+      MockExecutor::new(vec![
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: df_high.into(),
+          stderr: String::new(),
+        }),
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: df_high.into(),
+          stderr: String::new(),
+        }),
+      ]),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+    let high_plan = simple_plan(vec![
+      step_with_on_fail(
+        1,
+        "VERIFY CHECK_DISK space / 50 == true ON_FAIL ABORT",
+        "ABORT",
+      ),
+      step_with_on_fail(2, "VERIFY CHECK_DISK space / > 100 ON_FAIL ABORT", "ABORT"),
+    ]);
+    let high_res = interp_high.execute(&high_plan).await;
+    assert!(high_res.success, "error: {:?}", high_res.error);
+  }
+
+  #[tokio::test]
+  async fn bug108_bare_check_dns_empty_exit_zero_fails_closed_and_rolls_back() {
+    let (interp, exec) = make_real_interpreter(
+      MockExecutor::new(vec![
+        // Bare `VERIFY CHECK_DNS resolves 'bad.example'` -> dig +short exit 0 + empty stdout
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: String::new(),
+          stderr: String::new(),
+        }),
+        // Rollback FLUSH_DNS
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "ok".into(),
+          stderr: String::new(),
+        }),
+      ]),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+    let mut plan = simple_plan(vec![step_with_on_fail(
+      1,
+      "VERIFY CHECK_DNS resolves 'bad.example' ON_FAIL ROLLBACK",
+      "ROLLBACK",
+    )]);
+    plan.rollback_steps = vec![step(1, "FLUSH_DNS")];
+
+    let res = interp.execute(&plan).await;
+    assert!(
+      !res.success,
+      "bare VERIFY CHECK_DNS with empty exit-0 stdout must fail closed"
+    );
+    assert!(res.rollback_performed);
+    assert_eq!(
+      exec.get_commands(),
+      vec!["check_dns bad.example", "flush_dns "]
+    );
+  }
+
+  #[tokio::test]
+  async fn from_raw_parses_and_executes_pre_flight_with_if_and_continue() {
+    let raw = serde_json::json!({
+      "package_id": "com.test.preflight",
+      "execution": {
+        "pre_flight": [
+          { "step": 1, "op": "IF CHECK_FILE exists '/tmp/nonexistent-preflight.conf'", "on_fail": "CONTINUE" },
+          { "step": 2, "op": "LOG 'inside-if'", "on_fail": "CONTINUE" },
+          { "step": 3, "op": "END_IF", "on_fail": "CONTINUE" },
+          { "step": 4, "op": "READ_REGISTRY 'HKLM\\SOFTWARE\\JustFixIt\\Test' → $prev_reg_1", "on_fail": "CONTINUE" }
+        ],
+        "steps": [
+          { "step": 1, "op": "FLUSH_DNS", "on_fail": "ROLLBACK" }
+        ]
+      },
+      "rollback": { "steps": [{ "step": 1, "op": "LOG 'rollback'", "on_fail": "LOG_WARNING" }] }
+    });
+    let plan = JfxExecutionPlan::from_raw(&raw).expect("valid plan");
+    assert_eq!(plan.pre_flight.len(), 4);
+
+    let (interp, exec) = make_real_interpreter(
+      MockExecutor::new(vec![
+        // step 1 IF CHECK_FILE -> missing (exit 1) -> skips LOG inside IF
+        Ok(CommandResult {
+          exit_code: 1,
+          stdout: String::new(),
+          stderr: String::new(),
+        }),
+        // step 4 READ_REGISTRY missing (exit 1) -> allowed because on_fail: CONTINUE
+        Ok(CommandResult {
+          exit_code: 1,
+          stdout: String::new(),
+          stderr: "not found".into(),
+        }),
+        // main step 1 FLUSH_DNS
+        Ok(CommandResult {
+          exit_code: 0,
+          stdout: "ok".into(),
+          stderr: String::new(),
+        }),
+      ]),
+      MockSafety::allow_all(),
+      default_config(),
+    );
+
+    let res = interp.execute(&plan).await;
+    assert!(res.success, "error: {:?}", res.error);
+    assert_eq!(res.steps_completed, 1);
+    assert!(exec.get_commands().iter().any(|c| c.contains("flush_dns")));
+
+    // Malformed or step-less object entries in execution.pre_flight must fail closed.
+    let malformed_pf = serde_json::json!({
+      "package_id": "com.test.bad-preflight",
+      "execution": {
+        "pre_flight": [{ "op": "LOG 'missing-step-number'" }],
+        "steps": [{ "step": 1, "op": "FLUSH_DNS", "on_fail": "ROLLBACK" }]
+      }
+    });
+    assert!(
+      JfxExecutionPlan::from_raw(&malformed_pf).is_err(),
+      "pre_flight object missing required step field must fail closed"
+    );
+  }
+
+  struct RealWindowsTranslator;
+  impl PlatformTranslator for RealWindowsTranslator {
+    fn translate(&self, op: &JfxOperation) -> Result<PlatformCommand, InterpreterError> {
+      crate::platform::PlatformTranslator::translate(
+        &crate::platform::windows::WindowsTranslator,
+        op,
+      )
+      .map_err(|e| InterpreterError::Translate(e.to_string()))
+    }
+    fn platform_name(&self) -> &'static str {
+      "windows"
+    }
+  }
+
+  #[tokio::test]
+  async fn test_rollback_honors_if_guards_and_windows_read_set_registry_value_roundtrip() {
+    let executor = Arc::new(MockExecutor::new(vec![
+      // 1. pre_flight READ_REGISTRY without /v fails (value target, not subkey)
+      Ok(CommandResult {
+        exit_code: 1,
+        stdout: String::new(),
+        stderr: "ERROR: unable to find registry key or value".into(),
+      }),
+      // 2. fallback READ_REGISTRY with /v returns formatted reg.exe output with spaces
+      Ok(CommandResult {
+        exit_code: 0,
+        stdout:
+          "HKEY_CURRENT_USER\\Software\\TestApp\r\n    InstallRoot    REG_SZ    Program Files\r\n"
+            .into(),
+        stderr: String::new(),
+      }),
+      // 3. main step FLUSH_DNS fails to trigger rollback
+      Ok(CommandResult {
+        exit_code: 1,
+        stdout: String::new(),
+        stderr: "forced failure".into(),
+      }),
+      // 4. rollback IF CHECK_FILE -> missing (exit 1) -> must skip RESTORE_FILE
+      Ok(CommandResult {
+        exit_code: 1,
+        stdout: String::new(),
+        stderr: "missing".into(),
+      }),
+      // 5. rollback SET_REGISTRY restores captured "Program Files" value
+      Ok(CommandResult {
+        exit_code: 0,
+        stdout: "The operation completed successfully.".into(),
+        stderr: String::new(),
+      }),
+    ]));
+
+    let interpreter = JfxInterpreter::new(
+      Box::new(RealParser),
+      Box::new(RealWindowsTranslator),
+      Box::new(MockExecutorWrapper(Arc::clone(&executor))),
+      Box::new(MockSafety::allow_all()),
+      default_config(),
+    );
+
+    let raw = serde_json::json!({
+      "package_id": "com.test.rollback-if-registry",
+      "execution": {
+        "pre_flight": [
+          {
+            "step": 1,
+            "op": "READ_REGISTRY 'HKCU\\Software\\TestApp\\InstallRoot' → $prev_reg_1",
+            "on_fail": "CONTINUE"
+          }
+        ],
+        "steps": [
+          { "step": 1, "op": "FLUSH_DNS", "on_fail": "ROLLBACK" }
+        ]
+      },
+      "rollback": {
+        "supported": true,
+        "steps": [
+          { "step": 1, "op": "IF CHECK_FILE exists 'C:\\Temp\\demo.cfg.bak'" },
+          { "step": 2, "op": "RESTORE_FILE 'C:\\Temp\\demo.cfg' 'C:\\Temp\\demo.cfg.bak'" },
+          { "step": 3, "op": "END_IF" },
+          { "step": 4, "op": "IF $prev_reg_1" },
+          { "step": 5, "op": "SET_REGISTRY 'HKCU\\Software\\TestApp' 'InstallRoot' '$prev_reg_1'" },
+          { "step": 6, "op": "END_IF" },
+          { "step": 7, "op": "IF $unset_reg" },
+          { "step": 8, "op": "DELETE_FILE 'C:\\Temp\\demo.cfg'" },
+          { "step": 9, "op": "END_IF" }
+        ]
+      }
+    });
+    let plan = JfxExecutionPlan::from_raw(&raw).expect("valid plan");
+    let res = interpreter.execute(&plan).await;
+    assert!(!res.success);
+    assert!(res.rollback_performed);
+
+    let cmds = executor.get_commands();
+    assert!(
+      cmds
+        .iter()
+        .any(|c| c == "reg.exe query HKCU\\Software\\TestApp /v InstallRoot"),
+      "expected fallback reg.exe /v query, got {cmds:?}"
+    );
+    assert!(
+      cmds
+        .iter()
+        .any(|c| c == "reg.exe add HKCU\\Software\\TestApp /v InstallRoot /d Program Files /f"),
+      "expected rollback SET_REGISTRY restoring 'Program Files', got {cmds:?}"
+    );
+    assert!(
+      !cmds
+        .iter()
+        .any(|c| c.contains("restore-file") || c.contains("del ")),
+      "false IF rollback blocks must be skipped, got {cmds:?}"
+    );
   }
 }

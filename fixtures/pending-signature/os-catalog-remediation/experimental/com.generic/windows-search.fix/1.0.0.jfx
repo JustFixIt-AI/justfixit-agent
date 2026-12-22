@@ -1,0 +1,124 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.windows-search.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Broken Start Menu & File Search",
+    "description": "Enables and restarts the Windows Search indexing service (WSearch) to resolve blank Start Menu search results, infinite search spinners, and missing files in File Explorer search.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "search",
+      "start-menu",
+      "indexer",
+      "wsearch",
+      "explorer",
+      "windows-search"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_SERVICE status 'WSearch' == 'stopped'"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Starting Windows Search indexing service reset'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "ENABLE_SERVICE 'WSearch'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "STOP_SERVICE 'WSearch'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "START_SERVICE 'WSearch'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "VERIFY CHECK_SERVICE status 'WSearch' == 'running' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Windows Search service restarted successfully'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'WSearch' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Windows Search has been reset. Try searching from the Start Menu now.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'WSearch'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete - Windows Search service started'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'WSearch' == 'running'"
+    ],
+    "timeout_minutes": 3,
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_SERVICE status 'WSearch' == 'running'",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

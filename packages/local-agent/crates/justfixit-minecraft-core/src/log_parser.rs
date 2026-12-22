@@ -33,11 +33,6 @@ const REFUSAL_SIGNATURES: &[(&str, IssueCategory, &str)] = &[
     IssueCategory::MissingDependency,
     "A mod needs another mod that is not installed, so the loader stopped before the game opened.",
   ),
-  (
-    "ModResolutionException",
-    IssueCategory::MissingDependency,
-    "The loader could not resolve the mod set — usually a missing or wrong-version dependency.",
-  ),
   // Fabric Loader 0.14+ prints the generic header "Incompatible mods found!"
   // for EVERY resolution failure (a missing dependency, a conflict, a wrong
   // Minecraft version). It is not a signature on its own (MR !67 QA Defect C:
@@ -102,6 +97,16 @@ const REFUSAL_SIGNATURES: &[(&str, IssueCategory, &str)] = &[
   ),
 ];
 
+/// Generic exception wrapper printed by Fabric/Forge for many resolution
+/// failures (including duplicates, version mismatches, and corrupt jars).
+/// Only emit `MissingDependency` as a fallback when no specific resolution
+/// issue was already found and the log does not indicate a corrupt JAR.
+const GENERIC_RESOLUTION_FALLBACK: (&str, IssueCategory, &str) = (
+  "ModResolutionException",
+  IssueCategory::MissingDependency,
+  "The loader could not resolve the mod set — usually a missing or wrong-version dependency.",
+);
+
 /// Read the tail of `logs/latest.log`, or `None` when there is no log.
 ///
 /// Returned as text so callers can also expose it as the `game_log` variable
@@ -145,6 +150,29 @@ pub fn analyze_game_log(log: &str) -> Vec<DiagnosticIssue> {
       category: category.clone(),
       description: (*explanation).to_string(),
       affected_mods: extract_mod_names(log, needle),
+    });
+  }
+
+  let has_specific_resolution = seen.iter().any(|c| {
+    matches!(
+      c,
+      IssueCategory::MissingDependency
+        | IssueCategory::VersionIncompatibility
+        | IssueCategory::ModConflict
+        | IssueCategory::MixinConflict
+        | IssueCategory::LoaderMismatch
+    )
+  });
+  let mentions_corrupt_jar = log.contains("zip END header not found")
+    || log.contains("corrupt mod jar")
+    || log.contains("truncated zip");
+  let (fallback_needle, fallback_category, fallback_explanation) = GENERIC_RESOLUTION_FALLBACK;
+  if !has_specific_resolution && !mentions_corrupt_jar && log.contains(fallback_needle) {
+    issues.push(DiagnosticIssue {
+      severity: IssueSeverity::Critical,
+      category: fallback_category,
+      description: fallback_explanation.to_string(),
+      affected_mods: extract_mod_names(log, fallback_needle),
     });
   }
 
@@ -455,5 +483,24 @@ mod tests {
     .unwrap();
     let log = read_latest_log(&root, &fs).expect("must still read");
     assert!(!analyze_game_log(&log).is_empty());
+  }
+
+  #[test]
+  fn generic_mod_resolution_exception_does_not_mask_specific_or_corrupt_jar_errors() {
+    let dup_log = "[main/ERROR]: Duplicate mod sodium:\n[main/ERROR]: ModResolutionException: Duplicate mod id 'sodium'";
+    let dup_issues = analyze_game_log(dup_log);
+    assert_eq!(dup_issues.len(), 1, "{dup_issues:?}");
+    assert_eq!(dup_issues[0].category, IssueCategory::ModConflict);
+
+    let ver_log = "[main/ERROR]: Mod 'iris' (iris) requires minecraft 1.19.2\n[main/ERROR]: ModResolutionException: Incompatible mods found!";
+    let ver_issues = analyze_game_log(ver_log);
+    assert_eq!(ver_issues.len(), 1, "{ver_issues:?}");
+    assert_eq!(
+      ver_issues[0].category,
+      IssueCategory::VersionIncompatibility
+    );
+
+    let corrupt_log = "[main/ERROR]: Failed to load mod file a.jar: zip END header not found\n[main/ERROR]: ModResolutionException: corrupt mod jars rejected";
+    assert_eq!(analyze_game_log(corrupt_log).len(), 0);
   }
 }

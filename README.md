@@ -6,7 +6,7 @@ fix, checks the result and rolls back if needed — plus the Tauri 2 desktop
 app (Svelte 5 UI) that people actually click.
 
 > **Status: source preview.** This repository is a curated snapshot of the
-> JustFixIt source, exported from source commit `a3d3f75e9f04`. Repository
+> JustFixIt source, exported from source commit `f22b9a723b92`. Repository
 > history is not published. There is no public installer built from this
 > repository yet, and the hosted JustFixIt API is not open to community users
 > yet. See [docs/public/RELEASE_STATUS.md](docs/public/RELEASE_STATUS.md).
@@ -97,7 +97,7 @@ flowchart TB
 
 ![JustFixIt.AI Zero-Shell Fix Execution and Safety Lifecycle](docs/public/images/justfixit-zero-shell-lifecycle.jpg)
 
-A fix is a **JFX package**: JSON that lists steps from a fixed vocabulary of 50
+A fix is a **JFX package**: JSON that lists steps from a fixed vocabulary of 52
 typed operations, plus detection rules, rollback and verification. Official
 packages are signed with an Ed25519 key compiled into this agent, and the agent
 refuses to cache or run any package it cannot verify.
@@ -187,9 +187,9 @@ From the code and [RELEASE_STATUS](docs/public/RELEASE_STATUS.md):
   `crates/justfixit-jfx` and `justfixit-agent --fix-file <pkg> --dry-run`) and
   the agent's legacy internal `justfixit_types::JfxPackage` coexist in the
   codebase. New packages and public tooling target JFX 1.0 exclusively.
-- **CI workflows:** per-repository GitHub Actions workflows (Linux, macOS, and
-  Windows builds and tests) are maintained on GitHub outside this source
-  snapshot export.
+- **CI workflows:** the GitHub Actions workflow (Linux, macOS, and Windows
+  builds and tests) is `.github/workflows/ci.yml` in this repository. It is
+  maintained there directly; the source snapshot export does not generate it.
 - **Historical references:** some source comments and test data reference
   historical issue or design-doc identifiers; they carry no private content.
 - The binary files of the export (brand icons, tiny stub Minecraft mod jars,
@@ -332,7 +332,7 @@ cargo vet                                     # if cargo-vet is installed
 
 ### Validating shipped test fixtures (`jfx-validate`)
 
-`fixtures/packages/` contains **35** dev-signed JFX 1.0 test packages signed
+`fixtures/packages/` contains **34** dev-signed JFX 1.0 test packages signed
 with the test-only key in `fixtures/dev-trusted-pubkey.hex` (they intentionally
 do **not** verify under the compiled-in production trust anchor):
 
@@ -342,10 +342,11 @@ cargo run -p justfixit-jfx --bin jfx-validate --locked -- \
 ```
 
 `fixtures/structured/` is a catalog-shaped directory containing `catalog.json`
-(an index manifest skipped automatically by `jfx-validate` directory walks),
-122 standard-vocabulary JFX packages, and 187 Minecraft-vocabulary packages
-(handled by `justfixit-minecraft-core` rather than the generic OS `jfx-validate`
-schema). To preview a single package with the agent binary:
+(an index manifest skipped automatically by `jfx-validate` directory walks)
+and 133 standard-vocabulary OS JFX packages, while `fixtures/minecraft-dsl/`
+contains 187 legacy Minecraft-vocabulary DSL packages (handled by
+`justfixit-minecraft-core` rather than the generic OS `jfx-validate` schema).
+To preview a single package with the agent binary:
 
 ```sh
 ./target/debug/justfixit-agent --fix-file ../../fixtures/packages/com.generic.dns-cache.flush.json \
@@ -392,10 +393,20 @@ zero system mutations. It supports both JFX 1.0 wire packages (such as
 files, validates structure/preflight/dry-run translation, and checks signatures
 against `--trusted-key <hex|file>` (fail-closed when explicitly provided) or
 the compiled-in trust anchor (reporting signature status in the JSON output).
-Without `--dry-run`, `--fix-file` is a developer-only path gated behind
-`--features dev` (release builds refuse live execution and require
+When the signature does not verify, the plan is still printed for inspection,
+but the report says `"signature_verified": false` and `"valid": false`, a
+warning goes to stderr and the exit code is non-zero.
+Without `--dry-run`, `--fix-file` is a developer-only path that runs the
+package for real, re-signed with a throw-away key and with no consent or
+kill-switch checks. Release builds refuse it (they require
 `--execute-signed-package` or the catalog → `load_verified` → gated executor
-flow described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
+flow described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)). In debug
+builds the code is compiled in by the `dev` cargo feature, which Cargo also
+turns on for `target/debug/justfixit-agent` whenever a test target of the
+crate is built (for example `cargo test -p justfixit-agent`), so the binary
+additionally refuses unless `JUSTFIXIT_DEV_ALLOW_UNSIGNED_EXECUTE=1` is set
+and you type the confirmation phrase on an interactive terminal. Only use it
+on a disposable machine or VM.
 
 `--mcp-stdio` runs the native Rust MCP server (`src/mcp/`) over stdin/stdout
 with logs sent strictly to stderr. Like the TypeScript `justfixit-mcp` server,
@@ -415,6 +426,13 @@ template is in `resources/`). Automatic repair is **off** by default
 ./target/debug/justfixit-minecraft fix  --path <instance-dir> --dry-run
 ./target/debug/justfixit-minecraft update --path <instance-dir>     # report only by default
 ```
+
+After a real `fix` run the CLI re-scans the instance. It prints
+`All issues resolved` and exits 0 only when the re-scan no longer reports the
+issues it detected and no fix failed or was skipped. Otherwise it prints
+`NOT FIXED`, `PARTIALLY FIXED` or `NOT CONFIRMED` and exits 1 (2 when a fix
+failed). Issues read from an old crash report stay until the game is launched
+again.
 
 ### The desktop app
 
@@ -457,9 +475,11 @@ None are needed to build or test. All are optional at run time.
 | --- | --- | --- | --- |
 | `JUSTFIXIT_API_URL` (`REPAIR_API_URL` also read for cloud diagnosis) | agent, desktop | Repair API base URL | `https://api.justfixit.ai` |
 | `JUSTFIXIT_API_KEY` (or `REPAIR_API_KEY`) | agent | `jfx_…` key for the API | unset: cloud diagnosis is skipped ("not signed in"), reporters stay off |
-| `JUSTFIXIT_LOCAL_ONLY` | desktop | Zero-egress local-only mode (`1`/`true`/`yes`/`on` — **honored in both debug and release builds**, also persisted as `local_only: true` in `~/.justfixit/settings.json`): disables updater checks, remote bootstrap manifest fetches, remote catalog/config fetches, telemetry, and hosted billing requests | **off** (`false`) |
+| `JUSTFIXIT_LOCAL_ONLY` | agent, desktop | Zero-egress local-only mode (`1`/`true`/`yes`/`on` — **honored in both debug and release builds**, also persisted as `local_only: true` in `~/.justfixit/settings.json`). Desktop: disables updater checks, remote bootstrap manifest fetches, remote catalog/config fetches, telemetry, and hosted billing requests. Agent: disables the catalog sync loop, telemetry export, and cloud Repair API calls from `--mcp-stdio` | **off** (`false`) |
 | `VITE_JUSTFIXIT_COMMUNITY_BUILD` (build time) / `JUSTFIXIT_COMMUNITY_BUILD` | desktop | Community build flag (`1`/`true`): hides hosted billing UI controls in Settings and disables hosted billing HTTP requests | **off** |
-| `JUSTFIXIT_CATALOG_URL` | agent, desktop | Catalog base (or `…/catalog.json`); desktop override is **debug builds only (ignored in release builds)** | last verified manifest's catalog, else the built-in published catalog |
+| `JUSTFIXIT_SELF_HOSTED_CATALOG_URL` | agent, desktop (**debug/test builds only**) | Dev/test self-hosted catalog base URL (or `…/catalog.json`), honored ONLY when paired with `JUSTFIXIT_SELF_HOSTED_PUBLIC_KEY` (permits `https://` or loopback `http://localhost` / `http://127.0.0.1`). **Release builds reject unprivileged `JUSTFIXIT_SELF_HOSTED_*` env overrides fail-closed** — configure paired `self_hosted_catalog_url` + `self_hosted_public_key` in administrator-owned `catalog-policy.json` instead. | unset (uses official catalog or system `catalog-policy.json`) |
+| `JUSTFIXIT_SELF_HOSTED_PUBLIC_KEY` | `justfixit-jfx`, agent, desktop (**debug/test builds only**) | Dev/test pinned 64-hex Ed25519 public key for `JUSTFIXIT_SELF_HOSTED_CATALOG_URL`. Must be paired with `JUSTFIXIT_SELF_HOSTED_CATALOG_URL` (fails closed if set alone or malformed). **Release builds reject unprivileged env trust overrides fail-closed** — use administrator-owned `catalog-policy.json` instead. | unset (uses compiled-in/rotated official anchor or system `catalog-policy.json`) |
+| `JUSTFIXIT_CATALOG_URL` | agent, desktop | Catalog base (or `…/catalog.json`); desktop override is **debug builds only (ignored in release builds)** and official release agents restrict it to official CDN hosts | last verified manifest's catalog, else the built-in published catalog |
 | `JUSTFIXIT_MANIFEST_URL` | desktop | Alternative trusted `https://` bootstrap manifest — **debug builds only (ignored in standard release builds)**; non-promotable `qa-staging-feed` QA builds accept only `https://updates.justfixit.ai/releases/<ver>-test/manifest.json` | official manifest |
 | `JUSTFIXIT_UPDATER_ENDPOINT` | desktop | Alternative trusted `https://` `latest.json` for the shell self-updater — **debug builds only (ignored in release builds)**; updates are still verified against the built-in updater public key | `https://updates.justfixit.ai/latest.json` (from `tauri.conf.json`) |
 | `JUSTFIXIT_AUTO_REPAIR` | agent monitor | Let the monitor repair without a click (`true`/`1`/`yes`) | **off** |
@@ -498,15 +518,17 @@ service or to local-only behaviour):
 | --- | --- |
 | `JUSTFIXIT_API_URL` | Your Repair API base URL (`https://…`). |
 | `JUSTFIXIT_API_KEY` | A key your API accepts. Without it, cloud diagnosis is skipped and the agent works locally. |
-| `JUSTFIXIT_CATALOG_URL` | Your catalog of JFX packages. Packages must be signed by a key the agent trusts (next rows). |
+| System `catalog-policy.json` (`self_hosted_catalog_url` + `self_hosted_public_key`) | **Canonical release self-hosted pin** (root/admin-owned, non-user-writable: `/etc/justfixit/catalog-policy.json` on Linux, `/Library/Application Support/JustFixItPolicy/catalog-policy.json` on macOS, `%ProgramData%\JustFixItPolicy\catalog-policy.json` on Windows). Enforces `https://` with no credentials, isolates Ed25519 + Hybrid PQC v2 keys from official keys, namespaces anti-rollback watermarks per catalog URL, and supports Cloud CE v2 `justfixit-catalog-v2\n` signatures, `sha384:` package digests, `/catalog.json.sig.v2.json` fallback, and `sequence` + `expires_at` checks. |
+| `JUSTFIXIT_SELF_HOSTED_CATALOG_URL` + `JUSTFIXIT_SELF_HOSTED_PUBLIC_KEY` | **Debug/test builds only** dev convenience mirroring the paired `catalog-policy.json` pin (also permits loopback `http://`). Rejected fail-closed in release builds if not matched by administrator-owned `catalog-policy.json`. |
+| `JUSTFIXIT_CATALOG_URL` | Debug/development catalog URL override (ignored in release desktop builds and restricted to official CDN hosts in release agents; use administrator-owned `catalog-policy.json` for self-hosted release deployments). |
 | `JUSTFIXIT_LOCAL_ONLY=1` | Enable zero-egress local-only mode in **both debug and release builds** (skips updater, bootstrap manifest, remote catalog/config, telemetry, and hosted billing requests). |
 | `JUSTFIXIT_UPDATER_ENDPOINT` | **Debug builds only (ignored in release builds).** For release forks, change the updater endpoint and public key in `tauri.conf.json` at build time rather than relying on this env var. |
 | `JUSTFIXIT_TRUSTED_PUBLIC_KEY_HEX` | Run-time trust anchor override for development and testing. For real builds compile your key in with `JUSTFIXIT_BUILD_TRUSTED_KEY_FILE`. |
 | `JUSTFIXIT_MANIFEST_URL` | **Debug builds only (ignored in standard release builds).** For release forks, update `MANIFEST_URL` in `manifest.rs` and the distribution key in `bootstrap.rs` at build time and rebuild the shell. |
 
-The hosted Repair API is optional. Routes the agent uses that the hosted API
-implements include cloud diagnosis (`POST /api/v1/diagnose`) and outcome
-reporting (`/api/v1/outcome`). A few routes the code calls are **not served yet**: scan reports
+The hosted Repair API is optional. Routes the agent uses that both the hosted API and self-hosted Cloud CE
+implement include cloud diagnosis (`POST /api/v1/diagnose`), fix lookup (`GET /api/v1/fix/:id`), and outcome
+reporting (`POST /api/v1/outcome` and `POST /api/v1/outcomes`). A few routes the code calls are **not served yet**: scan reports
 (`/api/v1/scan-reports`), the desktop remote config
 (`/config/desktop.json`; the app falls back to bundled defaults) and the
 retrieval corpus sync default (`/v1/corpus`). Do not rely on them, and expect
@@ -653,8 +675,9 @@ supplying its own token); **encryption, running-app and backup detection**;
 a **snapshot** or file backup; and an append-only **audit log**. After
 execution it watches health and **rolls back** if the score drops.
 
-Official macOS builds are signed and notarized, and Windows builds are
-Authenticode-signed, by the maintainers only. Local builds are unsigned.
+No official installer is published from this repository yet. When official
+builds ship, the macOS builds will be signed and notarized, and the Windows
+builds Authenticode-signed, by the maintainers only. Local builds are unsigned.
 
 ## Contributing
 

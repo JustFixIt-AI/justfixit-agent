@@ -172,7 +172,7 @@ struct OfflineCloudProvider;
 impl CloudDiagnostics for OfflineCloudProvider {
   fn diagnose<'a>(
     &'a self,
-    _symptoms: &'a [String],
+    _symptoms: &'a justfixit_agent::privacy::egress_filter::TransmittableSymptoms,
     _platform: &'a str,
   ) -> Pin<Box<dyn Future<Output = Result<CloudDiagnosis, String>> + Send + 'a>> {
     Box::pin(async { Err("network unreachable: offline mode".to_string()) })
@@ -558,7 +558,7 @@ async fn cloud_is_never_called_when_disabled() {
   impl CloudDiagnostics for PanicCloud {
     fn diagnose<'a>(
       &'a self,
-      _symptoms: &'a [String],
+      _symptoms: &'a justfixit_agent::privacy::egress_filter::TransmittableSymptoms,
       _platform: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<CloudDiagnosis, String>> + Send + 'a>> {
       Box::pin(async { panic!("cloud should never be called in offline mode") })

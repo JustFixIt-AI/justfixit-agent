@@ -1,3 +1,7 @@
+/**
+ * Pure fix-flow helpers, types, batch consent orchestration, and IPC progress
+ * normalization for the desktop diagnosis screen.
+ */
 export type Verification = "passed" | "failed" | "pending";
 
 /** User-selectable or agent-recommended backup scope for fix execution. */
@@ -158,25 +162,208 @@ export function fixSourceLabel(proposal: { source?: unknown; fix_package_id?: un
   return null;
 }
 
-export interface FixAllDriver {
-  problems: Problem[];
-  proposal: unknown;
-  proposeFix(id: string): Promise<void>;
-  approveAndExecute(id: string): Promise<void>;
+/** Human-readable label for a chosen backup scope. */
+export function backupScopeLabel(scope: BackupScope): string {
+  return BACKUP_SCOPE_OPTIONS.find((opt) => opt.value === scope)?.label ?? scope;
 }
 
-export async function runFixAll(
-  driver: FixAllDriver,
+export interface ProposedStep {
+  description: string;
+  command_preview?: string;
+  requires_admin: boolean;
+}
+
+export interface FixProposal {
+  issue_id: string;
+  summary: string;
+  steps: ProposedStep[];
+  risk_level: string;
+  requires_admin: boolean;
+  diagnosis: string;
+  confidence: number;
+  source: string;
+  fix_package_id?: string | null;
+  consent_token: string;
+  backup_recommendation?: BackupRecommendation;
+}
+
+export type BatchCandidateStatus = "ready" | "no_fix" | "failed";
+
+export interface BatchCandidatePlan {
+  problem: Problem;
+  status: BatchCandidateStatus;
+  proposal: FixProposal | null;
+  backupScope: BackupScope;
+  error?: string;
+  /** Explicit opt-in flag; starts false so users review before consenting. */
+  selected: boolean;
+}
+
+export interface BatchFixDriver {
+  problems: Problem[];
+  proposal: FixProposal | null;
+  proposeFix(
+    id: string,
+    options?: { activateCard?: boolean },
+  ): Promise<FixProposal | null | void>;
+  approveAndExecute(
+    id: string,
+    backupScope?: BackupScope,
+    explicitProposal?: FixProposal,
+  ): Promise<void>;
+}
+
+/**
+ * Pre-propose every actionable unfixed problem before opening the batch consent
+ * dialog so each item's package ID, risk level, backup/rollback scope, step
+ * summary, and failure status are known upfront.
+ */
+export async function proposeBatchFixAll(
+  driver: BatchFixDriver,
+  options?: { signal?: AbortSignal },
+): Promise<BatchCandidatePlan[]> {
+  const signal = options?.signal;
+  const candidates = fixAllCandidates(driver.problems);
+  const plans: BatchCandidatePlan[] = [];
+
+  for (const candidate of candidates) {
+    if (signal?.aborted) break;
+
+    let returned: FixProposal | null | void = null;
+    let thrownError: string | null = null;
+    try {
+      returned = await driver.proposeFix(candidate.id, { activateCard: false });
+    } catch (err: unknown) {
+      thrownError = err instanceof Error ? err.message : String(err);
+    }
+
+    if (signal?.aborted) break;
+
+    const current = driver.problems.find((p) => p.id === candidate.id) ?? candidate;
+    if (thrownError) {
+      plans.push({
+        problem: current,
+        status: "failed",
+        proposal: null,
+        backupScope: "targeted_files",
+        error: thrownError,
+        selected: false,
+      });
+      continue;
+    }
+
+    if (!isActionable(current)) {
+      plans.push({
+        problem: current,
+        status: "no_fix",
+        proposal: null,
+        backupScope: "targeted_files",
+        error: noFixReason(current),
+        selected: false,
+      });
+      continue;
+    }
+
+    const proposal =
+      returned && typeof returned === "object" ? returned : driver.proposal;
+    const token =
+      proposal && typeof proposal.consent_token === "string"
+        ? proposal.consent_token.trim()
+        : "";
+    if (current.fix_error || !proposal || !token) {
+      plans.push({
+        problem: current,
+        status: "failed",
+        proposal: null,
+        backupScope: "targeted_files",
+        error: current.fix_error ?? "Could not generate a fix proposal.",
+        selected: false,
+      });
+      continue;
+    }
+
+    plans.push({
+      problem: current,
+      status: "ready",
+      proposal,
+      backupScope: defaultBackupScope(proposal),
+      selected: false,
+    });
+  }
+
+  return plans;
+}
+
+/** Return only ready, user-checked batch items carrying a pre-reviewed consent token. */
+export function selectedBatchPlans(
+  items: readonly BatchCandidatePlan[],
+): BatchCandidatePlan[] {
+  return items.filter(
+    (item) =>
+      item.status === "ready" &&
+      item.selected &&
+      !!item.proposal &&
+      typeof item.proposal.consent_token === "string" &&
+      item.proposal.consent_token.trim().length > 0,
+  );
+}
+
+/**
+ * Execute ONLY the pre-reviewed, user-checked batch items using each item's
+ * pre-issued consent token and chosen backup scope.
+ */
+export async function executeBatchFixAll(
+  driver: BatchFixDriver,
+  items: readonly BatchCandidatePlan[],
   options?: { signal?: AbortSignal },
 ): Promise<void> {
   const signal = options?.signal;
-  for (const { id } of fixAllCandidates(driver.problems)) {
+  for (const item of selectedBatchPlans(items)) {
     if (signal?.aborted) break;
-    await driver.proposeFix(id);
-    if (signal?.aborted) break;
-    const current = driver.problems.find((p) => p.id === id);
-    if (driver.proposal && current && isActionable(current)) {
-      await driver.approveAndExecute(id);
-    }
+    const current = driver.problems.find((p) => p.id === item.problem.id);
+    if (!current || !isActionable(current) || !item.proposal) continue;
+    await driver.approveAndExecute(item.problem.id, item.backupScope, item.proposal);
   }
+}
+
+export interface ParsedFixProgress {
+  stepCurrent: number;
+  stepTotal: number;
+  label?: string;
+  stage?: string;
+}
+
+/**
+ * Parse a `fix:progress` Tauri event payload for `activeProblemId`.
+ * Returns `null` for malformed payloads or events belonging to another problem.
+ * Only reports granular step counts when real positive integers are supplied;
+ * otherwise leaves `stepCurrent` / `stepTotal` at `0` (indeterminate stage).
+ */
+export function parseFixProgressEvent(
+  payload: unknown,
+  activeProblemId: string,
+): ParsedFixProgress | null {
+  if (!payload || typeof payload !== "object") return null;
+  const raw = payload as Fields;
+  if (typeof raw.problem_id !== "string" || raw.problem_id !== activeProblemId) {
+    return null;
+  }
+
+  const total = raw.step_total;
+  const current = raw.step_current;
+  const hasGranularSteps =
+    typeof total === "number" &&
+    Number.isInteger(total) &&
+    total > 0 &&
+    typeof current === "number" &&
+    Number.isInteger(current) &&
+    current >= 0 &&
+    current <= total;
+
+  return {
+    stepCurrent: hasGranularSteps ? current : 0,
+    stepTotal: hasGranularSteps ? total : 0,
+    label: text(raw.label),
+    stage: text(raw.stage),
+  };
 }

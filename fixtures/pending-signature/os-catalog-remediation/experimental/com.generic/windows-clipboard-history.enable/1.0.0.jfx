@@ -1,0 +1,101 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.windows-clipboard-history.enable",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Enable Multi-Item Clipboard History (Win+V)",
+    "description": "Turns on Windows Clipboard History so pressing Win+V lets you view, paste, and pin multiple recently copied text snippets and screenshots instead of losing your previous copy every time you press Ctrl+C.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "other",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "clipboard",
+      "clipboard-history",
+      "win-v",
+      "productivity",
+      "windows-defaults"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Clipboard\\EnableClipboardHistory' == '0'"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Enabling Windows Clipboard History (Win+V)'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Clipboard\\EnableClipboardHistory' 'REG_DWORD' '1'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 2,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Clipboard\\EnableClipboardHistory' == '1' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Clipboard History enabled successfully'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY READ_REGISTRY 'HKCU\\Software\\Microsoft\\Clipboard\\EnableClipboardHistory' == '1' ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Press Win+V anytime to access your Clipboard History.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "SET_REGISTRY 'HKCU\\Software\\Microsoft\\Clipboard\\EnableClipboardHistory' 'REG_DWORD' '0'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete - restored default disabled Clipboard History setting'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Clipboard\\EnableClipboardHistory' == '1'"
+    ],
+    "timeout_minutes": 2,
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Clipboard\\EnableClipboardHistory' == '1'",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

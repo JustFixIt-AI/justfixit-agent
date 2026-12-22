@@ -2,14 +2,16 @@
 //!
 //! Translates JFX operations into Windows-native commands (sc.exe, reg.exe, etc.).
 
+use super::system_tool_policy::validate_set_registry_target_with_value;
 use super::{
   JfxOperation, PlatformCommand, PlatformTranslator, TranslateError, escape_regex_key,
-  is_critical_process, is_critical_service, is_transient_stop_exempt_service,
-  validate_adapter_name, validate_config_key, validate_config_value,
-  validate_delete_registry_target, validate_dns_server, validate_hostname_or_ip,
-  validate_identifier, validate_set_registry_target, validate_system_tool,
+  is_critical_process, is_critical_service, is_forbidden_systemd_target,
+  is_transient_stop_exempt_service, validate_adapter_name, validate_config_key,
+  validate_config_value, validate_delete_registry_target, validate_dns_server,
+  validate_hostname_or_ip, validate_identifier, validate_system_tool,
   validate_system_tool_invocation, validate_windows_browser_path, validate_windows_drive,
-  validate_windows_path_arg, validate_windows_registry_path, validate_windows_registry_token,
+  validate_windows_path_arg, validate_windows_readonly_path_arg, validate_windows_registry_path,
+  validate_windows_registry_token,
 };
 
 /// Windows platform translator.
@@ -26,56 +28,91 @@ impl PlatformTranslator for WindowsTranslator {
     match op {
       // ── Services ──
       JfxOperation::RestartService { name } => {
-        let name = validate_identifier(name, "service name")?;
+        let name_str = crate::policy::validate_service_operand(name)
+          .map_err(TranslateError::InvalidArgument)?;
+        if is_forbidden_systemd_target(&name_str) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "RESTART_SERVICE on forbidden unit/target '{name}' is forbidden"
+          )));
+        }
+        if is_critical_service(&name_str) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "RESTART_SERVICE on critical service '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "sc.exe".into(),
-          args: vec!["stop".into(), name.into()],
+          args: vec!["stop".into(), name_str],
           requires_admin: true,
           description: format!("Restart service {name} (stop phase)"),
         })
       }
       JfxOperation::StartService { name } => {
-        let name = validate_identifier(name, "service name")?;
+        let name_str = crate::policy::validate_service_operand(name)
+          .map_err(TranslateError::InvalidArgument)?;
+        if is_forbidden_systemd_target(&name_str) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "START_SERVICE on forbidden unit/target '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "sc.exe".into(),
-          args: vec!["start".into(), name.into()],
+          args: vec!["start".into(), name_str],
           requires_admin: true,
           description: format!("Start service {name}"),
         })
       }
       JfxOperation::StopService { name } => {
-        let name = validate_identifier(name, "service name")?;
-        if is_critical_service(name) && !is_transient_stop_exempt_service(name) {
+        let name_str = crate::policy::validate_service_operand(name)
+          .map_err(TranslateError::InvalidArgument)?;
+        if is_forbidden_systemd_target(&name_str) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "STOP_SERVICE on forbidden unit/target '{name}' is forbidden"
+          )));
+        }
+        if is_critical_service(&name_str) && !is_transient_stop_exempt_service(&name_str) {
           return Err(TranslateError::InvalidArgument(format!(
             "STOP_SERVICE on critical service '{name}' is forbidden"
           )));
         }
         Ok(PlatformCommand {
           executable: "sc.exe".into(),
-          args: vec!["stop".into(), name.into()],
+          args: vec!["stop".into(), name_str],
           requires_admin: true,
           description: format!("Stop service {name}"),
         })
       }
       JfxOperation::EnableService { name } => {
-        let name = validate_identifier(name, "service name")?;
+        let name_str = crate::policy::validate_service_operand(name)
+          .map_err(TranslateError::InvalidArgument)?;
+        if is_forbidden_systemd_target(&name_str) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "ENABLE_SERVICE on forbidden unit/target '{name}' is forbidden"
+          )));
+        }
         Ok(PlatformCommand {
           executable: "sc.exe".into(),
-          args: vec!["config".into(), name.into(), "start=auto".into()],
+          args: vec!["config".into(), name_str, "start=auto".into()],
           requires_admin: true,
           description: format!("Enable service {name}"),
         })
       }
       JfxOperation::DisableService { name } => {
-        let name = validate_identifier(name, "service name")?;
-        if is_critical_service(name) {
+        let name_str = crate::policy::validate_service_operand(name)
+          .map_err(TranslateError::InvalidArgument)?;
+        if is_forbidden_systemd_target(&name_str) {
+          return Err(TranslateError::InvalidArgument(format!(
+            "DISABLE_SERVICE on forbidden unit/target '{name}' is forbidden"
+          )));
+        }
+        if is_critical_service(&name_str) {
           return Err(TranslateError::InvalidArgument(format!(
             "DISABLE_SERVICE on critical service '{name}' is forbidden"
           )));
         }
         Ok(PlatformCommand {
           executable: "sc.exe".into(),
-          args: vec!["config".into(), name.into(), "start=disabled".into()],
+          args: vec!["config".into(), name_str, "start=disabled".into()],
           requires_admin: true,
           description: format!("Disable service {name}"),
         })
@@ -83,21 +120,23 @@ impl PlatformTranslator for WindowsTranslator {
 
       // ── Process ──
       JfxOperation::KillProcess { name } => {
-        let name = validate_identifier(name, "process name")?;
-        if is_critical_process(name) {
+        let proc_name = crate::policy::validate_process_name(name)
+          .map_err(TranslateError::InvalidArgument)?;
+        if is_critical_process(&proc_name) {
           return Err(TranslateError::InvalidArgument(format!(
             "KILL_PROCESS on critical process '{name}' is forbidden"
           )));
         }
         Ok(PlatformCommand {
           executable: "taskkill.exe".into(),
-          args: vec!["/F".into(), "/IM".into(), name.into()],
+          args: vec!["/F".into(), "/IM".into(), proc_name],
           requires_admin: true,
           description: format!("Kill process {name}"),
         })
       }
       JfxOperation::WaitForProcess { name, timeout_secs } => {
-        let name = validate_identifier(name, "process name")?;
+        let proc_name = crate::policy::validate_process_name(name)
+          .map_err(TranslateError::InvalidArgument)?;
         let timeout = timeout_secs.unwrap_or(60);
         Ok(PlatformCommand {
           executable: "powershell.exe".into(),
@@ -105,22 +144,23 @@ impl PlatformTranslator for WindowsTranslator {
             "-NoProfile".into(),
             "-NonInteractive".into(),
             "-Command".into(),
-            format!("Wait-Process -Name '{name}' -Timeout {timeout}"),
+            format!("Wait-Process -Name '{proc_name}' -Timeout {timeout}"),
           ],
           requires_admin: false,
           description: format!("Wait for process {name} (timeout {timeout}s)"),
         })
       }
       JfxOperation::StopProcess { name } => {
-        let name = validate_identifier(name, "process name")?;
-        if is_critical_process(name) {
+        let proc_name = crate::policy::validate_process_name(name)
+          .map_err(TranslateError::InvalidArgument)?;
+        if is_critical_process(&proc_name) {
           return Err(TranslateError::InvalidArgument(format!(
             "STOP_PROCESS on critical process '{name}' is forbidden"
           )));
         }
         Ok(PlatformCommand {
           executable: "taskkill.exe".into(),
-          args: vec!["/IM".into(), name.into()],
+          args: vec!["/IM".into(), proc_name],
           requires_admin: false,
           description: format!("Stop process {name}"),
         })
@@ -265,10 +305,10 @@ impl PlatformTranslator for WindowsTranslator {
 
       // ── Registry ──
       JfxOperation::SetRegistry { path, key, value } => {
-        validate_set_registry_target(path, key)?;
-        let path = validate_windows_registry_path(path)?;
         let key = validate_windows_registry_token(key, false, "key")?;
         let value = validate_windows_registry_token(value, true, "value")?;
+        validate_set_registry_target_with_value(path, key, value)?;
+        let path = validate_windows_registry_path(path)?;
         Ok(PlatformCommand {
           executable: "reg.exe".into(),
           args: vec![
@@ -359,14 +399,19 @@ impl PlatformTranslator for WindowsTranslator {
       // Pin WinGet install/upgrade/repair to `--exact --source winget --disable-interactivity`
       // so a compromised host with a rogue custom WinGet source or substring match
       // cannot hijack package resolution or hang on interactive prompts.
-      JfxOperation::InstallPackage { name, .. } => {
-        let name = validate_identifier(name, "package name")?;
+      JfxOperation::InstallPackage { name, version } => {
+        let name = crate::policy::validate_package_operand(name)
+          .map_err(TranslateError::InvalidArgument)?;
+        if let Some(ver) = version.as_deref() {
+          crate::policy::validate_package_version_operand(ver)
+            .map_err(TranslateError::InvalidArgument)?;
+        }
         Ok(PlatformCommand {
           executable: "winget.exe".into(),
           args: vec![
             "install".into(),
             "--id".into(),
-            name.into(),
+            name.clone(),
             "--exact".into(),
             "--source".into(),
             "winget".into(),
@@ -379,27 +424,33 @@ impl PlatformTranslator for WindowsTranslator {
         })
       }
       JfxOperation::UninstallPackage { name } => {
-        let name = validate_identifier(name, "package name")?;
+        let name = crate::policy::validate_package_operand(name)
+          .map_err(TranslateError::InvalidArgument)?;
         Ok(PlatformCommand {
           executable: "winget.exe".into(),
           args: vec![
             "uninstall".into(),
             "--id".into(),
-            name.into(),
+            name.clone(),
             "--silent".into(),
           ],
           requires_admin: true,
           description: format!("Uninstall package {name}"),
         })
       }
-      JfxOperation::UpdatePackage { name, .. } => {
-        let name = validate_identifier(name, "package name")?;
+      JfxOperation::UpdatePackage { name, version } => {
+        let name = crate::policy::validate_package_operand(name)
+          .map_err(TranslateError::InvalidArgument)?;
+        if let Some(ver) = version.as_deref() {
+          crate::policy::validate_package_version_operand(ver)
+            .map_err(TranslateError::InvalidArgument)?;
+        }
         Ok(PlatformCommand {
           executable: "winget.exe".into(),
           args: vec![
             "upgrade".into(),
             "--id".into(),
-            name.into(),
+            name.clone(),
             "--exact".into(),
             "--source".into(),
             "winget".into(),
@@ -412,13 +463,14 @@ impl PlatformTranslator for WindowsTranslator {
         })
       }
       JfxOperation::RepairPackage { name } => {
-        let name = validate_identifier(name, "package name")?;
+        let name = crate::policy::validate_package_operand(name)
+          .map_err(TranslateError::InvalidArgument)?;
         Ok(PlatformCommand {
           executable: "winget.exe".into(),
           args: vec![
             "upgrade".into(),
             "--id".into(),
-            name.into(),
+            name.clone(),
             "--exact".into(),
             "--source".into(),
             "winget".into(),
@@ -533,7 +585,7 @@ impl PlatformTranslator for WindowsTranslator {
         })
       }
       JfxOperation::CheckFile { path } => {
-        let path = validate_windows_path_arg(path)?;
+        let path = validate_windows_readonly_path_arg(path)?;
         Ok(PlatformCommand {
           executable: "powershell.exe".into(),
           args: vec![
@@ -591,6 +643,7 @@ impl PlatformTranslator for WindowsTranslator {
         description: format!("Check port {port}"),
       }),
       JfxOperation::ReadFileContent { path } => {
+        super::validate_read_content_path_arg(path)?;
         let path = validate_windows_path_arg(path)?;
         Ok(PlatformCommand {
           executable: "powershell.exe".into(),
@@ -633,7 +686,7 @@ impl PlatformTranslator for WindowsTranslator {
         description: "Get system info".into(),
       }),
       JfxOperation::CheckPermission { path } => {
-        let path = validate_windows_path_arg(path)?;
+        let path = validate_windows_readonly_path_arg(path)?;
         Ok(PlatformCommand {
           executable: "icacls.exe".into(),
           args: vec![path.into()],
@@ -917,13 +970,22 @@ mod tests {
 
   #[test]
   fn delete_registry() {
+    assert!(matches!(
+      t().translate(&JfxOperation::DeleteRegistry {
+        path: "HKLM\\Software\\Test".into(),
+      }),
+      Err(TranslateError::InvalidArgument(_))
+    ));
     let cmd = t()
       .translate(&JfxOperation::DeleteRegistry {
-        path: "HKLM\\Software\\Test".into(),
+        path: "HKLM\\Software\\JustFixItTest\\SubKey".into(),
       })
       .unwrap();
     assert_eq!(cmd.executable, "reg.exe");
-    assert_eq!(cmd.args, ["delete", "HKLM\\Software\\Test", "/f"]);
+    assert_eq!(
+      cmd.args,
+      ["delete", "HKLM\\Software\\JustFixItTest\\SubKey", "/f"]
+    );
   }
 
   #[test]
@@ -1284,12 +1346,18 @@ mod tests {
 
   #[test]
   fn path_with_spaces_windows() {
+    assert!(matches!(
+      t().translate(&JfxOperation::DeleteFile {
+        path: "C:\\Program Files (x86)\\App\\file.txt".into(),
+      }),
+      Err(TranslateError::DeniedPath(_))
+    ));
     let cmd = t()
       .translate(&JfxOperation::DeleteFile {
-        path: "C:\\Program Files (x86)\\App\\file.txt".into(),
+        path: "C:\\Users\\alice\\My Documents\\file.txt".into(),
       })
       .unwrap();
-    assert!(cmd.args[3].contains("C:\\Program Files (x86)\\App\\file.txt"));
+    assert!(cmd.args[3].contains("C:\\Users\\alice\\My Documents\\file.txt"));
   }
 
   // ── Security regressions (#187) ──

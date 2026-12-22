@@ -1,0 +1,170 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.slow-boot.optimize",
+  "version": "1.1.0",
+  "metadata": {
+    "name": "Restore Windows Boot Prefetcher & Clear Startup Caches",
+    "description": "Recovers slow Windows boot times when boot prefetcher tuning is disabled or system temp caches are bloated by clearing regenerable temp and thumbnail caches, enabling verbose boot status logging, restoring Windows Prefetch/Superfetch defaults, and verifying protected OS system binaries via SFC, with full registry rollback.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "performance",
+    "risk_level": "medium",
+    "estimated_time_minutes": 8,
+    "requires_reboot": true,
+    "tags": [
+      "boot",
+      "startup",
+      "slow",
+      "performance",
+      "optimize",
+      "disable",
+      "speed"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\\EnablePrefetcher' == '0'",
+      "CHECK_DISK free 'C:' 10 == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK space C: 1"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: reading PrefetchParameters and VerboseStatus before boot optimization'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters'",
+        "on_fail": "LOG_WARNING",
+        "capture": "prior_prefetch_params"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'SysMain'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Clearing regenerable temporary and thumbnail caches'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CLEAR_THUMBNAIL_CACHE",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Phase 2: Enabling verbose boot status logging and restoring default Prefetch/Superfetch settings'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "SET_REGISTRY 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\VerboseStatus' 'REG_DWORD' '1'",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 6,
+        "op": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\\EnablePrefetcher' 'REG_DWORD' '3'",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 7,
+        "op": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\\EnableSuperfetch' 'REG_DWORD' '3'",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Phase 3: Verifying protected Windows system binaries via SFC'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 9,
+        "op": "RUN_SYSTEM_TOOL 'sfc' '/scannow'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 10,
+        "op": "VERIFY READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\\EnablePrefetcher' == '3' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 11,
+        "op": "LOG 'Windows boot prefetcher and cache optimization completed. Reboot to measure boot improvement.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\\EnablePrefetcher' == '3' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY READ_REGISTRY 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\VerboseStatus' == '1' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "DELETE_REGISTRY 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\VerboseStatus'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\\EnablePrefetcher' 'REG_DWORD' '0'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "SET_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\\EnableSuperfetch' 'REG_DWORD' '0'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Rollback complete: removed VerboseStatus override and reverted PrefetchParameters changes'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\\EnablePrefetcher' == '3'",
+      "READ_REGISTRY 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\VerboseStatus' == '1'"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters\\EnablePrefetcher' == '3'",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "READ_REGISTRY 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\VerboseStatus' == '1'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 15
+  }
+}

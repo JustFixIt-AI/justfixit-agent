@@ -1,37 +1,26 @@
+/**
+ * Reactive diagnosis, proposal, and fix-execution store backed by Tauri IPC.
+ *
+ * Execution progress is driven strictly by real `fix:progress` Tauri events
+ * (falling back to an honest indeterminate active stage when granular step
+ * events are not emitted by the backend).
+ */
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   approveArgs,
   isActionable,
+  parseFixProgressEvent,
   proposalIsActionable,
   proposeArgs,
   withExecutionResult,
   withNoFix,
-  type BackupRecommendation,
   type BackupScope,
+  type FixProposal,
   type Problem,
 } from "../fixflow";
 
 type DiagState = "idle" | "diagnosing" | "results" | "executing" | "done" | "error";
-
-interface ProposedStep {
-  description: string;
-  command_preview?: string;
-  requires_admin: boolean;
-}
-
-interface Proposal {
-  issue_id: string;
-  summary: string;
-  steps: ProposedStep[];
-  risk_level: string;
-  requires_admin: boolean;
-  diagnosis: string;
-  confidence: number;
-  source: string;
-  fix_package_id?: string | null;
-  consent_token: string;
-  backup_recommendation?: BackupRecommendation;
-}
 
 interface ExecutionResult {
   outcome: string;
@@ -47,27 +36,27 @@ export class DiagnosisStore {
   executionResult = $state<ExecutionResult | null>(null);
   currentFixId = $state<string | null>(null);
   error = $state<string | null>(null);
-  proposal = $state<Proposal | null>(null);
+  proposal = $state<FixProposal | null>(null);
   proposalLoading = $state(false);
 
-  // Step progress for fix execution
+  // Real IPC step progress for fix execution (0/0 = indeterminate stage)
   executionStepCurrent = $state(0);
   executionStepTotal = $state(0);
   executionStepLabel = $state("");
+  executionStage = $state("");
 
-  private stepTimers: ReturnType<typeof setTimeout>[] = [];
   private scanSeq = 0;
 
-  private clearStepTimers() {
-    for (const timer of this.stepTimers) {
-      clearTimeout(timer);
-    }
-    this.stepTimers = [];
+  private clearExecutionProgress() {
+    this.executionStepCurrent = 0;
+    this.executionStepTotal = 0;
+    this.executionStepLabel = "";
+    this.executionStage = "";
   }
 
   async startDiagnosis() {
     const seq = ++this.scanSeq;
-    this.clearStepTimers();
+    this.clearExecutionProgress();
     this.state = "diagnosing";
     this.error = null;
     this.problems = [];
@@ -96,7 +85,7 @@ export class DiagnosisStore {
 
   async startCategoryScan(category: string) {
     const seq = ++this.scanSeq;
-    this.clearStepTimers();
+    this.clearExecutionProgress();
     this.state = "diagnosing";
     this.error = null;
     this.problems = [];
@@ -123,13 +112,21 @@ export class DiagnosisStore {
     }
   }
 
-  async proposeFix(problemId: string) {
+  async proposeFix(
+    problemId: string,
+    options?: { activateCard?: boolean },
+  ): Promise<FixProposal | null> {
     const problem = this.problems.find(p => p.id === problemId);
-    if (!problem) return;
+    if (!problem) return null;
 
-    this.proposalLoading = true;
-    this.currentFixId = problemId;
-    this.proposal = null;
+    const activateCard = options?.activateCard ?? true;
+    const seq = this.scanSeq;
+
+    if (activateCard) {
+      this.proposalLoading = true;
+      this.currentFixId = problemId;
+      this.proposal = null;
+    }
     // Clear prior card error immediately so retrying shows the loading spinner
     // and prevents duplicate clicks.
     const startIdx = this.problems.findIndex(p => p.id === problemId);
@@ -139,21 +136,33 @@ export class DiagnosisStore {
 
     try {
       const resp: unknown = await invoke("propose_fix", proposeArgs(problem));
-      if (this.currentFixId !== problemId) return;
+      if (activateCard ? this.currentFixId !== problemId : seq !== this.scanSeq) {
+        return null;
+      }
       const result = ((resp as Record<string, unknown>)?.result ?? resp) as Record<string, unknown>;
       if (proposalIsActionable(result)) {
-        this.proposal = result as unknown as Proposal;
-      } else {
-        const idx = this.problems.findIndex(p => p.id === problemId);
-        if (idx >= 0) this.problems[idx] = withNoFix(this.problems[idx], result);
+        const proposed = result as unknown as FixProposal;
+        if (activateCard) {
+          this.proposal = proposed;
+        }
+        return proposed;
+      }
+      const idx = this.problems.findIndex(p => p.id === problemId);
+      if (idx >= 0) this.problems[idx] = withNoFix(this.problems[idx], result);
+      if (activateCard) {
         this.currentFixId = null;
       }
+      return null;
     } catch (e: unknown) {
-      if (this.currentFixId !== problemId) return;
-      this.proposal = null;
-      this.currentFixId = null;
+      if (activateCard ? this.currentFixId !== problemId : seq !== this.scanSeq) {
+        return null;
+      }
       const msg = String(e);
-      this.error = `Proposal failed: ${msg}`;
+      if (activateCard) {
+        this.proposal = null;
+        this.currentFixId = null;
+        this.error = `Proposal failed: ${msg}`;
+      }
       const idx = this.problems.findIndex(p => p.id === problemId);
       if (idx >= 0) {
         this.problems[idx] = {
@@ -161,52 +170,57 @@ export class DiagnosisStore {
           fix_error: msg,
         };
       }
+      return null;
     } finally {
-      if (this.currentFixId === problemId || this.currentFixId === null) {
+      if (activateCard && (this.currentFixId === problemId || this.currentFixId === null)) {
         this.proposalLoading = false;
       }
     }
   }
 
-  async approveAndExecute(problemId: string, backupScope?: BackupScope) {
+  async approveAndExecute(
+    problemId: string,
+    backupScope?: BackupScope,
+    explicitProposal?: FixProposal,
+  ) {
     const problem = this.problems.find(p => p.id === problemId);
-    if (!problem || !this.proposal || !isActionable(problem)) return;
+    const activeProposal = explicitProposal ?? this.proposal;
+    if (!problem || !activeProposal || !isActionable(problem) || !activeProposal.consent_token) {
+      return;
+    }
 
-    this.clearStepTimers();
+    this.clearExecutionProgress();
     this.state = "executing";
     this.executionResult = null;
+    this.executionStage = "running";
+    this.executionStepLabel = "Applying approved fix and verifying...";
 
-    // Pre-populate step progress from the proposal
-    if (this.proposal) {
-      this.executionStepTotal = this.proposal.steps.length;
-      this.executionStepCurrent = 1;
-      this.executionStepLabel = this.proposal.steps[0]?.description ?? "Preparing...";
-
-      // Simulate step progression for multi-step fixes
-      if (this.proposal.steps.length > 1) {
-        const stepDuration = 3000;
-        for (let i = 1; i < this.proposal.steps.length; i++) {
-          const step = this.proposal.steps[i];
-          this.stepTimers.push(setTimeout(() => {
-            if (this.state === "executing") {
-              this.executionStepCurrent = i + 1;
-              this.executionStepLabel = step.description;
-            }
-          }, stepDuration * i));
+    let disposed = false;
+    let unlistenProgress: (() => void) | null = null;
+    try {
+      unlistenProgress = await listen("fix:progress", (event) => {
+        if (disposed || this.state !== "executing") return;
+        const parsed = parseFixProgressEvent(event?.payload, problemId);
+        if (!parsed) return;
+        if (parsed.stepTotal > 0) {
+          this.executionStepCurrent = parsed.stepCurrent;
+          this.executionStepTotal = parsed.stepTotal;
         }
-      }
-    } else {
-      this.executionStepTotal = 3;
-      this.executionStepCurrent = 1;
-      this.executionStepLabel = "Creating safety backup...";
-      this.stepTimers.push(setTimeout(() => { if (this.state === "executing") { this.executionStepCurrent = 2; this.executionStepLabel = "Applying fix..."; } }, 2000));
-      this.stepTimers.push(setTimeout(() => { if (this.state === "executing") { this.executionStepCurrent = 3; this.executionStepLabel = "Verifying results..."; } }, 5000));
+        if (parsed.label) {
+          this.executionStepLabel = parsed.label;
+        }
+        if (parsed.stage) {
+          this.executionStage = parsed.stage;
+        }
+      });
+    } catch {
+      // Environments without Tauri event bridge remain on honest indeterminate stage.
     }
 
     try {
       const resp: unknown = await invoke(
         "approve_and_execute_fix",
-        approveArgs(problem, this.proposal.consent_token, backupScope),
+        approveArgs(problem, activeProposal.consent_token, backupScope),
       );
       const result = (resp as Record<string, unknown>)?.result ?? resp;
       const r = result as Record<string, unknown>;
@@ -219,6 +233,9 @@ export class DiagnosisStore {
       const idx = this.problems.findIndex(p => p.id === problemId);
       if (idx >= 0) this.problems[idx] = withExecutionResult(this.problems[idx], r);
       this.proposal = null;
+      if (this.currentFixId === problemId) {
+        this.currentFixId = null;
+      }
       this.state = "results";
     } catch (e: unknown) {
       const idx = this.problems.findIndex(p => p.id === problemId);
@@ -230,9 +247,14 @@ export class DiagnosisStore {
         };
       }
       this.proposal = null;
+      if (this.currentFixId === problemId) {
+        this.currentFixId = null;
+      }
       this.state = "results";
     } finally {
-      this.clearStepTimers();
+      disposed = true;
+      unlistenProgress?.();
+      this.clearExecutionProgress();
     }
   }
 
@@ -295,7 +317,7 @@ export class DiagnosisStore {
 
   reset() {
     this.scanSeq++;
-    this.clearStepTimers();
+    this.clearExecutionProgress();
     this.state = "idle";
     this.problems = [];
     this.diagnosticId = "";

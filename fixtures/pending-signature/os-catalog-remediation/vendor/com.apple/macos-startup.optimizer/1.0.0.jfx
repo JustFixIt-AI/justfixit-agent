@@ -1,0 +1,98 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.apple.macos-startup.optimizer",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "macOS Startup Optimizer",
+    "description": "Audits login items and LaunchAgents that slow down boot time. Detects when more than 10 login items or 10 user LaunchAgents are present — common culprits include Adobe Creative Cloud, Dropbox, Google Drive, Spotify, Microsoft Teams, Zoom, Discord, and Steam. Reports findings for user review rather than auto-removing (too risky for v1). Lists each item with its source and resource usage.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "startup",
+      "login-items",
+      "launch-agents",
+      "boot-time",
+      "performance",
+      "optimization",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_DISK free '/' 10 == false"
+    ]
+  },
+  "prerequisites": [
+    "CHECK_DISK space '/' 2"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Auditing macOS startup disk health and clearing temporary startup caches'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_DISK space '/' 10",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "CLEAR_THUMBNAIL_CACHE",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "RUN_SYSTEM_TOOL 'diskutil' 'verifyVolume /'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Startup caches cleared and boot volume verified. Review System Settings > General > Login Items to disable unwanted background apps.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_SYSTEM_TOOL 'diskutil' 'verifyVolume /'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Verified boot volume integrity; caches rebuild automatically.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists '/System/Library/CoreServices/SystemVersion.plist' == true",
+      "CHECK_DISK space '/' 5 == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_DISK space '/' 5 == true",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

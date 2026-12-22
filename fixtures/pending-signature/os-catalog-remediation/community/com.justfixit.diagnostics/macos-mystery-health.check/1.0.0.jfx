@@ -1,0 +1,121 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.diagnostics.macos-mystery-health.check",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "macOS 'What's Wrong Now?' Disk, Security, Update & Memory Health Check",
+    "description": "One-click comprehensive macOS triage when something feels off: verifies boot volume filesystem health (diskutil verifyVolume), audits Gatekeeper and FileVault status, lists pending Apple security updates, checks Spotlight status, and reclaims inactive memory pressure.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "software-repair",
+    "risk_level": "low",
+    "estimated_time_minutes": 5,
+    "requires_reboot": false,
+    "tags": [
+      "whats-wrong",
+      "macos",
+      "diagnostics",
+      "diskutil",
+      "health-check",
+      "memory"
+    ],
+    "tier": "community",
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_DISK free '/' 10 == false",
+      "CHECK_PROCESS running 'mds' == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Running one-click macOS health, disk, security, and update diagnostics'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'diskutil' 'verifyVolume /'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 180
+      },
+      {
+        "step": 3,
+        "op": "RUN_SYSTEM_TOOL 'spctl' '--status'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "RUN_SYSTEM_TOOL 'fdesetup' 'status'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "RUN_SYSTEM_TOOL 'mdutil' '-s /'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "op": "RUN_SYSTEM_TOOL 'softwareupdate' '--list'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 7,
+        "op": "RUN_SYSTEM_TOOL 'purge'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 8,
+        "op": "LOG 'macOS health diagnostic pass completed.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_SYSTEM_TOOL 'purge'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "LOG 'macOS health check is non-destructive and read-only aside from reclaiming inactive cache memory.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS running 'mds' == true",
+      "CHECK_FILE exists '/System/Library/CoreServices/SystemVersion.plist' == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS running 'mds' == true",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE exists '/System/Library/CoreServices/SystemVersion.plist' == true",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

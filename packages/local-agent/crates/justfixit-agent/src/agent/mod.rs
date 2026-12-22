@@ -362,9 +362,9 @@ fn select_dry_run_translator(
 /// - When `trusted_key` (`--trusted-key <hex|path>`) is explicitly supplied,
 ///   cryptographic signature verification is **enforced fail-closed**.
 /// - When `trusted_key` is omitted, verification is attempted against the
-///   compiled-in trust anchor; if that fails, the read-only dry-run preview
-///   still renders with `signature_verified: false` and the exact reason in
-///   `signature_error`.
+///   compiled-in trust anchor; if that fails, the read-only plan still renders
+///   with `signature_verified: false`, the exact reason in `signature_error`,
+///   and `valid: false` so an untrusted package is never reported as valid.
 pub fn dry_run_fix_file(
   path: &std::path::Path,
   trusted_key: Option<&str>,
@@ -389,28 +389,28 @@ pub fn dry_run_fix_file(
           .map_err(|e| executor::ExecutorError::SignatureInvalid(e.to_string()))?;
         (pkg, true, None)
       } else {
-        match justfixit_jfx::resolve_trusted_key() {
-          Some(default_key) => match justfixit_jfx::load_verified(&bytes, &default_key) {
+        let trusted_keys = crate::cache::resolve_all_trusted_jfx_keys();
+        if trusted_keys.is_empty() {
+          let pkg = justfixit_jfx::load_from_bytes(&bytes)
+            .map_err(|e| executor::ExecutorError::PrerequisiteNotMet(e.to_string()))?;
+          (
+            pkg,
+            false,
+            Some("no trusted public key configured (or self-hosted policy invalid)".to_string()),
+          )
+        } else {
+          match crate::cache::load_verified_with_trusted_keys(&bytes, &trusted_keys) {
             Ok(pkg) => (pkg, true, None),
             Err(sig_err) => {
               warn!(
                 path = %path.display(),
                 error = %sig_err,
-                "dry-run preview: package did not verify under compiled-in trust anchor"
+                "dry-run preview: package did not verify under active trusted public keys"
               );
               let pkg = justfixit_jfx::load_from_bytes(&bytes)
                 .map_err(|e| executor::ExecutorError::PrerequisiteNotMet(e.to_string()))?;
               (pkg, false, Some(sig_err.to_string()))
             }
-          },
-          None => {
-            let pkg = justfixit_jfx::load_from_bytes(&bytes)
-              .map_err(|e| executor::ExecutorError::PrerequisiteNotMet(e.to_string()))?;
-            (
-              pkg,
-              false,
-              Some("no compiled-in trusted public key configured".to_string()),
-            )
           }
         }
       };
@@ -448,7 +448,7 @@ pub fn dry_run_fix_file(
       .filter_map(|step| serde_json::to_value(step).ok())
       .collect();
     let steps_total = plan.len();
-    let valid = dry.valid && validation_errors.is_empty();
+    let valid = signature_verified && dry.valid && validation_errors.is_empty();
 
     return Ok(DryRunFixFileReport {
       mode: "dry_run",
@@ -477,17 +477,32 @@ pub fn dry_run_fix_file(
     let pubkey_bytes = decode_ed25519_pubkey_hex(key_hex)?;
     executor::verify_package(&pkg, &pubkey_bytes)?;
     (true, None)
-  } else if let Some(default_key) = justfixit_jfx::resolve_trusted_key() {
-    match decode_ed25519_pubkey_hex(&default_key).and_then(|pk| executor::verify_package(&pkg, &pk))
-    {
-      Ok(()) => (true, None),
-      Err(e) => (false, Some(e.to_string())),
-    }
   } else {
-    (
-      false,
-      Some("no compiled-in trusted public key configured".to_string()),
-    )
+    let trusted_keys = crate::cache::resolve_all_trusted_jfx_keys();
+    if trusted_keys.is_empty() {
+      (
+        false,
+        Some("no trusted public key configured (or self-hosted policy invalid)".to_string()),
+      )
+    } else {
+      let mut verified = false;
+      let mut last_err = String::new();
+      for key_hex in &trusted_keys {
+        match decode_ed25519_pubkey_hex(key_hex).and_then(|pk| executor::verify_package(&pkg, &pk))
+        {
+          Ok(()) => {
+            verified = true;
+            break;
+          }
+          Err(e) => last_err = e.to_string(),
+        }
+      }
+      if verified {
+        (true, None)
+      } else {
+        (false, Some(last_err))
+      }
+    }
   };
 
   let mut validation_errors = Vec::new();
@@ -508,7 +523,7 @@ pub fn dry_run_fix_file(
     })
     .collect();
   let steps_total = plan.len();
-  let valid = validation_errors.is_empty();
+  let valid = signature_verified && validation_errors.is_empty();
 
   Ok(DryRunFixFileReport {
     mode: "dry_run",
@@ -574,57 +589,102 @@ fn default_agent_base_dir() -> std::path::PathBuf {
     .join(".justfixit")
 }
 
-/// Load the machine-wide tamper-hardened [`CatalogPolicyConfig`], failing closed
-/// to [`CatalogPolicyConfig::fail_closed_defaults`] if the file is tampered with,
-/// world-writable, symlinked, or fails validation.
-fn load_catalog_policy_fail_closed() -> CatalogPolicyConfig {
-  match CatalogPolicyConfig::load_system() {
-    Ok(policy) => policy,
-    Err(e) => {
-      error!(
-        error = %e,
-        "system catalog-policy.json failed security validation; applying fail-closed defaults (require_signed_catalog=true, ring=production)"
-      );
-      CatalogPolicyConfig::fail_closed_defaults()
-    }
+/// Load the machine-wide tamper-hardened [`CatalogPolicyConfig`], ignoring
+/// untrusted paths (wrong owner/ACL/reparse) with fail-closed defaults so
+/// unprivileged users cannot DoS startup, while preserving trusted-malformed
+/// errors so callers fail closed on broken admin-owned policies.
+fn load_catalog_policy_distinguished() -> crate::cache::SystemPolicyLoadOutcome {
+  let outcome = CatalogPolicyConfig::load_system_distinguished();
+  if let crate::cache::SystemPolicyLoadOutcome::TrustedMalformed(ref e) = outcome {
+    error!(
+      error = %e,
+      "administrator-owned system catalog-policy.json is malformed or invalid; failing closed"
+    );
   }
+  outcome
+}
+
+/// Result of the once-only startup A/B watchdog and system policy load.
+///
+/// Explicitly preserves `trusted_malformed_error` when an administrator-owned,
+/// ACL-valid `catalog-policy.json` is malformed or half-configured so downstream
+/// lifecycle steps (kill-switch resolution, LKG confirmation, and catalog sync
+/// loop startup) fail closed and NEVER silently downgrade to the official catalog.
+#[derive(Debug, Clone)]
+struct StartupWatchdogInit {
+  policy: CatalogPolicyConfig,
+  trusted_malformed_error: Option<String>,
+  booted_sequence: Option<u64>,
 }
 
 /// Process-wide once-only initialization result of the startup A/B watchdog
 /// so callers (`main.rs`, `platform/windows/service.rs`, `agent::run_with_shutdown`)
 /// run the crash-loop rollback BEFORE `ipc_server::run()` accepts any request
 /// without ever double-incrementing `pending_boot_count` (`P1-7`).
-///
-/// Stores `(policy, Some(booted_sequence))` on success, or `(policy, None)` if
-/// the generation store was unreadable/tampered.
-static STARTUP_WATCHDOG_ONCE: std::sync::OnceLock<(CatalogPolicyConfig, Option<u64>)> =
-  std::sync::OnceLock::new();
+static STARTUP_WATCHDOG_ONCE: std::sync::OnceLock<StartupWatchdogInit> = std::sync::OnceLock::new();
 
-/// Run the startup crash-loop watchdog once per process before starting IPC
-/// listeners or background tasks, returning `(policy, Some(booted_sequence))`
-/// on success or `(policy, None)` when the generation store failed validation.
-pub fn initialize_startup_watchdog() -> (CatalogPolicyConfig, Option<u64>) {
+fn initialize_startup_watchdog_detailed() -> StartupWatchdogInit {
   STARTUP_WATCHDOG_ONCE
     .get_or_init(|| {
       let base_dir = default_agent_base_dir();
-      let policy = load_catalog_policy_fail_closed();
-      let booted_sequence = match run_startup_watchdog_with_max_failures(
-        &base_dir,
-        Some(policy.max_boot_failures),
-      ) {
-        Ok(StartupDecision::ContinueActive { sequence, .. }) => Some(sequence),
-        Ok(StartupDecision::RolledBackToLkg { lkg_sequence, .. }) => Some(lkg_sequence),
+      let outcome = load_catalog_policy_distinguished();
+      let (policy, trusted_malformed_error, catalog_base_dir) = match outcome {
+        crate::cache::SystemPolicyLoadOutcome::Loaded(pol)
+        | crate::cache::SystemPolicyLoadOutcome::DefaultOrUntrustedIgnored(pol) => {
+          let resolved =
+            crate::cache::resolve_effective_catalog_base_dir_with_policy(&base_dir, &pol);
+          (pol, None, resolved)
+        }
+        crate::cache::SystemPolicyLoadOutcome::TrustedMalformed(e) => {
+          let err_msg = format!("administrator-owned catalog-policy.json failed validation: {e}");
+          (
+            CatalogPolicyConfig::fail_closed_defaults(),
+            Some(err_msg.clone()),
+            Err(err_msg),
+          )
+        }
+      };
+      let booted_sequence = match catalog_base_dir {
+        Ok(effective_base) => {
+          match run_startup_watchdog_with_max_failures(
+            &effective_base,
+            Some(policy.max_boot_failures),
+          ) {
+            Ok(StartupDecision::ContinueActive { sequence, .. }) => Some(sequence),
+            Ok(StartupDecision::RolledBackToLkg { lkg_sequence, .. }) => Some(lkg_sequence),
+            Err(e) => {
+              error!(
+                error = %e,
+                "startup A/B watchdog failed (generations store unreadable or tampered); continuing fail-closed without confirming LKG"
+              );
+              None
+            }
+          }
+        }
         Err(e) => {
           error!(
             error = %e,
-            "startup A/B watchdog failed (generations store unreadable or tampered); continuing fail-closed without confirming LKG"
+            "invalid self-hosted catalog configuration during startup watchdog; failing closed without confirming LKG"
           );
           None
         }
       };
-      (policy, booted_sequence)
+      StartupWatchdogInit {
+        policy,
+        trusted_malformed_error,
+        booted_sequence,
+      }
     })
     .clone()
+}
+
+/// Run the startup crash-loop watchdog once per process before starting IPC
+/// listeners or background tasks, returning `(policy, Some(booted_sequence))`
+/// on success or `(policy, None)` when the generation store or catalog policy
+/// failed validation.
+pub fn initialize_startup_watchdog() -> (CatalogPolicyConfig, Option<u64>) {
+  let init = initialize_startup_watchdog_detailed();
+  (init.policy, init.booted_sequence)
 }
 
 /// ADR-018 Phase 2: run the startup crash-loop watchdog BEFORE
@@ -738,7 +798,11 @@ pub async fn run_with_shutdown(
   // Ensures the watchdog has already executed once before any router/sync/loop
   // initialization (already run synchronously before IPC bind in `main.rs` and
   // `platform/windows/service.rs`) and records the exact `booted_sequence`.
-  let (policy, booted_sequence) = initialize_startup_watchdog();
+  let StartupWatchdogInit {
+    policy,
+    trusted_malformed_error,
+    booted_sequence,
+  } = initialize_startup_watchdog_detailed();
 
   // ── 1. Detect hardware profile ─────────────────────────────────────
   let profile = tokio::task::spawn_blocking(hardware::detect_profile).await?;
@@ -882,15 +946,74 @@ pub async fn run_with_shutdown(
     // fixing the cache path above makes background fixes resolve for
     // the first time, which would turn on silent Tier-1 execution for every
     // install. Background execution defaults OFF everywhere, requires explicit
-    // per-user local consent (in `~/.justfixit/settings.json`) or dev/CI env
-    // opt-in (`JUSTFIXIT_BACKGROUND_AUTO_FIX=1`), and can NEVER be enabled by
-    // remote config or manifest inputs (remote inputs may only disable via
-    // kill switch). When off, the loop detects, diagnoses, and proposes
-    // (`RepairAction::Proposed`, never `FixApplied`) without applying changes.
-    let local_user_opt_in = read_local_background_auto_fix_opt_in(&base_dir);
+    // per-user local consent (in `~/.justfixit/settings.json`) or debug/test-only
+    // env opt-in (`JUSTFIXIT_BACKGROUND_AUTO_FIX=1`, ignored in release builds),
+    // and can NEVER be enabled by remote config or manifest inputs (remote
+    // inputs may only disable via kill switch). When off, the loop detects,
+    // diagnoses, and proposes (`RepairAction::Proposed`, never `FixApplied`)
+    // without applying changes.
+    let local_consent_state = read_local_background_consent_state(&base_dir);
+    let local_user_opt_in = local_consent_state.is_some();
+    #[cfg(any(debug_assertions, test))]
     let env_opt_in = std::env::var(BACKGROUND_AUTO_FIX_ENV).ok();
-    let remote_kill_switch_halted = crate::cache::load_kill_switch(&base_dir.join("cache"))
-      .map_or(true, |ks| ks.halt_all_auto_fixes);
+    #[cfg(not(any(debug_assertions, test)))]
+    let env_opt_in: Option<String> = {
+      if std::env::var_os(BACKGROUND_AUTO_FIX_ENV).is_some() {
+        warn!(
+          env_var = BACKGROUND_AUTO_FIX_ENV,
+          "ignoring background auto-fix environment override in release build; enable via local user settings"
+        );
+      }
+      None
+    };
+    let effective_catalog_base = match trusted_malformed_error.as_ref() {
+      Some(err) => Err(err.clone()),
+      None => crate::cache::resolve_effective_catalog_base_dir_with_policy(&base_dir, &policy),
+    };
+    let remote_kill_switch_halted = match &effective_catalog_base {
+      Ok(catalog_base) => {
+        let v1_keys = crate::cache::resolve_all_trusted_jfx_keys();
+        let (v2_keys, v2_policy) = crate::cache::resolve_hybrid_v2_trust_config();
+        let min_sequence = justfixit_jfx::effective_revocation_manifest()
+          .ok()
+          .map(|m| m.sequence);
+        let now_unix = std::time::SystemTime::now()
+          .duration_since(std::time::UNIX_EPOCH)
+          .ok()
+          .and_then(|d| i64::try_from(d.as_secs()).ok());
+        let revocation_load_failed = match crate::cache::load_effective_revocations_for_base_dir(
+          catalog_base,
+          &v1_keys,
+          &v2_keys,
+          v2_policy,
+          min_sequence,
+          now_unix,
+        ) {
+          Ok(rev_manifest) => {
+            if let Err(e) = justfixit_jfx::install_verified_revocation_manifest(&rev_manifest) {
+              warn!(error = %e, "failed to install effective revocation manifest; halting background auto-fixes fail-closed");
+              true
+            } else {
+              false
+            }
+          }
+          Err(e) => {
+            warn!(error = %e, "failed to load verified revocations.json; halting background auto-fixes fail-closed");
+            true
+          }
+        };
+        revocation_load_failed
+          || crate::cache::load_kill_switch(&catalog_base.join("cache"))
+            .map_or(true, |ks| ks.halt_all_auto_fixes)
+      }
+      Err(e) => {
+        error!(
+          error = %e,
+          "invalid self-hosted catalog configuration; halting background auto-fixes fail-closed"
+        );
+        true
+      }
+    };
     let background_auto_fix = resolve_background_auto_fix_enabled(BackgroundAutoFixInputs {
       local_user_opt_in,
       env_opt_in: env_opt_in.as_deref(),
@@ -908,6 +1031,7 @@ pub async fn run_with_shutdown(
       dry_run: !background_auto_fix,
       kill_switch_base_dir: Some(base_dir.clone()),
       signature_pack_ring: policy.rollout_ring,
+      background_consent: local_consent_state,
       ..RepairLoopConfig::default()
     };
 
@@ -949,12 +1073,27 @@ pub async fn run_with_shutdown(
   // AND pins confirmation to `booted_sequence` so a newly-promoted untested
   // generation can NEVER be falsely confirmed by an earlier boot's startup check.
   if let Some(expected_seq) = booted_sequence {
-    if let Err(e) = confirm_startup_healthy_for_sequence(&base_dir, expected_seq) {
-      warn!(
-        error = %e,
-        expected_seq,
-        "failed to confirm healthy startup generation; LKG confirmation deferred"
-      );
+    let effective_catalog_base = match trusted_malformed_error.as_ref() {
+      Some(err) => Err(err.clone()),
+      None => crate::cache::resolve_effective_catalog_base_dir_with_policy(&base_dir, &policy),
+    };
+    match effective_catalog_base {
+      Ok(catalog_base) => {
+        if let Err(e) = confirm_startup_healthy_for_sequence(&catalog_base, expected_seq) {
+          warn!(
+            error = %e,
+            expected_seq,
+            "failed to confirm healthy startup generation; LKG confirmation deferred"
+          );
+        }
+      }
+      Err(e) => {
+        warn!(
+          error = %e,
+          expected_seq,
+          "invalid self-hosted catalog configuration; skipping LKG confirmation"
+        );
+      }
     }
   }
 
@@ -962,7 +1101,11 @@ pub async fn run_with_shutdown(
   // Polls the repair-api catalog index, verifies+caches new signed packages
   // into A/B generation slots, and re-indexes them into the JFX problem-signature
   // index so the router (SRCH-02) can match them. Offline-safe.
-  let sync_handle = spawn_catalog_sync_loop_with_policy(&base_dir, &policy);
+  let policy_for_sync = match trusted_malformed_error.as_deref() {
+    Some(err) => Err(err),
+    None => Ok(&policy),
+  };
+  let sync_handle = spawn_catalog_sync_loop_with_policy_result(&base_dir, policy_for_sync);
 
   // Log model download requirements for this tier
   let download_size = crate::models::downloader::estimated_download_size_mb(profile.tier);
@@ -1021,35 +1164,98 @@ fn is_catalog_sync_disabled_by_local_only(
     return true;
   }
   let base_settings = base_dir.join("settings.json");
-  if let Ok(raw) = std::fs::read_to_string(&base_settings)
-    && crate::logging::otel::settings_json_has_local_only(Some(&raw))
+  if let Some(raw) = crate::privacy::read_settings_bounded_no_follow(&base_settings)
+    && crate::privacy::settings_json_has_local_only(Some(&raw))
   {
     return true;
   }
   if let Some(home_path) = home_settings_path
     && home_path != base_settings
-    && let Ok(raw) = std::fs::read_to_string(home_path)
-    && crate::logging::otel::settings_json_has_local_only(Some(&raw))
+    && let Some(raw) = crate::privacy::read_settings_bounded_no_follow(home_path)
+    && crate::privacy::settings_json_has_local_only(Some(&raw))
   {
     return true;
   }
   false
 }
 
+/// Returns `true` when the active package cache directory is missing or holds
+/// zero cached packages (a fresh install before any cloud or local catalog seed).
+/// Returns `false` fail-closed if the A/B generation store itself is unreadable
+/// or symlinked so a corrupt store is never silently bypassed.
+fn is_active_cache_empty(base_dir: &std::path::Path) -> bool {
+  let Ok(active_dir) = crate::cache::resolve_active_cache_dir(base_dir) else {
+    return false;
+  };
+  if !active_dir.exists() {
+    return true;
+  }
+  crate::cache::PackageCache::open_active(base_dir)
+    .is_ok_and(|cache| cache.catalog().packages.is_empty())
+}
+
+/// Seed the agent's local package cache and FTS5 index from a verified signed
+/// local starter catalog directory with zero outbound network requests.
+fn seed_local_starter_catalog(
+  base_dir: &std::path::Path,
+  index_path: &std::path::Path,
+  policy: &CatalogPolicyConfig,
+  trusted_pubkey_hex: Option<String>,
+  local_dir: &std::path::Path,
+) {
+  let service = crate::cache::SyncService::new(base_dir, index_path, "", trusted_pubkey_hex)
+    .with_policy(policy);
+  match service.seed_from_local_dir(local_dir) {
+    Ok(report) => {
+      if let Some(reason) = report
+        .skipped_reason
+        .as_deref()
+        .filter(|r| *r != "local_catalog_already_active")
+      {
+        warn!(
+          local_dir = %local_dir.display(),
+          skipped_reason = %reason,
+          "local starter catalog seed rejected/skipped; active cache left unchanged"
+        );
+      } else {
+        info!(
+          local_dir = %local_dir.display(),
+          packages_added = report.packages_added.len(),
+          packages_updated = report.packages_updated.len(),
+          skipped_reason = ?report.skipped_reason,
+          "local starter catalog seed finished"
+        );
+      }
+    }
+    Err(e) => {
+      warn!(
+        local_dir = %local_dir.display(),
+        error = %e,
+        "local starter catalog seed failed; continuing without mutating active cache"
+      );
+    }
+  }
+}
+
 /// AGNT-01 / ADR-018 Phase 2: build the catalog sync service from validated
 /// machine policy and spawn its background poll loop. Returns `None` (and logs)
 /// when local-only mode is active (`JUSTFIXIT_LOCAL_ONLY` or
-/// `settings.json` `"local_only": true`) or no catalog URL is configured, so
-/// the agent runs with zero outbound catalog HTTP requests.
-fn spawn_catalog_sync_loop_with_policy(
+/// `settings.json` `"local_only": true`), when an administrator-owned
+/// `catalog-policy.json` is malformed (`Err`), or when self-hosted config is
+/// invalid — NEVER silently falling back to the official catalog.
+///
+/// Before returning `None` in local-only mode — and as a startup seed whenever
+/// the active cache is empty on a fresh install — attempts fail-closed offline
+/// seeding from [`crate::cache::resolve_local_catalog_dir`].
+fn spawn_catalog_sync_loop_with_policy_result(
   base_dir: &std::path::Path,
-  policy: &CatalogPolicyConfig,
+  policy_result: Result<&CatalogPolicyConfig, &str>,
 ) -> Option<tokio::task::JoinHandle<()>> {
   let local_only_env = std::env::var("JUSTFIXIT_LOCAL_ONLY").ok();
   let home_settings = dirs::home_dir().map(|h| h.join(".justfixit").join("settings.json"));
   spawn_catalog_sync_loop_with_policy_inner(
     base_dir,
-    policy,
+    policy_result,
     local_only_env.as_deref(),
     home_settings.as_deref(),
   )
@@ -1057,54 +1263,184 @@ fn spawn_catalog_sync_loop_with_policy(
 
 fn spawn_catalog_sync_loop_with_policy_inner(
   base_dir: &std::path::Path,
-  policy: &CatalogPolicyConfig,
+  policy_result: Result<&CatalogPolicyConfig, &str>,
   local_only_env: Option<&str>,
   home_settings_path: Option<&std::path::Path>,
 ) -> Option<tokio::task::JoinHandle<()>> {
-  use crate::cache::{DEFAULT_POLL_INTERVAL, SyncService, resolve_catalog_url, run_sync_loop};
+  let local_catalog_dir = crate::cache::resolve_local_catalog_dir();
+  spawn_catalog_sync_loop_with_policy_result_and_local_dir(
+    base_dir,
+    policy_result,
+    local_only_env,
+    home_settings_path,
+    local_catalog_dir.as_deref(),
+  )
+}
 
-  if is_catalog_sync_disabled_by_local_only(base_dir, local_only_env, home_settings_path) {
-    info!("local-only mode active; cloud catalog sync disabled (zero outbound HTTP egress)");
-    return None;
-  }
+#[cfg_attr(not(test), allow(dead_code))]
+fn spawn_catalog_sync_loop_with_policy_and_local_dir(
+  base_dir: &std::path::Path,
+  policy: &CatalogPolicyConfig,
+  local_only_env: Option<&str>,
+  home_settings_path: Option<&std::path::Path>,
+  local_catalog_dir: Option<&std::path::Path>,
+) -> Option<tokio::task::JoinHandle<()>> {
+  spawn_catalog_sync_loop_with_policy_result_and_local_dir(
+    base_dir,
+    Ok(policy),
+    local_only_env,
+    home_settings_path,
+    local_catalog_dir,
+  )
+}
 
-  let catalog_url = match resolve_catalog_url() {
-    Some(u) => u,
-    None => {
-      info!("no catalog URL configured; cloud package sync disabled");
+fn spawn_catalog_sync_loop_with_policy_result_and_local_dir(
+  base_dir: &std::path::Path,
+  policy_result: Result<&CatalogPolicyConfig, &str>,
+  local_only_env: Option<&str>,
+  home_settings_path: Option<&std::path::Path>,
+  local_catalog_dir: Option<&std::path::Path>,
+) -> Option<tokio::task::JoinHandle<()>> {
+  use crate::cache::{
+    DEFAULT_POLL_INTERVAL, ResolvedCatalogTarget, SyncService, resolve_catalog_target_with_policy,
+    run_sync_loop,
+  };
+
+  let policy = match policy_result {
+    Ok(pol) => pol,
+    Err(err) => {
+      error!(
+        error = %err,
+        "refusing to start catalog sync: administrator-owned catalog-policy.json is malformed or invalid (will NOT fall back to official catalog)"
+      );
       return None;
     }
   };
 
-  info!(
-    catalog_url = %catalog_url,
-    rollout_ring = ?policy.rollout_ring,
-    require_signed_catalog = policy.require_signed_catalog,
-    "cloud catalog sync configured"
-  );
-
-  init_trust_key_rotation(base_dir);
   let index_path = base_dir.join("jfx-index.db");
+  let local_only =
+    is_catalog_sync_disabled_by_local_only(base_dir, local_only_env, home_settings_path);
 
-  // Trusted Ed25519 public key (64-hex), resolved via the single trust
-  // resolver (env override > verified Phase 3 rotation > compiled-in channel default)
-  // plus machine policy rotation keys. Without any trusted key, sync
-  // verification is fail-closed — packages download but are never cached/indexed.
-  let trusted_pubkey_hex = justfixit_jfx::resolve_trusted_key();
+  match resolve_catalog_target_with_policy(policy) {
+    Err(e) => {
+      error!(
+        error = %e,
+        "refusing to start catalog sync: invalid self-hosted catalog configuration (will NOT fall back to official catalog)"
+      );
+      None
+    }
+    Ok(ResolvedCatalogTarget::SelfHosted(sh_cfg)) => {
+      let catalog_url = sh_cfg.catalog_url.clone();
+      let service = SyncService::new_self_hosted(base_dir, &index_path, sh_cfg).with_policy(policy);
+      if local_only {
+        if let Some(local_dir) = local_catalog_dir {
+          match service.seed_from_local_dir(local_dir) {
+            Ok(report) => {
+              info!(
+                local_dir = %local_dir.display(),
+                packages_added = report.packages_added.len(),
+                packages_updated = report.packages_updated.len(),
+                skipped_reason = ?report.skipped_reason,
+                "self-hosted local starter catalog seed finished"
+              );
+            }
+            Err(e) => {
+              warn!(
+                local_dir = %local_dir.display(),
+                error = %e,
+                "self-hosted local starter catalog seed failed; continuing without mutating active cache"
+              );
+            }
+          }
+        }
+        info!(
+          "local-only mode active; self-hosted catalog sync disabled (zero outbound HTTP egress)"
+        );
+        return None;
+      }
 
-  if trusted_pubkey_hex.is_none()
-    && policy.rotation_public_keys.is_empty()
-    && policy.hybrid_v2_public_keys.is_empty()
-  {
-    warn!(
-      "no trust anchor resolved (env override unset, compiled default empty); catalog sync will fail-closed (no packages cached)"
-    );
+      if let Some(local_dir) = local_catalog_dir
+        && is_active_cache_empty(service.cache_base_dir())
+      {
+        match service.seed_from_local_dir(local_dir) {
+          Ok(report) => {
+            if let Some(reason) = report
+              .skipped_reason
+              .as_deref()
+              .filter(|r| *r != "local_catalog_already_active")
+            {
+              warn!(
+                local_dir = %local_dir.display(),
+                skipped_reason = %reason,
+                "self-hosted local starter catalog seed rejected/skipped; continuing to poll loop"
+              );
+            }
+          }
+          Err(e) => {
+            warn!(
+              local_dir = %local_dir.display(),
+              error = %e,
+              "self-hosted local starter catalog seed failed; continuing to poll loop"
+            );
+          }
+        }
+      }
+
+      info!(
+        catalog_url = %catalog_url,
+        rollout_ring = ?policy.rollout_ring,
+        require_signed_catalog = policy.require_signed_catalog,
+        "self-hosted catalog sync configured with pinned Ed25519 public key"
+      );
+      info!(catalog_url = %catalog_url, "starting self-hosted catalog sync loop");
+      Some(tokio::spawn(run_sync_loop(service, DEFAULT_POLL_INTERVAL)))
+    }
+    Ok(ResolvedCatalogTarget::Official { catalog_url }) => {
+      init_trust_key_rotation(base_dir);
+      let trusted_pubkey_hex = justfixit_jfx::resolve_trusted_key();
+
+      if local_only {
+        if let Some(local_dir) = local_catalog_dir {
+          seed_local_starter_catalog(base_dir, &index_path, policy, trusted_pubkey_hex, local_dir);
+        }
+        info!("local-only mode active; cloud catalog sync disabled (zero outbound HTTP egress)");
+        return None;
+      }
+
+      if let Some(local_dir) = local_catalog_dir
+        && is_active_cache_empty(base_dir)
+      {
+        seed_local_starter_catalog(
+          base_dir,
+          &index_path,
+          policy,
+          trusted_pubkey_hex.clone(),
+          local_dir,
+        );
+      }
+
+      info!(
+        catalog_url = %catalog_url,
+        rollout_ring = ?policy.rollout_ring,
+        require_signed_catalog = policy.require_signed_catalog,
+        "cloud catalog sync configured"
+      );
+
+      if trusted_pubkey_hex.is_none()
+        && policy.rotation_public_keys.is_empty()
+        && policy.hybrid_v2_public_keys.is_empty()
+      {
+        warn!(
+          "no trust anchor resolved (env override unset, compiled default empty); catalog sync will fail-closed (no packages cached)"
+        );
+      }
+
+      let service = SyncService::new(base_dir, &index_path, &catalog_url, trusted_pubkey_hex)
+        .with_policy(policy);
+      info!(catalog_url = %catalog_url, "starting cloud catalog sync loop");
+      Some(tokio::spawn(run_sync_loop(service, DEFAULT_POLL_INTERVAL)))
+    }
   }
-
-  let service =
-    SyncService::new(base_dir, &index_path, &catalog_url, trusted_pubkey_hex).with_policy(policy);
-  info!(catalog_url = %catalog_url, "starting cloud catalog sync loop");
-  Some(tokio::spawn(run_sync_loop(service, DEFAULT_POLL_INTERVAL)))
 }
 
 // ---------------------------------------------------------------------------
@@ -1514,6 +1850,51 @@ mod daemon_loop_tests {
     );
   }
 
+  /// HARD SAFETY BOUND (Decision D4): Even with `dry_run: false` and explicit
+  /// user opt-in, a Tier-3 (Consent) candidate MUST NEVER auto-execute on the
+  /// background daemon path; it must surface as `ConsentRequired`.
+  #[tokio::test]
+  async fn daemon_config_tier3_consent_candidate_never_auto_executes() {
+    let fix_id = "FIX-TIER3-CONSENT-DAEMON";
+    let daemon_config = RepairLoopConfig {
+      anomaly_threshold: 101,
+      min_confidence: 0.60,
+      dry_run: false,
+      auto_exec_max_tier: SafetyTier::Auto,
+      ..RepairLoopConfig::default()
+    };
+
+    let repair_loop = build_test_repair_loop(
+      Some(MatchResult {
+        signature_id: "SIG-DAEMON-CONSENT".into(),
+        description: "destructive or higher-risk change requires consent".into(),
+        confidence: 0.92,
+        fix_package_id: Some(fix_id.into()),
+        similarity: 0.91,
+      }),
+      Box::new(MockAllCandidatesResolver {
+        candidates: vec![FixCandidate {
+          fix_id: fix_id.into(),
+          score: 0.92,
+          tier_override: Some(SafetyTier::Consent),
+        }],
+        package: Some(minimal_jfx_package(fix_id)),
+      }),
+      daemon_config,
+    );
+
+    let action = repair_loop.run_once().await;
+
+    assert!(
+      matches!(action, RepairAction::ConsentRequired { .. }),
+      "SAFETY VIOLATION: Tier-3 Consent candidate must return ConsentRequired, got {action:?}"
+    );
+    assert!(
+      !matches!(action, RepairAction::FixApplied { .. }),
+      "SAFETY VIOLATION: Tier-3 Consent candidate reached FixApplied on the daemon path"
+    );
+  }
+
   // ── Test 4c: Default config still classifies Notify as executable ─────────
 
   /// REGRESSION GUARD: The default RepairLoopConfig (auto_exec_max_tier=Notify)
@@ -1600,7 +1981,10 @@ mod daemon_loop_tests {
       .map(|b| format!("{:02x}", b))
       .collect();
 
-    let gates = ExecutionGates::new(Some(kill_switch), ConsentGate::NotRequired);
+    let gates = ExecutionGates::new(
+      Some(kill_switch),
+      ConsentGate::token("test-consent".into(), "test-consent".into()),
+    );
 
     let result =
       crate::agent::executor::execute_package_gated(&pkg, &public_key_bytes, false, &gates).await;
@@ -1817,9 +2201,12 @@ mod daemon_loop_tests {
     };
     crate::cache::save_kill_switch(&caller_home.path().join("cache"), &caller_ks).unwrap();
 
-    let gates = ExecutionGates::new(None, ConsentGate::NotRequired)
-      .with_catalog_revocation_check(root_home.path().to_path_buf())
-      .with_catalog_revocation_check(caller_home.path().to_path_buf());
+    let gates = ExecutionGates::new(
+      None,
+      ConsentGate::token("test-consent".into(), "test-consent".into()),
+    )
+    .with_catalog_revocation_check(root_home.path().to_path_buf())
+    .with_catalog_revocation_check(caller_home.path().to_path_buf());
 
     let err = gates
       .check_package("com.test.elevated", "1.0.0")
@@ -1940,7 +2327,8 @@ mod daemon_loop_tests {
   }
 }
 
-/// Environment opt-in for silent background Tier-1 execution.
+/// Environment opt-in for silent background Tier-1 execution (debug/test builds
+/// only; release builds always ignore this override).
 const BACKGROUND_AUTO_FIX_ENV: &str = "JUSTFIXIT_BACKGROUND_AUTO_FIX";
 /// Maximum local `settings.json` size read by the daemon when checking opt-in.
 const MAX_LOCAL_SETTINGS_BYTES: u64 = 64 * 1024;
@@ -1965,12 +2353,15 @@ struct LocalAutoFixSettings {
 /// - **Never remote-enabled:** `remote_auto_fix_enabled: Some(true)` can NEVER
 ///   turn background auto-fix ON. Remote inputs may ONLY disable it via kill switch
 ///   (`remote_kill_switch_halted == true` or `remote_auto_fix_enabled == Some(false)`).
+/// - **Release env isolation:** Release builds (`!cfg!(any(debug_assertions, test))`)
+///   always ignore `env_opt_in` (`JUSTFIXIT_BACKGROUND_AUTO_FIX`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BackgroundAutoFixInputs<'a> {
   /// Explicit per-user local opt-in from `~/.justfixit/settings.json` with valid
   /// local consent timestamp and policy version.
   pub local_user_opt_in: bool,
-  /// Optional dev/CI environment override (`JUSTFIXIT_BACKGROUND_AUTO_FIX`).
+  /// Optional debug/test environment override (`JUSTFIXIT_BACKGROUND_AUTO_FIX`);
+  /// always ignored in release builds.
   pub env_opt_in: Option<&'a str>,
   /// Remote config or manifest `auto_fix_enabled` flag, if present.
   /// May ONLY act as a kill switch (`Some(false)`); `Some(true)` is ignored.
@@ -1986,39 +2377,84 @@ pub struct BackgroundAutoFixInputs<'a> {
 /// 2. Remote config / manifest `auto_fix_enabled: true` NEVER enables auto-fix.
 /// 3. Remote kill switches (`remote_kill_switch_halted` or
 ///    `remote_auto_fix_enabled == Some(false)`) always force auto-fix OFF.
+/// 4. Release builds (`!cfg!(any(debug_assertions, test))`) always ignore
+///    `JUSTFIXIT_BACKGROUND_AUTO_FIX` env overrides.
 pub fn resolve_background_auto_fix_enabled(inputs: BackgroundAutoFixInputs<'_>) -> bool {
+  resolve_background_auto_fix_enabled_with_mode(inputs, !cfg!(any(debug_assertions, test)))
+}
+
+/// Pure policy evaluator parameterized by `ignore_env_override` so unit tests
+/// can deterministically exercise release-mode env-override rejection alongside
+/// debug/test env opt-in behavior.
+fn resolve_background_auto_fix_enabled_with_mode(
+  inputs: BackgroundAutoFixInputs<'_>,
+  ignore_env_override: bool,
+) -> bool {
   if inputs.remote_kill_switch_halted || inputs.remote_auto_fix_enabled == Some(false) {
     return false;
   }
   // Never honor `inputs.remote_auto_fix_enabled == Some(true)`: remote inputs
   // can only turn auto-fix OFF, never ON.
-  inputs.local_user_opt_in || parse_background_auto_fix_opt_in(inputs.env_opt_in)
+  let env_enabled = if ignore_env_override {
+    false
+  } else {
+    parse_background_auto_fix_opt_in(inputs.env_opt_in)
+  };
+  inputs.local_user_opt_in || env_enabled
 }
 
-/// Read the local user's explicit background auto-fix opt-in from
-/// `<base_dir>/settings.json`, failing closed (`false`) on missing, symlinked,
+/// Parse and validate `settings.json` bytes for explicit background Tier-1
+/// auto-fix opt-in (`background_auto_fix_enabled: true`, strict RFC-3339
+/// `consent_at`, non-empty `policy_version`). Fails closed (`None`) otherwise.
+pub(crate) fn parse_local_background_consent_bytes(
+  raw: &[u8],
+) -> Option<crate::agent::executor::LocalBackgroundConsentState> {
+  if raw.len() as u64 > MAX_LOCAL_SETTINGS_BYTES {
+    return None;
+  }
+  let contents = std::str::from_utf8(raw).ok()?;
+  let parsed = serde_json::from_str::<LocalAutoFixSettings>(contents).ok()?;
+  if !parsed.enabled {
+    return None;
+  }
+  let consent_at = parsed
+    .consent_at
+    .as_deref()
+    .map(str::trim)
+    .filter(|s| chrono::DateTime::parse_from_rfc3339(s).is_ok())?
+    .to_string();
+  let policy_version = parsed
+    .policy_version
+    .as_deref()
+    .map(str::trim)
+    .filter(|s| !s.is_empty())?
+    .to_string();
+  Some(crate::agent::executor::LocalBackgroundConsentState {
+    enabled: true,
+    consent_at,
+    policy_version,
+  })
+}
+
+/// Read the local user's explicit background auto-fix opt-in state from
+/// `<base_dir>/settings.json`, failing closed (`None`) on missing, symlinked,
 /// oversized, malformed, or unconsented files.
-///
-/// On Unix, opens with `O_NOFOLLOW | O_NONBLOCK` and verifies `fstat` metadata
-/// (`file.metadata().is_file()`) on the open handle to eliminate symlink/FIFO
-/// TOCTOU. Validates `background_auto_fix_consent_at` as strict RFC 3339.
-fn read_local_background_auto_fix_opt_in(base_dir: &std::path::Path) -> bool {
+pub(crate) fn read_local_background_consent_state(
+  base_dir: &std::path::Path,
+) -> Option<crate::agent::executor::LocalBackgroundConsentState> {
   use std::io::Read;
 
   let path = base_dir.join("settings.json");
 
   #[cfg(not(unix))]
   {
-    let meta = match std::fs::symlink_metadata(&path) {
-      Ok(m) => m,
-      Err(_) => return false,
-    };
+    let meta = std::fs::symlink_metadata(&path).ok()?;
     if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_LOCAL_SETTINGS_BYTES {
       warn!(
         path = %path.display(),
         "ignoring unsafe or oversized settings.json for background auto-fix opt-in"
       );
-      return false;
+      return None;
     }
   }
 
@@ -2032,26 +2468,24 @@ fn read_local_background_auto_fix_opt_in(base_dir: &std::path::Path) -> bool {
 
   let file = match opts.open(&path) {
     Ok(f) => f,
-    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
     Err(e) => {
       warn!(
         path = %path.display(),
         error = %e,
         "ignoring unreadable or symlinked settings.json for background auto-fix opt-in"
       );
-      return false;
+      return None;
     }
   };
 
-  let Ok(meta) = file.metadata() else {
-    return false;
-  };
+  let meta = file.metadata().ok()?;
   if !meta.is_file() || meta.len() > MAX_LOCAL_SETTINGS_BYTES {
     warn!(
       path = %path.display(),
       "ignoring non-regular or oversized settings.json for background auto-fix opt-in"
     );
-    return false;
+    return None;
   }
 
   let mut raw = Vec::new();
@@ -2065,33 +2499,24 @@ fn read_local_background_auto_fix_opt_in(base_dir: &std::path::Path) -> bool {
       path = %path.display(),
       "failed bounded read of settings.json; keeping background auto-fix disabled"
     );
-    return false;
+    return None;
   }
 
-  let Ok(contents) = String::from_utf8(raw) else {
+  let state = parse_local_background_consent_bytes(&raw);
+  if state.is_none() {
     warn!(
       path = %path.display(),
-      "settings.json is not valid UTF-8; keeping background auto-fix disabled"
+      "settings.json missing valid background auto-fix consent metadata; keeping disabled"
     );
-    return false;
-  };
+  }
+  state
+}
 
-  let Ok(parsed) = serde_json::from_str::<LocalAutoFixSettings>(&contents) else {
-    warn!(
-      path = %path.display(),
-      "failed to parse settings.json; keeping background auto-fix disabled"
-    );
-    return false;
-  };
-  let has_valid_consent_ts = parsed
-    .consent_at
-    .as_deref()
-    .is_some_and(|s| chrono::DateTime::parse_from_rfc3339(s.trim()).is_ok());
-  let has_policy_ver = parsed
-    .policy_version
-    .as_deref()
-    .is_some_and(|s| !s.trim().is_empty());
-  parsed.enabled && has_valid_consent_ts && has_policy_ver
+/// Read the local user's explicit background auto-fix opt-in from
+/// `<base_dir>/settings.json`, failing closed (`false`) on missing, symlinked,
+/// oversized, malformed, or unconsented files.
+fn read_local_background_auto_fix_opt_in(base_dir: &std::path::Path) -> bool {
+  read_local_background_consent_state(base_dir).is_some()
 }
 
 fn parse_background_auto_fix_opt_in(value: Option<&str>) -> bool {
@@ -2106,6 +2531,7 @@ mod background_auto_fix_opt_in_tests {
   use super::{
     BackgroundAutoFixInputs, parse_background_auto_fix_opt_in,
     read_local_background_auto_fix_opt_in, resolve_background_auto_fix_enabled,
+    resolve_background_auto_fix_enabled_with_mode,
   };
 
   #[test]
@@ -2167,6 +2593,58 @@ mod background_auto_fix_opt_in_tests {
       }),
       "remote auto_fix_enabled=false must act as a kill switch"
     );
+  }
+
+  #[test]
+  fn release_mode_ignores_background_auto_fix_env_override_and_requires_local_opt_in() {
+    // Release mode (`ignore_env_override = true`) MUST ignore JUSTFIXIT_BACKGROUND_AUTO_FIX=1
+    // and remote `auto_fix_enabled: true` when local user opt-in is false.
+    assert!(
+      !resolve_background_auto_fix_enabled_with_mode(
+        BackgroundAutoFixInputs {
+          local_user_opt_in: false,
+          env_opt_in: Some("1"),
+          remote_auto_fix_enabled: Some(true),
+          remote_kill_switch_halted: false,
+        },
+        true,
+      ),
+      "release builds must ignore JUSTFIXIT_BACKGROUND_AUTO_FIX env overrides"
+    );
+
+    // Release mode honors explicit local user opt-in when no kill switch is engaged.
+    assert!(resolve_background_auto_fix_enabled_with_mode(
+      BackgroundAutoFixInputs {
+        local_user_opt_in: true,
+        env_opt_in: None,
+        remote_auto_fix_enabled: None,
+        remote_kill_switch_halted: false,
+      },
+      true,
+    ));
+
+    // Remote kill switch still overrides explicit local user opt-in in release mode.
+    assert!(!resolve_background_auto_fix_enabled_with_mode(
+      BackgroundAutoFixInputs {
+        local_user_opt_in: true,
+        env_opt_in: Some("1"),
+        remote_auto_fix_enabled: None,
+        remote_kill_switch_halted: true,
+      },
+      true,
+    ));
+
+    // Debug/test mode (`ignore_env_override = false`) honors explicit env opt-in
+    // unless disabled by remote kill switch.
+    assert!(resolve_background_auto_fix_enabled_with_mode(
+      BackgroundAutoFixInputs {
+        local_user_opt_in: false,
+        env_opt_in: Some("1"),
+        remote_auto_fix_enabled: None,
+        remote_kill_switch_halted: false,
+      },
+      false,
+    ));
   }
 
   #[test]
@@ -2260,7 +2738,7 @@ mod background_auto_fix_opt_in_tests {
       assert!(
         super::spawn_catalog_sync_loop_with_policy_inner(
           base_dir.path(),
-          &policy,
+          Ok(&policy),
           Some(truthy),
           Some(&home_settings)
         )
@@ -2278,7 +2756,7 @@ mod background_auto_fix_opt_in_tests {
     assert!(
       super::spawn_catalog_sync_loop_with_policy_inner(
         base_dir.path(),
-        &policy,
+        Ok(&policy),
         Some("0"),
         Some(&home_settings)
       )
@@ -2292,7 +2770,7 @@ mod background_auto_fix_opt_in_tests {
     assert!(
       super::spawn_catalog_sync_loop_with_policy_inner(
         base_dir2.path(),
-        &policy,
+        Ok(&policy),
         None,
         Some(&home_settings)
       )
@@ -2400,13 +2878,191 @@ mod background_auto_fix_opt_in_tests {
       "wrong explicit --trusted-key must fail closed"
     );
 
-    // 4. Without --trusted-key, read-only preview still works and reports unverified status
+    // 4. Without --trusted-key, the plan still renders but an unverified
+    //    package is never reported as valid
     let report_default = super::dry_run_fix_file(&pkg_path, None).expect("default dry-run ok");
-    assert!(report_default.valid);
     assert!(!report_default.signature_verified);
     assert!(report_default.signature_error.is_some());
+    assert!(
+      !report_default.valid,
+      "unverified package must not be reported valid"
+    );
+    assert!(report_default.validation_errors.is_empty());
+    assert_eq!(report_default.steps_total, report_file.steps_total);
+    assert!(!report_default.plan.is_empty());
 
     // 5. Invalid --trusted-key argument fails closed
     assert!(super::resolve_cli_trusted_key("not-hex-and-missing-file").is_err());
+  }
+
+  #[test]
+  fn local_only_mode_seeds_signed_local_catalog_and_rejects_unsigned_without_network() {
+    use crate::cache::catalog::CATALOG_SIG_DOMAIN;
+    use ed25519_dalek::{Signer, SigningKey};
+    use sha2::{Digest, Sha256};
+
+    let hex_bytes = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let base_dir = root.join("agent-local-only");
+    let local_catalog_dir = root.join("starter-catalog");
+    let home_settings = root.join("home-settings.json");
+    std::fs::create_dir_all(&base_dir).unwrap();
+    std::fs::create_dir_all(&local_catalog_dir).unwrap();
+
+    let signing_key = SigningKey::from_bytes(&[0x33u8; 32]);
+    let pub_hex = hex_bytes(&signing_key.verifying_key().to_bytes());
+    let pkg_id = "com.generic.dns-cache.flush";
+    let version = "1.0.0";
+
+    let body = serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": pkg_id,
+      "version": version,
+      "metadata": {
+        "name": "Flush DNS Offline",
+        "description": "Flushes DNS cache in local-only mode",
+        "category": "network",
+        "platform": ["macos", "windows", "linux"],
+        "tags": ["dns"]
+      },
+      "diagnostics": { "detection_rules": ["CHECK_DNS resolves 'www.google.com' == false"] },
+      "execution": { "steps": [{ "step": 1, "op": "FLUSH_DNS", "on_fail": "CONTINUE" }] },
+      "rollback": { "steps": [{ "step": 1, "op": "LOG 'rollback'", "on_fail": "CONTINUE" }] }
+    });
+    let content_hash = justfixit_jfx::recompute_content_hash(&body).unwrap();
+    let pkg_sig = hex_bytes(&signing_key.sign(content_hash.as_bytes()).to_bytes());
+    let mut full_pkg = body;
+    full_pkg.as_object_mut().unwrap().insert(
+      "signatures".into(),
+      serde_json::json!({
+        "platform": { "signer": "justfixit.ai", "signature": pkg_sig, "certificate": "cert" },
+        "content_hash": content_hash
+      }),
+    );
+    let pkg_bytes = serde_json::to_vec_pretty(&full_pkg).unwrap();
+    let pkg_dir = local_catalog_dir.join("packages").join(pkg_id);
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    std::fs::write(pkg_dir.join(format!("{version}.jfx")), &pkg_bytes).unwrap();
+
+    let pkg_sha = hex_bytes(&Sha256::digest(&pkg_bytes));
+    let catalog = serde_json::json!({
+      "version": 1,
+      "updated_at": "2026-12-12T00:00:00Z",
+      "sequence": 1,
+      "expires_at": "2099-01-01T00:00:00Z",
+      "rollout": { "ring": "production", "percentage": 100, "min_soak_hours": 0 },
+      "packages": {
+        pkg_id: {
+          "tier": 1,
+          "latest": version,
+          "versions": {
+            version: {
+              "hash": format!("sha256:{pkg_sha}"),
+              "size_kb": 1,
+              "platforms": ["macos", "windows", "linux"],
+              "arch": ["x86_64", "aarch64"],
+              "min_agent": "0.1.0"
+            }
+          }
+        }
+      }
+    });
+    let cat_raw = serde_json::to_vec_pretty(&catalog).unwrap();
+    std::fs::write(local_catalog_dir.join("catalog.json"), &cat_raw).unwrap();
+    let mut sig_payload = Vec::with_capacity(CATALOG_SIG_DOMAIN.len() + cat_raw.len());
+    sig_payload.extend_from_slice(CATALOG_SIG_DOMAIN);
+    sig_payload.extend_from_slice(&cat_raw);
+    let cat_sig = hex_bytes(&signing_key.sign(&sig_payload).to_bytes());
+    std::fs::write(local_catalog_dir.join("catalog.json.sig"), cat_sig).unwrap();
+
+    let mut policy = super::CatalogPolicyConfig::fail_closed_defaults();
+    policy.rotation_public_keys = vec![pub_hex.clone()];
+
+    // Before seeding, active cache is empty.
+    assert!(super::is_active_cache_empty(&base_dir));
+
+    // In local_only mode, returns None (zero outbound HTTP loop) AFTER seeding
+    // the verified signed starter catalog.
+    let handle = super::spawn_catalog_sync_loop_with_policy_and_local_dir(
+      &base_dir,
+      &policy,
+      Some("1"),
+      Some(&home_settings),
+      Some(&local_catalog_dir),
+    );
+    assert!(
+      handle.is_none(),
+      "local_only mode must never spawn the cloud HTTP sync loop"
+    );
+    assert!(
+      !super::is_active_cache_empty(&base_dir),
+      "local_only startup must populate active cache from valid signed starter catalog"
+    );
+    let active_cache = crate::cache::PackageCache::open_active(&base_dir).unwrap();
+    assert_eq!(active_cache.load_by_id(pkg_id, None).unwrap(), pkg_bytes);
+
+    // Unsigned local catalog in local_only mode must fail closed and leave cache empty.
+    let bad_base = root.join("agent-local-only-unsigned");
+    let bad_local = root.join("unsigned-starter");
+    std::fs::create_dir_all(&bad_base).unwrap();
+    std::fs::create_dir_all(&bad_local).unwrap();
+    std::fs::write(bad_local.join("catalog.json"), &cat_raw).unwrap();
+    let handle2 = super::spawn_catalog_sync_loop_with_policy_and_local_dir(
+      &bad_base,
+      &policy,
+      Some("1"),
+      Some(&home_settings),
+      Some(&bad_local),
+    );
+    assert!(handle2.is_none());
+    assert!(
+      super::is_active_cache_empty(&bad_base),
+      "unsigned local catalog must fail closed and never populate active cache"
+    );
+  }
+
+  /// Blocking-B regression: when an administrator-owned, ACL-valid
+  /// `catalog-policy.json` is malformed or half-configured (`TrustedMalformed`),
+  /// the agent MUST refuse to spawn the official catalog sync loop (never
+  /// silently downgrading to `CatalogPolicyConfig::fail_closed_defaults()`).
+  #[tokio::test]
+  async fn trusted_malformed_catalog_policy_refuses_to_spawn_official_catalog_sync_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    let policy_path = dir.path().join(crate::cache::CATALOG_POLICY_FILE);
+    std::fs::write(
+      &policy_path,
+      serde_json::json!({
+        "self_hosted_catalog_url": "https://ce.corp.example.com"
+      })
+      .to_string(),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      std::fs::set_permissions(&policy_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    let outcome =
+      crate::cache::CatalogPolicyConfig::load_from_path_distinguished(&policy_path, false);
+    let err_msg = match outcome {
+      crate::cache::SystemPolicyLoadOutcome::TrustedMalformed(e) => {
+        format!("administrator-owned catalog-policy.json failed validation: {e}")
+      }
+      other => panic!("expected TrustedMalformed for half-configured admin policy, got {other:?}"),
+    };
+
+    let sync_handle = super::spawn_catalog_sync_loop_with_policy_inner(
+      dir.path(),
+      Err(err_msg.as_str()),
+      None,
+      None,
+    );
+    assert!(
+      sync_handle.is_none(),
+      "TrustedMalformed admin catalog-policy.json must refuse to spawn official catalog sync loop"
+    );
   }
 }

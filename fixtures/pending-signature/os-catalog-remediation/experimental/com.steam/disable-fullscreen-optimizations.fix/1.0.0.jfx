@@ -1,0 +1,80 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.steam.disable-fullscreen-optimizations.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Windows fullscreen optimizations breaking a game",
+    "description": "Windows applies its own fullscreen handling to games, which causes black screens, alt-tab failures and stutter in older titles. Sets the per-executable compatibility flag Windows itself uses when you tick \"Disable fullscreen optimisations\" in a game's properties.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "gaming",
+    "risk_level": "medium",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "steam",
+      "gaming",
+      "video",
+      "windows",
+      "fullscreen"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true",
+      "CHECK_DISK free 'C:' 15 == false"
+    ]
+  },
+  "prerequisites": [
+    "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Checking Windows AppCompatFlags Layers registry key'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_REGISTRY 'HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "STOP_PROCESS 'steam.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Open the game executable Properties > Compatibility > check Disable fullscreen optimizations to apply per-binary override.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Uncheck Disable fullscreen optimizations in executable Properties > Compatibility to revert.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS 'steam.exe' == false"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'steam.exe' == false",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

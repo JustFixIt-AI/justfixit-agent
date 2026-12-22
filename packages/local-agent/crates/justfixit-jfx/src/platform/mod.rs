@@ -111,6 +111,9 @@ fn normalize_for_denied_check(path: &str) -> String {
 /// Check whether a path is in the denied list (handles `/` vs `\`, trailing slashes,
 /// and lexical `..` traversal such as `/tmp/../System` or `C:/Windows`).
 pub fn is_denied_path(path: &str) -> bool {
+  if crate::policy::is_denied_path(path) {
+    return true;
+  }
   let normalized = normalize_for_denied_check(path);
   let normalized = normalized.trim_end_matches('/');
   DENIED_PATHS.iter().any(|denied| {
@@ -305,22 +308,41 @@ pub fn validate_readonly_path_arg(path: &str) -> Result<&str, TranslateError> {
       "invalid path argument: {path}"
     )));
   }
+  crate::policy::validate_readonly_path_arg(path).map_err(TranslateError::InvalidArgument)?;
+  Ok(path)
+}
+
+/// Validate a read-only file content path operand (`READ_FILE_CONTENT`),
+/// blocking both write-denied system paths and credential/secret paths.
+pub fn validate_read_content_path_arg(path: &str) -> Result<&str, TranslateError> {
+  if path.is_empty() || path.starts_with('-') || path.chars().any(char::is_control) {
+    return Err(TranslateError::InvalidArgument(format!(
+      "invalid path argument: {path}"
+    )));
+  }
+  crate::policy::validate_read_content_path_arg(path).map_err(TranslateError::DeniedPath)?;
   Ok(path)
 }
 
 /// Validate a mutating filesystem path argument on POSIX platforms.
 ///
-/// Rejects `..` path traversal components in addition to denied roots and control bytes.
+/// Rejects `..` path traversal, 8.3 short names, ADS, device prefixes,
+/// sensitive `%ENV%`, and denied roots/subtrees.
 pub fn validate_path_arg(path: &str) -> Result<&str, TranslateError> {
-  validate_readonly_path_arg(path)?;
+  if path.is_empty()
+    || path.starts_with('-')
+    || !path.is_ascii()
+    || path.chars().any(char::is_control)
+  {
+    return Err(TranslateError::InvalidArgument(format!(
+      "invalid path argument: {path}"
+    )));
+  }
   if is_denied_path(path) {
     return Err(TranslateError::DeniedPath(path.to_string()));
   }
-  if path.split(['/', '\\']).any(|seg| seg == "..") {
-    return Err(TranslateError::InvalidArgument(format!(
-      "path traversal not allowed: {path}"
-    )));
-  }
+  validate_readonly_path_arg(path)?;
+  crate::policy::validate_mutating_path_arg(path).map_err(TranslateError::InvalidArgument)?;
   Ok(path)
 }
 
@@ -363,14 +385,12 @@ pub fn validate_windows_browser_path(val: &str) -> Result<&str, TranslateError> 
   Ok(val)
 }
 
-/// Validate a filesystem path argument on Windows.
-///
-/// Blocks `cmd.exe`/PowerShell metachars, wildcards (`*`, `?`, `[`, `]`), leading `/`
-/// option flags (for `icacls.exe`), path traversal (`..`), and non-ASCII characters
-/// (including PowerShell Unicode smart-quote delimiters U+2018–U+201B), while permitting
-/// parentheses needed for `C:\Program Files (x86)\...` inside single-quoted `-LiteralPath`.
-pub fn validate_windows_path_arg(path: &str) -> Result<&str, TranslateError> {
-  validate_path_arg(path)?;
+fn validate_windows_path_syntax(path: &str) -> Result<(), TranslateError> {
+  if path.is_empty() || path.starts_with('-') || path.chars().any(char::is_control) {
+    return Err(TranslateError::InvalidArgument(format!(
+      "invalid Windows path argument: {path}"
+    )));
+  }
   let slash_norm = path.replace('\\', "/");
   // Reject NTFS Alternate Data Streams (`:` anywhere except as a drive colon at index 1).
   let has_ads_colon = path
@@ -408,6 +428,28 @@ pub fn validate_windows_path_arg(path: &str) -> Result<&str, TranslateError> {
       "unsafe metacharacter, wildcard, device prefix, ADS, or non-ASCII character in Windows path: {path}"
     )));
   }
+  Ok(())
+}
+
+/// Validate a read-only stat filesystem path argument on Windows (`CHECK_FILE`, `CHECK_PERMISSION`).
+///
+/// Permits read-only stat of non-credential OS paths (`C:\Program Files (x86)\...`, `C:\Windows\...`)
+/// while enforcing Windows syntax/ADS/metachar checks and blocking credential/secret paths.
+pub fn validate_windows_readonly_path_arg(path: &str) -> Result<&str, TranslateError> {
+  validate_windows_path_syntax(path)?;
+  validate_readonly_path_arg(path)?;
+  Ok(path)
+}
+
+/// Validate a filesystem path argument on Windows.
+///
+/// Blocks `cmd.exe`/PowerShell metachars, wildcards (`*`, `?`, `[`, `]`), leading `/`
+/// option flags (for `icacls.exe`), path traversal (`..`), and non-ASCII characters
+/// (including PowerShell Unicode smart-quote delimiters U+2018–U+201B), while permitting
+/// parentheses needed for `C:\Program Files (x86)\...` inside single-quoted `-LiteralPath`.
+pub fn validate_windows_path_arg(path: &str) -> Result<&str, TranslateError> {
+  validate_windows_path_syntax(path)?;
+  validate_path_arg(path)?;
   Ok(path)
 }
 
@@ -417,34 +459,15 @@ pub fn validate_windows_path_arg(path: &str) -> Result<&str, TranslateError> {
 /// option flags, forward slashes, `..` traversal segments, trailing separators,
 /// and empty/whitespace-only segments (`\\`, `\/`, `HKLM\ \SYSTEM`).
 pub fn validate_windows_registry_path(path: &str) -> Result<&str, TranslateError> {
-  const ALLOWED_HIVES: &[&str] = &[
-    "HKLM\\",
-    "HKCU\\",
-    "HKCR\\",
-    "HKU\\",
-    "HKCC\\",
-    "HKEY_LOCAL_MACHINE\\",
-    "HKEY_CURRENT_USER\\",
-    "HKEY_CLASSES_ROOT\\",
-    "HKEY_USERS\\",
-    "HKEY_CURRENT_CONFIG\\",
-  ];
-  let upper = path.to_ascii_uppercase();
-  if path.is_empty()
-    || path.len() > 512
-    || path.trim() != path
-    || path.starts_with('/')
-    || path.starts_with('-')
-    || path.contains('/')
-    || path.ends_with('\\')
-    || path.chars().any(char::is_control)
-    || !ALLOWED_HIVES.iter().any(|h| upper.starts_with(h))
-    || path
-      .split('\\')
-      .any(|seg| seg.trim().is_empty() || seg.trim() == "..")
-  {
+  if path.is_empty() || path.trim() != path || path.starts_with('/') || path.starts_with('-') {
     return Err(TranslateError::InvalidArgument(format!(
       "invalid Windows registry path: {path}"
+    )));
+  }
+  crate::policy::normalize_registry_path(path).map_err(TranslateError::InvalidArgument)?;
+  if crate::policy::is_sensitive_registry_path(path) {
+    return Err(TranslateError::DeniedPath(format!(
+      "sensitive Windows registry path blocked: {path}"
     )));
   }
   Ok(path)

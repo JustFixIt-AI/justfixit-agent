@@ -23,7 +23,8 @@ use justfixit_privacy_cleaner::pipeline::{
 use justfixit_privacy_cleaner::types::{ArtifactCategory, CountsOnlyReport, TimeWindow, Trigger};
 use justfixit_privacy_cleaner::vault::VaultError;
 use justfixit_privacy_cleaner::{
-  AuditLog, InventoryEngine, QuarantineVault, RateLimiter, Scanner, VaultKey, VaultSummary,
+  AuditLog, InventoryEngine, QuarantineVault, RateLimiter, Scanner, VaultEntryMeta, VaultKey,
+  VaultSummary,
 };
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -248,22 +249,48 @@ fn open_local_stores() -> Result<(InventoryEngine, QuarantineVault, AuditLog), S
   Ok((engine, vault, audit))
 }
 
-/// Resolve the `compliance_sku` gate fail-closed from a verified signed remote
-/// config.
+/// Resolve the `compliance_sku` gate from verified signed remote config.
 ///
-/// If neither a fresh signed HTTPS config nor a non-expired verified disk cache
-/// is available (i.e. only unverified `RemoteConfig::default()`), this fails
-/// closed with [`justfixit_privacy_cleaner::BlockedReason::ComplianceSkuDisabled`]
-/// so blocking network access cannot bypass an enterprise compliance lock.
+/// Security policy (strictly fail-closed for cloud/enterprise hosts):
+/// - When a fresh verified signed config is available (in-memory, HTTPS, or
+///   non-expired signed disk cache), returns its `compliance_sku` flag directly.
+/// - When `get_verified_config()` fails (offline, unreachable, expired/deleted
+///   cache, or `local_only` mode):
+///   - In standard cloud-connected mode (`!is_local_only_active()`): ALWAYS
+///     fails closed with [`justfixit_privacy_cleaner::BlockedReason::ComplianceSkuDisabled`]
+///     so blocking the network or deleting cache files on an enterprise host can
+///     never bypass a compliance lock.
+///   - In explicit zero-egress `local_only` consumer/community mode: STILL fails
+///     closed if any previously verified signed config (in-memory or on-disk,
+///     even expired or under backward clock skew) set `compliance_sku = true`;
+///     otherwise returns `Ok(false)` while OS-level MDM and parental-controls
+///     checks in `detect_device_context` remain unconditionally fail-closed.
 pub async fn resolve_compliance_sku_fail_closed(
   remote_config: &RemoteConfigManager,
+) -> Result<bool, justfixit_privacy_cleaner::BlockedReason> {
+  resolve_compliance_sku_with_local_only(remote_config, crate::settings::is_local_only_active())
+    .await
+}
+
+pub(crate) async fn resolve_compliance_sku_with_local_only(
+  remote_config: &RemoteConfigManager,
+  local_only: bool,
 ) -> Result<bool, justfixit_privacy_cleaner::BlockedReason> {
   match remote_config.get_verified_config().await {
     Ok(cfg) => Ok(RemoteConfigManager::is_feature_enabled(
       &cfg,
       "compliance_sku",
     )),
-    Err(_) => Err(justfixit_privacy_cleaner::BlockedReason::ComplianceSkuDisabled),
+    Err(_) => {
+      if !local_only {
+        return Err(justfixit_privacy_cleaner::BlockedReason::ComplianceSkuDisabled);
+      }
+      if remote_config.last_known_verified_compliance_sku().await {
+        Err(justfixit_privacy_cleaner::BlockedReason::ComplianceSkuDisabled)
+      } else {
+        Ok(false)
+      }
+    }
   }
 }
 
@@ -359,6 +386,21 @@ pub async fn privacy_cleaner_vault_summary() -> Result<VaultSummary, String> {
   .map_err(|_| "privacy_cleaner_vault_summary task failed".to_string())?
 }
 
+/// Tauri command: list persisted non-expired quarantine vault tokens with
+/// counts/category/size/timestamps only (zero file names or paths) so the UI
+/// can hydrate persistent Restore controls across navigation and app restarts.
+#[tauri::command]
+pub async fn privacy_cleaner_list_vault_entries() -> Result<Vec<VaultEntryMeta>, String> {
+  tokio::task::spawn_blocking(|| {
+    let (_engine, vault, _audit) = open_local_stores()?;
+    vault
+      .list_active_entries(Utc::now())
+      .map_err(|e| sanitize_vault_error(&e))
+  })
+  .await
+  .map_err(|_| "privacy_cleaner_list_vault_entries task failed".to_string())?
+}
+
 /// Tauri command: restore a quarantined item by opaque vault token.
 #[tauri::command]
 pub async fn privacy_cleaner_restore(token: String) -> Result<bool, String> {
@@ -427,31 +469,66 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn resolve_compliance_sku_fails_closed_without_verified_signed_config() {
+  async fn resolve_compliance_sku_fails_closed_for_cloud_offline_and_allows_unmanaged_local_only() {
     use justfixit_privacy_cleaner::BlockedReason;
 
-    // 1. Offline manager with no verified signed cache MUST fail closed rather
-    // than falling back to unverified RemoteConfig::default().
+    // 1. Standard non-local_only build offline or with deleted cache MUST STILL
+    // fail closed with ComplianceSkuDisabled (never fail open on network block).
     let dir = tempfile::tempdir().unwrap();
     let manager =
       RemoteConfigManager::offline_for_test(Some(dir.path().join("missing-cache.json")));
     assert_eq!(
-      resolve_compliance_sku_fail_closed(&manager).await,
-      Err(BlockedReason::ComplianceSkuDisabled)
+      resolve_compliance_sku_with_local_only(&manager, false).await,
+      Err(BlockedReason::ComplianceSkuDisabled),
+      "non-local_only offline/deleted-cache host must fail closed"
     );
 
-    // 2. Expired verified config with no network MUST ALSO fail closed!
-    let expired_cfg = crate::remote_config::RemoteConfig {
+    // 2. Explicit unmanaged local_only consumer/community mode with no prior
+    // enterprise compliance lock operates under safe consumer defaults (`Ok(false)`),
+    // while OS MDM / parental-control gates still run fail-closed.
+    assert_eq!(
+      resolve_compliance_sku_with_local_only(&manager, true).await,
+      Ok(false)
+    );
+
+    // 3. Expired verified config WITHOUT compliance_sku=true:
+    // - non-local_only fails closed
+    // - local_only consumer host succeeds
+    let expired_consumer_cfg = crate::remote_config::RemoteConfig {
       expires_at_unix: Some(Utc::now().timestamp() - 60),
       ..Default::default()
     };
-    manager.seed_verified_for_test(expired_cfg).await;
+    manager.seed_verified_for_test(expired_consumer_cfg).await;
     assert_eq!(
-      resolve_compliance_sku_fail_closed(&manager).await,
+      resolve_compliance_sku_with_local_only(&manager, false).await,
+      Err(BlockedReason::ComplianceSkuDisabled)
+    );
+    assert_eq!(
+      resolve_compliance_sku_with_local_only(&manager, true).await,
+      Ok(false)
+    );
+
+    // 4. Expired verified config WITH compliance_sku=true MUST fail closed in
+    // BOTH non-local_only AND local_only modes so enabling local_only or going
+    // offline cannot bypass an enterprise compliance lock!
+    let mut expired_locked_cfg = crate::remote_config::RemoteConfig {
+      expires_at_unix: Some(Utc::now().timestamp() - 60),
+      ..Default::default()
+    };
+    expired_locked_cfg
+      .feature_flags
+      .insert("compliance_sku".to_string(), true);
+    manager.seed_verified_for_test(expired_locked_cfg).await;
+    assert_eq!(
+      resolve_compliance_sku_with_local_only(&manager, false).await,
+      Err(BlockedReason::ComplianceSkuDisabled)
+    );
+    assert_eq!(
+      resolve_compliance_sku_with_local_only(&manager, true).await,
       Err(BlockedReason::ComplianceSkuDisabled)
     );
 
-    // 3. Valid verified config with compliance_sku = false allows cleanup
+    // 5. Valid verified config with compliance_sku = false allows cleanup
     let mut allowed_cfg = crate::remote_config::RemoteConfig::default();
     allowed_cfg
       .feature_flags
@@ -459,17 +536,95 @@ mod tests {
     allowed_cfg.expires_at_unix = Some(Utc::now().timestamp() + 3600);
     manager.seed_verified_for_test(allowed_cfg).await;
     assert_eq!(
-      resolve_compliance_sku_fail_closed(&manager).await,
+      resolve_compliance_sku_with_local_only(&manager, false).await,
+      Ok(false)
+    );
+    assert_eq!(
+      resolve_compliance_sku_with_local_only(&manager, true).await,
       Ok(false)
     );
 
-    // 4. Valid verified config with compliance_sku = true enforces compliance lock
+    // 6. Valid verified config with compliance_sku = true enforces compliance lock
     let mut locked_cfg = crate::remote_config::RemoteConfig::default();
     locked_cfg
       .feature_flags
       .insert("compliance_sku".to_string(), true);
     locked_cfg.expires_at_unix = Some(Utc::now().timestamp() + 3600);
     manager.seed_verified_for_test(locked_cfg).await;
-    assert_eq!(resolve_compliance_sku_fail_closed(&manager).await, Ok(true));
+    assert_eq!(
+      resolve_compliance_sku_with_local_only(&manager, false).await,
+      Ok(true)
+    );
+    assert_eq!(
+      resolve_compliance_sku_with_local_only(&manager, true).await,
+      Ok(true)
+    );
+  }
+
+  #[tokio::test]
+  async fn resolve_compliance_sku_enforces_on_disk_signed_cache_under_expiry_and_backward_clock_skew(
+  ) {
+    use ed25519_dalek::{Signer, SigningKey};
+    use justfixit_privacy_cleaner::BlockedReason;
+
+    let signing_key = SigningKey::from_bytes(&[0x42; 32]);
+    let pubkey = signing_key.verifying_key().to_bytes();
+    let now = Utc::now().timestamp();
+
+    // Case A: Expired on-disk signed cache with compliance_sku=true MUST still fail closed
+    // even when local_only=true.
+    let dir_expired = tempfile::tempdir().unwrap();
+    let expired_cache_path = dir_expired.path().join("remote-config-cache.json");
+    let expired_body = serde_json::json!({
+      "issued_at_unix": now - 7200,
+      "expires_at_unix": now - 3600,
+      "feature_flags": { "compliance_sku": true }
+    })
+    .to_string();
+    let mut expired_domain_msg = crate::remote_config::REMOTE_CONFIG_DOMAIN_PREFIX.to_vec();
+    expired_domain_msg.extend_from_slice(expired_body.as_bytes());
+    let expired_sig = hex::encode(signing_key.sign(&expired_domain_msg).to_bytes());
+    RemoteConfigManager::save_signed_cache_for_test(
+      &expired_cache_path,
+      expired_body.as_bytes(),
+      &expired_sig,
+    );
+
+    let expired_mgr =
+      RemoteConfigManager::offline_for_test_with_keys(Some(expired_cache_path), vec![pubkey]);
+    assert_eq!(
+      resolve_compliance_sku_with_local_only(&expired_mgr, true).await,
+      Err(BlockedReason::ComplianceSkuDisabled),
+      "expired on-disk signed compliance_sku=true cache must still fail closed in local_only mode"
+    );
+
+    // Case B: Backward local clock skew (`now < issued_at_unix - 3600`):
+    // Rolling the system clock back by >5 min causes `get_verified_config()` to
+    // reject future `issued_at_unix`, yet `last_known_verified_compliance_sku()`
+    // MUST still verify the Ed25519 signature and fail closed even in local_only mode!
+    let dir_skew = tempfile::tempdir().unwrap();
+    let skew_cache_path = dir_skew.path().join("remote-config-cache.json");
+    let skew_body = serde_json::json!({
+      "issued_at_unix": now + 7200,
+      "expires_at_unix": now + 10800,
+      "feature_flags": { "compliance_sku": true }
+    })
+    .to_string();
+    let mut skew_domain_msg = crate::remote_config::REMOTE_CONFIG_DOMAIN_PREFIX.to_vec();
+    skew_domain_msg.extend_from_slice(skew_body.as_bytes());
+    let skew_sig = hex::encode(signing_key.sign(&skew_domain_msg).to_bytes());
+    RemoteConfigManager::save_signed_cache_for_test(
+      &skew_cache_path,
+      skew_body.as_bytes(),
+      &skew_sig,
+    );
+
+    let skew_mgr =
+      RemoteConfigManager::offline_for_test_with_keys(Some(skew_cache_path), vec![pubkey]);
+    assert_eq!(
+      resolve_compliance_sku_with_local_only(&skew_mgr, true).await,
+      Err(BlockedReason::ComplianceSkuDisabled),
+      "backward system clock skew must never bypass a signed on-disk compliance_sku=true lock"
+    );
   }
 }

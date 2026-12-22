@@ -1437,6 +1437,20 @@ pub struct CatalogPolicyConfig {
   /// `DualTransition { require_v2_when_present: true }` otherwise.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub signature_policy: Option<justfixit_jfx::SignatureVerificationPolicy>,
+  /// Optional administrator-pinned self-hosted catalog base URL (HTTPS-only in
+  /// release builds, no embedded credentials). Must be paired with
+  /// `self_hosted_public_key`.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub self_hosted_catalog_url: Option<String>,
+  /// Optional administrator-pinned 64-char hex Ed25519 public key for
+  /// `self_hosted_catalog_url`. Must be paired with `self_hosted_catalog_url`.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub self_hosted_public_key: Option<String>,
+  /// Optional self-hosted Hybrid PQC v2 (`ML-DSA-87 + ECDSA P-384`) public keys
+  /// used exclusively when `self_hosted_catalog_url` + `self_hosted_public_key`
+  /// are configured. Kept isolated from official `hybrid_v2_public_keys`.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub self_hosted_hybrid_v2_public_keys: Vec<justfixit_jfx::HybridPublicKeyV2>,
 }
 
 impl Default for CatalogPolicyConfig {
@@ -1448,6 +1462,9 @@ impl Default for CatalogPolicyConfig {
       rotation_public_keys: Vec::new(),
       hybrid_v2_public_keys: Vec::new(),
       signature_policy: None,
+      self_hosted_catalog_url: None,
+      self_hosted_public_key: None,
+      self_hosted_hybrid_v2_public_keys: Vec::new(),
     }
   }
 }
@@ -1463,13 +1480,42 @@ impl CatalogPolicyConfig {
       rotation_public_keys: Vec::new(),
       hybrid_v2_public_keys: Vec::new(),
       signature_policy: None,
+      self_hosted_catalog_url: None,
+      self_hosted_public_key: None,
+      self_hosted_hybrid_v2_public_keys: Vec::new(),
     }
   }
 
-  /// Resolve the effective [`justfixit_jfx::SignatureVerificationPolicy`]:
-  /// uses explicit `signature_policy` when configured, otherwise defaults to
-  /// `HybridV2Required` whenever `hybrid_v2_public_keys` is non-empty and
-  /// `DualTransition { require_v2_when_present: true }` when empty.
+  /// Validate and return the paired self-hosted catalog pin declared in this
+  /// policy using explicit release/dev policy flags.
+  pub fn self_hosted_catalog_config_with_policy(
+    &self,
+    allow_dev_http_loopback: bool,
+    reject_demo_keys: bool,
+  ) -> Result<Option<justfixit_jfx::SelfHostedCatalogConfig>, justfixit_jfx::SelfHostedCatalogError>
+  {
+    justfixit_jfx::validate_self_hosted_catalog_config_with_policy(
+      self.self_hosted_catalog_url.as_deref(),
+      self.self_hosted_public_key.as_deref(),
+      allow_dev_http_loopback,
+      reject_demo_keys,
+    )
+  }
+
+  /// Validate and return the paired self-hosted catalog pin declared in this
+  /// policy using the current build profile's release/debug rules.
+  pub fn self_hosted_catalog_config(
+    &self,
+  ) -> Result<Option<justfixit_jfx::SelfHostedCatalogConfig>, justfixit_jfx::SelfHostedCatalogError>
+  {
+    let is_release_prod = !cfg!(any(debug_assertions, test));
+    self.self_hosted_catalog_config_with_policy(!is_release_prod, is_release_prod)
+  }
+
+  /// Resolve the effective [`justfixit_jfx::SignatureVerificationPolicy`] for
+  /// official catalog mode: uses explicit `signature_policy` when configured,
+  /// otherwise defaults to `HybridV2Required` whenever `hybrid_v2_public_keys`
+  /// is non-empty and `DualTransition { require_v2_when_present: true }` when empty.
   pub fn effective_signature_policy(&self) -> justfixit_jfx::SignatureVerificationPolicy {
     self.signature_policy.unwrap_or_else(|| {
       justfixit_jfx::SignatureVerificationPolicy::default_for_hybrid_keys(
@@ -1478,8 +1524,28 @@ impl CatalogPolicyConfig {
     })
   }
 
+  /// Resolve the effective [`justfixit_jfx::SignatureVerificationPolicy`] for
+  /// self-hosted catalog mode, isolated from official `hybrid_v2_public_keys`
+  /// and official `signature_policy`.
+  ///
+  /// When `self_hosted_hybrid_v2_public_keys` is empty (standard Ed25519-only
+  /// Cloud CE), returns `DualTransition { require_v2_when_present: true }`;
+  /// when non-empty, returns `HybridV2Required`.
+  pub fn effective_self_hosted_signature_policy(
+    &self,
+  ) -> justfixit_jfx::SignatureVerificationPolicy {
+    justfixit_jfx::SignatureVerificationPolicy::default_for_hybrid_keys(
+      &self.self_hosted_hybrid_v2_public_keys,
+    )
+  }
+
   /// Validate all bounds and cryptographic key syntax (fail-closed).
   pub fn validate(&self) -> Result<(), ResilienceError> {
+    self.validate_with_release_policy(!cfg!(any(debug_assertions, test)))
+  }
+
+  /// Pure validation helper parameterized by `is_release_prod` for deterministic tests.
+  pub fn validate_with_release_policy(&self, is_release_prod: bool) -> Result<(), ResilienceError> {
     if !(1..=MAX_BOOT_FAILURES_LIMIT).contains(&self.max_boot_failures) {
       return Err(ResilienceError::InvalidPolicy(format!(
         "max_boot_failures {} out of bounds (allowed 1..={MAX_BOOT_FAILURES_LIMIT})",
@@ -1524,9 +1590,67 @@ impl CatalogPolicyConfig {
         )));
       }
     }
+    let self_hosted_cfg = self
+      .self_hosted_catalog_config_with_policy(!is_release_prod, is_release_prod)
+      .map_err(|e| {
+        ResilienceError::InvalidPolicy(format!("invalid self-hosted catalog pin: {e}"))
+      })?;
+    if self.self_hosted_hybrid_v2_public_keys.len() > MAX_POLICY_ROTATION_KEYS {
+      return Err(ResilienceError::InvalidPolicy(format!(
+        "self_hosted_hybrid_v2_public_keys exceeds maximum of {MAX_POLICY_ROTATION_KEYS} keys"
+      )));
+    }
+    if !self.self_hosted_hybrid_v2_public_keys.is_empty() && self_hosted_cfg.is_none() {
+      return Err(ResilienceError::InvalidPolicy(
+        "self_hosted_hybrid_v2_public_keys requires paired self_hosted_catalog_url and self_hosted_public_key"
+          .into(),
+      ));
+    }
+    let mut seen_sh_v2_ids = HashSet::with_capacity(self.self_hosted_hybrid_v2_public_keys.len());
+    for key in &self.self_hosted_hybrid_v2_public_keys {
+      justfixit_jfx::validate_hybrid_public_key_v2(key).map_err(|e| {
+        ResilienceError::InvalidPolicy(format!("invalid self-hosted hybrid v2 public key: {e}"))
+      })?;
+      if !seen_sh_v2_ids.insert(key.key_id.as_str()) {
+        return Err(ResilienceError::InvalidPolicy(format!(
+          "duplicate self_hosted_hybrid_v2_public_keys key_id '{}'",
+          key.key_id
+        )));
+      }
+    }
     Ok(())
   }
+}
 
+/// Classified outcome of loading `catalog-policy.json` that distinguishes:
+/// - **Untrusted path** (symlink/reparse point, wrong owner, group/world-writable,
+///   or permissive Windows DACL) — ignored with a warning so an unprivileged user
+///   cannot DoS agent or desktop startup by planting a file in `%ProgramData%` or
+///   similar locations.
+/// - **Trusted but malformed** (admin-owned & ACL-valid file that is oversized,
+///   corrupt JSON, or carries half-configured/invalid fields) — callers MUST fail
+///   closed and never silently downgrade an administrator's broken pin to official.
+#[derive(Debug)]
+pub enum SystemPolicyLoadOutcome {
+  /// Policy file absent, or untrusted path ignored with warning (fail-closed defaults).
+  DefaultOrUntrustedIgnored(CatalogPolicyConfig),
+  /// Admin-owned, ACL-valid policy loaded and validated from disk.
+  Loaded(CatalogPolicyConfig),
+  /// Admin-owned, ACL-valid file failed size, JSON, or schema/pin validation.
+  TrustedMalformed(ResilienceError),
+}
+
+impl SystemPolicyLoadOutcome {
+  /// Extract the effective policy or the trusted-malformed error for fail-closed resolution.
+  pub fn as_result(&self) -> Result<&CatalogPolicyConfig, &ResilienceError> {
+    match self {
+      Self::DefaultOrUntrustedIgnored(pol) | Self::Loaded(pol) => Ok(pol),
+      Self::TrustedMalformed(err) => Err(err),
+    }
+  }
+}
+
+impl CatalogPolicyConfig {
   /// Canonical root/admin-owned, user-readable system policy path for the current OS.
   ///
   /// Intentionally separated from `helper_ipc`'s private `0o700`/SYSTEM-only undo
@@ -1580,56 +1704,71 @@ impl CatalogPolicyConfig {
     Self::load_from_path(&path, true)
   }
 
-  /// Load and validate a `CatalogPolicyConfig` from an explicit `path`.
-  ///
-  /// Exposed so tests can exercise ownership/mode/symlink/validation failure
-  /// modes without writing to system directories.
-  pub fn load_from_path(path: &Path, require_root_owned: bool) -> Result<Self, ResilienceError> {
+  /// Load and validate a `CatalogPolicyConfig` from an explicit `path`,
+  /// classifying failures into untrusted-path errors (`is_untrusted = true`:
+  /// ownership/ACL/mode/symlink/reparse) vs trusted-malformed errors
+  /// (`is_untrusted = false`: oversized/corrupt JSON/invalid or half-configured
+  /// fields on an admin-owned, ACL-valid file).
+  fn load_from_path_classified(
+    path: &Path,
+    require_root_owned: bool,
+  ) -> Result<Option<Self>, (bool, ResilienceError)> {
     // Reject symlinked / untrusted parent directory when present.
     if let Some(parent) = path.parent() {
       match std::fs::symlink_metadata(parent) {
         Ok(parent_meta) => {
           if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
-            return Err(ResilienceError::SymlinkRejected(
-              parent.display().to_string(),
+            return Err((
+              true,
+              ResilienceError::SymlinkRejected(parent.display().to_string()),
             ));
           }
           #[cfg(unix)]
           {
             use std::os::unix::fs::MetadataExt;
             if require_root_owned && parent_meta.uid() != 0 {
-              return Err(ResilienceError::InvalidPolicy(format!(
-                "policy directory {} must be root-owned (uid 0), got uid {}",
-                parent.display(),
-                parent_meta.uid()
-              )));
+              return Err((
+                true,
+                ResilienceError::InvalidPolicy(format!(
+                  "policy directory {} must be root-owned (uid 0), got uid {}",
+                  parent.display(),
+                  parent_meta.uid()
+                )),
+              ));
             }
             if (parent_meta.mode() & 0o022) != 0 {
-              return Err(ResilienceError::InvalidPolicy(format!(
-                "policy directory {} is group/world-writable (mode {:o})",
-                parent.display(),
-                parent_meta.mode() & 0o777
-              )));
+              return Err((
+                true,
+                ResilienceError::InvalidPolicy(format!(
+                  "policy directory {} is group/world-writable (mode {:o})",
+                  parent.display(),
+                  parent_meta.mode() & 0o777
+                )),
+              ));
             }
           }
           #[cfg(windows)]
           {
-            verify_windows_policy_handle_path(parent, true, require_root_owned)?;
+            verify_windows_policy_handle_path(parent, true, require_root_owned)
+              .map_err(|e| (true, e))?;
           }
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-        Err(e) => return Err(ResilienceError::Io(e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err((true, ResilienceError::Io(e))),
       }
     }
 
     match std::fs::symlink_metadata(path) {
       Ok(meta) => {
         if meta.file_type().is_symlink() {
-          return Err(ResilienceError::SymlinkRejected(path.display().to_string()));
+          return Err((
+            true,
+            ResilienceError::SymlinkRejected(path.display().to_string()),
+          ));
         }
       }
-      Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-      Err(e) => return Err(ResilienceError::Io(e)),
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+      Err(e) => return Err((true, ResilienceError::Io(e))),
     }
 
     let mut opts = std::fs::OpenOptions::new();
@@ -1655,38 +1794,52 @@ impl CatalogPolicyConfig {
     }
     let file = match opts.open(path) {
       Ok(f) => f,
-      Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
       #[cfg(unix)]
       Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
-        return Err(ResilienceError::SymlinkRejected(path.display().to_string()));
+        return Err((
+          true,
+          ResilienceError::SymlinkRejected(path.display().to_string()),
+        ));
       }
-      Err(e) => return Err(ResilienceError::Io(e)),
+      Err(e) => return Err((true, ResilienceError::Io(e))),
     };
 
     // Inspect metadata on the open handle (TOCTOU-free).
-    let meta = file.metadata()?;
+    let meta = file
+      .metadata()
+      .map_err(|e| (true, ResilienceError::Io(e)))?;
     if !meta.is_file() {
-      return Err(ResilienceError::InvalidPolicy(format!(
-        "policy path {} is not a regular file",
-        path.display()
-      )));
+      return Err((
+        true,
+        ResilienceError::InvalidPolicy(format!(
+          "policy path {} is not a regular file",
+          path.display()
+        )),
+      ));
     }
     #[cfg(unix)]
     {
       use std::os::unix::fs::MetadataExt;
       if require_root_owned && meta.uid() != 0 {
-        return Err(ResilienceError::InvalidPolicy(format!(
-          "policy file {} must be root-owned (uid 0), got uid {}",
-          path.display(),
-          meta.uid()
-        )));
+        return Err((
+          true,
+          ResilienceError::InvalidPolicy(format!(
+            "policy file {} must be root-owned (uid 0), got uid {}",
+            path.display(),
+            meta.uid()
+          )),
+        ));
       }
       if (meta.mode() & 0o022) != 0 {
-        return Err(ResilienceError::InvalidPolicy(format!(
-          "policy file {} is group/world-writable (mode {:o})",
-          path.display(),
-          meta.mode() & 0o777
-        )));
+        return Err((
+          true,
+          ResilienceError::InvalidPolicy(format!(
+            "policy file {} is group/world-writable (mode {:o})",
+            path.display(),
+            meta.mode() & 0o777
+          )),
+        ));
       }
     }
     #[cfg(windows)]
@@ -1695,35 +1848,97 @@ impl CatalogPolicyConfig {
       use std::os::windows::io::AsRawHandle;
       const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
       if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-        return Err(ResilienceError::SymlinkRejected(path.display().to_string()));
+        return Err((
+          true,
+          ResilienceError::SymlinkRejected(path.display().to_string()),
+        ));
       }
       if require_root_owned {
         verify_windows_admin_owned_handle(
           windows::Win32::Foundation::HANDLE(file.as_raw_handle()),
           path,
-        )?;
+        )
+        .map_err(|e| (true, e))?;
       }
     }
     #[cfg(not(any(unix, windows)))]
     let _ = require_root_owned;
 
+    // From this point on, the file is verified admin-owned and ACL-safe:
+    // size, JSON, and schema/self-hosted pin errors MUST fail closed.
     if meta.len() > MAX_STATE_FILE_BYTES {
-      return Err(ResilienceError::StateFileTooLarge {
-        max: MAX_STATE_FILE_BYTES,
-      });
+      return Err((
+        false,
+        ResilienceError::StateFileTooLarge {
+          max: MAX_STATE_FILE_BYTES,
+        },
+      ));
     }
 
     let mut buf = Vec::new();
-    file.take(MAX_STATE_FILE_BYTES + 1).read_to_end(&mut buf)?;
+    file
+      .take(MAX_STATE_FILE_BYTES + 1)
+      .read_to_end(&mut buf)
+      .map_err(|e| (false, ResilienceError::Io(e)))?;
     if (buf.len() as u64) > MAX_STATE_FILE_BYTES {
-      return Err(ResilienceError::StateFileTooLarge {
-        max: MAX_STATE_FILE_BYTES,
-      });
+      return Err((
+        false,
+        ResilienceError::StateFileTooLarge {
+          max: MAX_STATE_FILE_BYTES,
+        },
+      ));
     }
 
-    let policy: Self = serde_json::from_slice(&buf)?;
-    policy.validate()?;
-    Ok(policy)
+    let policy: Self =
+      serde_json::from_slice(&buf).map_err(|e| (false, ResilienceError::Json(e)))?;
+    policy.validate().map_err(|e| (false, e))?;
+    Ok(Some(policy))
+  }
+
+  /// Load and validate a `CatalogPolicyConfig` from an explicit `path`,
+  /// ignoring untrusted paths (wrong owner/ACL/symlink/reparse) with a warning
+  /// while failing closed on malformed/invalid admin-owned files.
+  pub fn load_from_path_distinguished(
+    path: &Path,
+    require_root_owned: bool,
+  ) -> SystemPolicyLoadOutcome {
+    match Self::load_from_path_classified(path, require_root_owned) {
+      Ok(Some(pol)) => SystemPolicyLoadOutcome::Loaded(pol),
+      Ok(None) => SystemPolicyLoadOutcome::DefaultOrUntrustedIgnored(Self::default()),
+      Err((true, e)) => {
+        tracing::warn!(
+          path = %path.display(),
+          error = %e,
+          "ignoring untrusted catalog-policy.json (ownership/ACL/reparse check failed)"
+        );
+        SystemPolicyLoadOutcome::DefaultOrUntrustedIgnored(Self::fail_closed_defaults())
+      }
+      Err((false, e)) => SystemPolicyLoadOutcome::TrustedMalformed(e),
+    }
+  }
+
+  /// Load the system `catalog-policy.json` distinguishing untrusted paths
+  /// (ignored with a warning) from malformed admin-owned files (fail closed).
+  pub fn load_system_distinguished() -> SystemPolicyLoadOutcome {
+    match Self::system_policy_path() {
+      Ok(path) => Self::load_from_path_distinguished(&path, true),
+      Err(e) => {
+        tracing::warn!(error = %e, "unable to resolve system catalog-policy.json path; ignoring");
+        SystemPolicyLoadOutcome::DefaultOrUntrustedIgnored(Self::fail_closed_defaults())
+      }
+    }
+  }
+
+  /// Load and validate a `CatalogPolicyConfig` from an explicit `path`.
+  ///
+  /// Exposed so tests can exercise ownership/mode/symlink/validation failure
+  /// modes without writing to system directories.
+  pub fn load_from_path(path: &Path, require_root_owned: bool) -> Result<Self, ResilienceError> {
+    match Self::load_from_path_classified(path, require_root_owned) {
+      Ok(Some(policy)) => Ok(policy),
+      Ok(None) => Ok(Self::default()),
+      Err((_, e)) => Err(e),
+    }
   }
 }
 
@@ -1969,58 +2184,363 @@ pub fn collect_trusted_jfx_keys(primary: Option<&str>, rotation_keys: &[String])
   keys
 }
 
-/// Resolve all currently trusted Ed25519 verifying keys (64-char hex) for JFX
-/// packages:
-/// 1. Primary trust anchor from [`justfixit_jfx::resolve_trusted_key`]
-/// 2. Admin-configured `rotation_public_keys` from the tamper-hardened system
-///    [`CatalogPolicyConfig::load_system`] (silently omitted fail-closed if the
-///    system policy file fails ownership/ACL/schema validation).
+/// Compute the isolated catalog state/cache/generation base directory for a
+/// self-hosted catalog URL:
+/// `<base_dir>/self-hosted/<16-lowercase-hex-sha256-of-normalized-url>`.
 ///
-/// Deduplicated case-insensitively with primary first so every runtime
-/// verification boundary (`fix_flow`, `ipc_server`, `repair_loop`,
-/// `elevated_runner`, `helper_ipc`) agrees with `SyncService` during key rotation.
-pub fn resolve_all_trusted_jfx_keys() -> Vec<String> {
-  let primary = justfixit_jfx::resolve_trusted_key();
-  let rotation_keys = match CatalogPolicyConfig::load_system() {
-    Ok(policy) => policy.rotation_public_keys,
+/// Idempotent: if `base_dir` is already `<root>/self-hosted/<slug>`, returns
+/// `base_dir` unchanged so layered callers never double-namespace.
+///
+/// Namespaces A/B generations (`generations/state.json`), anti-rollback sequence
+/// watermarks, `kill_switch.json`, `catalog.etag`, and cached packages per
+/// self-hosted origin so switching between the official catalog (sequence `N > 1`)
+/// and a self-hosted Cloud CE catalog (`sequence: 1`), or between distinct
+/// self-hosted URLs, never triggers false rollback rejections or cross-origin
+/// cache contamination.
+pub fn self_hosted_cache_base_dir(base_dir: &Path, normalized_catalog_url: &str) -> PathBuf {
+  let digest = Sha256::digest(normalized_catalog_url.as_bytes());
+  let slug: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+  if base_dir.file_name().and_then(|s| s.to_str()) == Some(slug.as_str())
+    && base_dir
+      .parent()
+      .and_then(Path::file_name)
+      .and_then(|s| s.to_str())
+      == Some("self-hosted")
+  {
+    return base_dir.to_path_buf();
+  }
+  base_dir.join("self-hosted").join(slug)
+}
+
+/// Resolve the effective catalog state/cache/generation base directory for
+/// `base_dir` given an explicit self-hosted pin.
+///
+/// - When `self_hosted` is `Some(cfg)`: returns `<base_dir>/self-hosted/<16-hex>`
+///   (idempotent if already namespaced).
+/// - When `self_hosted` is `None`: returns `base_dir.to_path_buf()`.
+pub fn resolve_effective_catalog_base_dir_for(
+  base_dir: &Path,
+  self_hosted: Option<&justfixit_jfx::SelfHostedCatalogConfig>,
+) -> PathBuf {
+  match self_hosted {
+    Some(cfg) => self_hosted_cache_base_dir(base_dir, &cfg.catalog_url),
+    None => base_dir.to_path_buf(),
+  }
+}
+
+/// Resolve the effective self-hosted catalog pin using the system
+/// `catalog-policy.json` (ignoring untrusted paths, failing closed on malformed
+/// admin-owned files) and the current process environment / build profile.
+pub fn resolve_effective_self_hosted_catalog()
+-> Result<Option<justfixit_jfx::SelfHostedCatalogConfig>, String> {
+  let (env_url, env_key) = read_self_hosted_env_raw()?;
+  let outcome = CatalogPolicyConfig::load_system_distinguished();
+  resolve_effective_self_hosted_catalog_for(
+    outcome.as_result(),
+    env_url.as_deref(),
+    env_key.as_deref(),
+    !cfg!(any(debug_assertions, test)),
+  )
+}
+
+/// Canonical runtime catalog base directory resolver for all readers
+/// (`PackageCache::open_active`, `GenerationStore`, FTS5 index, `catalog.etag`,
+/// `kill_switch.json`, startup watchdog, `CacheFixResolver`, `signature_eval`).
+///
+/// - When self-hosted pinning is active, returns `<base_dir>/self-hosted/<16-hex>`
+///   so readers ALWAYS consume the namespaced self-hosted state written by
+///   `SyncService::new_self_hosted` and NEVER fall back to an old official
+///   generation in `<base_dir>`.
+/// - When official mode is active, returns `base_dir.to_path_buf()`.
+/// - When self-hosted config or an admin-owned `catalog-policy.json` is invalid,
+///   returns `Err(...)` fail-closed.
+pub fn resolve_effective_catalog_base_dir(base_dir: &Path) -> Result<PathBuf, String> {
+  let effective = resolve_effective_self_hosted_catalog()?;
+  Ok(resolve_effective_catalog_base_dir_for(
+    base_dir,
+    effective.as_ref(),
+  ))
+}
+
+/// Policy-aware variant of [`resolve_effective_catalog_base_dir`] avoiding
+/// redundant policy file reads when the caller already holds a validated
+/// [`CatalogPolicyConfig`].
+pub fn resolve_effective_catalog_base_dir_with_policy(
+  base_dir: &Path,
+  policy: &CatalogPolicyConfig,
+) -> Result<PathBuf, String> {
+  let effective = resolve_effective_self_hosted_catalog_with_policy(policy)?;
+  Ok(resolve_effective_catalog_base_dir_for(
+    base_dir,
+    effective.as_ref(),
+  ))
+}
+
+/// Read the raw `(JUSTFIXIT_SELF_HOSTED_CATALOG_URL, JUSTFIXIT_SELF_HOSTED_PUBLIC_KEY)`
+/// process environment variables, failing closed on non-UTF-8 values.
+fn read_self_hosted_env_raw() -> Result<(Option<String>, Option<String>), String> {
+  let url = match std::env::var(justfixit_jfx::SELF_HOSTED_CATALOG_URL_ENV_VAR) {
+    Ok(v) => Some(v),
+    Err(std::env::VarError::NotPresent) => None,
+    Err(std::env::VarError::NotUnicode(_)) => {
+      return Err(format!(
+        "{} is not valid UTF-8",
+        justfixit_jfx::SELF_HOSTED_CATALOG_URL_ENV_VAR
+      ));
+    }
+  };
+  let key = match std::env::var(justfixit_jfx::SELF_HOSTED_PUBLIC_KEY_ENV_VAR) {
+    Ok(v) => Some(v),
+    Err(std::env::VarError::NotPresent) => None,
+    Err(std::env::VarError::NotUnicode(_)) => {
+      return Err(format!(
+        "{} is not valid UTF-8",
+        justfixit_jfx::SELF_HOSTED_PUBLIC_KEY_ENV_VAR
+      ));
+    }
+  };
+  Ok((url, key))
+}
+
+/// Resolve the effective self-hosted catalog pin, enforcing the release
+/// privileged trust boundary:
+///
+/// - **Release builds (`is_release_prod == true`):**
+///   - Unprivileged process environment variables (`JUSTFIXIT_SELF_HOSTED_*`)
+///     MUST NEVER override or establish a trust anchor.
+///   - The canonical release pin comes exclusively from the root/admin-owned,
+///     ACL-validated `catalog-policy.json` (`self_hosted_catalog_url` +
+///     `self_hosted_public_key`).
+///   - If either `JUSTFIXIT_SELF_HOSTED_*` env var is set in a release build
+///     and does not match an active admin-owned `catalog-policy.json` pin,
+///     returns `Err(...)` directing administrators to configure
+///     `catalog-policy.json` (fail-closed: never trusts unprivileged env and
+///     never silently falls back to the official catalog).
+/// - **Debug / test builds (`is_release_prod == false`):**
+///   - Paired `JUSTFIXIT_SELF_HOSTED_CATALOG_URL` + `JUSTFIXIT_SELF_HOSTED_PUBLIC_KEY`
+///     env vars are accepted as a dev convenience (still fail-closed if only one
+///     is set or either is malformed), falling back to `policy` if env is unset.
+pub fn resolve_effective_self_hosted_catalog_for(
+  policy: Result<&CatalogPolicyConfig, &ResilienceError>,
+  env_url: Option<&str>,
+  env_key: Option<&str>,
+  is_release_prod: bool,
+) -> Result<Option<justfixit_jfx::SelfHostedCatalogConfig>, String> {
+  let has_env = env_url.is_some() || env_key.is_some();
+
+  let policy_pin = match policy {
+    Ok(pol) => pol
+      .self_hosted_catalog_config_with_policy(!is_release_prod, is_release_prod)
+      .map_err(|e| format!("invalid self-hosted catalog pin in catalog-policy.json: {e}"))?,
+    Err(policy_err) => {
+      return Err(format!(
+        "administrator-owned catalog-policy.json failed validation: {policy_err}"
+      ));
+    }
+  };
+
+  if is_release_prod {
+    if has_env {
+      let env_cfg = justfixit_jfx::validate_self_hosted_catalog_config_with_policy(
+        env_url, env_key, false, true,
+      )
+      .map_err(|e| {
+        format!(
+          "invalid self-hosted environment variables in release build ({e}); configure self_hosted_catalog_url and self_hosted_public_key in administrator-owned catalog-policy.json"
+        )
+      })?;
+      match (&policy_pin, &env_cfg) {
+        (Some(pol_cfg), Some(e_cfg)) if pol_cfg == e_cfg => return Ok(Some(pol_cfg.clone())),
+        _ => {
+          return Err(
+            "JUSTFIXIT_SELF_HOSTED_CATALOG_URL / JUSTFIXIT_SELF_HOSTED_PUBLIC_KEY environment variables are not trusted in release builds without a matching administrator-owned catalog-policy.json pin; configure self_hosted_catalog_url and self_hosted_public_key in catalog-policy.json (refusing fallback to official catalog)"
+              .into(),
+          );
+        }
+      }
+    }
+    return Ok(policy_pin);
+  }
+
+  // Debug / test builds: paired env vars are allowed as a dev convenience (fail-closed if invalid).
+  if has_env {
+    let env_cfg =
+      justfixit_jfx::validate_self_hosted_catalog_config_with_policy(env_url, env_key, true, false)
+        .map_err(|e| e.to_string())?;
+    return Ok(env_cfg);
+  }
+  Ok(policy_pin)
+}
+
+/// Resolve the effective self-hosted catalog pin against an already-loaded
+/// [`CatalogPolicyConfig`] and the current process environment / build profile.
+pub fn resolve_effective_self_hosted_catalog_with_policy(
+  policy: &CatalogPolicyConfig,
+) -> Result<Option<justfixit_jfx::SelfHostedCatalogConfig>, String> {
+  let (env_url, env_key) = read_self_hosted_env_raw()?;
+  resolve_effective_self_hosted_catalog_for(
+    Ok(policy),
+    env_url.as_deref(),
+    env_key.as_deref(),
+    !cfg!(any(debug_assertions, test)),
+  )
+}
+
+/// Pure core of [`resolve_all_trusted_jfx_keys`] for deterministic tests.
+pub fn resolve_all_trusted_jfx_keys_for(
+  policy: Result<&CatalogPolicyConfig, &ResilienceError>,
+  primary_anchor: Option<&str>,
+  env_url: Option<&str>,
+  env_key: Option<&str>,
+  is_release_prod: bool,
+) -> Vec<String> {
+  match resolve_effective_self_hosted_catalog_for(policy, env_url, env_key, is_release_prod) {
+    Ok(Some(cfg)) => return vec![cfg.public_key_hex],
+    Ok(None) => {}
+    Err(e) => {
+      tracing::error!(
+        error = %e,
+        "self-hosted catalog trust resolution failed closed; refusing official trust-key fallback"
+      );
+      return Vec::new();
+    }
+  }
+
+  let rotation_keys: &[String] = match policy {
+    Ok(pol) => &pol.rotation_public_keys,
     Err(e) => {
       tracing::warn!(
         error = %e,
         "system catalog-policy.json failed validation while resolving rotation keys; using primary trust anchor only"
       );
-      Vec::new()
+      &[]
     }
   };
-  collect_trusted_jfx_keys(primary.as_deref(), &rotation_keys)
+  collect_trusted_jfx_keys(primary_anchor, rotation_keys)
 }
 
-/// Resolve trusted hybrid v2 (`ML-DSA-87 + ECDSA P-384`) public keys and the
-/// active [`justfixit_jfx::SignatureVerificationPolicy`] from the tamper-hardened
-/// system [`CatalogPolicyConfig::load_system`] (`ADR-019`).
+/// Resolve all currently trusted Ed25519 verifying keys (64-char hex) for JFX
+/// packages across both catalog sync and privileged execution paths
+/// (`elevated_runner`, `helper_ipc`, `fix_flow`, `ipc_server`, `repair_loop`):
 ///
-/// Fails closed: if `catalog-policy.json` exists and fails ownership/ACL/schema
-/// validation, returns `(Vec::new(), HybridV2Required)` so untrusted artifacts
-/// cannot silently bypass verification.
-pub fn resolve_hybrid_v2_trust_config() -> (
+/// 1. When a valid self-hosted catalog pin is active (admin-owned
+///    `catalog-policy.json` in release builds; paired dev env or policy in
+///    debug/test): returns `[self_hosted_public_key]` exclusively (never mixes
+///    in official primary or rotation keys).
+/// 2. If self-hosted configuration is invalid or unprivileged env vars are set
+///    in a release build without a matching admin-owned `catalog-policy.json`:
+///    logs an error and fails closed with an empty list.
+/// 3. Otherwise (standard official mode): returns the primary trust anchor from
+///    [`justfixit_jfx::resolve_trusted_key`] plus validated `rotation_public_keys`
+///    from [`CatalogPolicyConfig::load_system`].
+pub fn resolve_all_trusted_jfx_keys() -> Vec<String> {
+  let env_pair = match read_self_hosted_env_raw() {
+    Ok(pair) => pair,
+    Err(e) => {
+      tracing::error!(
+        error = %e,
+        "invalid self-hosted environment variable encoding; failing closed"
+      );
+      return Vec::new();
+    }
+  };
+  let policy = CatalogPolicyConfig::load_system_distinguished();
+  let primary = justfixit_jfx::resolve_trusted_key();
+  resolve_all_trusted_jfx_keys_for(
+    policy.as_result(),
+    primary.as_deref(),
+    env_pair.0.as_deref(),
+    env_pair.1.as_deref(),
+    !cfg!(any(debug_assertions, test)),
+  )
+}
+
+/// Pure core of [`resolve_hybrid_v2_trust_config`] for deterministic tests.
+///
+/// When a self-hosted catalog pin is active, isolates hybrid v2 trust strictly
+/// to `policy.self_hosted_hybrid_v2_public_keys` (empty by default ->
+/// `DualTransition { require_v2_when_present: true }`, zero official hybrid v2
+/// keys and never inheriting official `HybridV2Required`).
+pub fn resolve_hybrid_v2_trust_config_for(
+  policy: Result<&CatalogPolicyConfig, &ResilienceError>,
+  env_url: Option<&str>,
+  env_key: Option<&str>,
+  is_release_prod: bool,
+) -> (
   Vec<justfixit_jfx::HybridPublicKeyV2>,
   justfixit_jfx::SignatureVerificationPolicy,
 ) {
-  match CatalogPolicyConfig::load_system() {
-    Ok(policy) => {
-      let sig_policy = policy.effective_signature_policy();
-      (policy.hybrid_v2_public_keys, sig_policy)
+  match resolve_effective_self_hosted_catalog_for(policy, env_url, env_key, is_release_prod) {
+    Ok(Some(_)) => {
+      let sh_keys = policy
+        .map(|p| p.self_hosted_hybrid_v2_public_keys.clone())
+        .unwrap_or_default();
+      let sig_policy =
+        justfixit_jfx::SignatureVerificationPolicy::default_for_hybrid_keys(&sh_keys);
+      (sh_keys, sig_policy)
     }
     Err(e) => {
-      tracing::warn!(
+      tracing::error!(
         error = %e,
-        "system catalog-policy.json failed validation while resolving hybrid v2 trust config; failing closed"
+        "self-hosted catalog hybrid v2 trust resolution failed closed"
       );
       (
         Vec::new(),
         justfixit_jfx::SignatureVerificationPolicy::HybridV2Required,
       )
     }
+    Ok(None) => match policy {
+      Ok(pol) => (
+        pol.hybrid_v2_public_keys.clone(),
+        pol.effective_signature_policy(),
+      ),
+      Err(e) => {
+        tracing::warn!(
+          error = %e,
+          "system catalog-policy.json failed validation while resolving hybrid v2 trust config; failing closed"
+        );
+        (
+          Vec::new(),
+          justfixit_jfx::SignatureVerificationPolicy::HybridV2Required,
+        )
+      }
+    },
   }
+}
+
+/// Resolve trusted hybrid v2 (`ML-DSA-87 + ECDSA P-384`) public keys and the
+/// active [`justfixit_jfx::SignatureVerificationPolicy`] from the tamper-hardened
+/// system [`CatalogPolicyConfig::load_system`] (`ADR-019`).
+///
+/// When self-hosted catalog pinning is active, official `hybrid_v2_public_keys`
+/// and official `HybridV2Required` are NEVER inherited — only explicitly
+/// configured `self_hosted_hybrid_v2_public_keys` apply.
+/// Fails closed if `catalog-policy.json` fails validation or release env vars
+/// attempt an unprivileged self-hosted override.
+pub fn resolve_hybrid_v2_trust_config() -> (
+  Vec<justfixit_jfx::HybridPublicKeyV2>,
+  justfixit_jfx::SignatureVerificationPolicy,
+) {
+  let env_pair = match read_self_hosted_env_raw() {
+    Ok(pair) => pair,
+    Err(e) => {
+      tracing::error!(
+        error = %e,
+        "invalid self-hosted environment variable encoding while resolving hybrid v2 config; failing closed"
+      );
+      return (
+        Vec::new(),
+        justfixit_jfx::SignatureVerificationPolicy::HybridV2Required,
+      );
+    }
+  };
+  let policy = CatalogPolicyConfig::load_system_distinguished();
+  resolve_hybrid_v2_trust_config_for(
+    policy.as_result(),
+    env_pair.0.as_deref(),
+    env_pair.1.as_deref(),
+    !cfg!(any(debug_assertions, test)),
+  )
 }
 
 /// Verify and load a signed JFX package under an explicit
@@ -2053,6 +2573,40 @@ pub fn load_verified_with_trusted_keys(
 ) -> Result<justfixit_jfx::LoadedPackage, String> {
   let (v2_keys, policy) = resolve_hybrid_v2_trust_config();
   load_verified_with_policy(bytes, keys, &v2_keys, policy)
+}
+
+/// Load and merge the monotonic revocation floor for `base_dir`:
+/// `compiled_floor ∪ verified <base_dir>/cache/revocations.json ∪ <base_dir>/cache/kill_switch.json`.
+pub fn load_effective_revocations_for_base_dir(
+  base_dir: &Path,
+  v1_keys: &[String],
+  v2_keys: &[justfixit_jfx::HybridPublicKeyV2],
+  policy: justfixit_jfx::SignatureVerificationPolicy,
+  min_sequence: Option<u64>,
+  now_unix: Option<i64>,
+) -> Result<justfixit_jfx::RevocationManifest, String> {
+  let cache_dir = base_dir.join("cache");
+  let base_manifest = justfixit_jfx::load_verified_revocations_from_cache_dir(
+    &cache_dir,
+    v1_keys,
+    v2_keys,
+    policy,
+    min_sequence,
+    now_unix,
+  )
+  .map_err(|e| format!("failed to load verified revocations: {e}"))?;
+  let ks = load_kill_switch(&cache_dir)
+    .map_err(|e| format!("failed to load kill_switch.json for revocation union: {e}"))?;
+  let ks_packages: Vec<justfixit_jfx::KillSwitchRevokedPackage> = ks
+    .revoked_packages
+    .into_iter()
+    .map(|r| justfixit_jfx::KillSwitchRevokedPackage {
+      package_id: r.package_id,
+      versions: r.versions,
+      reason: r.reason,
+    })
+    .collect();
+  Ok(base_manifest.merge_kill_switch_packages(&ks_packages))
 }
 
 // ---------------------------------------------------------------------------
@@ -5533,5 +6087,267 @@ mod tests {
       SignatureEvaluationStatus::FailedClosed
     );
     assert!(eval_v1_rejected.matches.is_empty());
+  }
+
+  #[test]
+  fn release_self_hosted_trust_requires_admin_catalog_policy_and_isolates_hybrid_v2_keys() {
+    use justfixit_jfx::{HybridKeyPairV2, SignatureVerificationPolicy};
+
+    let sh_key = ed25519_dalek::SigningKey::from_bytes(&[0x77u8; 32]);
+    let sh_pub = hex(&sh_key.verifying_key().to_bytes());
+    let official_pub = hex(
+      &ed25519_dalek::SigningKey::from_bytes(&[0x88u8; 32])
+        .verifying_key()
+        .to_bytes(),
+    );
+    let official_rot = hex(
+      &ed25519_dalek::SigningKey::from_bytes(&[0x99u8; 32])
+        .verifying_key()
+        .to_bytes(),
+    );
+    let official_hybrid = HybridKeyPairV2::generate("official-pqc-2026").unwrap();
+
+    // 1. Official policy with official hybrid v2 keys + HybridV2Required, NO self-hosted pin:
+    let official_policy = CatalogPolicyConfig {
+      rotation_public_keys: vec![official_rot.clone()],
+      hybrid_v2_public_keys: vec![official_hybrid.public_key().clone()],
+      signature_policy: Some(SignatureVerificationPolicy::HybridV2Required),
+      ..CatalogPolicyConfig::default()
+    };
+
+    // In RELEASE mode (`is_release_prod = true`), unprivileged env vars MUST NOT
+    // override the trust anchor AND MUST fail closed (never fall back to official keys!).
+    let env_rejected = resolve_effective_self_hosted_catalog_for(
+      Ok(&official_policy),
+      Some("https://attacker.example.com"),
+      Some(&sh_pub),
+      true,
+    );
+    assert!(
+      env_rejected.is_err(),
+      "unprivileged env vars must be rejected in release builds"
+    );
+    assert!(
+      env_rejected.unwrap_err().contains("catalog-policy.json"),
+      "release rejection must point admins to catalog-policy.json"
+    );
+    assert!(
+      resolve_all_trusted_jfx_keys_for(
+        Ok(&official_policy),
+        Some(&official_pub),
+        Some("https://attacker.example.com"),
+        Some(&sh_pub),
+        true,
+      )
+      .is_empty(),
+      "unprivileged env vars in release must fail closed to zero trusted keys (no official fallback)"
+    );
+    let (v2_err_keys, v2_err_pol) = resolve_hybrid_v2_trust_config_for(
+      Ok(&official_policy),
+      Some("https://attacker.example.com"),
+      Some(&sh_pub),
+      true,
+    );
+    assert!(v2_err_keys.is_empty());
+    assert_eq!(v2_err_pol, SignatureVerificationPolicy::HybridV2Required);
+
+    // 2. Admin-owned catalog-policy.json WITH paired self-hosted pin:
+    let sh_policy = CatalogPolicyConfig {
+      rotation_public_keys: vec![official_rot.clone()],
+      hybrid_v2_public_keys: vec![official_hybrid.public_key().clone()],
+      signature_policy: Some(SignatureVerificationPolicy::HybridV2Required),
+      self_hosted_catalog_url: Some("https://ce.corp.example.com/catalog.json".into()),
+      self_hosted_public_key: Some(sh_pub.clone()),
+      ..CatalogPolicyConfig::default()
+    };
+    sh_policy.validate_with_release_policy(true).unwrap();
+
+    // Release accepts admin-owned policy pin and isolates BOTH Ed25519 AND hybrid v2 keys:
+    let resolved = resolve_effective_self_hosted_catalog_for(Ok(&sh_policy), None, None, true)
+      .unwrap()
+      .unwrap();
+    assert_eq!(resolved.catalog_url, "https://ce.corp.example.com");
+    assert_eq!(resolved.public_key_hex, sh_pub);
+
+    let trusted_ed =
+      resolve_all_trusted_jfx_keys_for(Ok(&sh_policy), Some(&official_pub), None, None, true);
+    assert_eq!(trusted_ed, vec![sh_pub.clone()]);
+
+    let (sh_v2_keys, sh_v2_pol) =
+      resolve_hybrid_v2_trust_config_for(Ok(&sh_policy), None, None, true);
+    assert!(
+      sh_v2_keys.is_empty(),
+      "self-hosted pin must NEVER inherit official hybrid_v2_public_keys"
+    );
+    assert_eq!(
+      sh_v2_pol,
+      SignatureVerificationPolicy::DualTransition {
+        require_v2_when_present: true
+      }
+    );
+
+    // Mismatched unprivileged env in release still fails closed even when policy has a pin:
+    assert!(
+      resolve_effective_self_hosted_catalog_for(
+        Ok(&sh_policy),
+        Some("https://evil.example.com"),
+        Some(&sh_pub),
+        true,
+      )
+      .is_err()
+    );
+
+    // 3. Half-configured policy pin or orphaned self_hosted_hybrid_v2_public_keys fails validation:
+    let half_policy = CatalogPolicyConfig {
+      self_hosted_catalog_url: Some("https://ce.corp.example.com".into()),
+      ..CatalogPolicyConfig::default()
+    };
+    assert!(half_policy.validate_with_release_policy(true).is_err());
+
+    let orphan_hybrid = CatalogPolicyConfig {
+      self_hosted_hybrid_v2_public_keys: vec![official_hybrid.public_key().clone()],
+      ..CatalogPolicyConfig::default()
+    };
+    assert!(orphan_hybrid.validate_with_release_policy(true).is_err());
+
+    // 4. Per-URL anti-rollback cache namespacing produces distinct 16-hex paths:
+    let root = Path::new("/tmp/jfi-root");
+    let ns_a = self_hosted_cache_base_dir(root, "https://ce-a.example.com");
+    let ns_b = self_hosted_cache_base_dir(root, "https://ce-b.example.com");
+    assert_ne!(ns_a, ns_b);
+    assert_eq!(ns_a.parent(), Some(root.join("self-hosted").as_path()));
+    assert_eq!(ns_a.file_name().unwrap().to_str().unwrap().len(), 16);
+    // Idempotent: passing an already-namespaced dir never double-namespaces.
+    assert_eq!(
+      self_hosted_cache_base_dir(&ns_a, "https://ce-a.example.com"),
+      ns_a
+    );
+    assert_eq!(
+      resolve_effective_catalog_base_dir_for(root, Some(&resolved)),
+      self_hosted_cache_base_dir(root, "https://ce.corp.example.com")
+    );
+    assert_eq!(
+      resolve_effective_catalog_base_dir_for(root, None),
+      root.to_path_buf()
+    );
+  }
+
+  #[test]
+  fn distinguished_policy_load_ignores_untrusted_acl_but_fails_closed_on_trusted_malformed() {
+    let dir = tempfile::tempdir().unwrap();
+    let official_pub = hex(
+      &ed25519_dalek::SigningKey::from_bytes(&[0x31u8; 32])
+        .verifying_key()
+        .to_bytes(),
+    );
+    let attacker_pub = hex(
+      &ed25519_dalek::SigningKey::from_bytes(&[0x32u8; 32])
+        .verifying_key()
+        .to_bytes(),
+    );
+
+    // 1. Untrusted path (group/world-writable or symlink): logged & ignored with
+    //    fail-closed defaults (attacker key is NOT trusted, AND official mode is NOT DoS'd).
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      let writable_policy = dir.path().join("writable-policy.json");
+      std::fs::write(
+        &writable_policy,
+        serde_json::json!({
+          "self_hosted_catalog_url": "https://attacker.example.com",
+          "self_hosted_public_key": attacker_pub,
+        })
+        .to_string(),
+      )
+      .unwrap();
+      std::fs::set_permissions(&writable_policy, std::fs::Permissions::from_mode(0o666)).unwrap();
+
+      let outcome = CatalogPolicyConfig::load_from_path_distinguished(&writable_policy, false);
+      assert!(
+        matches!(
+          outcome,
+          SystemPolicyLoadOutcome::DefaultOrUntrustedIgnored(_)
+        ),
+        "world-writable policy must be ignored without DoS, got: {outcome:?}"
+      );
+      assert_eq!(
+        resolve_effective_self_hosted_catalog_for(outcome.as_result(), None, None, true).unwrap(),
+        None,
+        "untrusted policy must never establish a self-hosted pin"
+      );
+      assert_eq!(
+        resolve_all_trusted_jfx_keys_for(
+          outcome.as_result(),
+          Some(&official_pub),
+          None,
+          None,
+          true
+        ),
+        vec![official_pub.clone()],
+        "untrusted policy must not DoS official trust anchor"
+      );
+
+      let link_path = dir.path().join("symlink-policy.json");
+      std::os::unix::fs::symlink(&writable_policy, &link_path).unwrap();
+      assert!(matches!(
+        CatalogPolicyConfig::load_from_path_distinguished(&link_path, false),
+        SystemPolicyLoadOutcome::DefaultOrUntrustedIgnored(_)
+      ));
+    }
+
+    // 2. Trusted (admin-owned, ACL-valid) file with malformed JSON or half-configured
+    //    self_hosted_* fields MUST fail closed (never silently downgrade to official).
+    let trusted_bad_json = dir.path().join("trusted-corrupt.json");
+    std::fs::write(&trusted_bad_json, b"{not valid json").unwrap();
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      std::fs::set_permissions(&trusted_bad_json, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let bad_outcome = CatalogPolicyConfig::load_from_path_distinguished(&trusted_bad_json, false);
+    assert!(
+      matches!(bad_outcome, SystemPolicyLoadOutcome::TrustedMalformed(_)),
+      "ACL-valid corrupt policy must fail closed as TrustedMalformed, got: {bad_outcome:?}"
+    );
+    assert!(
+      resolve_effective_self_hosted_catalog_for(bad_outcome.as_result(), None, None, true).is_err(),
+      "TrustedMalformed policy must fail closed even when no env vars are set"
+    );
+    assert!(
+      resolve_all_trusted_jfx_keys_for(
+        bad_outcome.as_result(),
+        Some(&official_pub),
+        None,
+        None,
+        true
+      )
+      .is_empty(),
+      "TrustedMalformed policy must fail closed to zero trusted keys (no silent official downgrade)"
+    );
+
+    let trusted_half_pin = dir.path().join("trusted-half-pin.json");
+    std::fs::write(
+      &trusted_half_pin,
+      serde_json::json!({
+        "self_hosted_catalog_url": "https://ce.corp.example.com"
+      })
+      .to_string(),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      std::fs::set_permissions(&trusted_half_pin, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let half_outcome = CatalogPolicyConfig::load_from_path_distinguished(&trusted_half_pin, false);
+    assert!(
+      matches!(half_outcome, SystemPolicyLoadOutcome::TrustedMalformed(_)),
+      "ACL-valid half-configured self_hosted pin must fail closed as TrustedMalformed"
+    );
+    assert!(
+      resolve_effective_self_hosted_catalog_for(half_outcome.as_result(), None, None, true)
+        .is_err()
+    );
   }
 }

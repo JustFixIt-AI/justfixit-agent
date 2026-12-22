@@ -38,6 +38,13 @@ pub enum ModScanError {
 // Mod metadata types
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CorruptModJar {
+  pub file_name: String,
+  pub file_path: String,
+  pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModInfo {
   pub id: String,
@@ -127,15 +134,41 @@ impl ModScanner {
     fs: &dyn FileSystem,
     ar: &dyn ArchiveReader,
   ) -> Result<Vec<ModInfo>, ModScanError> {
-    let mut mods = Vec::new();
+    let (mods, _) = self.scan_directory_with_corrupt(mods_dir, fs, ar)?;
+    Ok(mods)
+  }
 
-    let entries = fs.list_directory(mods_dir).map_err(|e| ModScanError::Io {
+  /// Scan all JAR files in a mods directory, returning both recognized mod
+  /// metadata and any corrupt/truncated/0-byte `.jar` files found directly
+  /// under `mods_dir`.
+  pub fn scan_directory_with_corrupt(
+    &self,
+    mods_dir: &str,
+    fs: &dyn FileSystem,
+    ar: &dyn ArchiveReader,
+  ) -> Result<(Vec<ModInfo>, Vec<CorruptModJar>), ModScanError> {
+    let mut mods = Vec::new();
+    let mut corrupt = Vec::new();
+
+    let mut entries = fs.list_directory(mods_dir).map_err(|e| ModScanError::Io {
       path: mods_dir.to_string(),
       message: e,
     })?;
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
 
     for entry in entries {
-      if entry.is_file && entry.name.ends_with(".jar") {
+      if fs.is_symlink(&entry.path) {
+        continue;
+      }
+      if entry.is_file && entry.name.to_ascii_lowercase().ends_with(".jar") {
+        if fs.file_size(&entry.path) == Some(0) {
+          corrupt.push(CorruptModJar {
+            file_name: entry.name,
+            file_path: entry.path,
+            reason: "0-byte JAR file".to_string(),
+          });
+          continue;
+        }
         match self.scan_jar(&entry.path, ar) {
           Ok(Some(info)) => {
             debug!(id = %info.id, loader = %info.loader, "scanned mod");
@@ -144,6 +177,14 @@ impl ModScanner {
           Ok(None) => {
             debug!(path = %entry.path, "JAR has no recognized mod metadata");
           }
+          Err(ModScanError::Zip { message, .. }) => {
+            warn!(path = %entry.path, error = %message, "corrupt or unreadable JAR");
+            corrupt.push(CorruptModJar {
+              file_name: entry.name,
+              file_path: entry.path,
+              reason: message,
+            });
+          }
           Err(e) => {
             warn!(path = %entry.path, error = %e, "failed to scan JAR");
           }
@@ -151,7 +192,7 @@ impl ModScanner {
       }
     }
 
-    Ok(mods)
+    Ok((mods, corrupt))
   }
 
   /// Scan a single JAR file for mod metadata.

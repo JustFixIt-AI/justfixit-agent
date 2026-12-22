@@ -4,14 +4,21 @@
 
 | Goal | Recommended path |
 | --- | --- |
-| **Use a prebuilt desktop installer** *(pending GA)* | Signed/notarized macOS (`.dmg`/`.pkg`) and Windows (`.msi`/`.exe`) installers will be published on [JustFixIt-AI/justfixit-agent Releases](https://github.com/JustFixIt-AI/justfixit-agent/releases) at General Availability (see [Prebuilt installer verification](#1-prebuilt-desktop-installer-once-published)). Public Preview `v0.1.0` releases are live on `justfixit-jfx`, `justfixit-mcp`, and `justfixit-cloud-ce`. |
+| **Use a prebuilt desktop installer** *(pending GA)* | Signed/notarized macOS (`.dmg`/`.pkg`) and Windows (`.msi`/`.exe`) installers will be published on [JustFixIt-AI/justfixit-agent Releases](https://github.com/JustFixIt-AI/justfixit-agent/releases) at General Availability (see [Prebuilt installer verification](#1-prebuilt-desktop-installer-once-published)). The current source preview tag on `justfixit-jfx`, `justfixit-mcp`, and `justfixit-cloud-ce` is `v0.2.0-preview`. |
 | **Build & run the Rust agent and desktop app from source today** | Follow [Path 2: Build the client from source](#2-build-the-client-and-rust-agent-from-source-today) and [SETUP.md](SETUP.md). |
 | **Run the 5-minute local full stack (Cloud CE + Ollama + MCP)** | Follow [Path 3: Local self-hosted stack](#3-run-the-5-minute-local-stack-cloud-ce-ollama-and-mcp) and [SELF_HOSTING.md](SELF_HOSTING.md). |
 | **Author, generate, and `--dry-run` preview JFX packages** | Follow [DEVELOP_JFX.md](DEVELOP_JFX.md) and [USER_GUIDE.md](USER_GUIDE.md) (100% offline, zero machine changes). |
 
 A GitHub source ZIP, private staging build, or globally installed npm name is
-not proof of a supported installer. Current workspace packages are private; do
-not rely on an unverified `npm install -g` command.
+not proof of a supported installer. The workspace packages are not published to
+npm or PyPI; do not rely on an unverified `npm install -g` command.
+
+> **Security note — do not use `v0.1.0`.** The `v0.1.0` tags on `justfixit-jfx`,
+> `justfixit-mcp`, and `justfixit-cloud-ce` still exist and have unsafe defaults
+> fixed in `v0.2.0-preview`: the JFX CLI executed packages by default without
+> verifying signatures, the MCP Streamable HTTP transport had no inbound
+> authentication, and Cloud CE served a catalog without verifying its signature.
+> Use `v0.2.0-preview` or `main`. See [Release status](RELEASE_STATUS.md).
 
 ## 1. Prebuilt desktop installer (once published)
 
@@ -88,7 +95,8 @@ integration on your own machine today:
 # 1. Start JustFixIt Cloud Community Edition (+ optional local Ollama)
 git clone https://github.com/JustFixIt-AI/justfixit-cloud-ce.git
 cd justfixit-cloud-ce/packages/cloud-ce
-export CLOUD_CE_API_KEY="jfx_local_ce_key"
+export CLOUD_CE_API_KEY="jfx_$(openssl rand -hex 24)"
+echo "$CLOUD_CE_API_KEY"   # the MCP client in step 2 needs this exact value
 export CLOUD_CE_CONFIRMATION_SECRET="$(openssl rand -hex 32)"
 docker compose --profile ollama up -d
 curl -s http://127.0.0.1:8080/health
@@ -103,7 +111,8 @@ pnpm install --frozen-lockfile && pnpm build && pnpm test
 
 Then add `justfixit-mcp` to your MCP client pointing at
 `JUSTFIXIT_API_URL=http://localhost:8080` and
-`JUSTFIXIT_API_KEY=jfx_local_ce_key` (see the `justfixit-mcp` README).
+`JUSTFIXIT_API_KEY` set to the `CLOUD_CE_API_KEY` value generated in step 1
+(see the `justfixit-mcp` README). The key must keep its `jfx_` prefix.
 
 ## Updates, local-only mode, uninstall and recovery
 

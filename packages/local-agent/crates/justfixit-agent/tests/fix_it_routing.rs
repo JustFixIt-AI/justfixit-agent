@@ -748,10 +748,10 @@ async fn non_minecraft_problem_never_looks_for_an_instance() {
 
 #[test]
 fn app_log_issues_verify_on_the_next_scan() {
-  assert!(ipc_server::is_log_window_issue(
-    "applog-minecraft-fatal",
-    &[]
-  ));
+  assert_eq!(
+    ipc_server::PostFixVerificationMode::for_issue("applog-minecraft-fatal", &[]),
+    ipc_server::PostFixVerificationMode::HistoricalWindowPending
+  );
 }
 
 // ── ADR-015: Pure Wire JFX 1.0 + JFX-First Routing Before Externalized AI ───
@@ -941,7 +941,7 @@ async fn cloud_candidate_wire_jfx_is_validated_proposed_and_executed() {
   impl justfixit_agent::routing::CloudDiagnostics for MockCloudWithCandidate {
     fn diagnose<'a>(
       &'a self,
-      _symptoms: &'a [String],
+      _symptoms: &'a justfixit_agent::privacy::egress_filter::TransmittableSymptoms,
       _platform: &'a str,
     ) -> Pin<
       Box<
@@ -1030,7 +1030,7 @@ async fn cloud_unsafe_candidate_jfx_is_rejected_locally() {
   impl justfixit_agent::routing::CloudDiagnostics for MockCloudWithUnsafeCandidate {
     fn diagnose<'a>(
       &'a self,
-      _symptoms: &'a [String],
+      _symptoms: &'a justfixit_agent::privacy::egress_filter::TransmittableSymptoms,
       _platform: &'a str,
     ) -> Pin<
       Box<
@@ -1091,7 +1091,7 @@ async fn cloud_matching_certified_package_uses_signed_cache_first() {
   impl justfixit_agent::routing::CloudDiagnostics for MockCloudWithCatalogId {
     fn diagnose<'a>(
       &'a self,
-      _symptoms: &'a [String],
+      _symptoms: &'a justfixit_agent::privacy::egress_filter::TransmittableSymptoms,
       _platform: &'a str,
     ) -> Pin<
       Box<
@@ -1231,5 +1231,168 @@ async fn signature_pack_scan_finding_routes_directly_to_verified_catalog_package
   assert_eq!(proposed["actionable"], true);
   assert_eq!(proposed["source"], "jfx_package");
   assert_eq!(proposed["fix_package_id"], PACKAGE_ID);
+  assert_eq!(proposed["escalation"], Value::Null);
   assert!(proposed["consent_token"].is_string());
+}
+
+// ── AV/EDR Escalation Gate ──────────────────────────────────────────────────
+
+fn av_edr_problem(id: &str, evidence: &[&str], fix_package_id: Option<&str>) -> ProblemParams {
+  ProblemParams::from_params(Some(&json!({
+    "problem_id": id,
+    "title": "Active malware or security tampering detected",
+    "description": "Persistence audit flagged high-risk activity",
+    "category": "malware",
+    "evidence": evidence,
+    "fix_package_id": fix_package_id,
+  })))
+  .unwrap()
+}
+
+#[tokio::test]
+async fn av_edr_escalation_blocks_ai_and_non_allowlisted_packages_and_emits_escalation_tag() {
+  let signer = key();
+  let dir = tempfile::tempdir().unwrap();
+  let mut cache = PackageCache::new(dir.path()).unwrap();
+  for id in [PACKAGE_ID, "com.justfixit.security.macos-malware-hardening"] {
+    let bytes = serde_json::to_vec_pretty(&pure_wire_package(id, &signer)).unwrap();
+    cache
+      .save_package(id, "1.0.0", 1, &[], &[], &bytes)
+      .unwrap();
+  }
+  let fx = Fixture {
+    dir,
+    cache,
+    trusted_hex: hex(&signer.verifying_key().to_bytes()),
+  };
+  let r = router(Some("The DNS cache is stale"));
+
+  // 1. AV/EDR finding with no package must NEVER fall back to FixPlan::Ai even
+  //    when the LLM answers and evidence matches AI step synthesis.
+  let ai_blocked = av_edr_problem(
+    "persistence-hosts-security-redirect",
+    &[
+      "hosts:security_vendor_loopback_redirect",
+      "escalation: av_edr_required",
+      "DNS lookups are failing",
+    ],
+    None,
+  );
+  let plan = ipc_server::resolve_fix_plan(&ai_blocked, &context(&r, &fx, None)).await;
+  assert!(matches!(plan, FixPlan::NotActionable { .. }), "{plan:?}");
+  let resp =
+    result(&ipc_server::propose_fix_dispatch(&ai_blocked, &context(&r, &fx, None), json!(1)).await);
+  assert_eq!(resp["actionable"], false);
+  assert_eq!(resp["source"], "none");
+  assert_eq!(resp["escalation"], "av_edr_required");
+  assert_eq!(resp["consent_token"], Value::Null);
+
+  // 2. Non-allowlisted cached certified packages (including DNS flush and
+  //    macos-malware-hardening) must be blocked when av_edr_required applies.
+  for blocked_pkg in [PACKAGE_ID, "com.justfixit.security.macos-malware-hardening"] {
+    let p = av_edr_problem(
+      "persistence-macos-spoofed-apple-launchagent",
+      &[
+        "macos:unsigned_launchagent_detected",
+        "escalation: av_edr_required",
+      ],
+      Some(blocked_pkg),
+    );
+    let resp =
+      result(&ipc_server::propose_fix_dispatch(&p, &context(&r, &fx, None), json!(2)).await);
+    assert_eq!(
+      resp["actionable"], false,
+      "expected {blocked_pkg} to be blocked"
+    );
+    assert_eq!(resp["source"], "none");
+    assert_eq!(resp["fix_package_id"], Value::Null);
+    assert_eq!(resp["escalation"], "av_edr_required");
+  }
+
+  // 3. Minecraft built-in repair is also blocked when av_edr_required applies.
+  let inst = broken_minecraft_instance();
+  let inst_path = inst.path().display().to_string();
+  let detect = move || Some(inst_path.clone());
+  let mut mc_ctx = context(&r, &fx, None);
+  mc_ctx.minecraft_instance = Some(&detect);
+  let mc_escalated = ProblemParams::from_params(Some(&json!({
+    "problem_id": "applog-minecraft-fatal",
+    "title": "Minecraft crash",
+    "description": "Crash",
+    "category": "app_logs",
+    "evidence": ["escalation: av_edr_required"],
+  })))
+  .unwrap();
+  let mc_plan = ipc_server::resolve_fix_plan(&mc_escalated, &mc_ctx).await;
+  assert!(
+    matches!(mc_plan, FixPlan::NotActionable { .. }),
+    "{mc_plan:?}"
+  );
+
+  // 4. Non-escalated reversible_quarantine finding emits escalation: null and
+  //    keeps normal routing intact.
+  let reversible = av_edr_problem(
+    "persistence-macos-unsigned-launchagent",
+    &[
+      "macos:unsigned_launchagent_detected",
+      "escalation: reversible_quarantine",
+      "DNS lookups are failing",
+    ],
+    None,
+  );
+  let rev_resp =
+    result(&ipc_server::propose_fix_dispatch(&reversible, &context(&r, &fx, None), json!(3)).await);
+  assert_eq!(rev_resp["actionable"], true);
+  assert_eq!(rev_resp["escalation"], Value::Null);
+}
+
+#[tokio::test]
+async fn av_edr_escalation_permits_only_explicit_allowlisted_packages() {
+  assert_eq!(
+    ipc_server::AV_EDR_ALLOWED_PACKAGES,
+    &[
+      "com.microsoft.defender.repair",
+      "com.justfixit.security.defender-deep-scan",
+      "com.justfixit.security.firewall-and-smartscreen.restore",
+      "com.justfixit.partner.malwarebytes.install-ready",
+    ]
+  );
+
+  let signer = key();
+  let dir = tempfile::tempdir().unwrap();
+  let mut cache = PackageCache::new(dir.path()).unwrap();
+  for id in ipc_server::AV_EDR_ALLOWED_PACKAGES {
+    let bytes = serde_json::to_vec_pretty(&pure_wire_package(id, &signer)).unwrap();
+    cache
+      .save_package(id, "1.0.0", 1, &[], &[], &bytes)
+      .unwrap();
+  }
+  let fx = Fixture {
+    dir,
+    cache,
+    trusted_hex: hex(&signer.verifying_key().to_bytes()),
+  };
+  let r = router(None);
+  let ctx = context(&r, &fx, None);
+
+  for allowed_id in ipc_server::AV_EDR_ALLOWED_PACKAGES {
+    let p = av_edr_problem(
+      "persistence-windows-defender-disabled",
+      &["service:WinDefend:disabled", "escalation: av_edr_required"],
+      Some(allowed_id),
+    );
+    let resp = result(&ipc_server::propose_fix_dispatch(&p, &ctx, json!(1)).await);
+    assert_eq!(
+      resp["actionable"], true,
+      "expected {allowed_id} to be allowed"
+    );
+    assert_eq!(resp["source"], "jfx_package");
+    assert_eq!(resp["fix_package_id"], *allowed_id);
+    assert_eq!(resp["escalation"], "av_edr_required");
+    assert!(
+      resp["consent_token"]
+        .as_str()
+        .is_some_and(|t| !t.is_empty())
+    );
+  }
 }

@@ -161,6 +161,8 @@ fn unsigned_package_json() -> String {
 fn run_signer(pkg_path: &std::path::Path, private_key_hex: &str) -> String {
   let output = Command::new("node")
     .arg(signer_script())
+    .arg("--rust-bin")
+    .arg(env!("CARGO_BIN_EXE_jfx-validate"))
     .arg(pkg_path)
     .env("JUSTFIXIT_SIGNING_PRIVATE_KEY_HEX", private_key_hex)
     .output()

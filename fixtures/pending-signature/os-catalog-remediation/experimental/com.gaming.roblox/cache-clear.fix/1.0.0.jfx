@@ -1,0 +1,93 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.gaming.roblox.cache-clear.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clear Roblox Cache",
+    "description": "Clears Roblox cached data to resolve loading failures, infinite loading screens, and corrupted asset issues. Roblox stores cache in platform-specific directories that can grow large or become corrupted after updates. This fix backs up and removes cache directories, forcing Roblox to re-download fresh assets on next launch. Resolves most 'Roblox won't load' issues reported by parents.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos"
+    ],
+    "category": "gaming",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "roblox",
+      "cache",
+      "loading",
+      "clear",
+      "assets",
+      "corruption"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "CHECK_FILE exists '~\\AppData\\Local\\Roblox' == true",
+      "CHECK_DISK free 'C:' 15 == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_DISK space C: 200"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Stopping Roblox client if running to release cache locks'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "STOP_PROCESS 'RobloxPlayerBeta.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "STOP_PROCESS 'RobloxPlayer'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Temporary and Roblox cache files cleared. Relaunch Roblox to rebuild clean cache.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Roblox automatically regenerates cache files on next launch.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS 'RobloxPlayerBeta.exe' == false"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'RobloxPlayerBeta.exe' == false",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

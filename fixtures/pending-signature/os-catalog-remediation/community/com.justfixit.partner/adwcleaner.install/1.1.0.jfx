@@ -1,0 +1,107 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.partner.adwcleaner.install",
+  "version": "1.1.0",
+  "metadata": {
+    "name": "Partner Integration: Install Malwarebytes AdwCleaner for Adware & PUPs",
+    "description": "Partner adware-removal integration: installs official Malwarebytes AdwCleaner via WinGet for targeted removal of adware, toolbars, browser hijackers, and potentially unwanted programs (PUPs), while clearing browser and temp staging caches.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "security",
+    "risk_level": "medium",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "partner",
+      "adwcleaner",
+      "malwarebytes",
+      "adware",
+      "pup",
+      "popups",
+      "security",
+      "windows"
+    ],
+    "tier": "community",
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "READ_REGISTRY 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\ProxyEnable' == '1'",
+      "CHECK_REGISTRY exists 'HKCU\\Software\\Policies\\Google\\Chrome\\HomepageLocation' == true",
+      "CHECK_REGISTRY exists 'HKCU\\Software\\Policies\\Microsoft\\Edge\\HomepageLocation' == true"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_DISK free 'C:' 1"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Installing official Malwarebytes AdwCleaner partner utility via WinGet'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "INSTALL_PACKAGE 'Malwarebytes.AdwCleaner'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 180
+      },
+      {
+        "step": 3,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 4,
+        "op": "FLUSH_DNS",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "LOG 'AdwCleaner installed and temporary adware staging caches cleared.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "UNINSTALL_PACKAGE 'Malwarebytes.AdwCleaner'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 120
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Uninstalled Malwarebytes AdwCleaner cleanly.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists '~\\AppData\\Local\\Microsoft\\WinGet\\Links' == true",
+      "CHECK_SERVICE status 'Dnscache' == 'running'"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE exists '~\\AppData\\Local\\Microsoft\\WinGet\\Links' == true",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_SERVICE status 'Dnscache' == 'running'",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 6
+  }
+}

@@ -1,0 +1,93 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.performance.clear-ram-pressure",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clear Memory Pressure",
+    "description": "Your Mac is running out of memory, causing the spinning rainbow wheel and system-wide slowdown. This fix purges inactive memory held by apps that no longer need it, identifies the top memory consumers, and reports swap usage. Safe operation — apps re-allocate memory as needed.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "memory",
+      "ram",
+      "pressure",
+      "swap",
+      "performance",
+      "rainbow-wheel",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_DISK free '/' 10 == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Purging inactive disk caches and temporary files to relieve macOS RAM pressure'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'purge'",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 3,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Inactive memory caches purged cleanly.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_SYSTEM_TOOL 'sw_vers'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Verified macOS system state during rollback (memory caches regenerate automatically).'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists '/System/Library/CoreServices/SystemVersion.plist' == true",
+      "CHECK_DISK space '/' 1 == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE exists '/System/Library/CoreServices/SystemVersion.plist' == true",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 3
+  }
+}

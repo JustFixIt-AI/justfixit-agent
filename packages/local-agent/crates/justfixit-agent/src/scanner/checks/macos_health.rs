@@ -67,6 +67,7 @@ pub fn analyze_macos_health(snapshot: &MacosHealthSnapshot) -> Vec<Issue> {
       evidence: vec![
         "Direct IP connectivity succeeded (1.1.1.1/8.8.8.8:443), but DNS lookup for www.google.com failed".into(),
       ],
+      local_details: Vec::new(),
     });
   }
 
@@ -85,6 +86,7 @@ pub fn analyze_macos_health(snapshot: &MacosHealthSnapshot) -> Vec<Issue> {
         "{} com.apple.wifi disassociate/deauth events in 1h",
         snapshot.wifi_disconnects_1h
       )],
+      local_details: Vec::new(),
     });
   }
 
@@ -101,6 +103,7 @@ pub fn analyze_macos_health(snapshot: &MacosHealthSnapshot) -> Vec<Issue> {
       category: "performance".into(),
       fix_package_id: Some("com.apple.spotlight.rebuild".into()),
       evidence: vec![format!("mds/mds_stores sustained CPU usage: {cpu:.0}%")],
+      local_details: Vec::new(),
     });
   }
 
@@ -117,6 +120,7 @@ pub fn analyze_macos_health(snapshot: &MacosHealthSnapshot) -> Vec<Issue> {
       category: "storage".into(),
       fix_package_id: Some("com.apple.macos-storage.reclaimer".into()),
       evidence: vec![format!("Root volume '/' free space: {free_pct:.1}%")],
+      local_details: Vec::new(),
     });
   }
 
@@ -143,6 +147,7 @@ pub fn analyze_macos_health(snapshot: &MacosHealthSnapshot) -> Vec<Issue> {
       category: "hardware".into(),
       fix_package_id: None,
       evidence,
+      local_details: Vec::new(),
     });
   }
 

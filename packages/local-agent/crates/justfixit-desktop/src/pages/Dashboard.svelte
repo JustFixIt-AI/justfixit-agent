@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from "svelte";
   import { health } from "$lib/stores/health.svelte";
   import { auth } from "$lib/stores/auth.svelte";
+  import { kidmode } from "$lib/stores/kidmode.svelte";
   import StatusBar from "../components/StatusBar.svelte";
   import mascotImg from "../assets/mascot.png";
 
@@ -58,31 +59,33 @@
       <span class="just">Just</span><span class="fixit">FixIt</span><span class="ai">.AI</span>
     </div>
     <div class="header-right">
-      {#if auth.isAuthenticated && auth.user}
-        <button data-testid="dashboard-user-menu" onclick={onSettings} class="user-btn" aria-label="User menu">
-          {#if auth.user.photoURL && !avatarFailed}
-            <img
-              src={auth.user.photoURL}
-              alt=""
-              class="user-avatar"
-              referrerpolicy="no-referrer"
-              onerror={() => avatarFailed = true}
-            />
-          {:else}
-            <div class="user-avatar-placeholder">
-              {auth.user.displayName?.[0] || auth.user.email?.[0] || '?'}
-            </div>
-          {/if}
+      {#if !kidmode.isKidMode}
+        {#if auth.isAuthenticated && auth.user}
+          <button data-testid="dashboard-user-menu" onclick={onSettings} class="user-btn" aria-label="User menu">
+            {#if auth.user.photoURL && !avatarFailed}
+              <img
+                src={auth.user.photoURL}
+                alt=""
+                class="user-avatar"
+                referrerpolicy="no-referrer"
+                onerror={() => avatarFailed = true}
+              />
+            {:else}
+              <div class="user-avatar-placeholder">
+                {auth.user.displayName?.[0] || auth.user.email?.[0] || '?'}
+              </div>
+            {/if}
+          </button>
+        {:else}
+          <button data-testid="dashboard-sign-in" onclick={onSignIn} class="signin-header-btn">Sign In</button>
+        {/if}
+        <button data-testid="dashboard-settings" onclick={onSettings} class="settings-btn" aria-label="Settings">
+          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
         </button>
-      {:else}
-        <button data-testid="dashboard-sign-in" onclick={onSignIn} class="signin-header-btn">Sign In</button>
       {/if}
-      <button data-testid="dashboard-settings" onclick={onSettings} class="settings-btn" aria-label="Settings">
-        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="3"></circle>
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-        </svg>
-      </button>
     </div>
   </div>
 
@@ -94,24 +97,26 @@
       We'll scan for crashes, errors, and broken software — then fix what we find.
     </p>
 
-    <button data-testid="dashboard-scan"
-      onclick={onDiagnose}
-      disabled={agentUnavailable}
-      class="scan-btn {agentUnavailable ? 'disabled' : ''}"
-    >
-      {#if health.connecting}
-        Connecting...
-      {:else if health.error}
-        Agent Offline
-      {:else}
-        Scan for Issues
-      {/if}
-    </button>
-
-    {#if onCategoryPicker && !agentUnavailable}
-      <button data-testid="dashboard-describe-problem" onclick={onCategoryPicker} class="category-btn">
-        I know what's wrong
+    {#if !kidmode.isKidMode}
+      <button data-testid="dashboard-scan"
+        onclick={onDiagnose}
+        disabled={agentUnavailable}
+        class="scan-btn {agentUnavailable ? 'disabled' : ''}"
+      >
+        {#if health.connecting}
+          Connecting...
+        {:else if health.error}
+          Agent Offline
+        {:else}
+          Scan for Issues
+        {/if}
       </button>
+
+      {#if onCategoryPicker && !agentUnavailable}
+        <button data-testid="dashboard-describe-problem" onclick={onCategoryPicker} class="category-btn">
+          I know what's wrong
+        </button>
+      {/if}
     {/if}
 
     {#if onMinecraft && !agentUnavailable}
@@ -127,7 +132,7 @@
       </button>
     {/if}
 
-    {#if onDiscoverFix && !agentUnavailable}
+    {#if !kidmode.isKidMode && onDiscoverFix && !agentUnavailable}
       <button data-testid="dashboard-find-a-certified-fix" onclick={onDiscoverFix} class="discover-btn">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
@@ -136,7 +141,7 @@
       </button>
     {/if}
 
-    {#if onPrivacyCleaner}
+    {#if !kidmode.isKidMode && onPrivacyCleaner}
       <button data-testid="dashboard-privacy-cleaner" onclick={onPrivacyCleaner} class="discover-btn">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>

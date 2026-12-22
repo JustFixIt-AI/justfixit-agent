@@ -1,0 +1,96 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.network.fix-vpn",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix VPN Connection Problems",
+    "description": "Your VPN won't connect, keeps disconnecting, or the internet stops working while VPN is active. This fix flushes stale VPN routing table entries, resets tunnel interfaces, and cycles the network interface to clear conflicting routes.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "vpn",
+      "tunnel",
+      "routing",
+      "network",
+      "disconnect",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_NETWORK connectivity '1.1.1.1' == false",
+      "CHECK_DNS 'cloudflare.com' == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Flushing DNS and cycling Wi-Fi interface to recover stuck VPN routing'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_NETWORK connectivity '1.1.1.1'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "FLUSH_DNS",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "RESET_NETWORK_ADAPTER 'Wi-Fi'",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "CHECK_DNS 'cloudflare.com'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Network interface reset and DNS connectivity verified.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_NETWORK connectivity '1.1.1.1' == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_DNS 'cloudflare.com' == true",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

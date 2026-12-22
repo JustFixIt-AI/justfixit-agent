@@ -1,0 +1,230 @@
+{
+  "schema_version": 1,
+  "sequence": 1,
+  "issued_at": "2026-12-13T00:00:00Z",
+  "expires_at": "2027-12-13T00:00:00Z",
+  "revoked_content_hashes": [
+    "sha256:04ec401c5ead509505fab004b5abc5fd32fc921c2e8df7bbfb57b9c9471aab5f",
+    "sha256:07f26d2bd2c44b1cc586db062f319aedc360330e0c72e9f2810b343ac75bb831",
+    "sha256:1624a6b77f201df16276d6ac0b1560358b5e9adcfa6ae83537cb702d3636b630",
+    "sha256:17191435730936a16a93fd954a4ef8ce78f987b23441f02ff97c033ade59f2c9",
+    "sha256:22432c7f50af94f410f468e8e22eaaa5079755c174b132dbf18992f9ac2a43c1",
+    "sha256:2db87efca03d2ad54c265d5104718cc43dc7c639137685db4df63036d683cc60",
+    "sha256:37e9c813e1c822bde1f259ecdeae8675b9571cb7bc755d61c323a698238ccb76",
+    "sha256:4f9daf2a82e210bf5510e1559345c4b30688c1851e208b23e3be05cd65b71bcc",
+    "sha256:5326f66bebe4411ec968f64b1189bd9e3e815d5fd4885fe9ae56268bc12e842b",
+    "sha256:60fb2b7a385f174aa4a184cefae6aa23461bb46d933a717112fab2b86ea5a348",
+    "sha256:6559cae2aad6436b58b7c131e3873fe04b7f542e569816a1e3c2391c5b7ab2e7",
+    "sha256:6ae33918e24ae6e2d8c01f29406b7f70693b8e744ecbffecf4ff5f8585806e64",
+    "sha256:986fb8a800b635d4da7937f682eeb06ff4e46cc27c88d4def2d5472419f679a9",
+    "sha256:994a3d8aec6a4d5bad4a312ecaef95e1bca223f78343fb1e67356e553b4c2d3c",
+    "sha256:a7590c0ccc37db6e157398602b64409aab445568b871f86086ff3da55265f847",
+    "sha256:bcbd65f6b631a9afafb6150ad12d48d1941cd219d8115701eef803db35331ed9",
+    "sha256:bf8bbbaac112394a1963dd5d83bffb9bc2ec55da2f07eee8f6a0268a8b3614f9",
+    "sha256:c841212fbce353305dce275c8311c9ca30d70fa872a75c99b0108b803c724e8b",
+    "sha256:e29de3f337ea4148abb98b3174c3408dac3af8fa259381d8e657b2b1b6bab7bf",
+    "sha256:f0dbd6112ac6b5a169583ae0243bc55bd7463d1bd58fb6bcfa3c50f1e3c5b9f5",
+    "sha256:f0ebb229eee3e9b830cff08625b9af4b511909ff19f9acf3bc7e7f466360e6ce",
+    "sha256:f80a0916a9c01f35d57e6b44582e73b3bf4f352df3af335dcc865a72ce2fecbb"
+  ],
+  "revoked_packages": [
+    {
+      "package_id": "com.apple.macos-dns.optimizer",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:bcbd65f6b631a9afafb6150ad12d48d1941cd219d8115701eef803db35331ed9",
+      "reason": "Quarantined: mutates Wi-Fi DNS on healthy machines without restoring prior servers on rollback",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    },
+    {
+      "package_id": "com.apple.permissions.reset",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:f80a0916a9c01f35d57e6b44582e73b3bf4f352df3af335dcc865a72ce2fecbb",
+      "reason": "Quarantined legacy package: invokes tccutil reset All and accesses protected TCC database",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    },
+    {
+      "package_id": "com.gaming.skyrim.enb-crash.fix",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:22432c7f50af94f410f468e8e22eaaa5079755c174b132dbf18992f9ac2a43c1",
+      "reason": "Quarantined non-remediating Skyrim ENB package: stops SkyrimSE.exe and backs up SkyrimPrefs.ini without resolving ENB crashes; detection uses trivial C: free-space check",
+      "revoked_at": "2026-12-13T00:00:00Z"
+    },
+    {
+      "package_id": "com.justfixit.macos.browser.disable-notification-spam",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:bf8bbbaac112394a1963dd5d83bffb9bc2ec55da2f07eee8f6a0268a8b3614f9",
+      "reason": "Quarantined legacy package: executes inline python3 and deletes Safari broker state",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    },
+    {
+      "package_id": "com.justfixit.macos.browser.remove-adware",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:6ae33918e24ae6e2d8c01f29406b7f70693b8e744ecbffecf4ff5f8585806e64",
+      "reason": "Quarantined legacy package: invokes profiles remove and deletes /Library/Managed Preferences",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    },
+    {
+      "package_id": "com.justfixit.macos.browser.reset-hijacked-homepage",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:2db87efca03d2ad54c265d5104718cc43dc7c639137685db4df63036d683cc60",
+      "reason": "Quarantined legacy package: invokes profiles remove and deletes managed browser preferences",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    },
+    {
+      "package_id": "com.justfixit.macos.network.fix-proxy",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:4f9daf2a82e210bf5510e1559345c4b30688c1851e208b23e3be05cd65b71bcc",
+      "reason": "Quarantined: disables Wi-Fi proxies on healthy networks without restoring prior proxy state",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    },
+    {
+      "package_id": "com.justfixit.macos.network.fix-slow-internet",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:e29de3f337ea4148abb98b3174c3408dac3af8fa259381d8e657b2b1b6bab7bf",
+      "reason": "Quarantined: overwrites Wi-Fi DNS on healthy machines without restoring prior servers or promised tuning",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    },
+    {
+      "package_id": "com.justfixit.macos.performance.disable-login-items",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:1624a6b77f201df16276d6ac0b1560358b5e9adcfa6ae83537cb702d3636b630",
+      "reason": "Quarantined legacy package: uses arbitrary shell loops to rename user LaunchAgent plists",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    },
+    {
+      "package_id": "com.justfixit.macos.performance.fix-timemachine-throttle",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:04ec401c5ead509505fab004b5abc5fd32fc921c2e8df7bbfb57b9c9471aab5f",
+      "reason": "Quarantined: claims to throttle Time Machine I/O but runs tmutil stopbackup",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    },
+    {
+      "package_id": "com.justfixit.macos.performance.kill-runaway-process",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:60fb2b7a385f174aa4a184cefae6aa23461bb46d933a717112fab2b86ea5a348",
+      "reason": "Quarantined legacy package: sends SIGKILL to dynamically selected top-CPU processes",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    },
+    {
+      "package_id": "com.justfixit.macos.security.check-sip",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:07f26d2bd2c44b1cc586db062f319aedc360330e0c72e9f2810b343ac75bb831",
+      "reason": "Quarantined: claims to check System Integrity Protection but runs Gatekeeper spctl --status",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    },
+    {
+      "package_id": "com.justfixit.macos.security.enable-firewall",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:f0dbd6112ac6b5a169583ae0243bc55bd7463d1bd58fb6bcfa3c50f1e3c5b9f5",
+      "reason": "Quarantined: rollback invokes socketfilterfw --setstealthmode off in violation of unified on-only socketfilterfw security policy",
+      "revoked_at": "2026-12-13T00:00:00Z"
+    },
+    {
+      "package_id": "com.justfixit.macos.storage.clean-downloads",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:6559cae2aad6436b58b7c131e3873fe04b7f542e569816a1e3c2391c5b7ab2e7",
+      "reason": "Quarantined legacy package: irreversibly deletes installer files and moves user files out of Downloads",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    },
+    {
+      "package_id": "com.justfixit.macos.storage.clean-node-modules",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:994a3d8aec6a4d5bad4a312ecaef95e1bca223f78343fb1e67356e553b4c2d3c",
+      "reason": "Quarantined legacy package: recursively scans home directory and deletes developer node_modules",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    },
+    {
+      "package_id": "com.justfixit.macos.storage.clear-dev-caches",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:c841212fbce353305dce275c8311c9ca30d70fa872a75c99b0108b803c724e8b",
+      "reason": "Quarantined legacy package: invokes third-party package managers with recursive rm -rf fallback",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    },
+    {
+      "package_id": "com.justfixit.macos.storage.clear-developer-junk",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:f0ebb229eee3e9b830cff08625b9af4b511909ff19f9acf3bc7e7f466360e6ce",
+      "reason": "Quarantined legacy package: invokes xcrun simctl delete unavailable and recursively deletes Xcode DerivedData",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    },
+    {
+      "package_id": "com.justfixit.macos.storage.clear-docker",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:17191435730936a16a93fd954a4ef8ce78f987b23441f02ff97c033ade59f2c9",
+      "reason": "Quarantined legacy package: runs docker system/volume prune, destroying unmounted volumes",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    },
+    {
+      "package_id": "com.justfixit.macos.storage.clear-mail-attachments",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:986fb8a800b635d4da7937f682eeb06ff4e46cc27c88d4def2d5472419f679a9",
+      "reason": "Quarantined legacy package: recursively deletes unrecoverable Mail attachment downloads",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    },
+    {
+      "package_id": "com.justfixit.macos.storage.delete-tm-snapshots",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:a7590c0ccc37db6e157398602b64409aab445568b871f86086ff3da55265f847",
+      "reason": "Quarantined legacy package: invokes tmutil thinlocalsnapshots, destroying Time Machine recovery snapshots",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    },
+    {
+      "package_id": "com.justfixit.macos.storage.empty-trash",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:37e9c813e1c822bde1f259ecdeae8675b9571cb7bc755d61c323a698238ccb76",
+      "reason": "Quarantined legacy package: irreversibly wipes user Trash directories via recursive rm -rf",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    },
+    {
+      "package_id": "com.justfixit.macos.storage.remove-ios-backups",
+      "versions": [
+        "1.0.0"
+      ],
+      "content_hash": "sha256:5326f66bebe4411ec968f64b1189bd9e3e815d5fd4885fe9ae56268bc12e842b",
+      "reason": "Quarantined legacy package: deletes irreplaceable local iOS backup directories",
+      "revoked_at": "2026-12-10T00:00:00Z"
+    }
+  ]
+}

@@ -344,6 +344,19 @@ fn scrub_outbound_text(text: &str) -> String {
   redacted.chars().take(MAX_OUTBOUND_FIELD_CHARS).collect()
 }
 
+fn scrub_outbound_egress_text(text: &str, preserve_non_empty_placeholder: bool) -> String {
+  let manifest = crate::privacy::manifest::manifest();
+  match crate::privacy::egress_filter::sanitize_symptom_entry(text, manifest) {
+    Some(cleaned) => scrub_outbound_text(
+      &crate::security::prompt_sanitizer::sanitize_prompt_input(&cleaned),
+    ),
+    None if preserve_non_empty_placeholder && !text.trim().is_empty() => {
+      "[local-only redacted]".to_string()
+    }
+    None => String::new(),
+  }
+}
+
 /// Strip PII (IP addresses, DNS servers, directory paths in processes/disks)
 /// and redact secrets from every string field in an MCP `SystemState` payload
 /// before cloud egress (#195).
@@ -401,17 +414,23 @@ pub(crate) fn sanitize_mcp_system_state(mut state: SystemState) -> SystemState {
     }
   }
   for err in &mut state.errors {
-    err.source = scrub_outbound_text(&err.source);
+    err.source = scrub_outbound_egress_text(&err.source, true);
     if let Some(ref mut code) = err.code {
       *code = scrub_outbound_text(code);
     }
-    err.message = scrub_outbound_text(&err.message);
+    err.message = scrub_outbound_egress_text(&err.message, true);
     err.timestamp = scrub_outbound_text(&err.timestamp);
     err.severity = scrub_outbound_text(&err.severity);
   }
-  for symptom in &mut state.symptoms {
-    *symptom = scrub_outbound_text(symptom);
-  }
+  let manifest = crate::privacy::manifest::manifest();
+  let scrubbed_symptoms =
+    crate::privacy::egress_filter::sanitize_symptoms_for_cloud(&state.symptoms, manifest);
+  state.symptoms = scrubbed_symptoms
+    .as_slice()
+    .iter()
+    .map(|s| scrub_outbound_text(&crate::security::prompt_sanitizer::sanitize_prompt_input(s)))
+    .filter(|s| !s.is_empty())
+    .collect();
   state
 }
 
@@ -527,7 +546,7 @@ impl AsyncTool<McpState> for GetFixTool {
       }
     }
 
-    let mut query_parts = Vec::new();
+    let mut query_parts = vec!["agent_id=local-agent".to_string()];
     if let Some(ref profile) = params.system_profile {
       if let Some(ref p) = profile.platform {
         query_parts.push(format!("platform={}", urlencoding::encode(p)));
@@ -537,19 +556,172 @@ impl AsyncTool<McpState> for GetFixTool {
       query_parts.push(format!("tier={}", urlencoding::encode(tier)));
     }
 
-    let path = if query_parts.is_empty() {
-      format!("/api/v1/fix/{}", urlencoding::encode(&params.problem_id))
-    } else {
-      format!(
-        "/api/v1/fix/{}?{}",
-        urlencoding::encode(&params.problem_id),
-        query_parts.join("&")
-      )
-    };
+    let path = format!(
+      "/api/v1/fix/{}?{}",
+      urlencoding::encode(&params.problem_id),
+      query_parts.join("&")
+    );
 
     let data = api_get(state, &path).await?;
+    cache_server_confirmation_tokens_from_response(state, &data);
     Ok(JsonResult { data })
   }
+}
+
+/// Validate a Repair API `confirmation_token` syntax (bounded, safe ASCII token characters).
+fn is_valid_confirmation_token_format(token: &str) -> bool {
+  !token.is_empty()
+    && token.len() <= 4096
+    && token
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn cache_server_confirmation_tokens_from_response(state: &McpState, data: &serde_json::Value) {
+  let Some(token) = data
+    .get("confirmation_token")
+    .and_then(|v| v.as_str())
+    .filter(|t| is_valid_confirmation_token_format(t))
+  else {
+    return;
+  };
+
+  let record_pkg = |pkg_val: &serde_json::Value| {
+    let Some(pkg_id) = pkg_val.get("package_id").and_then(|v| v.as_str()) else {
+      return;
+    };
+    let pkg_ver = pkg_val.get("version").and_then(|v| v.as_str());
+    state.record_server_confirmation_token(pkg_id, pkg_ver, token);
+  };
+
+  if let Some(rec) = data.get("recommended") {
+    record_pkg(rec);
+  }
+  if let Some(jfx_pkg) = data.get("jfx_package") {
+    record_pkg(jfx_pkg);
+  }
+  if let Some(alts) = data.get("alternatives").and_then(|v| v.as_array()) {
+    for alt in alts {
+      record_pkg(alt);
+    }
+  }
+}
+
+fn canonical_json_value(v: &serde_json::Value) -> serde_json::Value {
+  match v {
+    serde_json::Value::Object(map) => {
+      let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
+      entries.sort_by(|a, b| a.0.cmp(b.0));
+      let mut out = serde_json::Map::with_capacity(entries.len());
+      for (k, val) in entries {
+        out.insert(k.clone(), canonical_json_value(val));
+      }
+      serde_json::Value::Object(out)
+    }
+    serde_json::Value::Array(arr) => {
+      serde_json::Value::Array(arr.iter().map(canonical_json_value).collect())
+    }
+    other => other.clone(),
+  }
+}
+
+/// Compute a deterministic, domain-separated SHA-256 plan digest binding a
+/// single-use `local_consent_token` to the exact verified package content.
+pub fn compute_verified_package_plan_digest(
+  verified: &crate::agent::fix_flow::VerifiedPackage,
+) -> String {
+  use sha2::{Digest, Sha256};
+
+  fn update_str(h: &mut Sha256, s: &str) {
+    h.update((s.len() as u64).to_le_bytes());
+    h.update(s.as_bytes());
+  }
+
+  let mut h = Sha256::new();
+  update_str(&mut h, "justfixit-mcp-plan-v1");
+  match verified {
+    crate::agent::fix_flow::VerifiedPackage::Wire(loaded) => {
+      update_str(&mut h, "wire");
+      update_str(&mut h, &loaded.package_id);
+      update_str(&mut h, &loaded.version);
+      update_str(&mut h, &loaded.jfx_version);
+      let canonical = canonical_json_value(&loaded.raw);
+      let serialized = serde_json::to_string(&canonical).unwrap_or_default();
+      update_str(&mut h, &serialized);
+    }
+    crate::agent::fix_flow::VerifiedPackage::Legacy(pkg) => {
+      update_str(&mut h, "legacy");
+      update_str(&mut h, &pkg.name);
+      update_str(&mut h, &pkg.version);
+      let serialized = serde_json::to_value(pkg)
+        .map(|v| serde_json::to_string(&canonical_json_value(&v)).unwrap_or_default())
+        .unwrap_or_default();
+      update_str(&mut h, &serialized);
+    }
+  }
+  format!("{:x}", h.finalize())
+}
+
+fn open_verified_active_cache_and_load(
+  state: &McpState,
+  package_id: &str,
+  package_version: &str,
+) -> Result<
+  (
+    std::path::PathBuf,
+    crate::cache::PackageCache,
+    crate::agent::fix_flow::VerifiedPackage,
+    String,
+  ),
+  ToolError,
+> {
+  let base_dir = state
+    .base_dir()
+    .ok_or_else(|| ToolError::Api("could not resolve agent base directory".into()))?;
+  let catalog_base_dir = if state.has_custom_base_dir() {
+    crate::cache::resolve_effective_catalog_base_dir_for(&base_dir, None)
+  } else {
+    crate::cache::resolve_effective_catalog_base_dir(&base_dir)
+      .map_err(|e| ToolError::Api(format!("invalid catalog configuration: {e}")))?
+  };
+  let cache = crate::cache::PackageCache::open_active(&catalog_base_dir)
+    .map_err(|e| ToolError::Api(format!("active package cache unavailable: {e}")))?;
+
+  let v1_keys = state.effective_trusted_keys();
+  let (v2_keys, policy) = state.effective_v2_trust_config();
+  let (verified, sha256_hex) =
+    crate::agent::fix_flow::load_cached_verified_package_versioned_with_policy_and_hash(
+      &cache,
+      package_id,
+      Some(package_version),
+      &v1_keys,
+      &v2_keys,
+      policy,
+    )
+    .map_err(|e| match e {
+      crate::agent::fix_flow::FixFlowError::SignatureRejected { reason, .. } => {
+        ToolError::Api(format!("package signature verification failed: {reason}"))
+      }
+      crate::agent::fix_flow::FixFlowError::NoTrustedKey => {
+        ToolError::Api("no trusted public key configured for JFX verification".into())
+      }
+      other => ToolError::Api(format!("verified cache lookup failed: {other}")),
+    })?;
+
+  Ok((base_dir, cache, verified, sha256_hex))
+}
+
+/// Compute the deterministic `plan_digest` for a cached, signature-verified
+/// `(package_id, package_version)` before minting an out-of-band
+/// `local_consent_token`.
+pub fn compute_cached_plan_digest(
+  state: &McpState,
+  package_id: &str,
+  package_version: &str,
+) -> Result<String, ToolError> {
+  let (_, _, verified, _) =
+    open_verified_active_cache_and_load(state, package_id, package_version)?;
+  Ok(compute_verified_package_plan_digest(&verified))
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -564,11 +736,24 @@ pub struct ExecuteFixParams {
   pub package_id: String,
   /// The version of the JFX package.
   pub package_version: String,
+  /// Optional problem ID from diagnosis (hashed for anonymized outcome reporting).
+  pub problem_id: Option<String>,
   /// User must explicitly confirm execution. Required.
   pub user_confirmed: Option<bool>,
-  /// Single-use, server-minted consent token bound to `(package_id, package_version)`.
-  /// Self-asserted `user_confirmed: true` without a valid token is rejected (#195).
-  pub consent_token: Option<String>,
+  /// Single-use, server-minted local consent token bound to `(package_id, package_version, plan_digest)`.
+  /// Self-asserted `user_confirmed: true` without a valid token is rejected.
+  #[serde(alias = "consent_token")]
+  pub local_consent_token: Option<String>,
+  /// Single-use Repair API confirmation token returned by `justfixit_get_fix`.
+  /// Required when `!local_only` and a Repair API URL is configured (unless executing
+  /// purely from local verified cache under offline/local mode).
+  #[serde(alias = "confirmation_token")]
+  pub server_confirmation_token: Option<String>,
+  /// Explicit opt-in to execute purely from local verified active cache when
+  /// offline / unconfigured without a Repair API endpoint.
+  pub local_cache_only: Option<bool>,
+  /// Optional dry-run preview flag (validates and previews without mutating disk).
+  pub dry_run: Option<bool>,
 }
 
 impl ToolBase for ExecuteFixTool {
@@ -582,9 +767,11 @@ impl ToolBase for ExecuteFixTool {
 
   fn description() -> Option<Cow<'static, str>> {
     Some(
-      "Execute a fix package on the user's system. Requires explicit user consent \
-       backed by a single-use server-minted consent token. Validates package \
-       signature and creates a snapshot before execution."
+      "Execute a verified fix package from the local active cache. Requires explicit \
+       user consent backed by a single-use local consent token bound to \
+       (package_id, package_version, plan_digest), Repair API confirmation token \
+       when cloud approval is active, kill-switch checks, targeted-file snapshot/backup, \
+       post-fix verification, and automatic rollback on failure."
         .into(),
     )
   }
@@ -592,6 +779,26 @@ impl ToolBase for ExecuteFixTool {
 
 impl AsyncTool<McpState> for ExecuteFixTool {
   async fn invoke(state: &McpState, params: ExecuteFixParams) -> Result<JsonResult, ToolError> {
+    Self::invoke_with_kid_mode(
+      state,
+      params,
+      crate::comms::ipc_server::is_kid_mode_active(),
+    )
+    .await
+  }
+}
+
+impl ExecuteFixTool {
+  async fn invoke_with_kid_mode(
+    state: &McpState,
+    params: ExecuteFixParams,
+    kid_mode: bool,
+  ) -> Result<JsonResult, ToolError> {
+    if kid_mode {
+      return Err(ToolError::Validation(
+        "justfixit_execute_fix is disabled while Kid Mode is active".into(),
+      ));
+    }
     if params.package_id.is_empty() {
       return Err(ToolError::Validation("package_id is required".into()));
     }
@@ -600,28 +807,227 @@ impl AsyncTool<McpState> for ExecuteFixTool {
     }
     validate_id_string(&params.package_id, "package_id")?;
     validate_version_string(&params.package_version, "package_version")?;
+    if let Some(ref pid) = params.problem_id {
+      if pid.is_empty() {
+        return Err(ToolError::Validation("problem_id must not be empty".into()));
+      }
+      validate_id_string(pid, "problem_id")?;
+    }
 
     if params.user_confirmed != Some(true) {
       return Err(ToolError::ConsentRequired);
     }
-    let Some(token) = params.consent_token.as_deref() else {
+    let Some(local_token) = params.local_consent_token.as_deref() else {
       return Err(ToolError::ConsentRequired);
     };
-    if !state.consume_consent_token(token, &params.package_id, &params.package_version) {
+    if !state.has_matching_consent_token(local_token, &params.package_id, &params.package_version) {
       return Err(ToolError::ConsentRequired);
     }
 
-    let body = serde_json::json!({
-      "package_id": params.package_id,
-      "version": params.package_version,
-      "user_confirmed": true,
-      "agent_id": "local-agent",
-      "consent_method": "explicit_token",
-      "consent_timestamp": chrono::Utc::now().to_rfc3339(),
-    });
+    if let Some(raw_server_tok) = params.server_confirmation_token.as_deref()
+      && !is_valid_confirmation_token_format(raw_server_tok)
+    {
+      return Err(ToolError::Validation(
+        "server_confirmation_token contains invalid characters or exceeds maximum length".into(),
+      ));
+    }
 
-    let data = api_post(state, "/api/v1/fix/execute", &body).await?;
-    Ok(JsonResult { data })
+    let offline_local_mode = if state.is_local_only() {
+      true
+    } else if state.api_url.is_none() {
+      if params.local_cache_only == Some(true) {
+        true
+      } else {
+        state.require_api_url().map_err(ToolError::Api)?;
+        unreachable!("require_api_url returns Err when api_url is None");
+      }
+    } else {
+      false
+    };
+
+    if !offline_local_mode
+      && !state.has_server_confirmation_token(
+        &params.package_id,
+        &params.package_version,
+        params.server_confirmation_token.as_deref(),
+      )
+    {
+      return Err(ToolError::Validation(
+        "server_confirmation_token is required when calling Repair API; call justfixit_get_fix first"
+          .into(),
+      ));
+    }
+
+    // 1. Load and cryptographically verify the exact package version from the
+    //    active cache via `load_verified_with_policy` before any mutation.
+    let (base_dir, cache, verified, package_sha256) =
+      open_verified_active_cache_and_load(state, &params.package_id, &params.package_version)?;
+    let plan_digest = compute_verified_package_plan_digest(&verified);
+
+    // 2. Validate and atomically consume the single-use `local_consent_token`
+    //    bound to `(package_id, package_version, plan_digest)`.
+    if !state.consume_consent_token(
+      local_token,
+      &params.package_id,
+      &params.package_version,
+      &plan_digest,
+    ) {
+      return Err(ToolError::ConsentRequired);
+    }
+
+    // 3. Enforce local on-disk kill switch + remote signed catalog kill switch
+    //    before contacting Repair API or executing anything.
+    let mut gates = crate::agent::executor::ExecutionGates::new(
+      Some(crate::safety::kill_switch::KillSwitch::new(&base_dir)),
+      crate::agent::executor::ConsentGate::token(local_token.to_string(), local_token.to_string()),
+    )
+    .with_catalog_kill_switch_dir(cache.kill_switch_dir().to_path_buf())
+    .with_undo_base_dir(base_dir.clone());
+    if base_dir.file_name() == Some(std::ffi::OsStr::new(".justfixit"))
+      && let Some(home) = base_dir.parent()
+    {
+      gates = gates.with_backup_home(home.to_path_buf());
+    }
+    gates = gates.with_catalog_revocation_check(base_dir.clone());
+    let (resolved_gates, _) =
+      crate::agent::fix_flow::resolve_gates_for_verified_package(&verified, &gates, None);
+    resolved_gates
+      .check_package(&params.package_id, &params.package_version)
+      .map_err(|e| ToolError::Api(format!("execution refused by safety gate: {e}")))?;
+
+    // 4. In cloud-connected mode (`!local_only`), forward `confirmation_token`
+    //    to `POST /api/v1/fix/execute` (pull-only approval gate) and fail closed
+    //    if not approved.
+    let api_approval = if offline_local_mode {
+      serde_json::Value::Null
+    } else {
+      let Some(server_conf_token) = state.consume_server_confirmation_token(
+        &params.package_id,
+        &params.package_version,
+        params.server_confirmation_token.as_deref(),
+      ) else {
+        return Err(ToolError::Validation(
+          "server_confirmation_token is required when calling Repair API; call justfixit_get_fix first"
+            .into(),
+        ));
+      };
+      let body = serde_json::json!({
+        "package_id": params.package_id,
+        "version": params.package_version,
+        "user_confirmed": true,
+        "agent_id": "local-agent",
+        "confirmation_token": server_conf_token,
+        "consent_method": "explicit_token",
+        "consent_timestamp": chrono::Utc::now().to_rfc3339(),
+      });
+      let approval = api_post(state, "/api/v1/fix/execute", &body).await?;
+      if approval.get("approved").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(ToolError::Api(
+          "Repair API did not approve fix execution".into(),
+        ));
+      }
+      approval
+    };
+
+    let verify_criteria_count = match &verified {
+      crate::agent::fix_flow::VerifiedPackage::Wire(loaded) => {
+        justfixit_jfx::interpreter::JfxExecutionPlan::from_raw(&loaded.raw)
+          .map(|p| p.verify_criteria.len())
+          .unwrap_or(0)
+      }
+      crate::agent::fix_flow::VerifiedPackage::Legacy(_) => 0,
+    };
+
+    // 5. Execute locally through the real safety pipeline (targeted-file
+    //    snapshot/backup + JFX execution + post-fix verify + auto-rollback).
+    let dry_run = params.dry_run.unwrap_or(false);
+    let trusted_keys = state.effective_trusted_keys();
+    let (outcome, backup_scope) =
+      crate::agent::fix_flow::execute_verified_package_with_keys_and_context(
+        verified,
+        &trusted_keys,
+        &resolved_gates,
+        None,
+        dry_run,
+      )
+      .await
+      .map_err(|e| ToolError::Api(format!("local fix execution failed: {e}")))?;
+
+    // 6. Wire live anonymized OutcomeReporter strictly gated on
+    //    `!local_only && telemetry_enabled && api_url.is_some()` (never on dry-run).
+    let mut outcome_reported = false;
+    if !dry_run && !state.is_local_only() && state.is_telemetry_enabled() && state.api_url.is_some()
+    {
+      let reporter = crate::agent::outcome_reporter::OutcomeReporter::from_gated_config(
+        state.api_url.as_deref(),
+        Some(state.api_key()),
+        state.is_local_only(),
+        state.is_telemetry_enabled(),
+        Some(&base_dir),
+      );
+      if reporter.is_enabled() {
+        let problem_sig = params.problem_id.as_deref().unwrap_or(&params.package_id);
+        let record = reporter.build_outcome(
+          &outcome,
+          f64::from(outcome.health_before.value()),
+          f64::from(outcome.health_after.value()),
+          problem_sig,
+          &package_sha256,
+        );
+        match reporter.report(record).await {
+          Ok(()) => outcome_reported = true,
+          Err(e) => {
+            tracing::warn!(error = %e, "MCP execute_fix outcome reporting failed (non-fatal)");
+          }
+        }
+      }
+    }
+
+    let status_str = match outcome.status {
+      crate::ExecutionStatus::Success => "success",
+      crate::ExecutionStatus::PartialSuccess => "partial_success",
+      crate::ExecutionStatus::Failed => "failed",
+      crate::ExecutionStatus::RolledBack => "rolled_back",
+      crate::ExecutionStatus::Aborted => "aborted",
+    };
+    let verification_status =
+      if outcome.rolled_back || matches!(outcome.status, crate::ExecutionStatus::RolledBack) {
+        "failed_rolled_back"
+      } else if !matches!(outcome.status, crate::ExecutionStatus::Success) {
+        "failed"
+      } else if verify_criteria_count > 0 {
+        "passed"
+      } else {
+        "passed_no_criteria"
+      };
+
+    Ok(JsonResult {
+      data: serde_json::json!({
+        "executed_locally": !dry_run,
+        "dry_run": dry_run,
+        "mode": if offline_local_mode { "local_cache" } else { "cloud_approved_local_exec" },
+        "package_id": params.package_id,
+        "package_version": params.package_version,
+        "plan_digest": plan_digest,
+        "package_sha256": package_sha256,
+        "status": status_str,
+        "steps_completed": outcome.steps_completed,
+        "steps_total": outcome.steps_total,
+        "rolled_back": outcome.rolled_back,
+        "verification": {
+          "status": verification_status,
+          "criteria_checked": verify_criteria_count,
+        },
+        "backup_scope": backup_scope,
+        "undo_handle": outcome.undo_handle,
+        "changed_paths": outcome.changed_paths,
+        "health_before": outcome.health_before.value(),
+        "health_after": outcome.health_after.value(),
+        "error": outcome.error,
+        "outcome_reported": outcome_reported,
+        "api_approval": api_approval,
+      }),
+    })
   }
 }
 
@@ -990,7 +1396,8 @@ mod tests {
       package_id: "wifi-fix".into(),
       package_version: "1.0.0".into(),
       user_confirmed: None,
-      consent_token: None,
+      local_consent_token: None,
+      ..Default::default()
     };
     let result = ExecuteFixTool::invoke(&state, params).await;
     assert!(result.is_err());
@@ -1004,7 +1411,8 @@ mod tests {
       package_id: "wifi-fix".into(),
       package_version: "1.0.0".into(),
       user_confirmed: Some(true),
-      consent_token: None,
+      local_consent_token: None,
+      ..Default::default()
     };
     let result = ExecuteFixTool::invoke(&state, params).await;
     assert!(matches!(result, Err(ToolError::ConsentRequired)));
@@ -1013,12 +1421,13 @@ mod tests {
   #[tokio::test]
   async fn test_execute_fix_rejects_mismatched_consent_token() {
     let state = make_test_state();
-    let token = state.issue_consent_token("other-fix", "1.0.0");
+    let token = state.issue_consent_token("other-fix", "1.0.0", &"a".repeat(64));
     let params = ExecuteFixParams {
       package_id: "wifi-fix".into(),
       package_version: "1.0.0".into(),
       user_confirmed: Some(true),
-      consent_token: Some(token),
+      local_consent_token: Some(token),
+      ..Default::default()
     };
     let result = ExecuteFixTool::invoke(&state, params).await;
     assert!(matches!(result, Err(ToolError::ConsentRequired)));
@@ -1050,7 +1459,19 @@ mod tests {
         filesystem: "apfs".into(),
         health: None,
       }],
-      symptoms: vec!["token sk-ant-abcdefghijklmnopqrstuvwxyz123456 failed".into()],
+      errors: vec![ErrorEntry {
+        source: "C:\\Users\\Jane Doe\\AppData\\helper.exe".into(),
+        code: None,
+        message: "local_only: private browser origin https://secret.example profile: Personal"
+          .into(),
+        timestamp: "2026-12-13T00:00:00Z".into(),
+        severity: "error".into(),
+      }],
+      symptoms: vec![
+        "token sk-ant-abcdefghijklmnopqrstuvwxyz123456 failed".into(),
+        "local_only: raw push origin https://hidden.example profile: Work".into(),
+        "Connect failed https://bad.example/path from /Users/alice/docs/note.txt (alice@example.com, 10.0.0.5)".into(),
+      ],
       ..Default::default()
     };
     let clean = sanitize_mcp_system_state(state);
@@ -1058,7 +1479,18 @@ mod tests {
     assert_eq!(clean.network.adapters[0].ip_address, None);
     assert_eq!(clean.network.dns_servers, None);
     assert_eq!(clean.disk[0].drive, "/[redacted]");
+    assert_eq!(clean.errors[0].source, "[path-redacted]");
+    assert_eq!(clean.errors[0].message, "[local-only redacted]");
+    assert_eq!(clean.symptoms.len(), 2);
     assert!(!clean.symptoms[0].contains("sk-ant-"));
+    assert!(!clean.symptoms.iter().any(|s| s.contains("hidden.example")));
+    assert!(!clean.symptoms[1].contains("bad.example"));
+    assert!(!clean.symptoms[1].contains("alice"));
+    assert!(!clean.symptoms[1].contains("10.0.0.5"));
+    assert!(clean.symptoms[1].contains("[origin-redacted]"));
+    assert!(clean.symptoms[1].contains("[path-redacted]"));
+    assert!(clean.symptoms[1].contains("[email-redacted]"));
+    assert!(clean.symptoms[1].contains("[ip-redacted]"));
   }
 
   #[tokio::test]
@@ -1068,7 +1500,8 @@ mod tests {
       package_id: String::new(),
       package_version: "1.0.0".into(),
       user_confirmed: Some(true),
-      consent_token: None,
+      local_consent_token: None,
+      ..Default::default()
     };
     let result = ExecuteFixTool::invoke(&state, params).await;
     assert!(result.is_err());
@@ -1087,7 +1520,8 @@ mod tests {
       package_id: "wifi-fix".into(),
       package_version: "1.0; echo pwned".into(),
       user_confirmed: Some(true),
-      consent_token: None,
+      local_consent_token: None,
+      ..Default::default()
     };
     let result = ExecuteFixTool::invoke(&state, params).await;
     assert!(result.is_err());
@@ -1209,5 +1643,827 @@ mod tests {
     let result = DiagnoseTool::invoke(&state, params).await;
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("too long"));
+  }
+
+  fn sign_mcp_test_wire_package(mut raw: serde_json::Value) -> (Vec<u8>, String) {
+    use ed25519_dalek::{Signer, SigningKey};
+    use std::fmt::Write as _;
+
+    let signing_key = SigningKey::from_bytes(&[0x42u8; 32]);
+    let pubkey_bytes = signing_key.verifying_key().to_bytes();
+    let mut pubkey_hex = String::with_capacity(64);
+    for b in pubkey_bytes {
+      let _ = write!(pubkey_hex, "{b:02x}");
+    }
+    let content_hash = justfixit_jfx::recompute_content_hash(&raw).expect("canonical hash");
+    let sig_bytes = signing_key.sign(content_hash.as_bytes()).to_bytes();
+    let mut sig_hex = String::with_capacity(128);
+    for b in sig_bytes {
+      let _ = write!(sig_hex, "{b:02x}");
+    }
+    raw["signatures"] = serde_json::json!({
+      "signature_format": "ed25519",
+      "content_hash": content_hash,
+      "platform": {
+        "signer": "mcp-test-key",
+        "signature": sig_hex,
+      }
+    });
+    let bytes = serde_json::to_vec_pretty(&raw).expect("serialize signed pkg");
+    (bytes, pubkey_hex)
+  }
+
+  fn seed_mcp_test_cache(
+    home: &std::path::Path,
+    package_id: &str,
+    version: &str,
+    modify_path: &std::path::Path,
+    verify_criterion: &str,
+  ) -> String {
+    let base_dir = home.join(".justfixit");
+    let mut cache = crate::cache::PackageCache::new(&base_dir).unwrap();
+    let (bytes, pubkey_hex) = sign_mcp_test_wire_package(serde_json::json!({
+      "jfx_version": "1.0",
+      "package_id": package_id,
+      "version": version,
+      "metadata": {
+        "name": "Local Config Repair",
+        "description": "Updates user configuration setting",
+        "category": "other",
+        "platform": ["macos", "windows", "linux"],
+        "risk_level": "low"
+      },
+      "execution": {
+        "steps": [{
+          "step": 1,
+          "op": format!("MODIFY_CONFIG '{}' 'mode' 'fixed'", modify_path.display()),
+          "on_fail": "ROLLBACK"
+        }]
+      },
+      "rollback": {
+        "steps": [{
+          "step": 1,
+          "op": "LOG 'restored config'"
+        }]
+      },
+      "verification": {
+        "success_criteria": [verify_criterion],
+        "timeout_minutes": 1
+      }
+    }));
+    cache
+      .save_package(package_id, version, 1, &[], &[], &bytes)
+      .unwrap();
+    pubkey_hex
+  }
+
+  #[derive(Debug, Clone)]
+  struct RecordedHttpRequest {
+    method: String,
+    path: String,
+    body: serde_json::Value,
+  }
+
+  async fn spawn_mcp_mock_api(
+    fix_package_id: String,
+    fix_version: String,
+    confirmation_token: String,
+    approved: bool,
+  ) -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<RecordedHttpRequest>>>,
+    tokio::task::JoinHandle<()>,
+  ) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded_clone = std::sync::Arc::clone(&recorded);
+
+    let handle = tokio::spawn(async move {
+      loop {
+        let Ok((mut stream, _)) = listener.accept().await else {
+          break;
+        };
+        let recorded_req = std::sync::Arc::clone(&recorded_clone);
+        let pkg_id = fix_package_id.clone();
+        let pkg_ver = fix_version.clone();
+        let conf_tok = confirmation_token.clone();
+        tokio::spawn(async move {
+          let mut buf = Vec::new();
+          let mut chunk = [0u8; 4096];
+          let mut header_end = None;
+          let mut content_len = 0usize;
+          while let Ok(n) = stream.read(&mut chunk).await {
+            if n == 0 {
+              break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if header_end.is_none()
+              && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+              let hdr_str = String::from_utf8_lossy(&buf[..pos]);
+              for line in hdr_str.lines() {
+                if let Some((k, v)) = line.split_once(':')
+                  && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                  content_len = v.trim().parse().unwrap_or(0);
+                }
+              }
+              header_end = Some(pos + 4);
+            }
+            if let Some(end) = header_end
+              && buf.len() >= end + content_len
+            {
+              break;
+            }
+          }
+          let Some(end) = header_end else {
+            return;
+          };
+          let hdr_str = String::from_utf8_lossy(&buf[..end]);
+          let first_line = hdr_str.lines().next().unwrap_or("");
+          let mut parts = first_line.split_whitespace();
+          let method = parts.next().unwrap_or("").to_string();
+          let path = parts.next().unwrap_or("").to_string();
+          let body_bytes = &buf[end..(end + content_len).min(buf.len())];
+          let body_json: serde_json::Value =
+            serde_json::from_slice(body_bytes).unwrap_or(serde_json::Value::Null);
+
+          if let Ok(mut list) = recorded_req.lock() {
+            list.push(RecordedHttpRequest {
+              method: method.clone(),
+              path: path.clone(),
+              body: body_json,
+            });
+          }
+
+          let (status, resp_json) = if path == "/api/v1/auth/verify" {
+            ("200 OK", serde_json::json!({ "valid": true }))
+          } else if path.starts_with("/api/v1/fix/execute") {
+            (
+              "200 OK",
+              serde_json::json!({
+                "execution_id": "exec_mock_1",
+                "approved": approved,
+                "risk_score": 0.1
+              }),
+            )
+          } else if path.starts_with("/api/v1/fix/") {
+            (
+              "200 OK",
+              serde_json::json!({
+                "recommended": {
+                  "package_id": pkg_id,
+                  "version": pkg_ver
+                },
+                "alternatives": [],
+                "risk_score": 0.1,
+                "confirmation_token": conf_tok
+              }),
+            )
+          } else if path == "/api/v1/outcomes" {
+            ("201 Created", serde_json::json!({ "acknowledged": true }))
+          } else {
+            ("404 Not Found", serde_json::json!({ "error": "not found" }))
+          };
+          let body_str = resp_json.to_string();
+          let resp = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body_str}",
+            body_str.len()
+          );
+          let _ = stream.write_all(resp.as_bytes()).await;
+        });
+      }
+    });
+
+    (format!("http://{addr}"), recorded, handle)
+  }
+
+  #[tokio::test]
+  async fn execute_fix_carries_server_confirmation_token_executes_locally_and_reports_outcome() {
+    let home = tempfile::TempDir::new().unwrap();
+    let base_dir = home.path().join(".justfixit");
+    let target_file = home.path().join("app.conf");
+    std::fs::write(&target_file, "mode=broken\n").unwrap();
+
+    let pkg_id = "com.example.config.repair";
+    let pkg_ver = "1.0.0";
+    let verify_criterion = format!("CHECK_FILE '{}' == true", target_file.display());
+    let pubkey_hex = seed_mcp_test_cache(
+      home.path(),
+      pkg_id,
+      pkg_ver,
+      &target_file,
+      &verify_criterion,
+    );
+
+    let (api_url, recorded, server_handle) = spawn_mcp_mock_api(
+      pkg_id.into(),
+      pkg_ver.into(),
+      "v2.server-payload.mac-sig".into(),
+      true,
+    )
+    .await;
+
+    let state = McpState::new(api_url, "test-api-key".into())
+      .with_base_dir(base_dir)
+      .with_trusted_keys(vec![pubkey_hex])
+      .with_v2_trust_config(
+        vec![],
+        justfixit_jfx::SignatureVerificationPolicy::DualTransition {
+          require_v2_when_present: true,
+        },
+      )
+      .with_telemetry_enabled(true);
+
+    // 1. Call justfixit_get_fix -> captures server confirmation_token bound to local-agent
+    let fix_res = GetFixTool::invoke(
+      &state,
+      GetFixParams {
+        problem_id: "prob-config-1".into(),
+        ..Default::default()
+      },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+      fix_res.data["confirmation_token"],
+      "v2.server-payload.mac-sig"
+    );
+
+    // 2. Mint single-use local_consent_token bound to (package_id, version, plan_digest)
+    let plan_digest = compute_cached_plan_digest(&state, pkg_id, pkg_ver).unwrap();
+    let local_tok = state.issue_consent_token(pkg_id, pkg_ver, &plan_digest);
+
+    // 3. Execute locally without passing server_confirmation_token explicitly
+    //    (carried from justfixit_get_fix!)
+    let exec_res = ExecuteFixTool::invoke(
+      &state,
+      ExecuteFixParams {
+        package_id: pkg_id.into(),
+        package_version: pkg_ver.into(),
+        problem_id: Some("prob-config-1".into()),
+        user_confirmed: Some(true),
+        local_consent_token: Some(local_tok.clone()),
+        ..Default::default()
+      },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(exec_res.data["executed_locally"], true);
+    assert_eq!(exec_res.data["status"], "success");
+    assert_eq!(exec_res.data["rolled_back"], false);
+    assert_eq!(exec_res.data["verification"]["status"], "passed");
+    assert_eq!(exec_res.data["outcome_reported"], true);
+    assert_eq!(exec_res.data["plan_digest"], plan_digest);
+    assert_eq!(
+      std::fs::read_to_string(&target_file).unwrap(),
+      "mode=fixed\n"
+    );
+
+    // 4. Verify single-use local_consent_token replay is rejected
+    let replay_res = ExecuteFixTool::invoke(
+      &state,
+      ExecuteFixParams {
+        package_id: pkg_id.into(),
+        package_version: pkg_ver.into(),
+        user_confirmed: Some(true),
+        local_consent_token: Some(local_tok),
+        server_confirmation_token: Some("v2.server-payload.mac-sig".into()),
+        ..Default::default()
+      },
+    )
+    .await;
+    assert!(matches!(replay_res, Err(ToolError::ConsentRequired)));
+
+    // 5. Inspect HTTP calls: GET /api/v1/fix/... had agent_id=local-agent,
+    //    POST /api/v1/fix/execute carried confirmation_token, and
+    //    POST /api/v1/outcomes sent anonymized payload (zero PII).
+    let reqs = recorded.lock().unwrap().clone();
+    let get_fix_req = reqs
+      .iter()
+      .find(|r| r.method == "GET" && r.path.starts_with("/api/v1/fix/"))
+      .unwrap();
+    assert!(get_fix_req.path.contains("agent_id=local-agent"));
+
+    let exec_req = reqs
+      .iter()
+      .find(|r| r.method == "POST" && r.path == "/api/v1/fix/execute")
+      .unwrap();
+    assert_eq!(
+      exec_req.body["confirmation_token"],
+      "v2.server-payload.mac-sig"
+    );
+    assert_eq!(exec_req.body["agent_id"], "local-agent");
+
+    let outcome_req = reqs
+      .iter()
+      .find(|r| r.method == "POST" && r.path == "/api/v1/outcomes")
+      .unwrap();
+    assert_eq!(
+      outcome_req.body["problem_signature_hash"]
+        .as_str()
+        .unwrap()
+        .len(),
+      64
+    );
+    assert_eq!(
+      outcome_req.body["fix_package_hash"].as_str().unwrap().len(),
+      64
+    );
+    assert_eq!(outcome_req.body["outcome_code"], "success");
+    let raw_outcome = outcome_req.body.to_string();
+    assert!(!raw_outcome.contains("prob-config-1"));
+    assert!(!raw_outcome.contains(pkg_id));
+
+    server_handle.abort();
+  }
+
+  #[tokio::test]
+  async fn execute_fix_fails_closed_without_server_confirmation_token_when_online() {
+    let home = tempfile::TempDir::new().unwrap();
+    let base_dir = home.path().join(".justfixit");
+    let target_file = home.path().join("app.conf");
+    std::fs::write(&target_file, "mode=broken\n").unwrap();
+
+    let pkg_id = "com.example.config.repair";
+    let pkg_ver = "1.0.0";
+    let verify_criterion = format!("CHECK_FILE '{}' == true", target_file.display());
+    let pubkey_hex = seed_mcp_test_cache(
+      home.path(),
+      pkg_id,
+      pkg_ver,
+      &target_file,
+      &verify_criterion,
+    );
+
+    let (api_url, recorded, server_handle) =
+      spawn_mcp_mock_api(pkg_id.into(), pkg_ver.into(), "v2.unused.mac".into(), true).await;
+    let state = McpState::new(api_url, "test-api-key".into())
+      .with_base_dir(base_dir)
+      .with_trusted_keys(vec![pubkey_hex])
+      .with_v2_trust_config(
+        vec![],
+        justfixit_jfx::SignatureVerificationPolicy::DualTransition {
+          require_v2_when_present: true,
+        },
+      );
+
+    let plan_digest = compute_cached_plan_digest(&state, pkg_id, pkg_ver).unwrap();
+    let local_tok = state.issue_consent_token(pkg_id, pkg_ver, &plan_digest);
+
+    let err = ExecuteFixTool::invoke(
+      &state,
+      ExecuteFixParams {
+        package_id: pkg_id.into(),
+        package_version: pkg_ver.into(),
+        user_confirmed: Some(true),
+        local_consent_token: Some(local_tok),
+        server_confirmation_token: None,
+        ..Default::default()
+      },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(err.to_string().contains("server_confirmation_token"));
+    assert!(
+      recorded
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|r| r.path != "/api/v1/fix/execute"),
+      "must not call POST /api/v1/fix/execute without server_confirmation_token"
+    );
+    assert_eq!(
+      std::fs::read_to_string(&target_file).unwrap(),
+      "mode=broken\n"
+    );
+
+    server_handle.abort();
+  }
+
+  #[tokio::test]
+  async fn execute_fix_rejects_mismatched_plan_digest_and_auto_rolls_back_on_verify_failure() {
+    let home = tempfile::TempDir::new().unwrap();
+    let base_dir = home.path().join(".justfixit");
+    let target_file = home.path().join("app.conf");
+    std::fs::write(&target_file, "mode=broken\n").unwrap();
+
+    let pkg_id = "com.example.config.rollback";
+    let pkg_ver = "1.0.0";
+    // Verification criterion fails so auto-rollback must restore `app.conf`.
+    let missing_marker = home.path().join("must-exist-after-fix.txt");
+    let verify_criterion = format!("CHECK_FILE '{}' == true", missing_marker.display());
+    let pubkey_hex = seed_mcp_test_cache(
+      home.path(),
+      pkg_id,
+      pkg_ver,
+      &target_file,
+      &verify_criterion,
+    );
+
+    // Offline local_only mode (zero cloud egress, no OutcomeReporter network call)
+    let state = McpState::from_env_values(None, None, Some("1"), None)
+      .with_base_dir(base_dir)
+      .with_trusted_keys(vec![pubkey_hex])
+      .with_v2_trust_config(
+        vec![],
+        justfixit_jfx::SignatureVerificationPolicy::DualTransition {
+          require_v2_when_present: true,
+        },
+      );
+
+    // 1. Token bound to wrong plan_digest must be rejected without mutating disk
+    let wrong_tok = state.issue_consent_token(pkg_id, pkg_ver, &"f".repeat(64));
+    let mismatch_err = ExecuteFixTool::invoke(
+      &state,
+      ExecuteFixParams {
+        package_id: pkg_id.into(),
+        package_version: pkg_ver.into(),
+        user_confirmed: Some(true),
+        local_consent_token: Some(wrong_tok),
+        ..Default::default()
+      },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(mismatch_err, ToolError::ConsentRequired));
+    assert_eq!(
+      std::fs::read_to_string(&target_file).unwrap(),
+      "mode=broken\n"
+    );
+
+    // 2. Token bound to real plan_digest runs verified pipeline, detects verify failure,
+    //    and auto-rolls back `app.conf` via targeted-file snapshot.
+    let real_digest = compute_cached_plan_digest(&state, pkg_id, pkg_ver).unwrap();
+    let real_tok = state.issue_consent_token(pkg_id, pkg_ver, &real_digest);
+    let exec_res = ExecuteFixTool::invoke(
+      &state,
+      ExecuteFixParams {
+        package_id: pkg_id.into(),
+        package_version: pkg_ver.into(),
+        user_confirmed: Some(true),
+        local_consent_token: Some(real_tok),
+        ..Default::default()
+      },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(exec_res.data["mode"], "local_cache");
+    assert_eq!(exec_res.data["status"], "rolled_back");
+    assert_eq!(exec_res.data["rolled_back"], true);
+    assert_eq!(
+      exec_res.data["verification"]["status"],
+      "failed_rolled_back"
+    );
+    assert_eq!(exec_res.data["outcome_reported"], false);
+    assert_eq!(
+      std::fs::read_to_string(&target_file).unwrap(),
+      "mode=broken\n",
+      "auto-rollback must restore original file content"
+    );
+  }
+
+  #[tokio::test]
+  async fn execute_fix_suppresses_outcome_reporter_when_telemetry_disabled() {
+    let home = tempfile::TempDir::new().unwrap();
+    let base_dir = home.path().join(".justfixit");
+    let target_file = home.path().join("app.conf");
+    std::fs::write(&target_file, "mode=broken\n").unwrap();
+
+    let pkg_id = "com.example.config.notel";
+    let pkg_ver = "1.0.0";
+    let verify_criterion = format!("CHECK_FILE '{}' == true", target_file.display());
+    let pubkey_hex = seed_mcp_test_cache(
+      home.path(),
+      pkg_id,
+      pkg_ver,
+      &target_file,
+      &verify_criterion,
+    );
+
+    let (api_url, recorded, server_handle) = spawn_mcp_mock_api(
+      pkg_id.into(),
+      pkg_ver.into(),
+      "v2.server-tok.notel".into(),
+      true,
+    )
+    .await;
+
+    // telemetry_enabled = false (default)
+    let state = McpState::new(api_url, "test-api-key".into())
+      .with_base_dir(base_dir)
+      .with_trusted_keys(vec![pubkey_hex])
+      .with_v2_trust_config(
+        vec![],
+        justfixit_jfx::SignatureVerificationPolicy::DualTransition {
+          require_v2_when_present: true,
+        },
+      )
+      .with_telemetry_enabled(false);
+
+    let plan_digest = compute_cached_plan_digest(&state, pkg_id, pkg_ver).unwrap();
+    let local_tok = state.issue_consent_token(pkg_id, pkg_ver, &plan_digest);
+
+    let exec_res = ExecuteFixTool::invoke(
+      &state,
+      ExecuteFixParams {
+        package_id: pkg_id.into(),
+        package_version: pkg_ver.into(),
+        user_confirmed: Some(true),
+        local_consent_token: Some(local_tok),
+        server_confirmation_token: Some("v2.server-tok.notel".into()),
+        ..Default::default()
+      },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(exec_res.data["status"], "success");
+    assert_eq!(exec_res.data["outcome_reported"], false);
+    assert!(
+      recorded
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|r| r.path != "/api/v1/outcomes"),
+      "OutcomeReporter must NOT transmit when telemetry_enabled is false"
+    );
+
+    server_handle.abort();
+  }
+
+  #[tokio::test]
+  async fn execute_fix_blocks_when_kill_switch_engaged() {
+    let home = tempfile::TempDir::new().unwrap();
+    let base_dir = home.path().join(".justfixit");
+    let target_file = home.path().join("app.conf");
+    std::fs::write(&target_file, "mode=broken\n").unwrap();
+
+    let pkg_id = "com.example.config.killswitch";
+    let pkg_ver = "1.0.0";
+    let verify_criterion = format!("CHECK_FILE '{}' == true", target_file.display());
+    let pubkey_hex = seed_mcp_test_cache(
+      home.path(),
+      pkg_id,
+      pkg_ver,
+      &target_file,
+      &verify_criterion,
+    );
+
+    let state = McpState::from_env_values(None, None, Some("1"), None)
+      .with_base_dir(base_dir.clone())
+      .with_trusted_keys(vec![pubkey_hex])
+      .with_v2_trust_config(
+        vec![],
+        justfixit_jfx::SignatureVerificationPolicy::DualTransition {
+          require_v2_when_present: true,
+        },
+      );
+
+    let plan_digest = compute_cached_plan_digest(&state, pkg_id, pkg_ver).unwrap();
+    let local_tok = state.issue_consent_token(pkg_id, pkg_ver, &plan_digest);
+
+    crate::safety::kill_switch::KillSwitch::new(&base_dir)
+      .activate("emergency test halt")
+      .unwrap();
+
+    let err = ExecuteFixTool::invoke(
+      &state,
+      ExecuteFixParams {
+        package_id: pkg_id.into(),
+        package_version: pkg_ver.into(),
+        user_confirmed: Some(true),
+        local_consent_token: Some(local_tok),
+        ..Default::default()
+      },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(err.to_string().contains("kill switch"));
+    assert_eq!(
+      std::fs::read_to_string(&target_file).unwrap(),
+      "mode=broken\n"
+    );
+  }
+
+  #[tokio::test]
+  async fn execute_fix_custom_base_dir_enforces_catalog_revocation() {
+    let home = tempfile::TempDir::new().unwrap();
+    let base_dir = home.path().join(".justfixit");
+    let target_file = home.path().join("app.conf");
+    std::fs::write(&target_file, "mode=broken\n").unwrap();
+
+    let pkg_id = "com.example.config.revoked";
+    let pkg_ver = "1.0.0";
+    let verify_criterion = format!("CHECK_FILE '{}' == true", target_file.display());
+    let pubkey_hex = seed_mcp_test_cache(
+      home.path(),
+      pkg_id,
+      pkg_ver,
+      &target_file,
+      &verify_criterion,
+    );
+
+    let state = McpState::from_env_values(None, None, Some("1"), None)
+      .with_base_dir(base_dir.clone())
+      .with_trusted_keys(vec![pubkey_hex])
+      .with_v2_trust_config(
+        vec![],
+        justfixit_jfx::SignatureVerificationPolicy::DualTransition {
+          require_v2_when_present: true,
+        },
+      );
+
+    let plan_digest = compute_cached_plan_digest(&state, pkg_id, pkg_ver).unwrap();
+    let local_tok = state.issue_consent_token(pkg_id, pkg_ver, &plan_digest);
+
+    crate::cache::save_kill_switch(
+      &base_dir.join("cache"),
+      &crate::cache::KillSwitch {
+        halt_all_auto_fixes: false,
+        halt_catalog_sync: false,
+        revoked_packages: vec![crate::cache::RevokedPackage {
+          package_id: pkg_id.into(),
+          versions: vec![],
+          reason: "security revocation".into(),
+        }],
+        revoked_signature_packs: vec![],
+      },
+    )
+    .unwrap();
+
+    let err = ExecuteFixTool::invoke(
+      &state,
+      ExecuteFixParams {
+        package_id: pkg_id.into(),
+        package_version: pkg_ver.into(),
+        user_confirmed: Some(true),
+        local_consent_token: Some(local_tok),
+        ..Default::default()
+      },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(err.to_string().contains("revoked"), "unexpected err: {err}");
+    assert_eq!(
+      std::fs::read_to_string(&target_file).unwrap(),
+      "mode=broken\n"
+    );
+  }
+
+  #[tokio::test]
+  async fn execute_fix_refuses_when_kid_mode_active_without_consuming_token() {
+    let home = tempfile::TempDir::new().unwrap();
+    let base_dir = home.path().join(".justfixit");
+    let target_file = home.path().join("app.conf");
+    std::fs::write(&target_file, "mode=broken\n").unwrap();
+
+    let pkg_id = "com.example.config.kidmode";
+    let pkg_ver = "1.0.0";
+    let verify_criterion = format!("CHECK_FILE '{}' == true", target_file.display());
+    let pubkey_hex = seed_mcp_test_cache(
+      home.path(),
+      pkg_id,
+      pkg_ver,
+      &target_file,
+      &verify_criterion,
+    );
+
+    let state = McpState::from_env_values(None, None, Some("1"), None)
+      .with_base_dir(base_dir)
+      .with_trusted_keys(vec![pubkey_hex])
+      .with_v2_trust_config(
+        vec![],
+        justfixit_jfx::SignatureVerificationPolicy::DualTransition {
+          require_v2_when_present: true,
+        },
+      );
+
+    let plan_digest = compute_cached_plan_digest(&state, pkg_id, pkg_ver).unwrap();
+    let local_tok = state.issue_consent_token(pkg_id, pkg_ver, &plan_digest);
+
+    let err = ExecuteFixTool::invoke_with_kid_mode(
+      &state,
+      ExecuteFixParams {
+        package_id: pkg_id.into(),
+        package_version: pkg_ver.into(),
+        user_confirmed: Some(true),
+        local_consent_token: Some(local_tok.clone()),
+        ..Default::default()
+      },
+      true,
+    )
+    .await
+    .unwrap_err();
+
+    assert!(
+      err.to_string().contains("Kid Mode"),
+      "unexpected err: {err}"
+    );
+    assert!(
+      state.has_matching_consent_token(&local_tok, pkg_id, pkg_ver),
+      "Kid Mode refusal must not consume local_consent_token"
+    );
+    assert_eq!(
+      std::fs::read_to_string(&target_file).unwrap(),
+      "mode=broken\n"
+    );
+  }
+
+  #[tokio::test]
+  async fn execute_fix_fails_closed_when_api_approved_is_missing_null_or_string() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    for execute_body in [
+      serde_json::json!({ "execution_id": "exec_missing" }),
+      serde_json::json!({ "execution_id": "exec_null", "approved": null }),
+      serde_json::json!({ "execution_id": "exec_str", "approved": "true" }),
+    ] {
+      let home = tempfile::TempDir::new().unwrap();
+      let base_dir = home.path().join(".justfixit");
+      let target_file = home.path().join("app.conf");
+      std::fs::write(&target_file, "mode=broken\n").unwrap();
+
+      let pkg_id = "com.example.config.apifail";
+      let pkg_ver = "1.0.0";
+      let verify_criterion = format!("CHECK_FILE '{}' == true", target_file.display());
+      let pubkey_hex = seed_mcp_test_cache(
+        home.path(),
+        pkg_id,
+        pkg_ver,
+        &target_file,
+        &verify_criterion,
+      );
+
+      let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let addr = listener.local_addr().unwrap();
+      let body_clone = execute_body.clone();
+      let server_handle = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+          let resp_json = body_clone.to_string();
+          tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let resp_body = if req.contains("POST /api/v1/auth/verify") {
+              serde_json::json!({ "valid": true }).to_string()
+            } else {
+              resp_json
+            };
+            let resp = format!(
+              "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+              resp_body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+          });
+        }
+      });
+
+      let state = McpState::new(format!("http://{addr}"), "test-api-key".into())
+        .with_base_dir(base_dir)
+        .with_trusted_keys(vec![pubkey_hex])
+        .with_v2_trust_config(
+          vec![],
+          justfixit_jfx::SignatureVerificationPolicy::DualTransition {
+            require_v2_when_present: true,
+          },
+        );
+      let plan_digest = compute_cached_plan_digest(&state, pkg_id, pkg_ver).unwrap();
+      let local_tok = state.issue_consent_token(pkg_id, pkg_ver, &plan_digest);
+      state.record_server_confirmation_token(pkg_id, Some(pkg_ver), "v2.server-payload.mac-sig");
+
+      let err = ExecuteFixTool::invoke(
+        &state,
+        ExecuteFixParams {
+          package_id: pkg_id.into(),
+          package_version: pkg_ver.into(),
+          user_confirmed: Some(true),
+          local_consent_token: Some(local_tok),
+          ..Default::default()
+        },
+      )
+      .await
+      .unwrap_err();
+
+      assert!(
+        err.to_string().contains("did not approve"),
+        "unexpected err for {execute_body}: {err}"
+      );
+      assert_eq!(
+        std::fs::read_to_string(&target_file).unwrap(),
+        "mode=broken\n"
+      );
+      server_handle.abort();
+    }
   }
 }

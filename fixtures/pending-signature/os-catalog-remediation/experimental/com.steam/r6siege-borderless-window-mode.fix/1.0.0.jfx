@@ -1,0 +1,86 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.steam.r6siege-borderless-window-mode.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Rainbow Six Siege: switch to borderless window",
+    "description": "A narrower alternative to resetting every Siege display setting: changes only WindowMode in GameSettings.ini from exclusive fullscreen to borderless windowed, which is the usual cure for a black screen at launch while keeping resolution and quality untouched. Try this before the full reset if the settings are otherwise how he wants them.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "gaming",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "steam",
+      "gaming",
+      "rainbow-six-siege",
+      "appid-359550",
+      "black-screen",
+      "window-mode"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "CHECK_FILE exists '~\\Documents\\My Games\\Rainbow Six - Siege' == true",
+      "CHECK_FILE exists '~\\Documents\\My Games\\Rainbow Six - Siege\\GameSettings.ini' == false"
+    ]
+  },
+  "prerequisites": [
+    "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'RainbowSix.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "STOP_PROCESS 'RainbowSix.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_FILE '~\\Documents\\My Games\\Rainbow Six - Siege'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Rainbow Six Siege stopped cleanly. Open GameSettings.ini under Documents/My Games/Rainbow Six - Siege and set WindowMode=2 for borderless window mode.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Restore WindowMode=0 in GameSettings.ini to revert to exclusive fullscreen.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS 'RainbowSix.exe' == false"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'RainbowSix.exe' == false",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

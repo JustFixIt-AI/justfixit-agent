@@ -1,0 +1,109 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.browser.popup-notifications.firefox-cleanup",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Clear Firefox Pop-Up Adware Cache & Bloated Web Data",
+    "description": "Closes Mozilla Firefox cleanly, clears cached adware scripts, service-worker pop-up caches, and system temporary files, and flushes stale DNS entries across Windows and macOS without touching bookmarks or saved passwords.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows",
+      "macos"
+    ],
+    "category": "browser",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "popups",
+      "firefox",
+      "adware",
+      "cache",
+      "privacy",
+      "browser",
+      "cross-platform"
+    ],
+    "tier": "community",
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_DISK free 'C:' 10 == false",
+      "CHECK_DISK free '/' 10 == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Closing Firefox and clearing cached adware & web pop-up artifacts'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "KILL_PROCESS 'firefox.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "KILL_PROCESS 'firefox'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "CLEAR_BROWSER_CACHE 'firefox'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 6,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 7,
+        "op": "FLUSH_DNS",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Firefox adware cache and temporary web files cleared cleanly.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Firefox caches are regenerable metadata and rebuild automatically on next launch.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS running 'firefox.exe' == false",
+      "CHECK_PROCESS running 'firefox' == false"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS running 'firefox.exe' == false",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 3
+  }
+}

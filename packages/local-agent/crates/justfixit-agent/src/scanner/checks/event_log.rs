@@ -16,6 +16,9 @@ pub const PER_CHANNEL_CAP: usize = 2000;
 /// Default lookback window: 7 days in milliseconds (`7 * 24 * 60 * 60 * 1000`).
 pub const DEFAULT_LOOKBACK_MS: u64 = 604_800_000;
 
+/// Default recency window: 24 hours in milliseconds (`24 * 60 * 60 * 1000`).
+pub const RECENCY_WINDOW_24H_MS: u64 = 86_400_000;
+
 /// Minimum allowed lookback window (1 minute) for config validation.
 pub const MIN_LOOKBACK_MS: u64 = 60_000;
 
@@ -67,14 +70,30 @@ pub const OPTIONAL_CHANNELS: &[&str] = &[
 pub struct EventLogConfig {
   /// Lookback window in milliseconds (default: 7 days = `604_800_000`).
   pub lookback_ms: u64,
+  /// Recency window in milliseconds for 24-hour burst checks (default: `86_400_000`).
+  pub recency_window_ms: u64,
   /// Maximum events fetched per channel (default: `2000`).
   pub per_channel_cap: usize,
   /// Maximum byte size of a single rendered event XML payload (default: 1 MiB).
   pub max_event_xml_bytes: usize,
-  /// Threshold for flagging a single generic noisy provider (default: `50`).
+  /// Threshold for flagging a single generic noisy provider over 7 days (default: `200`).
   pub provider_threshold: usize,
-  /// Threshold for flagging excessive aggregate non-benign errors (default: `500`).
+  /// Threshold for flagging excessive aggregate non-benign errors over 7 days (default: `1500`).
   pub total_threshold: usize,
+  /// Threshold for DNS Client timeout/general errors over 7 days (default: `10`).
+  pub dns_timeout_threshold: usize,
+  /// Threshold for generic SCM 7031/7034 service crashes over 7 days (default: `10`).
+  pub service_crash_threshold: usize,
+  /// 24h threshold for interactive LogonType 2/7/11 auth failures (default: `15`).
+  pub auth_interactive_24h_threshold: usize,
+  /// 24h threshold for network/RDP LogonType 3/10 (and 4771/4776) auth failures (default: `10`).
+  pub auth_network_24h_threshold: usize,
+  /// 7d threshold for network/RDP LogonType 3/10 (and 4771/4776) auth failures (default: `25`).
+  pub auth_network_7d_threshold: usize,
+  /// 24h threshold for service LogonType 5 auth failures (default: `5`).
+  pub auth_service_24h_threshold: usize,
+  /// 7d threshold for Kernel-Power 41 dirty power cuts without BugcheckCode (default: `2`).
+  pub dirty_power_cut_7d_threshold: usize,
   /// Slow boot threshold in milliseconds for Diagnostics-Performance ID 100 (`60_000`).
   pub slow_boot_ms: u64,
   /// Slow shutdown threshold in milliseconds for Diagnostics-Performance ID 200 (`45_000`).
@@ -85,10 +104,18 @@ impl Default for EventLogConfig {
   fn default() -> Self {
     Self {
       lookback_ms: DEFAULT_LOOKBACK_MS,
+      recency_window_ms: RECENCY_WINDOW_24H_MS,
       per_channel_cap: PER_CHANNEL_CAP,
       max_event_xml_bytes: MAX_EVENT_XML_BYTES,
-      provider_threshold: 50,
-      total_threshold: 500,
+      provider_threshold: 200,
+      total_threshold: 1500,
+      dns_timeout_threshold: 10,
+      service_crash_threshold: 10,
+      auth_interactive_24h_threshold: 15,
+      auth_network_24h_threshold: 10,
+      auth_network_7d_threshold: 25,
+      auth_service_24h_threshold: 5,
+      dirty_power_cut_7d_threshold: 2,
       slow_boot_ms: 60_000,
       slow_shutdown_ms: 45_000,
     }
@@ -107,6 +134,12 @@ impl EventLogConfig {
         self.lookback_ms
       ));
     }
+    if self.recency_window_ms < MIN_LOOKBACK_MS || self.recency_window_ms > MAX_LOOKBACK_MS {
+      return Err(format!(
+        "recency_window_ms {} out of allowed range [{MIN_LOOKBACK_MS}, {MAX_LOOKBACK_MS}]",
+        self.recency_window_ms
+      ));
+    }
     if self.per_channel_cap == 0 || self.per_channel_cap > 10_000 {
       return Err(format!(
         "per_channel_cap {} out of allowed range [1, 10000]",
@@ -119,8 +152,17 @@ impl EventLogConfig {
         self.max_event_xml_bytes
       ));
     }
-    if self.provider_threshold == 0 || self.total_threshold == 0 {
-      return Err("provider_threshold and total_threshold must be >= 1".into());
+    if self.provider_threshold == 0
+      || self.total_threshold == 0
+      || self.dns_timeout_threshold == 0
+      || self.service_crash_threshold == 0
+      || self.auth_interactive_24h_threshold == 0
+      || self.auth_network_24h_threshold == 0
+      || self.auth_network_7d_threshold == 0
+      || self.auth_service_24h_threshold == 0
+      || self.dirty_power_cut_7d_threshold == 0
+    {
+      return Err("event log classification thresholds must be >= 1".into());
     }
     if self.slow_boot_ms == 0 || self.slow_shutdown_ms == 0 {
       return Err("slow_boot_ms and slow_shutdown_ms must be >= 1".into());
@@ -195,6 +237,8 @@ pub struct ParsedEvent {
   pub event_id: u32,
   /// Event severity level (`1` = Critical, `2` = Error, `3` = Warning, `0`/`4` = Audit/Info).
   pub level: u8,
+  /// Parsed `<TimeCreated SystemTime="..."/>` timestamp in UTC Unix milliseconds.
+  pub time_created_ms: Option<i64>,
   /// Named data fields extracted from `<EventData>` / `<UserData>`.
   pub data_fields: Vec<(String, String)>,
   /// Bounded concatenation of payload/message text for deterministic matching.
@@ -259,12 +303,19 @@ fn push_bounded(buf: &mut String, text: &str, max_bytes: usize) {
   }
 }
 
+/// Parse an RFC 3339 / ISO-8601 `SystemTime` attribute into UTC Unix milliseconds.
+fn parse_system_time_ms(raw: &str) -> Option<i64> {
+  chrono::DateTime::parse_from_rfc3339(raw.trim())
+    .ok()
+    .map(|dt| dt.timestamp_millis())
+}
+
 /// Parse a Windows Event Log XML document into a [`ParsedEvent`].
 ///
-/// Extracts `<System>` metadata (`Provider/@Name`, `EventID`, `Level`, `Channel`)
-/// as well as bounded `<EventData>`, `<UserData>`, and `<RenderingInfo>` payload
-/// fields needed for deterministic classification and noise filtering.
-/// Returns `None` on malformed XML or missing `<EventID>`.
+/// Extracts `<System>` metadata (`Provider/@Name`, `EventID`, `Level`, `Channel`,
+/// `TimeCreated/@SystemTime`) as well as bounded `<EventData>`, `<UserData>`,
+/// and `<RenderingInfo>` payload fields needed for deterministic classification
+/// and noise filtering. Returns `None` on malformed XML or missing `<EventID>`.
 pub fn parse_event_xml(xml: &str) -> Option<ParsedEvent> {
   use quick_xml::Reader;
   use quick_xml::events::Event;
@@ -274,6 +325,7 @@ pub fn parse_event_xml(xml: &str) -> Option<ParsedEvent> {
   let mut provider = String::new();
   let mut event_id: Option<u32> = None;
   let mut level: Option<u8> = None;
+  let mut time_created_ms: Option<i64> = None;
   let mut data_fields: Vec<(String, String)> = Vec::new();
   let mut message = String::new();
 
@@ -301,6 +353,14 @@ pub fn parse_event_xml(xml: &str) -> Option<ParsedEvent> {
               }
             }
           }
+          "TimeCreated" if in_system => {
+            for attr in e.attributes().flatten() {
+              if attr.key.as_ref() == b"SystemTime" {
+                let raw = String::from_utf8_lossy(&attr.value);
+                time_created_ms = parse_system_time_ms(&raw);
+              }
+            }
+          }
           "Data" if in_event_data => {
             current_data_name = None;
             for attr in e.attributes().flatten() {
@@ -320,6 +380,13 @@ pub fn parse_event_xml(xml: &str) -> Option<ParsedEvent> {
           for attr in e.attributes().flatten() {
             if attr.key.as_ref() == b"Name" {
               provider = String::from_utf8_lossy(&attr.value).into_owned();
+            }
+          }
+        } else if in_system && tag == "TimeCreated" {
+          for attr in e.attributes().flatten() {
+            if attr.key.as_ref() == b"SystemTime" {
+              let raw = String::from_utf8_lossy(&attr.value);
+              time_created_ms = parse_system_time_ms(&raw);
             }
           }
         }
@@ -384,6 +451,7 @@ pub fn parse_event_xml(xml: &str) -> Option<ParsedEvent> {
     provider,
     event_id: event_id?,
     level: level.unwrap_or(2),
+    time_created_ms,
     data_fields,
     message,
   })
@@ -486,6 +554,48 @@ pub fn is_benign_windows_noise(event: &ParsedEvent) -> bool {
   false
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthLogonBucket {
+  Interactive,
+  NetworkOrRdp,
+  Service,
+}
+
+fn is_within_recency_window(time_created_ms: Option<i64>, now_ms: i64, window_ms: u64) -> bool {
+  let Some(ts) = time_created_ms else {
+    return false;
+  };
+  let window = i64::try_from(window_ms).unwrap_or(i64::MAX);
+  let lower_bound = now_ms.saturating_sub(window);
+  let upper_bound = now_ms.saturating_add(300_000);
+  ts >= lower_bound && ts <= upper_bound
+}
+
+fn classify_auth_logon_bucket(event: &ParsedEvent) -> AuthLogonBucket {
+  if let Some(raw) = event.field("LogonType") {
+    return match raw.trim() {
+      "2" | "7" | "11" => AuthLogonBucket::Interactive,
+      "5" => AuthLogonBucket::Service,
+      _ => AuthLogonBucket::NetworkOrRdp,
+    };
+  }
+  let msg = event.message.to_ascii_lowercase();
+  for prefix in ["logontype=", "logon type:"] {
+    if let Some(idx) = msg.find(prefix) {
+      let rest = msg[idx + prefix.len()..].trim_start();
+      let code: String = rest.chars().take_while(char::is_ascii_digit).collect();
+      if !code.is_empty() {
+        return match code.as_str() {
+          "2" | "7" | "11" => AuthLogonBucket::Interactive,
+          "5" => AuthLogonBucket::Service,
+          _ => AuthLogonBucket::NetworkOrRdp,
+        };
+      }
+    }
+  }
+  AuthLogonBucket::NetworkOrRdp
+}
+
 /// Classify parsed Windows Event Log entries using default [`EventLogConfig`].
 ///
 /// Applies [`is_benign_windows_noise`] first so suppressed OS noise never
@@ -496,6 +606,17 @@ pub fn analyze_events(events: &[ParsedEvent]) -> Vec<Issue> {
 
 /// Classify parsed Windows Event Log entries using an explicit [`EventLogConfig`].
 pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) -> Vec<Issue> {
+  analyze_events_with_config_at(events, cfg, chrono::Utc::now().timestamp_millis())
+}
+
+/// Classify parsed Windows Event Log entries using an explicit [`EventLogConfig`]
+/// and deterministic reference timestamp (`now_ms`, UTC Unix milliseconds) for
+/// the 24-hour recency window.
+pub fn analyze_events_with_config_at(
+  events: &[ParsedEvent],
+  cfg: &EventLogConfig,
+  now_ms: i64,
+) -> Vec<Issue> {
   let window = cfg.window_label();
 
   // Filter documented benign Windows noise BEFORE any rule or volume count.
@@ -535,20 +656,38 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       category: "errors".into(),
       fix_package_id: Some("com.generic.disk-health.check-repair".into()),
       evidence: vec![format!("{disk} disk/Ntfs/volsnap error events in {window}")],
+      local_details: Vec::new(),
     });
   }
 
   // 2. BSOD / unexpected shutdown / WHEA hardware error
-  let bsod_events: Vec<&&ParsedEvent> = filtered
-    .iter()
-    .filter(|e| {
-      (e.provider.contains("Kernel-Power") && e.event_id == 41)
-        || e.provider.contains("WHEA")
-        || (e.event_id == 1001 && e.provider.to_ascii_lowercase().contains("bugcheck"))
-    })
-    .collect();
+  // Require BugcheckCode != 0 (or BugCheck 1001 / WHEA) OR >= 2 dirty power
+  // cuts within 7 days before attaching disk-health repair.
+  let mut bsod_events: Vec<&ParsedEvent> = Vec::new();
+  let mut confirmed_bsod_count = 0usize;
+  let mut dirty_power_cut_count = 0usize;
+  for e in &filtered {
+    let is_kernel_power_41 = e.provider.contains("Kernel-Power") && e.event_id == 41;
+    let is_whea = e.provider.contains("WHEA");
+    let is_bugcheck_1001 =
+      e.event_id == 1001 && e.provider.to_ascii_lowercase().contains("bugcheck");
+    if is_whea || is_bugcheck_1001 {
+      bsod_events.push(*e);
+      confirmed_bsod_count += 1;
+    } else if is_kernel_power_41 {
+      bsod_events.push(*e);
+      if e
+        .numeric_field("BugcheckCode")
+        .is_some_and(|code| code != 0)
+      {
+        confirmed_bsod_count += 1;
+      } else {
+        dirty_power_cut_count += 1;
+      }
+    }
+  }
   let bsod = bsod_events.len();
-  if bsod >= 1 {
+  if confirmed_bsod_count >= 1 || dirty_power_cut_count >= cfg.dirty_power_cut_7d_threshold {
     for e in &bsod_events {
       handled_providers.insert(e.provider.to_ascii_lowercase());
     }
@@ -556,14 +695,15 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       id: "evtlog-bsod".into(),
       title: "Recent crash or dirty shutdown".into(),
       description: format!(
-        "Windows recorded {bsod} unexpected shutdown/hardware error event(s) in the past {window} (blue screen, power loss, or hardware fault)."
+        "Windows recorded {bsod} unexpected shutdown/hardware error event(s) in the past {window} ({confirmed_bsod_count} confirmed bugcheck/WHEA, {dirty_power_cut_count} dirty power cut(s))."
       ),
       severity: 0,
       category: "errors".into(),
       fix_package_id: Some("com.generic.disk-health.check-repair".into()),
       evidence: vec![format!(
-        "{bsod} Kernel-Power 41 / WHEA / BugCheck events in {window}"
+        "{bsod} Kernel-Power 41 / WHEA / BugCheck events in {window} ({confirmed_bsod_count} confirmed, {dirty_power_cut_count} dirty power cut(s))"
       )],
+      local_details: Vec::new(),
     });
   }
 
@@ -590,6 +730,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       category: "errors".into(),
       fix_package_id: Some("com.microsoft.vss.com-repair".into()),
       evidence: vec![format!("{vss_errors} VSS EventID 13/8193 events in {window}")],
+      local_details: Vec::new(),
     });
   }
 
@@ -630,6 +771,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{display_tdr} Display EventID 4101 (TDR reset) event(s) in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
 
@@ -661,9 +803,10 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{openssh_crashes} SCM 7031/7034 crash event(s) for OpenSSH SSH Server in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
-  if generic_svc_crashes >= 3 {
+  if generic_svc_crashes >= cfg.service_crash_threshold {
     handled_providers.insert("service control manager".into());
     issues.push(Issue {
       id: "evtlog-service-crash".into(),
@@ -677,6 +820,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{generic_svc_crashes} SCM 7031/7034 events in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
 
@@ -699,6 +843,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{svc_logon_fail} SCM EventID 7038 service logon failure events in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
 
@@ -725,13 +870,17 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{maps_broker_errors} SCM EventID 7023 events for Downloaded Maps Manager in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
 
-  // 8. Security Audit Failures (4625, 4771, 4776), distinguishing LogonType=5
-  // (service logon) from network/interactive authentication failures.
-  let mut sec_service_logon = 0usize;
-  let mut sec_interactive_or_network = 0usize;
+  // 8. Security Audit Failures (4625, 4771, 4776), separated by LogonType:
+  // interactive 2/7/11 (>=15/24h), network/RDP 3/10 (>=10/24h or >=25/7d),
+  // and service 5 (>=5/24h).
+  let mut sec_interactive_24h = 0usize;
+  let mut sec_network_24h = 0usize;
+  let mut sec_network_7d = 0usize;
+  let mut sec_service_24h = 0usize;
   let mut sec_providers: Vec<String> = Vec::new();
   for e in &filtered {
     let is_security = e.channel.eq_ignore_ascii_case("Security")
@@ -741,32 +890,49 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
         .contains("security-auditing");
     if is_security && matches!(e.event_id, 4625 | 4771 | 4776) {
       sec_providers.push(e.provider.to_ascii_lowercase());
-      let is_service_logon = e.field("LogonType").is_some_and(|v| v.trim() == "5")
-        || e.contains_text("logontype=5")
-        || e.contains_text("logon type: 5");
-      if is_service_logon {
-        sec_service_logon += 1;
-      } else {
-        sec_interactive_or_network += 1;
+      let recent = is_within_recency_window(e.time_created_ms, now_ms, cfg.recency_window_ms);
+      match classify_auth_logon_bucket(e) {
+        AuthLogonBucket::Interactive => {
+          if recent {
+            sec_interactive_24h += 1;
+          }
+        }
+        AuthLogonBucket::NetworkOrRdp => {
+          sec_network_7d += 1;
+          if recent {
+            sec_network_24h += 1;
+          }
+        }
+        AuthLogonBucket::Service => {
+          if recent {
+            sec_service_24h += 1;
+          }
+        }
       }
     }
   }
-  let sec_total = sec_service_logon + sec_interactive_or_network;
-  if sec_total >= 3 {
+  let interactive_triggered = sec_interactive_24h >= cfg.auth_interactive_24h_threshold;
+  let network_triggered = sec_network_24h >= cfg.auth_network_24h_threshold
+    || sec_network_7d >= cfg.auth_network_7d_threshold;
+  let service_triggered = sec_service_24h >= cfg.auth_service_24h_threshold;
+  if interactive_triggered || network_triggered || service_triggered {
     handled_providers.extend(sec_providers);
-    let (title, description, severity) = if sec_interactive_or_network == 0 {
+    let (title, description, severity) = if service_triggered
+      && !interactive_triggered
+      && !network_triggered
+    {
       (
         "Repeated service logon authentication failures".to_string(),
         format!(
-          "Windows Security recorded {sec_service_logon} service logon failures (LogonType=5) in the past {window}. A misconfigured Windows service or scheduled task credential is likely failing."
+          "Windows Security recorded {sec_service_24h} service logon failures (LogonType=5) in the past 24 hours. A misconfigured Windows service or scheduled task credential is likely failing."
         ),
         1,
       )
-    } else if sec_service_logon == 0 {
+    } else if !service_triggered {
       (
         "Repeated network/interactive authentication failures".to_string(),
         format!(
-          "Windows Security recorded {sec_interactive_or_network} network/interactive authentication failures (EventID 4625/4771/4776) in the past {window}."
+          "Windows Security recorded authentication failures exceeding threshold (interactive 24h: {sec_interactive_24h}, network/RDP 24h: {sec_network_24h}, 7d: {sec_network_7d})."
         ),
         0,
       )
@@ -774,20 +940,25 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       (
         "Repeated Windows authentication failures detected".to_string(),
         format!(
-          "Windows Security recorded {sec_total} authentication failures in the past {window}: {sec_service_logon} service logon (LogonType=5) and {sec_interactive_or_network} network/interactive failure(s)."
+          "Windows Security recorded repeated authentication failures across service (24h: {sec_service_24h}), interactive (24h: {sec_interactive_24h}), and network/RDP (24h: {sec_network_24h}, 7d: {sec_network_7d}) logons."
         ),
         0,
       )
     };
     let mut evidence = Vec::new();
-    if sec_service_logon > 0 {
+    if service_triggered {
       evidence.push(format!(
-        "{sec_service_logon} service logon failure(s) (LogonType=5) in {window}"
+        "{sec_service_24h} service logon failure(s) (LogonType=5) in 24 hours"
       ));
     }
-    if sec_interactive_or_network > 0 {
+    if interactive_triggered {
       evidence.push(format!(
-        "{sec_interactive_or_network} network/interactive logon failure(s) (4625/4771/4776) in {window}"
+        "{sec_interactive_24h} interactive logon failure(s) (LogonType=2/7/11) in 24 hours"
+      ));
+    }
+    if network_triggered {
+      evidence.push(format!(
+        "network/RDP logon failure(s) (LogonType=3/10 or 4771/4776): {sec_network_24h} in 24 hours, {sec_network_7d} in {window}"
       ));
     }
     issues.push(Issue {
@@ -798,6 +969,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       category: "security".into(),
       fix_package_id: Some("com.justfixit.security.auth-failure-triage".into()),
       evidence,
+      local_details: Vec::new(),
     });
   }
 
@@ -831,6 +1003,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{dns_nrpt} DNS-Client EventID 1023 (NRPT) event(s) in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
   if dns_hosts >= 1 {
@@ -847,9 +1020,10 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{dns_hosts} DNS-Client EventID 1012 (hosts file) event(s) in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
-  if dns_timeout_or_other >= 3 {
+  if dns_timeout_or_other >= cfg.dns_timeout_threshold {
     handled_providers.extend(dns_providers);
     issues.push(Issue {
       id: "evtlog-dns-client".into(),
@@ -863,6 +1037,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{dns_timeout_or_other} DNS Client error events in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
 
@@ -897,6 +1072,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{firewall_errors} Windows Firewall EventID 2042 events in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
 
@@ -929,6 +1105,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{spooler_total} PrintService/Spooler error event(s) in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
 
@@ -959,6 +1136,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{dcom_shellwindows} DistributedCOM 10010 (ShellWindows) events in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
 
@@ -988,6 +1166,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{uac_errors} UAC/Operational EventID 1 events in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
 
@@ -1017,6 +1196,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{wmi_activity} WMI-Activity EventID 5858 events in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
 
@@ -1067,6 +1247,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       category: "errors".into(),
       fix_package_id: Some("com.generic.storage.storport-diagnostics".into()),
       evidence,
+      local_details: Vec::new(),
     });
   }
 
@@ -1096,6 +1277,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{ncrypt} Crypto-NCrypt EventID 1 events in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
 
@@ -1125,6 +1307,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{sbat} Kernel-Boot EventID 292 (SBAT) event(s) in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
 
@@ -1158,6 +1341,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{hyperv_pnp_411} Kernel-PnP EventID 411 event(s) matching VMS_VSMP/wvms_mp in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
   if other_pnp_411 >= 1 {
@@ -1174,6 +1358,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{other_pnp_411} Kernel-PnP EventID 411 driver start failure(s) in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
 
@@ -1208,6 +1393,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{hns_nat} Host-Network-Service EventID 1030 events in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
 
@@ -1235,6 +1421,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       category: "network".into(),
       fix_package_id: None,
       evidence: vec![format!("{nlasvc} NlaSvc EventID 4205 events in {window}")],
+      local_details: Vec::new(),
     });
   }
 
@@ -1290,6 +1477,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       category: "errors".into(),
       fix_package_id: Some("com.microsoft.appx.system-package-repair".into()),
       evidence,
+      local_details: Vec::new(),
     });
   }
 
@@ -1324,6 +1512,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{store_2008} Store/Operational EventID 2008 events in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
 
@@ -1389,6 +1578,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       category: "performance".into(),
       fix_package_id: Some("com.generic.slow-boot.optimize".into()),
       evidence,
+      local_details: Vec::new(),
     });
   }
 
@@ -1416,6 +1606,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       category: "errors".into(),
       fix_package_id: Some("com.microsoft.winrm.health-check".into()),
       evidence: vec![format!("{winrm} WinRM EventID 142/161 events in {window}")],
+      local_details: Vec::new(),
     });
   }
 
@@ -1447,6 +1638,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{wu_total} WindowsUpdateClient error event(s) ({wu_id20} EventID 20) in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
 
@@ -1472,6 +1664,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       evidence: vec![format!(
         "{defender_errors} Windows Defender error events in {window}"
       )],
+      local_details: Vec::new(),
     });
   }
 
@@ -1506,6 +1699,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       category: "errors".into(),
       fix_package_id: None,
       evidence: vec![format!("{n} error events from {top}")],
+      local_details: Vec::new(),
     });
   }
 
@@ -1527,6 +1721,7 @@ pub fn analyze_events_with_config(events: &[ParsedEvent], cfg: &EventLogConfig) 
       category: "errors".into(),
       fix_package_id: None,
       evidence: top3,
+      local_details: Vec::new(),
     });
   }
 
@@ -1666,6 +1861,8 @@ mod tests {
 
   const SAMPLE: &str = r#"<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Service Control Manager'/><EventID>7031</EventID><Level>2</Level><Channel>System</Channel><TimeCreated SystemTime='2026-12-09T20:00:00Z'/></System><EventData><Data Name='param1'>OpenSSH SSH Server</Data></EventData></Event>"#;
 
+  const TEST_NOW_MS: i64 = 1_765_320_000_000; // 2025-12-10T00:00:00Z
+
   fn mk(provider: &str, event_id: u32, n: usize) -> Vec<ParsedEvent> {
     (0..n)
       .map(|_| ParsedEvent {
@@ -1673,6 +1870,7 @@ mod tests {
         provider: provider.into(),
         event_id,
         level: 2,
+        time_created_ms: None,
         data_fields: Vec::new(),
         message: String::new(),
       })
@@ -1688,12 +1886,27 @@ mod tests {
     message: &str,
     n: usize,
   ) -> Vec<ParsedEvent> {
+    mk_full_at(channel, provider, event_id, level, fields, message, None, n)
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn mk_full_at(
+    channel: &str,
+    provider: &str,
+    event_id: u32,
+    level: u8,
+    fields: &[(&str, &str)],
+    message: &str,
+    time_created_ms: Option<i64>,
+    n: usize,
+  ) -> Vec<ParsedEvent> {
     (0..n)
       .map(|_| ParsedEvent {
         channel: channel.into(),
         provider: provider.into(),
         event_id,
         level,
+        time_created_ms,
         data_fields: fields
           .iter()
           .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
@@ -1704,14 +1917,23 @@ mod tests {
   }
 
   #[test]
-  fn parses_provider_id_level_channel_and_event_data() {
+  fn parses_provider_id_level_channel_time_created_and_event_data() {
     let e = parse_event_xml(SAMPLE).expect("sample event XML should parse");
     assert_eq!(e.provider, "Service Control Manager");
     assert_eq!(e.event_id, 7031);
     assert_eq!(e.level, 2);
     assert_eq!(e.channel, "System");
+    assert_eq!(
+      e.time_created_ms,
+      parse_system_time_ms("2026-12-09T20:00:00Z")
+    );
     assert_eq!(e.field("param1"), Some("OpenSSH SSH Server"));
     assert!(e.contains_text("openssh ssh server"));
+
+    // Fractional Windows FILETIME-style SystemTime and non-self-closing TimeCreated.
+    let frac_xml = r#"<Event><System><Provider Name='X'/><EventID>4625</EventID><TimeCreated SystemTime='2026-12-09T20:00:00.1234567Z'></TimeCreated></System></Event>"#;
+    let frac = parse_event_xml(frac_xml).expect("fractional TimeCreated should parse");
+    assert!(frac.time_created_ms.is_some());
   }
 
   #[test]
@@ -1786,9 +2008,58 @@ mod tests {
   }
 
   #[test]
-  fn bsod_maps_to_disk_health_package() {
-    let issues = analyze_events(&mk("Microsoft-Windows-Kernel-Power", 41, 1));
-    assert!(issues.iter().any(|i| {
+  fn bsod_requires_nonzero_bugcheck_code_or_two_dirty_power_cuts() {
+    // Single Kernel-Power 41 with BugcheckCode=0 or unspecified must NOT attach disk repair.
+    let single_unspecified = mk("Microsoft-Windows-Kernel-Power", 41, 1);
+    assert!(
+      !analyze_events(&single_unspecified)
+        .iter()
+        .any(|i| i.id == "evtlog-bsod"),
+      "single unspecified Kernel-Power 41 must not emit evtlog-bsod"
+    );
+
+    let single_zero = mk_full(
+      "System",
+      "Microsoft-Windows-Kernel-Power",
+      41,
+      1,
+      &[("BugcheckCode", "0")],
+      "The system has rebooted without cleanly shutting down first.",
+      1,
+    );
+    assert!(
+      !analyze_events(&single_zero)
+        .iter()
+        .any(|i| i.id == "evtlog-bsod"),
+      "single BugcheckCode=0 Kernel-Power 41 must not emit evtlog-bsod"
+    );
+
+    // Single Kernel-Power 41 with BugcheckCode != 0 DOES emit evtlog-bsod with disk repair.
+    let nonzero_bugcheck = mk_full(
+      "System",
+      "Microsoft-Windows-Kernel-Power",
+      41,
+      1,
+      &[("BugcheckCode", "239")],
+      "Bugcheck reboot",
+      1,
+    );
+    assert!(analyze_events(&nonzero_bugcheck).iter().any(|i| {
+      i.id == "evtlog-bsod"
+        && i.fix_package_id.as_deref() == Some("com.generic.disk-health.check-repair")
+    }));
+
+    // Two dirty power cuts (BugcheckCode == 0) in 7d DO emit evtlog-bsod with disk repair.
+    let two_dirty = mk_full(
+      "System",
+      "Microsoft-Windows-Kernel-Power",
+      41,
+      1,
+      &[("BugcheckCode", "0")],
+      "Power cut",
+      2,
+    );
+    assert!(analyze_events(&two_dirty).iter().any(|i| {
       i.id == "evtlog-bsod"
         && i.fix_package_id.as_deref() == Some("com.generic.disk-health.check-repair")
     }));
@@ -1814,7 +2085,13 @@ mod tests {
         && i.fix_package_id.as_deref() == Some("com.generic.printer-spooler.fix")
     }));
 
-    let dns = analyze_events(&mk("Microsoft-Windows-DNS-Client", 1014, 3));
+    let dns_below = analyze_events(&mk("Microsoft-Windows-DNS-Client", 1014, 9));
+    assert!(
+      !dns_below.iter().any(|i| i.id == "evtlog-dns-client"),
+      "9 DNS timeouts over 7d must stay below the 10-event threshold"
+    );
+
+    let dns = analyze_events(&mk("Microsoft-Windows-DNS-Client", 1014, 10));
     assert!(dns.iter().any(|i| {
       i.id == "evtlog-dns-client"
         && i.fix_package_id.as_deref() == Some("com.generic.dns-cache.flush")
@@ -1822,15 +2099,35 @@ mod tests {
   }
 
   #[test]
-  fn service_crash_loop_detected() {
-    let issues = analyze_events(&mk("Service Control Manager", 7031, 5));
+  fn service_crash_loop_detected_at_7d_threshold() {
+    assert!(
+      !analyze_events(&mk("Service Control Manager", 7031, 9))
+        .iter()
+        .any(|i| i.id == "evtlog-service-crash")
+    );
+    let issues = analyze_events(&mk("Service Control Manager", 7031, 10));
     assert!(issues.iter().any(|i| i.id == "evtlog-service-crash"));
   }
 
   #[test]
-  fn noisy_provider_flagged() {
-    let issues = analyze_events(&mk("SomeDriver", 999, 60));
+  fn noisy_provider_and_total_volume_respect_scaled_7d_thresholds() {
+    let below_provider = analyze_events(&mk("SomeDriver", 999, 200));
+    assert!(!below_provider.iter().any(|i| i.id == "evtlog-somedriver"));
+
+    let issues = analyze_events(&mk("SomeDriver", 999, 201));
     assert!(issues.iter().any(|i| i.id == "evtlog-somedriver"));
+
+    // Spread 1500 events across 15 providers (100 each < 200 provider_threshold) -> clean.
+    let mut below_total = Vec::new();
+    for p in 0..15 {
+      below_total.extend(mk(&format!("Driver{p}"), 999, 100));
+    }
+    assert_eq!(analyze_events(&below_total).len(), 0);
+
+    // 1501 aggregate events -> emits evtlog-excessive.
+    below_total.extend(mk("Driver15", 999, 1));
+    let excessive = analyze_events(&below_total);
+    assert!(excessive.iter().any(|i| i.id == "evtlog-excessive"));
   }
 
   #[test]
@@ -1839,21 +2136,52 @@ mod tests {
   }
 
   #[test]
-  fn security_auth_failures_distinguish_service_logon_vs_interactive_network() {
-    let svc_only = mk_full(
+  fn security_auth_failures_separate_logon_type_and_24h_vs_7d_windows() {
+    let cfg = EventLogConfig::default();
+    let recent_ts = Some(TEST_NOW_MS - 3_600_000); // 1h ago
+    let old_ts = Some(TEST_NOW_MS - 3 * 86_400_000); // 3d ago (in 7d, outside 24h)
+
+    // 1. Service logon (LogonType=5): 4 in 24h or 10 older than 24h -> clean; 5 in 24h -> flagged.
+    let mut svc_below = mk_full_at(
       "Security",
       "Microsoft-Windows-Security-Auditing",
       4625,
       0,
       &[("LogonType", "5"), ("TargetUserName", "svc_backup")],
       "An account failed to log on",
+      recent_ts,
       4,
     );
-    let svc_issues = analyze_events(&svc_only);
+    svc_below.extend(mk_full_at(
+      "Security",
+      "Microsoft-Windows-Security-Auditing",
+      4625,
+      0,
+      &[("LogonType", "5"), ("TargetUserName", "svc_backup")],
+      "An account failed to log on",
+      old_ts,
+      6,
+    ));
+    assert!(
+      analyze_events_with_config_at(&svc_below, &cfg, TEST_NOW_MS).is_empty(),
+      "4 recent + 6 older LogonType=5 failures must not trigger"
+    );
+
+    let svc_only = mk_full_at(
+      "Security",
+      "Microsoft-Windows-Security-Auditing",
+      4625,
+      0,
+      &[("LogonType", "5"), ("TargetUserName", "svc_backup")],
+      "An account failed to log on",
+      recent_ts,
+      5,
+    );
+    let svc_issues = analyze_events_with_config_at(&svc_only, &cfg, TEST_NOW_MS);
     let svc_issue = svc_issues
       .iter()
       .find(|i| i.id == "evtlog-security-auth-failures")
-      .expect("service logon auth failure issue expected");
+      .expect("5 recent LogonType=5 failures should trigger");
     assert_eq!(
       svc_issue.fix_package_id.as_deref(),
       Some("com.justfixit.security.auth-failure-triage")
@@ -1861,22 +2189,112 @@ mod tests {
     assert_eq!(svc_issue.severity, 1);
     assert!(svc_issue.description.contains("LogonType=5"));
 
-    let net_only = mk_full(
+    // 2. Interactive logon (LogonType=2/7/11): 14 in 24h + 10 older -> clean; 15 in 24h -> flagged.
+    let mut interactive_below = mk_full_at(
       "Security",
       "Microsoft-Windows-Security-Auditing",
       4625,
       0,
-      &[("LogonType", "3"), ("TargetUserName", "WORKSTATION-01")],
-      "Network logon failure",
-      3,
+      &[("LogonType", "2")],
+      "Interactive logon failed",
+      recent_ts,
+      14,
     );
-    let net_issues = analyze_events(&net_only);
+    interactive_below.extend(mk_full_at(
+      "Security",
+      "Microsoft-Windows-Security-Auditing",
+      4625,
+      0,
+      &[("LogonType", "11")],
+      "Cached interactive logon failed",
+      old_ts,
+      10,
+    ));
+    assert_eq!(
+      analyze_events_with_config_at(&interactive_below, &cfg, TEST_NOW_MS).len(),
+      0
+    );
+
+    let interactive_hit = mk_full_at(
+      "Security",
+      "Microsoft-Windows-Security-Auditing",
+      4625,
+      0,
+      &[("LogonType", "7")],
+      "Unlock logon failed",
+      recent_ts,
+      15,
+    );
+    let int_issues = analyze_events_with_config_at(&interactive_hit, &cfg, TEST_NOW_MS);
+    assert!(
+      int_issues
+        .iter()
+        .any(|i| i.id == "evtlog-security-auth-failures" && i.severity == 0)
+    );
+
+    // 3. Network/RDP logon (LogonType=3/10): >= 10/24h OR >= 25/7d.
+    let mut net_below = mk_full_at(
+      "Security",
+      "Microsoft-Windows-Security-Auditing",
+      4625,
+      0,
+      &[("LogonType", "3")],
+      "Network logon failure",
+      recent_ts,
+      9,
+    );
+    net_below.extend(mk_full_at(
+      "Security",
+      "Microsoft-Windows-Security-Auditing",
+      4625,
+      0,
+      &[("LogonType", "10")],
+      "RDP logon failure",
+      old_ts,
+      15,
+    ));
+    // 9 recent + 15 older = 24 total (< 10/24h and < 25/7d) -> clean.
+    assert_eq!(
+      analyze_events_with_config_at(&net_below, &cfg, TEST_NOW_MS).len(),
+      0
+    );
+
+    // Adding 1 more old event reaches 25/7d -> flagged.
+    net_below.extend(mk_full_at(
+      "Security",
+      "Microsoft-Windows-Security-Auditing",
+      4625,
+      0,
+      &[("LogonType", "10")],
+      "RDP logon failure",
+      old_ts,
+      1,
+    ));
+    assert!(
+      analyze_events_with_config_at(&net_below, &cfg, TEST_NOW_MS)
+        .iter()
+        .any(|i| i.id == "evtlog-security-auth-failures" && i.severity == 0)
+    );
+
+    // 10 recent LogonType=3 failures -> flagged via 24h burst threshold.
+    let net_24h = mk_full_at(
+      "Security",
+      "Microsoft-Windows-Security-Auditing",
+      4625,
+      0,
+      &[("LogonType", "3")],
+      "Network logon failure",
+      recent_ts,
+      10,
+    );
+    let net_issues = analyze_events_with_config_at(&net_24h, &cfg, TEST_NOW_MS);
     let net_issue = net_issues
       .iter()
       .find(|i| i.id == "evtlog-security-auth-failures")
       .expect("network logon auth failure issue expected");
     assert_eq!(net_issue.severity, 0);
-    assert!(net_issue.description.contains("network/interactive"));
+    assert!(net_issue.title.contains("network/interactive"));
+    assert!(net_issue.description.contains("network/RDP 24h: 10"));
   }
 
   #[test]
@@ -1892,7 +2310,7 @@ mod tests {
       2,
       &[],
       "The application-specific permission settings do not grant Local Activation permission",
-      120,
+      500,
     ));
     noise.extend(mk_full(
       "System",
@@ -1901,7 +2319,7 @@ mod tests {
       3,
       &[],
       "The application prevented driver update handle close",
-      80,
+      500,
     ));
     noise.extend(mk_full(
       "Microsoft-Windows-Kernel-EventTracing/Admin",
@@ -2004,8 +2422,8 @@ mod tests {
     ));
 
     assert!(
-      noise.len() > 700,
-      "noise corpus must exceed TOTAL_THRESHOLD to prove pre-count suppression"
+      noise.len() > EventLogConfig::default().total_threshold,
+      "noise corpus must exceed total_threshold to prove pre-count suppression"
     );
     for ev in &noise {
       assert!(
@@ -2057,7 +2475,7 @@ mod tests {
       "The OpenSSH SSH Server service terminated unexpectedly",
       1,
     ));
-    // SCM 7034 generic service crash (>=3) -> evtlog-service-crash (None)
+    // SCM 7034 generic service crash (>=10) -> evtlog-service-crash (None)
     corpus.extend(mk_full(
       "System",
       "Service Control Manager",
@@ -2065,7 +2483,7 @@ mod tests {
       2,
       &[("param1", "ExampleCustomService")],
       "ExampleCustomService terminated unexpectedly",
-      3,
+      10,
     ));
     // SCM 7038 (>=2) -> com.generic.service-logon-failure.diagnose
     corpus.extend(mk_full(
@@ -2087,24 +2505,26 @@ mod tests {
       "The Downloaded Maps Manager service terminated",
       2,
     ));
-    // Security 4625/4771/4776 (>=3) -> com.justfixit.security.auth-failure-triage
-    corpus.extend(mk_full(
+    // Security 4625/4771/4776 (>=5 LogonType=5 in 24h) -> com.justfixit.security.auth-failure-triage
+    corpus.extend(mk_full_at(
       "Security",
       "Microsoft-Windows-Security-Auditing",
       4625,
       0,
       &[("LogonType", "5")],
       "Service logon failed",
-      2,
+      Some(TEST_NOW_MS - 3_600_000),
+      5,
     ));
-    corpus.extend(mk_full(
+    corpus.extend(mk_full_at(
       "Security",
       "Microsoft-Windows-Security-Auditing",
       4776,
       0,
       &[("Workstation", "WORKSTATION-01")],
       "NTLM credential validation failed",
-      2,
+      Some(TEST_NOW_MS - 3_600_000),
+      10,
     ));
     // DNS-Client 1023 (>=1) -> com.microsoft.dns.nrpt-repair
     corpus.extend(mk_full(
@@ -2126,7 +2546,7 @@ mod tests {
       "Error reading hosts file",
       1,
     ));
-    // DNS-Client 1014 (>=3) -> com.generic.dns-cache.flush
+    // DNS-Client 1014 (>=10) -> com.generic.dns-cache.flush
     corpus.extend(mk_full(
       "System",
       "Microsoft-Windows-DNS-Client",
@@ -2134,7 +2554,7 @@ mod tests {
       3,
       &[],
       "Name resolution timed out",
-      3,
+      10,
     ));
     // Windows Firewall With Advanced Security 2042 (>=3) -> com.justfixit.security.firewall-and-smartscreen.restore
     corpus.extend(mk_full(
@@ -2309,9 +2729,17 @@ mod tests {
       "Installation Failure: Windows failed to install update",
       1,
     ));
-    // Disk & BSOD & Defender
+    // Disk & BSOD (>= 2 dirty power cuts or BugcheckCode != 0) & Defender
     corpus.extend(mk("Ntfs", 55, 2));
-    corpus.extend(mk("Microsoft-Windows-Kernel-Power", 41, 1));
+    corpus.extend(mk_full(
+      "System",
+      "Microsoft-Windows-Kernel-Power",
+      41,
+      1,
+      &[("BugcheckCode", "239")],
+      "Bugcheck reboot",
+      1,
+    ));
     corpus.extend(mk("Microsoft-Windows-Windows Defender", 2001, 2));
     // Mix in benign noise to verify it does not interfere
     corpus.extend(mk_full(
@@ -2333,7 +2761,7 @@ mod tests {
       25,
     ));
 
-    let issues = analyze_events(&corpus);
+    let issues = analyze_events_with_config_at(&corpus, &EventLogConfig::default(), TEST_NOW_MS);
 
     let expected_mappings: &[(&str, Option<&str>)] = &[
       ("evtlog-disk", Some("com.generic.disk-health.check-repair")),
@@ -2567,7 +2995,7 @@ mod tests {
     );
 
     // Adding an unhandled noisy provider alongside WMI-Activity should still flag the unhandled one.
-    events.extend(mk("UnhandledDriver", 999, 60));
+    events.extend(mk("UnhandledDriver", 999, 205));
     let combined = analyze_events(&events);
     assert!(combined.iter().any(|i| i.id == "evtlog-wmi-activity"));
     assert!(combined.iter().any(|i| i.id == "evtlog-unhandleddriver"));

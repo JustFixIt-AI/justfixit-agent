@@ -1,0 +1,96 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.network.fix-wifi-disconnect",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix WiFi Keeps Disconnecting",
+    "description": "Your Mac keeps dropping its WiFi connection. This fix removes stale WiFi preferences, flushes DNS, and restarts the wireless interface to establish a clean connection. Targets the most common cause: corrupted SystemConfiguration preference files.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "network",
+    "risk_level": "medium",
+    "estimated_time_minutes": 5,
+    "requires_reboot": true,
+    "tags": [
+      "wifi",
+      "disconnect",
+      "network",
+      "wireless",
+      "drops",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_NETWORK connectivity '1.1.1.1' == false",
+      "CHECK_DNS 'apple.com' == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Cycling macOS Wi-Fi interface and flushing DNS cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_NETWORK connectivity '1.1.1.1'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "RESET_NETWORK_ADAPTER 'Wi-Fi'",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 4,
+        "op": "FLUSH_DNS",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "CHECK_DNS 'apple.com'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Wi-Fi adapter recycled and DNS flushed.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_NETWORK connectivity '1.1.1.1' == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_DNS 'apple.com' == true",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

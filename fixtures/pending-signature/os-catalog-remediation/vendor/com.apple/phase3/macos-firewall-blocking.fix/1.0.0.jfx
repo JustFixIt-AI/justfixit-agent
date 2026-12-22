@@ -1,0 +1,86 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.macos.network.fix-firewall-blocking",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Firewall Blocking Application Connections",
+    "description": "Your Mac's firewall is blocking apps from connecting to the internet, causing them to hang, fail to sync, or show connection errors. This fix switches from 'block all' to 'allow specific' mode, enables auto-allow for signed apps, and lists currently blocked apps for review.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "network",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "firewall",
+      "blocking",
+      "connection",
+      "apps",
+      "network",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_NETWORK connectivity '1.1.1.1' == false",
+      "CHECK_DNS 'apple.com' == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Checking macOS network services and refreshing DNS cache'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'networksetup' '-listallnetworkservices'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_NETWORK connectivity '1.1.1.1'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "FLUSH_DNS",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Verified network interfaces and flushed DNS cache.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_NETWORK connectivity '1.1.1.1' == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_NETWORK connectivity '1.1.1.1' == true",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

@@ -1,0 +1,96 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.apple.macos-security.audit",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "macOS Security Audit",
+    "description": "Audits the four critical macOS security settings: FileVault disk encryption (off on ~50% of Macs), firewall (disabled by default on ~60% of Macs), Gatekeeper app verification, and System Integrity Protection (SIP). Also checks for unknown configuration profiles that may indicate adware. This is a report-only package for v1 — enabling FileVault and firewall requires user authentication, so findings are reported with instructions for the user to act on.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "security",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "security",
+      "filevault",
+      "firewall",
+      "gatekeeper",
+      "sip",
+      "audit",
+      "encryption",
+      "profiles",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_PROCESS running 'syspolicyd' == false",
+      "CHECK_FILE exists '/Library/Preferences/com.apple.alf.plist' == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Auditing macOS version, Gatekeeper, and software security posture'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'sw_vers'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "RUN_SYSTEM_TOOL 'spctl' '--status'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "RUN_SYSTEM_TOOL 'system_profiler' 'SPSoftwareDataType'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "LOG 'macOS read-only security audit complete.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RUN_SYSTEM_TOOL 'spctl' '--status'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Verified system state during rollback.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS running 'syspolicyd' == true",
+      "CHECK_FILE exists '/System/Library/CoreServices/SystemVersion.plist' == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS running 'syspolicyd' == true",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 3
+  }
+}

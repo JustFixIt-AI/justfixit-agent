@@ -306,7 +306,7 @@ only to build or test it.
 | enumflags2 | 0.7.12 | MIT OR Apache-2.0 | runtime |
 | enumflags2_derive | 0.7.12 | MIT OR Apache-2.0 | runtime |
 | env_filter | 2.1.0 | MIT OR Apache-2.0 | runtime |
-| env_logger | 0.11.12 | MIT OR Apache-2.0 | runtime |
+| env_logger | 0.11.13 | MIT OR Apache-2.0 | runtime |
 | equator | 0.4.2 | MIT | runtime |
 | equator-macro | 0.4.2 | MIT | runtime |
 | equivalent | 1.0.3 | Apache-2.0 OR MIT | runtime |
@@ -794,14 +794,14 @@ only to build or test it.
 | sentry-tracing | 0.38.1 | MIT | runtime |
 | sentry-types | 0.38.1 | MIT | runtime |
 | seq-macro | 0.3.6 | MIT OR Apache-2.0 | runtime |
-| serde | 1.0.229 | MIT OR Apache-2.0 | runtime |
+| serde | 1.0.230 | MIT OR Apache-2.0 | runtime |
 | serde-untagged | 0.1.9 | MIT OR Apache-2.0 | runtime |
-| serde_core | 1.0.229 | MIT OR Apache-2.0 | runtime |
-| serde_derive | 1.0.229 | MIT OR Apache-2.0 | runtime |
+| serde_core | 1.0.230 | MIT OR Apache-2.0 | runtime |
+| serde_derive | 1.0.230 | MIT OR Apache-2.0 | runtime |
 | serde_derive_internals | 0.29.1 | MIT OR Apache-2.0 | runtime |
 | serde_derive_internals | 0.30.0 | MIT OR Apache-2.0 | runtime |
 | serde_jcs | 0.1.0 | MIT OR Apache-2.0 | runtime |
-| serde_json | 1.0.154 | MIT OR Apache-2.0 | runtime |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 | runtime |
 | serde_repr | 0.1.21 | MIT OR Apache-2.0 | runtime |
 | serde_spanned | 1.1.3 | MIT OR Apache-2.0 | runtime |
 | serde_urlencoded | 0.7.1 | MIT/Apache-2.0 | runtime |

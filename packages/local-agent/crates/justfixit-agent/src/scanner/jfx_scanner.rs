@@ -389,22 +389,28 @@ fn decode_hex_key_32(hex_key: &str) -> Option<[u8; 32]> {
   Some(key_bytes)
 }
 
-/// Load the trusted Ed25519 public key for diagnostic package verification.
+/// Load all trusted Ed25519 public keys for diagnostic package verification.
 ///
-/// Resolves via the compiled-in trust anchor (`justfixit_jfx::trust::resolve_trusted_key`)
-/// rather than a user-writable file under `~/.justfixit/keys/`, so an attacker with
-/// user-level disk write access cannot substitute their own signing key.
-/// Returns `None` if no trusted key is configured or if malformed, in which case
-/// on-disk diagnostic packages are never loaded.
-fn load_trusted_public_key() -> Option<[u8; 32]> {
-  let hex_key = justfixit_jfx::trust::resolve_trusted_key()?;
-  match decode_hex_key_32(&hex_key) {
-    Some(bytes) => Some(bytes),
-    None => {
-      warn!("trusted diagnostic signing key is malformed (expected 64 valid hex chars)");
-      None
+/// Resolves via [`crate::cache::resolve_all_trusted_jfx_keys`] so administrator-owned
+/// `catalog-policy.json` self-hosted pins (and official rotation keys in official mode)
+/// apply consistently across scanner verification — never reading user-writable keys
+/// under `~/.justfixit/keys/` and never falling back to official keys when a self-hosted
+/// pin is active or malformed.
+fn load_trusted_public_keys() -> Vec<[u8; 32]> {
+  let mut out = Vec::new();
+  for hex_key in crate::cache::resolve_all_trusted_jfx_keys() {
+    match decode_hex_key_32(&hex_key) {
+      Some(bytes) => {
+        if !out.contains(&bytes) {
+          out.push(bytes);
+        }
+      }
+      None => {
+        warn!("trusted diagnostic signing key is malformed (expected 64 valid hex chars)");
+      }
     }
   }
+  out
 }
 
 /// Read a regular, non-symlink file up to `max_bytes`.
@@ -634,14 +640,14 @@ pub fn diagnostics_dir() -> PathBuf {
 }
 
 /// Whether packages in the diagnostics directory can load at all: only when
-/// the trusted signing key is installed.
+/// at least one trusted signing key is resolved.
 pub fn disk_diagnostics_enabled() -> bool {
-  load_trusted_public_key().is_some()
+  !load_trusted_public_keys().is_empty()
 }
 
 /// Load the signature-verified JFX-Diagnostic YAML files from `dir`.
 pub fn load_packages(dir: &Path) -> Vec<JfxDiagnosticPackage> {
-  load_packages_with_key(dir, load_trusted_public_key().as_ref())
+  load_packages_with_keys(dir, &load_trusted_public_keys())
 }
 
 /// Without a trusted key nothing is loaded from disk: an unsigned package is
@@ -650,14 +656,23 @@ pub fn load_packages_with_key(
   dir: &Path,
   trusted_key: Option<&[u8; 32]>,
 ) -> Vec<JfxDiagnosticPackage> {
+  match trusted_key {
+    Some(key) => load_packages_with_keys(dir, std::slice::from_ref(key)),
+    None => load_packages_with_keys(dir, &[]),
+  }
+}
+
+/// Load the signature-verified JFX-Diagnostic YAML files from `dir` accepting
+/// any signature verified by at least one key in `trusted_keys`.
+pub fn load_packages_with_keys(dir: &Path, trusted_keys: &[[u8; 32]]) -> Vec<JfxDiagnosticPackage> {
   let mut packages = Vec::new();
   if dir.as_os_str().is_empty() {
     return packages;
   }
-  let Some(key) = trusted_key else {
+  if trusted_keys.is_empty() {
     debug!(dir = %dir.display(), "no trusted signing key — on-disk JFX-Diagnostic packages are not loaded");
     return packages;
-  };
+  }
 
   if let Ok(dir_meta) = std::fs::symlink_metadata(dir) {
     if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
@@ -701,18 +716,28 @@ pub fn load_packages_with_key(
       }
     };
 
-    match verify_diagnostic_signature(&path, &content, key) {
-      Ok(()) => {
-        debug!(path = %path.display(), "JFX-Diagnostic signature verified");
+    let mut verified = false;
+    let mut last_err = String::new();
+    for key in trusted_keys {
+      match verify_diagnostic_signature(&path, &content, key) {
+        Ok(()) => {
+          verified = true;
+          break;
+        }
+        Err(reason) => {
+          last_err = reason;
+        }
       }
-      Err(reason) => {
-        warn!(
-            path = %path.display(),
-            reason = %reason,
-            "REJECTED unsigned/invalid JFX-Diagnostic package — signature verification failed"
-        );
-        continue;
-      }
+    }
+    if verified {
+      debug!(path = %path.display(), "JFX-Diagnostic signature verified");
+    } else {
+      warn!(
+          path = %path.display(),
+          reason = %last_err,
+          "REJECTED unsigned/invalid JFX-Diagnostic package — signature verification failed"
+      );
+      continue;
     }
 
     let content_str = match std::str::from_utf8(&content) {
@@ -975,14 +1000,21 @@ pub fn builtin_packages() -> Vec<JfxDiagnosticPackage> {
 /// Built-in packages plus those loaded (and signature-checked) from `dir`.
 /// A loaded package with the same id replaces the built-in one.
 pub fn all_packages(dir: &Path) -> Vec<JfxDiagnosticPackage> {
-  all_packages_with_key(dir, load_trusted_public_key().as_ref())
+  all_packages_with_keys(dir, &load_trusted_public_keys())
 }
 
 pub fn all_packages_with_key(
   dir: &Path,
   trusted_key: Option<&[u8; 32]>,
 ) -> Vec<JfxDiagnosticPackage> {
-  let loaded = load_packages_with_key(dir, trusted_key);
+  match trusted_key {
+    Some(key) => all_packages_with_keys(dir, std::slice::from_ref(key)),
+    None => all_packages_with_keys(dir, &[]),
+  }
+}
+
+pub fn all_packages_with_keys(dir: &Path, trusted_keys: &[[u8; 32]]) -> Vec<JfxDiagnosticPackage> {
+  let loaded = load_packages_with_keys(dir, trusted_keys);
   let mut packages: Vec<JfxDiagnosticPackage> = builtin_packages()
     .into_iter()
     .filter(|b| !loaded.iter().any(|l| l.id == b.id))
@@ -1463,6 +1495,7 @@ pub fn issue_from_package(pkg: &JfxDiagnosticPackage, evidence: Vec<String>) -> 
     category: pkg.category.clone(),
     fix_package_id: pkg.resolved_by.first().cloned(),
     evidence,
+    local_details: Vec::new(),
   }
 }
 

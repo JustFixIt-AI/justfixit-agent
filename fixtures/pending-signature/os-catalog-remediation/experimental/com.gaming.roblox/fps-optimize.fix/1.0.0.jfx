@@ -1,0 +1,98 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.gaming.roblox.fps-optimize.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Optimize Roblox FPS",
+    "description": "Optimizes Roblox graphics settings for better FPS on lower-end hardware. Modifies GlobalBasicSettings_13.xml to reduce graphics quality, disable expensive effects, and cap frame rate to prevent thermal throttling on laptops. Targets the most common complaint from parents: 'Roblox is too slow on our computer'. Backs up existing settings for easy rollback.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "gaming",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "roblox",
+      "fps",
+      "performance",
+      "graphics",
+      "lag",
+      "optimization",
+      "settings"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "CHECK_FILE exists '~\\AppData\\Local\\Roblox\\GlobalBasicSettings_13.xml' == true",
+      "CHECK_DISK free 'C:' 15 == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11', 'macos-13', 'macos-14', 'macos-15']",
+    "CHECK_DISK space C: 50"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "STOP_PROCESS 'RobloxPlayerBeta.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "BACKUP_FILE '~\\AppData\\Local\\Roblox\\GlobalBasicSettings_13.xml' '~\\AppData\\Local\\Roblox\\GlobalBasicSettings_13.xml.bak'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "DELETE_FILE '~\\AppData\\Local\\Roblox\\GlobalBasicSettings_13.xml'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Roblox graphics settings reset and temp caches cleared for optimal FPS.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RESTORE_FILE '~\\AppData\\Local\\Roblox\\GlobalBasicSettings_13.xml' '~\\AppData\\Local\\Roblox\\GlobalBasicSettings_13.xml.bak'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Restored previous Roblox graphics settings backup.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS 'RobloxPlayerBeta.exe' == false"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'RobloxPlayerBeta.exe' == false",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

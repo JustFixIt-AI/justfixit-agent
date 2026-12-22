@@ -154,14 +154,19 @@ impl FileBackup {
     if s.version != 1 {
       return Err(format!("unsupported backup session version {}", s.version));
     }
-    // Same construction as `new()`, so this matches exactly what was written.
-    let expected_prefix = format!("{}/{}/", s.instance_root, Self::BACKUP_DIR_NAME);
-    let session_name = s.backup_dir.strip_prefix(&expected_prefix).unwrap_or("");
+    // Normalize separators (`\` vs `/`) so Windows `read_dir` paths match
+    // sessions written with `/` separators while still enforcing exact instance ownership.
+    let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_string();
+    let norm_root = norm(&s.instance_root);
+    let norm_backup_dir = norm(&s.backup_dir);
+    let norm_session_path = norm(session_path);
+    let expected_prefix = format!("{}/{}/", norm_root, Self::BACKUP_DIR_NAME);
+    let session_name = norm_backup_dir.strip_prefix(&expected_prefix).unwrap_or("");
     if session_name.is_empty()
-      || session_name.contains(['/', '\\'])
+      || session_name.contains('/')
       || session_name == "."
       || session_name == ".."
-      || format!("{}{}", s.backup_dir, Self::SESSION_SUFFIX) != session_path
+      || format!("{}{}", norm_backup_dir, Self::SESSION_SUFFIX) != norm_session_path
     {
       return Err(format!(
         "backup session {session_path} does not belong to its instance"
@@ -1653,5 +1658,26 @@ mod tests {
       .backup_file_bounded(&big.display().to_string(), &fs, Some(256))
       .unwrap();
     assert_eq!(copied, 256);
+  }
+
+  #[test]
+  fn load_session_from_bytes_accepts_windows_backslash_enumeration_paths() {
+    let session = FileBackupSession {
+      version: 1,
+      backup_dir: "C:\\Users\\Player\\.minecraft/.justfixit-backups/20261214-120000".to_string(),
+      instance_root: "C:\\Users\\Player\\.minecraft".to_string(),
+      backed_up: Vec::new(),
+      tree_root: None,
+      known_dirs: Vec::new(),
+      extra_tree_roots: Vec::new(),
+      absent: Vec::new(),
+    };
+    let bytes = serde_json::to_vec(&session).unwrap();
+    let loaded = FileBackup::load_session_from_bytes(
+      "C:\\Users\\Player\\.minecraft\\.justfixit-backups\\20261214-120000.session.json",
+      &bytes,
+    )
+    .expect("Windows backslash session path must match its instance backup_dir");
+    assert_eq!(loaded.instance_root(), "C:\\Users\\Player\\.minecraft");
   }
 }

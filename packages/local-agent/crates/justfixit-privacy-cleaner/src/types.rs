@@ -52,7 +52,7 @@ impl TimeWindow {
   }
 }
 
-/// All 12 artifact categories covered by the privacy cleaner.
+/// All 14 artifact categories covered by the privacy cleaner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactCategory {
@@ -70,11 +70,15 @@ pub enum ArtifactCategory {
   LlmChatHistory,
   /// Opt-in only (OFF by default per OD-3).
   ShellHistory,
+  /// Declarative temporary and application cache junk artifacts.
+  TempCache,
+  /// Potentially unwanted program (PUP) or opt-in bloatware artifacts.
+  PupArtifact,
 }
 
 impl ArtifactCategory {
-  /// All 12 categories in deterministic order.
-  pub const ALL: [Self; 12] = [
+  /// All 14 categories in deterministic order.
+  pub const ALL: [Self; 14] = [
     Self::BrowserHistory,
     Self::BrowserCookies,
     Self::BrowserCache,
@@ -87,6 +91,8 @@ impl ArtifactCategory {
     Self::Downloads,
     Self::LlmChatHistory,
     Self::ShellHistory,
+    Self::TempCache,
+    Self::PupArtifact,
   ];
 
   /// Default-enabled categories (excludes opt-in LLM chat & shell histories).
@@ -117,6 +123,8 @@ impl ArtifactCategory {
       Self::Downloads => 1 << 9,
       Self::LlmChatHistory => 1 << 10,
       Self::ShellHistory => 1 << 11,
+      Self::TempCache => 1 << 12,
+      Self::PupArtifact => 1 << 13,
     }
   }
 
@@ -135,6 +143,8 @@ impl ArtifactCategory {
       Self::Downloads => "Recent downloads",
       Self::LlmChatHistory => "AI chat history (opt-in)",
       Self::ShellHistory => "Command-line history (opt-in)",
+      Self::TempCache => "Temporary & cache junk",
+      Self::PupArtifact => "Potentially unwanted program artifacts",
     }
   }
 }
@@ -275,7 +285,9 @@ mod tests {
     assert!(!defaults.contains(&ArtifactCategory::LlmChatHistory));
     assert!(!defaults.contains(&ArtifactCategory::ShellHistory));
     assert!(defaults.contains(&ArtifactCategory::BrowserHistory));
-    assert_eq!(defaults.len(), 10);
+    assert!(defaults.contains(&ArtifactCategory::TempCache));
+    assert!(defaults.contains(&ArtifactCategory::PupArtifact));
+    assert_eq!(defaults.len(), 12);
   }
 
   #[test]

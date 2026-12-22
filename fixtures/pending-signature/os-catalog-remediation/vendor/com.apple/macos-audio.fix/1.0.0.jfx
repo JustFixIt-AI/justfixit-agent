@@ -1,0 +1,101 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.apple.macos-audio.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "macOS Audio Fix",
+    "description": "Diagnoses and fixes the most common 'no sound' problems on macOS: volume muted, wrong output device selected, and coreaudiod process crashed or consuming high CPU. 'No sound' is one of the most common Mac complaint, and most cases are resolved by restarting coreaudiod, unmuting, or resetting the output device to built-in speakers.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "audio",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "audio",
+      "sound",
+      "coreaudiod",
+      "mute",
+      "speakers",
+      "output-device",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_PROCESS 'coreaudiod' == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Inspecting macOS audio hardware and coreaudiod daemon'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "RUN_SYSTEM_TOOL 'system_profiler' 'SPAudioDataType'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_PROCESS 'coreaudiod'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "KILL_PROCESS 'coreaudiod'",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 5,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "CHECK_PROCESS 'coreaudiod'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 7,
+        "op": "LOG 'Restarted coreaudiod audio subsystem cleanly.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "KILL_PROCESS 'coreaudiod'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Triggered coreaudiod launchd respawn.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS 'coreaudiod' == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'coreaudiod' == true",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

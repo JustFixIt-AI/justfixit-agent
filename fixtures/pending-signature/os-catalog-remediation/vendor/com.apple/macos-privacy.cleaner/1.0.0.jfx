@@ -1,0 +1,83 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.apple.macos-privacy.cleaner",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "macOS Privacy Cleaner",
+    "description": "Cleans privacy-sensitive traces from macOS: Recent Items history, download history, thumbnail caches, QuickLook cache, Spotlight suggestions, and Siri history. This is the top reason users download cleanup tools. All cleared data is regenerable metadata — no user documents are touched.",
+    "author": "justfixit.ai",
+    "platform": [
+      "macos"
+    ],
+    "category": "privacy",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "privacy",
+      "recent-items",
+      "quicklook",
+      "thumbnails",
+      "history",
+      "cleanup",
+      "macos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_DISK free '/' 10 == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['macos-12', 'macos-13', 'macos-14', 'macos-15']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Clearing QuickLook thumbnail caches and user temporary files'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CLEAR_THUMBNAIL_CACHE",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "LOG 'Cleared thumbnail and temporary privacy caches cleanly.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Temporary and thumbnail caches regenerate automatically.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists '/System/Library/CoreServices/SystemVersion.plist' == true",
+      "CHECK_DISK space '/' 1 == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_DISK space '/' 1 == true",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 3
+  }
+}

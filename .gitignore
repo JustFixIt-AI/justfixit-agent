@@ -3,3 +3,9 @@ node_modules/
 dist/
 .env
 .env.*
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+tmp-keys/
+/out/

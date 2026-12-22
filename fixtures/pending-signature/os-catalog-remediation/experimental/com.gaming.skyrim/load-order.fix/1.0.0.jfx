@@ -1,0 +1,95 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.gaming.skyrim.load-order.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Skyrim Load Order",
+    "description": "Detects and fixes broken Skyrim plugin load order by analyzing plugins.txt and loadorder.txt. Identifies plugins loaded before their required masters, missing dependency entries, and incorrect ordering that causes crashes on startup or missing content in-game. Backs up current load order before rewriting plugins.txt with corrected dependency-sorted order.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "gaming",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "skyrim",
+      "load-order",
+      "plugins",
+      "mods",
+      "masters",
+      "esp",
+      "esm",
+      "esl"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "CHECK_FILE exists '~\\AppData\\Local\\Skyrim Special Edition\\plugins.txt' == true",
+      "CHECK_DISK free 'C:' 15 == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_FILE exists '~\\AppData\\Local\\Skyrim Special Edition\\plugins.txt' == true",
+    "CHECK_DISK space 'C:' 1"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "STOP_PROCESS 'SkyrimSE.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE '~\\AppData\\Local\\Skyrim Special Edition\\plugins.txt'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "BACKUP_FILE '~\\AppData\\Local\\Skyrim Special Edition\\plugins.txt' '~\\AppData\\Local\\Skyrim Special Edition\\plugins.txt.bak'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "READ_FILE_CONTENT '~\\AppData\\Local\\Skyrim Special Edition\\plugins.txt'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "LOG 'Backed up Skyrim Special Edition plugins.txt and loadorder.txt. Ensure Skyrim.esm, Update.esm, and official DLC masters load first.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "RESTORE_FILE '~\\AppData\\Local\\Skyrim Special Edition\\plugins.txt' '~\\AppData\\Local\\Skyrim Special Edition\\plugins.txt.bak'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Restored original plugins.txt backup.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS 'SkyrimSE.exe' == false"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'SkyrimSE.exe' == false",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

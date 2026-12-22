@@ -157,6 +157,32 @@ fn is_oom_entry(entry: &JournalEntry) -> bool {
     || (m.contains("killed process") && m.contains("anon-rss"))
 }
 
+fn has_ata_device_token(msg_lower: &str) -> bool {
+  let bytes = msg_lower.as_bytes();
+  let mut search_from = 0usize;
+  while let Some(rel_idx) = msg_lower[search_from..].find("ata") {
+    let start = search_from + rel_idx;
+    let left_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+    if left_ok && bytes.get(start + 3).is_some_and(u8::is_ascii_digit) {
+      let mut end = start + 3;
+      while end < bytes.len() && bytes[end].is_ascii_digit() {
+        end += 1;
+      }
+      if end + 1 < bytes.len() && bytes[end] == b'.' && bytes[end + 1].is_ascii_digit() {
+        end += 1;
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+          end += 1;
+        }
+      }
+      if end == bytes.len() || !bytes[end].is_ascii_alphanumeric() {
+        return true;
+      }
+    }
+    search_from = start + 3;
+  }
+  false
+}
+
 fn is_disk_io_entry(entry: &JournalEntry) -> bool {
   let m = entry.message.to_ascii_lowercase();
   m.contains("ext4-fs error")
@@ -171,7 +197,9 @@ fn is_disk_io_entry(entry: &JournalEntry) -> bool {
         || m.contains("controller is down")
         || m.contains("resetting controller")
         || m.contains("media error")))
-    || (m.contains("ata") && m.contains("failed command"))
+    || (entry.unit.eq_ignore_ascii_case("kernel")
+      && has_ata_device_token(&m)
+      && m.contains("failed command"))
 }
 
 fn is_systemd_unit_failure(entry: &JournalEntry) -> bool {
@@ -294,6 +322,7 @@ pub fn parse_and_classify_journal_lines_with_config(
       category: "errors".into(),
       fix_package_id: None,
       evidence: oom_lines,
+      local_details: Vec::new(),
     });
   }
 
@@ -308,6 +337,7 @@ pub fn parse_and_classify_journal_lines_with_config(
       category: "errors".into(),
       fix_package_id: None,
       evidence: disk_lines,
+      local_details: Vec::new(),
     });
   }
 
@@ -322,6 +352,7 @@ pub fn parse_and_classify_journal_lines_with_config(
       category: "errors".into(),
       fix_package_id: None,
       evidence: systemd_lines,
+      local_details: Vec::new(),
     });
   }
 
@@ -336,6 +367,7 @@ pub fn parse_and_classify_journal_lines_with_config(
       category: "network".into(),
       fix_package_id: None,
       evidence: network_lines,
+      local_details: Vec::new(),
     });
   }
 
@@ -350,6 +382,7 @@ pub fn parse_and_classify_journal_lines_with_config(
       category: "errors".into(),
       fix_package_id: None,
       evidence: gpu_lines,
+      local_details: Vec::new(),
     });
   }
 
@@ -658,5 +691,29 @@ mod tests {
 2026-12-09T10:03:02+0000 linux-host-01 sshd[100]: Disconnected from user tester
 ";
     assert!(parse_and_classify_journal_lines(quiet).is_empty());
+  }
+
+  #[test]
+  fn ata_failed_command_requires_kernel_unit_and_ata_digit_token() {
+    // Non-kernel unit and words merely containing "ata" ("metadata", "data") must not trigger.
+    let benign = "\
+2026-12-09T10:00:01+0000 linux-host-01 kernel: metadata sync hit failed command retry
+2026-12-09T10:00:02+0000 linux-host-01 kernel: data1 failed command check skipped
+2026-12-09T10:00:03+0000 linux-host-01 backupd[412]: ata1.00: failed command simulated log
+2026-12-09T10:00:04+0000 linux-host-01 kernel: ata_piix failed command probe
+";
+    assert!(
+      parse_and_classify_journal_lines(benign).is_empty(),
+      "non-kernel or non-ata<digit> lines must not trigger journal-disk-io"
+    );
+
+    // Genuine kernel ata<digit> failed command DOES trigger journal-disk-io.
+    let real_ata = "\
+2026-12-09T10:05:01+0000 linux-host-01 kernel: ata2.00: failed command: READ FPDMA QUEUED
+";
+    let issues = parse_and_classify_journal_lines(real_ata);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].id, "journal-disk-io");
+    assert_eq!(issues[0].severity, 0);
   }
 }

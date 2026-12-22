@@ -1,0 +1,157 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.microsoft.openssh.sshd-repair",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Recover Stopped Windows OpenSSH Server (sshd)",
+    "description": "Recovers a stopped Windows OpenSSH Server (sshd) only when sshd is explicitly configured for Automatic start (Start=2) and sshd_config exists, without altering startup type or reading private host keys, and verifies port 22 availability.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "network",
+    "risk_level": "high",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "openssh",
+      "sshd",
+      "remote-access",
+      "network",
+      "windows"
+    ],
+    "tier": "community",
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\sshd' == true",
+      "READ_REGISTRY 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\sshd\\Start' == '2'",
+      "CHECK_FILE exists 'C:\\ProgramData\\ssh\\sshd_config' == true",
+      "CHECK_SERVICE status 'sshd' == 'stopped'",
+      "CHECK_PORT 22 == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']",
+    "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\sshd'"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: checking OpenSSH Server (sshd) config presence and service status'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE exists 'C:\\ProgramData\\ssh\\sshd_config'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "CHECK_SERVICE status 'sshd'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_PORT 22",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Phase 1: Verifying sshd_config file presence without reading private host keys'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_FILE exists 'C:\\ProgramData\\ssh\\sshd_config'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Phase 2: Starting stopped Windows OpenSSH Server (sshd) without altering startup type'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "START_SERVICE 'sshd'",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 5,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "VERIFY CHECK_SERVICE status 'sshd' == 'running' ON_FAIL ROLLBACK",
+        "on_fail": "ROLLBACK"
+      },
+      {
+        "step": 7,
+        "op": "VERIFY CHECK_PORT 22 == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Windows OpenSSH Server (sshd) recovery completed.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_SERVICE status 'sshd' == 'running' ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "VERIFY CHECK_PORT 22 == true ON_FAIL LOG_WARNING",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Post-flight: OpenSSH Server service and TCP port 22 verified.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_SERVICE status 'sshd'",
+        "on_fail": "LOG_WARNING"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Rollback complete: no sshd_config or startup-type changes were made; protected sshd is never stopped.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE status 'sshd' == 'running'",
+      "CHECK_PORT 22 == true"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_SERVICE status 'sshd' == 'running'",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_PORT 22 == true",
+        "on_fail": "LOG_WARNING"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

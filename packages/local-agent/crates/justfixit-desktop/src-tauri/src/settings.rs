@@ -8,6 +8,11 @@ use serde::{Deserialize, Serialize};
 /// outbound network traffic (`1`, `true`, `yes`, `on` — case-insensitive).
 pub const LOCAL_ONLY_ENV: &str = "JUSTFIXIT_LOCAL_ONLY";
 
+/// Debug/test-only environment override for silent Tier-1 background auto-fix.
+/// Stripped by the desktop launcher and ignored by `justfixit-agent` in release
+/// builds.
+pub const BACKGROUND_AUTO_FIX_ENV: &str = "JUSTFIXIT_BACKGROUND_AUTO_FIX";
+
 /// Persisted desktop settings. Stored as JSON at `~/.justfixit/settings.json`,
 /// mirroring the persistence pattern used by `consent.rs` and `outcome.rs`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,10 +138,13 @@ pub fn is_local_only_enabled(settings: &Settings) -> bool {
 }
 
 /// Evaluate whether zero-egress `local_only` mode is currently active in this
-/// process (checking `JUSTFIXIT_LOCAL_ONLY` first, then persisted
-/// `~/.justfixit/settings.json`). Defaults to `false` when unset/missing.
+/// process (checking `JUSTFIXIT_LOCAL_ONLY` first, then active Kid Mode, then
+/// persisted `~/.justfixit/settings.json`). Defaults to `false` when unset/missing.
 pub fn is_local_only_active() -> bool {
   if parse_local_only_env(std::env::var(LOCAL_ONLY_ENV).ok().as_deref()) {
+    return true;
+  }
+  if crate::kid_mode::is_kid_mode_enabled_on_disk() {
     return true;
   }
   settings_path()
@@ -565,15 +573,96 @@ pub fn sync_autostart_on_startup<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
   }
 }
 
+/// Pure helper determining whether a settings change requires restarting a
+/// running `justfixit-agent` child process so zero-egress environment variables
+/// or persisted `background_auto_fix_enabled` opt-in state take effect immediately.
+pub(crate) fn should_restart_agent_for_settings_change(prev: &Settings, next: &Settings) -> bool {
+  prev.local_only != next.local_only
+    || prev.background_auto_fix_enabled != next.background_auto_fix_enabled
+}
+
+/// Restart an owned `justfixit-agent` child process after a settings change so
+/// updated runtime flags or `~/.justfixit/settings.json` opt-in state take
+/// effect immediately, failing closed on unowned external agent processes.
+pub(crate) async fn restart_agent_for_settings_change(
+  agent_state: &crate::commands::AgentState,
+  unowned_err: &str,
+  context: &str,
+) -> Result<bool, String> {
+  let mut proc = agent_state.process.lock().await;
+  if !proc.is_running().await {
+    agent_state.ipc.disconnect().await;
+    return Ok(false);
+  }
+
+  agent_state.ipc.disconnect().await;
+
+  if !proc.owns_child() {
+    // Fail closed on adopted/unowned agents:
+    // `stop()` cannot terminate a process we did not spawn, so returning
+    // `Ok(true)` would silently leave an external agent running with stale settings.
+    return Err(unowned_err.to_string());
+  }
+
+  proc.restart().await?;
+  if let Err(e) = agent_state.ipc.connect().await {
+    log::warn!("[settings] agent restarted after {context}, reconnect deferred: {e}");
+  }
+  Ok(true)
+}
+
+/// Apply runtime transitions when `local_only` changes while the desktop app is
+/// running:
+/// - When enabling `local_only`, advances `AuthState::session_epoch` and clears
+///   any cached Firebase ID token held in memory by a running agent.
+/// - Disconnects the stale IPC stream and restarts a running `justfixit-agent`
+///   child so `JUSTFIXIT_LOCAL_ONLY=1` (or hosted URLs when disabling) takes
+///   effect immediately without an app restart.
+/// - Returns `Ok(true)` if an active agent was restarted, `Ok(false)` if no
+///   agent process was running.
+pub(crate) async fn reconcile_runtime_local_only_transition(
+  agent_state: &crate::commands::AgentState,
+  auth_state: &crate::auth::AuthState,
+  new_local_only: bool,
+) -> Result<bool, String> {
+  if new_local_only {
+    auth_state.bump_session_epoch();
+    crate::auth::clear_agent_auth_token(agent_state, "update_settings(local_only)").await;
+  }
+
+  let unowned_err = if new_local_only {
+    "Local-Only Mode was saved and cached auth tokens were cleared, but an externally started justfixit-agent process is still running. Please restart the external justfixit-agent (with JUSTFIXIT_LOCAL_ONLY=1) or quit and reopen JustFixIt so zero-egress mode takes effect immediately."
+  } else {
+    "Settings were saved, but an externally started justfixit-agent process is still running. Please restart the external justfixit-agent for the updated network mode to take effect."
+  };
+  restart_agent_for_settings_change(agent_state, unowned_err, "local_only toggle").await
+}
+
 #[tauri::command]
 pub async fn update_settings(
   app: tauri::AppHandle,
+  agent_state: tauri::State<'_, crate::commands::AgentState>,
+  auth_state: tauri::State<'_, crate::auth::AuthState>,
   settings: SettingsPatch,
 ) -> Result<Settings, String> {
+  let path = settings_path()?;
+  let prev = read_settings_at(&path).unwrap_or_default();
   let auto_start_change = settings.auto_start;
-  let result = update_settings_at(&settings_path()?, settings)?;
+  let result = update_settings_at(&path, settings)?;
   if let Some(enabled) = auto_start_change {
     reconcile_autostart_app(&app, enabled)?;
+  }
+  if should_restart_agent_for_settings_change(&prev, &result) {
+    if prev.local_only == result.local_only {
+      restart_agent_for_settings_change(
+        &agent_state,
+        "Settings were saved, but an externally started justfixit-agent process is still running. Please restart the external justfixit-agent so the updated background auto-fix setting takes effect.",
+        "background_auto_fix_enabled toggle",
+      )
+      .await?;
+    } else {
+      reconcile_runtime_local_only_transition(&agent_state, &auth_state, result.local_only).await?;
+    }
   }
   Ok(result)
 }
@@ -1082,5 +1171,215 @@ mod tests {
         hosted_billing_disabled: true,
       }
     );
+  }
+
+  #[tokio::test]
+  async fn runtime_local_only_transition_detects_toggle_bumps_epoch_and_clears_agent_token() {
+    let base = Settings::default();
+    let mut local = base.clone();
+    local.local_only = true;
+    let mut notif_only = base.clone();
+    notif_only.notifications = false;
+
+    assert!(should_restart_agent_for_settings_change(&base, &local));
+    assert!(should_restart_agent_for_settings_change(&local, &base));
+    assert!(!should_restart_agent_for_settings_change(
+      &base,
+      &notif_only
+    ));
+
+    // When no agent is running, enabling local_only still bumps session_epoch
+    // and returns Ok(false) without trying to spawn a missing binary.
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("absent-agent.sock");
+    let agent_state = crate::commands::AgentState {
+      ipc: crate::ipc::AgentIpc::new(sock.clone()),
+      process: tokio::sync::Mutex::new(crate::process::AgentProcess::new(
+        dir.path().join("nonexistent-agent"),
+        sock,
+      )),
+    };
+    let auth_state = crate::auth::AuthState::new();
+    let before_epoch = auth_state.current_session_epoch();
+
+    let restarted = reconcile_runtime_local_only_transition(&agent_state, &auth_state, true)
+      .await
+      .expect("idle local_only transition must succeed");
+    assert!(!restarted);
+    assert_eq!(auth_state.current_session_epoch(), before_epoch + 1);
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn runtime_local_only_transition_fails_closed_for_unowned_external_agent() {
+    use std::sync::Arc;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+    use tokio::sync::Mutex;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("orphan-agent.sock");
+    let listener = UnixListener::bind(&sock).expect("bind external listener");
+    let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_srv = captured.clone();
+
+    let server = tokio::spawn(async move {
+      loop {
+        let Ok((stream, _)) = listener.accept().await else {
+          break;
+        };
+        let captured_conn = captured_srv.clone();
+        tokio::spawn(async move {
+          let (r, mut w) = tokio::io::split(stream);
+          let mut r = BufReader::new(r);
+          let mut line = String::new();
+          if r.read_line(&mut line).await.unwrap_or(0) > 0 {
+            if let Ok(req) = serde_json::from_str::<serde_json::Value>(&line) {
+              if let Some(m) = req.get("method").and_then(|v| v.as_str()) {
+                captured_conn.lock().await.push(m.to_string());
+              }
+              let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
+              let resp = serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}});
+              let _ = w.write_all(format!("{resp}\n").as_bytes()).await;
+            }
+          }
+        });
+      }
+    });
+
+    let agent_state = crate::commands::AgentState {
+      ipc: crate::ipc::AgentIpc::new(sock.clone()),
+      process: Mutex::new(crate::process::AgentProcess::new(
+        dir.path().join("nonexistent-agent"),
+        sock,
+      )),
+    };
+    agent_state
+      .ipc
+      .connect()
+      .await
+      .expect("connect to external listener");
+    let auth_state = crate::auth::AuthState::new();
+    let before_epoch = auth_state.current_session_epoch();
+
+    // Unowned external agent listening on the socket MUST fail closed instead
+    // of silently returning Ok(true) after a no-op stop()/start().
+    let err = reconcile_runtime_local_only_transition(&agent_state, &auth_state, true)
+      .await
+      .expect_err("adopted/unowned agent must fail closed on local_only transition");
+    assert!(
+      err.contains("externally started justfixit-agent"),
+      "expected clear external-agent restart instruction, got: {err}"
+    );
+    assert_eq!(auth_state.current_session_epoch(), before_epoch + 1);
+    assert!(
+      !agent_state.ipc.is_connected().await,
+      "IPC must be disconnected on fail-closed unowned agent"
+    );
+    assert!(
+      captured.lock().await.iter().any(|m| m == "set_auth_token"),
+      "cached agent auth token must still be cleared before failing closed"
+    );
+
+    server.abort();
+  }
+
+  #[test]
+  fn should_restart_agent_triggers_for_local_only_and_background_auto_fix_changes() {
+    let base = Settings::default();
+
+    let mut local_only_on = base.clone();
+    local_only_on.local_only = true;
+    assert!(should_restart_agent_for_settings_change(
+      &base,
+      &local_only_on
+    ));
+    assert!(should_restart_agent_for_settings_change(
+      &local_only_on,
+      &base
+    ));
+
+    let mut autofix_on = base.clone();
+    autofix_on.background_auto_fix_enabled = true;
+    assert!(should_restart_agent_for_settings_change(&base, &autofix_on));
+    assert!(should_restart_agent_for_settings_change(&autofix_on, &base));
+
+    let mut both = base.clone();
+    both.local_only = true;
+    both.background_auto_fix_enabled = true;
+    assert!(should_restart_agent_for_settings_change(&base, &both));
+    assert!(should_restart_agent_for_settings_change(&autofix_on, &both));
+
+    let mut unrelated = base.clone();
+    unrelated.notifications = !base.notifications;
+    unrelated.telemetry = !base.telemetry;
+    unrelated.auto_start = !base.auto_start;
+    unrelated.model_id = "qwen-3b".to_string();
+    assert!(!should_restart_agent_for_settings_change(&base, &unrelated));
+  }
+
+  #[tokio::test]
+  async fn background_auto_fix_restart_handles_idle_and_fails_closed_for_unowned_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("absent-autofix-agent.sock");
+    let agent_state = crate::commands::AgentState {
+      ipc: crate::ipc::AgentIpc::new(sock.clone()),
+      process: tokio::sync::Mutex::new(crate::process::AgentProcess::new(
+        dir.path().join("nonexistent-agent"),
+        sock.clone(),
+      )),
+    };
+
+    let restarted = restart_agent_for_settings_change(
+      &agent_state,
+      "Settings were saved, but an externally started justfixit-agent process is still running. Please restart the external justfixit-agent so the updated background auto-fix setting takes effect.",
+      "background_auto_fix_enabled toggle",
+    )
+    .await
+    .expect("idle restart must succeed");
+    assert!(!restarted);
+
+    #[cfg(unix)]
+    {
+      use tokio::net::UnixListener;
+
+      let orphan_sock = dir.path().join("orphan-autofix-agent.sock");
+      let listener = UnixListener::bind(&orphan_sock).expect("bind external listener");
+      let server = tokio::spawn(async move {
+        loop {
+          if listener.accept().await.is_err() {
+            break;
+          }
+        }
+      });
+
+      let orphan_state = crate::commands::AgentState {
+        ipc: crate::ipc::AgentIpc::new(orphan_sock.clone()),
+        process: tokio::sync::Mutex::new(crate::process::AgentProcess::new(
+          dir.path().join("nonexistent-agent"),
+          orphan_sock,
+        )),
+      };
+      orphan_state
+        .ipc
+        .connect()
+        .await
+        .expect("connect to external listener");
+
+      let err = restart_agent_for_settings_change(
+        &orphan_state,
+        "Settings were saved, but an externally started justfixit-agent process is still running. Please restart the external justfixit-agent so the updated background auto-fix setting takes effect.",
+        "background_auto_fix_enabled toggle",
+      )
+      .await
+      .expect_err("adopted/unowned external agent must fail closed on background_auto_fix toggle");
+      assert!(
+        err.contains("externally started justfixit-agent"),
+        "expected external-agent restart instruction, got: {err}"
+      );
+      assert!(!orphan_state.ipc.is_connected().await);
+
+      server.abort();
+    }
   }
 }

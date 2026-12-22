@@ -13,6 +13,7 @@ export function classifyRefreshError(err: unknown): "permanent" | "transient" {
   if (
     lower.startsWith("permanent:") ||
     lower.startsWith("grace_expired:") ||
+    lower.startsWith("stale_session:") ||
     lower.includes("no stored token")
   ) {
     return "permanent";

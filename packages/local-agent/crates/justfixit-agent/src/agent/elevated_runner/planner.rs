@@ -364,7 +364,12 @@ pub fn analyze_elevation_profile(plan: &JfxExecutionPlan) -> ElevationProfile {
     has_elevated_only_native_ops: false,
   };
 
-  for step in plan.steps.iter().chain(plan.rollback_steps.iter()) {
+  for step in plan
+    .pre_flight
+    .iter()
+    .chain(plan.steps.iter())
+    .chain(plan.rollback_steps.iter())
+  {
     classify_operation_expr(&step.op, &mut profile);
   }
   for criterion in &plan.verify_criteria {
@@ -515,6 +520,7 @@ pub fn validate_and_slice_signed_plan(
 
   Ok(JfxExecutionPlan {
     package_id: plan.package_id.clone(),
+    pre_flight: Vec::new(),
     steps: selected,
     rollback_steps,
     verify_criteria: Vec::new(),
@@ -532,6 +538,9 @@ pub fn validate_and_slice_signed_plan(
 /// - more than one `SystemBatch` segment would be produced (prevents splitting a
 ///   paired stop/restart sequence or dropping persisted undo handles).
 pub fn plan_split_transactions(plan: &JfxExecutionPlan) -> Option<Vec<TransactionSegment>> {
+  if !plan.pre_flight.is_empty() {
+    return None;
+  }
   let overall = analyze_elevation_profile(plan);
   if !(overall.has_user_profile_paths
     && (overall.admin_steps >= 1 || overall.has_elevated_only_native_ops))

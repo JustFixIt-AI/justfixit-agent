@@ -24,7 +24,7 @@ fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
 }
 
 /// Basic syntactic path check (absolute, no `..`/`.` components, no control chars).
-pub(super) fn validate_absolute_path_syntax(path: &Path, label: &str) -> Result<(), String> {
+pub(crate) fn validate_absolute_path_syntax(path: &Path, label: &str) -> Result<(), String> {
   if !path.is_absolute() {
     return Err(format!(
       "{label} must be an absolute path: {}",
@@ -149,7 +149,7 @@ pub(crate) mod unix_pinned {
   }
 
   /// Split `path` into `(pinned_parent_fd, parent_stat, leaf_cstring)`.
-  pub(super) fn pin_parent_and_leaf(
+  pub(crate) fn pin_parent_and_leaf(
     path: &Path,
     label: &str,
   ) -> Result<(OwnedFd, libc::stat, CString), String> {
@@ -168,13 +168,54 @@ pub(crate) mod unix_pinned {
 
   /// Read a bounded regular file via pinned `openat(..., O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)`
   /// + post-open `fstat` verification (zero ancestor/leaf symlink or FIFO TOCTOU).
-  #[allow(unsafe_code)]
   pub(super) fn read_regular_file_bounded(
     path: &Path,
     max_bytes: u64,
     label: &str,
   ) -> Result<Vec<u8>, String> {
-    let (dir_fd, _dir_stat, leaf_c) = pin_parent_and_leaf(path, label)?;
+    read_caller_owned_regular_file_bounded(
+      path,
+      None,
+      super::PinnedAccessPolicy::Standard,
+      max_bytes,
+      label,
+    )
+  }
+
+  /// Read a bounded regular file via pinned `O_NOFOLLOW` `openat` + `fstat`,
+  /// enforcing optional exact Unix owner UID and configured parent/file mode
+  /// checks (`Private0600` = `0o077`, `NoGroupWorldWrite` = `0o022`).
+  #[allow(unsafe_code)]
+  pub(crate) fn read_caller_owned_regular_file_bounded(
+    path: &Path,
+    expected_owner: Option<libc::uid_t>,
+    policy: super::PinnedAccessPolicy,
+    max_bytes: u64,
+    label: &str,
+  ) -> Result<Vec<u8>, String> {
+    let (dir_fd, dir_stat, leaf_c) = pin_parent_and_leaf(path, label)?;
+    let forbidden_mode_mask: libc::mode_t = match policy {
+      super::PinnedAccessPolicy::Standard => 0,
+      super::PinnedAccessPolicy::NoGroupWorldWrite => 0o022,
+      super::PinnedAccessPolicy::Private0600 => 0o077,
+    };
+    if forbidden_mode_mask != 0 && (dir_stat.st_mode & forbidden_mode_mask) != 0 {
+      return Err(format!(
+        "refusing {label} inside writable/non-private parent directory ({:#o}): {}",
+        dir_stat.st_mode & 0o777,
+        path.display()
+      ));
+    }
+    if let Some(uid) = expected_owner
+      && dir_stat.st_uid != uid
+    {
+      return Err(format!(
+        "refusing {label} inside directory owned by uid {} (expected {uid}): {}",
+        dir_stat.st_uid,
+        path.display()
+      ));
+    }
+
     let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
     // SAFETY: `dir_fd` is a valid directory fd and `leaf_c` is NUL-terminated.
     let raw_fd = unsafe { libc::openat(dir_fd.as_raw_fd(), leaf_c.as_ptr(), flags) };
@@ -187,23 +228,152 @@ pub(crate) mod unix_pinned {
     }
     // SAFETY: `raw_fd` is a freshly opened valid file descriptor.
     let file = unsafe { File::from_raw_fd(raw_fd) };
-    let meta = file
-      .metadata()
-      .map_err(|e| format!("cannot fstat {label} '{}': {e}", path.display()))?;
-    if !meta.file_type().is_file() {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` is open and `st` is valid writable memory.
+    if unsafe { libc::fstat(file.as_raw_fd(), &mut st) } != 0 {
+      return Err(format!(
+        "cannot fstat {label} '{}': {}",
+        path.display(),
+        std::io::Error::last_os_error()
+      ));
+    }
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
       return Err(format!(
         "refusing non-regular {label} (FIFO/device/directory): {}",
         path.display()
       ));
     }
-    if meta.len() > max_bytes {
+    if let Some(uid) = expected_owner
+      && st.st_uid != uid
+    {
+      return Err(format!(
+        "refusing {label} '{}' owned by uid {} (expected {uid})",
+        path.display(),
+        st.st_uid
+      ));
+    }
+    if forbidden_mode_mask != 0 && (st.st_mode & forbidden_mode_mask) != 0 {
+      return Err(format!(
+        "refusing {label} '{}' with unsafe permissions ({:#o})",
+        path.display(),
+        st.st_mode & 0o777
+      ));
+    }
+    let file_len = u64::try_from(st.st_size).unwrap_or(u64::MAX);
+    if file_len > max_bytes {
       return Err(format!(
         "{label} '{}' exceeds maximum size ({max_bytes} bytes)",
         path.display()
       ));
     }
 
-    let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    let mut buf = Vec::with_capacity(usize::try_from(file_len).unwrap_or(0));
+    file
+      .take(max_bytes + 1)
+      .read_to_end(&mut buf)
+      .map_err(|e| format!("failed reading {label} '{}': {e}", path.display()))?;
+    if buf.len() as u64 > max_bytes {
+      return Err(format!(
+        "{label} '{}' grew past maximum size ({max_bytes} bytes)",
+        path.display()
+      ));
+    }
+    Ok(buf)
+  }
+
+  /// Open, verify (`O_NOFOLLOW`, regular file, owner UID, private `0600` mode),
+  /// atomically unlink, and return the bounded contents of a single-use
+  /// private consent receipt/grant file.
+  #[allow(unsafe_code)]
+  pub(crate) fn consume_pinned_private_file(
+    path: &Path,
+    expected_owner: Option<libc::uid_t>,
+    max_bytes: u64,
+    label: &str,
+  ) -> Result<Vec<u8>, String> {
+    let (dir_fd, dir_stat, leaf_c) = pin_parent_and_leaf(path, label)?;
+    if (dir_stat.st_mode & 0o077) != 0 {
+      return Err(format!(
+        "refusing {label} inside non-private parent directory (group/world permissions set): {}",
+        path.display()
+      ));
+    }
+    if let Some(uid) = expected_owner
+      && dir_stat.st_uid != uid
+    {
+      return Err(format!(
+        "refusing {label} inside directory owned by uid {} (expected {uid}): {}",
+        dir_stat.st_uid,
+        path.display()
+      ));
+    }
+
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    // SAFETY: `dir_fd` is a valid directory fd and `leaf_c` is NUL-terminated.
+    let raw_fd = unsafe { libc::openat(dir_fd.as_raw_fd(), leaf_c.as_ptr(), flags) };
+    if raw_fd < 0 {
+      return Err(format!(
+        "cannot open {label} '{}' (missing or symlinked): {}",
+        path.display(),
+        std::io::Error::last_os_error()
+      ));
+    }
+    // SAFETY: `raw_fd` is a freshly opened valid file descriptor.
+    let file = unsafe { File::from_raw_fd(raw_fd) };
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` is open and `st` is valid writable memory.
+    if unsafe { libc::fstat(file.as_raw_fd(), &mut st) } != 0 {
+      return Err(format!(
+        "cannot fstat {label} '{}': {}",
+        path.display(),
+        std::io::Error::last_os_error()
+      ));
+    }
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+      return Err(format!(
+        "refusing non-regular {label} (FIFO/device/directory): {}",
+        path.display()
+      ));
+    }
+    if let Some(uid) = expected_owner
+      && st.st_uid != uid
+    {
+      return Err(format!(
+        "refusing {label} '{}' owned by uid {} (expected {uid})",
+        path.display(),
+        st.st_uid
+      ));
+    }
+    if (st.st_mode & 0o077) != 0 {
+      return Err(format!(
+        "refusing {label} '{}' with non-0600 permissions ({:#o})",
+        path.display(),
+        st.st_mode & 0o777
+      ));
+    }
+    let file_len = u64::try_from(st.st_size).unwrap_or(u64::MAX);
+    if file_len > max_bytes {
+      // Unlink oversized caller-owned file so it cannot persist.
+      // SAFETY: `dir_fd` and `leaf_c` are valid and owner was verified above.
+      let _ = unsafe { libc::unlinkat(dir_fd.as_raw_fd(), leaf_c.as_ptr(), 0) };
+      return Err(format!(
+        "{label} '{}' exceeds maximum size ({max_bytes} bytes)",
+        path.display()
+      ));
+    }
+
+    // Atomically unlink via pinned `dir_fd` BEFORE reading so concurrent callers
+    // racing on the same nonce file cannot both consume the single-use grant.
+    // SAFETY: `dir_fd` is open and `leaf_c` is NUL-terminated.
+    if unsafe { libc::unlinkat(dir_fd.as_raw_fd(), leaf_c.as_ptr(), 0) } != 0 {
+      return Err(format!(
+        "failed to atomically consume {label} '{}': {}",
+        path.display(),
+        std::io::Error::last_os_error()
+      ));
+    }
+
+    let mut buf = Vec::with_capacity(usize::try_from(file_len).unwrap_or(0));
     file
       .take(max_bytes + 1)
       .read_to_end(&mut buf)
@@ -316,7 +486,7 @@ pub(crate) mod unix_pinned {
   /// database (`getpwuid_r`), growing the buffer on `ERANGE` up to 64 KiB rather
   /// than trusting mutable `$HOME`.
   #[allow(unsafe_code)]
-  pub(in crate::agent::elevated_runner) fn home_dir_for_uid(uid: libc::uid_t) -> Option<PathBuf> {
+  pub(crate) fn home_dir_for_uid(uid: libc::uid_t) -> Option<PathBuf> {
     let mut cap = 4096usize;
     while cap <= 65_536 {
       let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
@@ -432,7 +602,7 @@ pub(super) mod windows_pinned {
   /// `SetFileInformationByHandle(FileDispositionInfo)` — completely avoiding
   /// path-based `remove_file(path)` re-resolution under active junction races.
   #[allow(unsafe_code)]
-  fn mark_handle_delete_on_close(file: &std::fs::File) {
+  fn mark_handle_delete_on_close(file: &std::fs::File, label: &str) -> Result<(), String> {
     use std::ffi::c_void;
     use windows::Win32::Foundation::{BOOLEAN, HANDLE};
     use windows::Win32::Storage::FileSystem::{
@@ -445,18 +615,35 @@ pub(super) mod windows_pinned {
     let handle = HANDLE(file.as_raw_handle());
     // SAFETY: `handle` is borrowed from live `file` opened with `DELETE` access,
     // and `info` is a properly sized `FILE_DISPOSITION_INFO`.
-    let _ = unsafe {
+    unsafe {
       SetFileInformationByHandle(
         handle,
         FileDispositionInfo,
         (&info as *const FILE_DISPOSITION_INFO).cast::<c_void>(),
         std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
       )
-    };
+    }
+    .map_err(|e| format!("failed marking {label} for atomic deletion on close: {e}"))
   }
 
   pub(super) fn read_regular_file_bounded(
     path: &Path,
+    max_bytes: u64,
+    label: &str,
+  ) -> Result<Vec<u8>, String> {
+    read_caller_owned_regular_file_bounded(
+      path,
+      None,
+      super::PinnedAccessPolicy::Standard,
+      max_bytes,
+      label,
+    )
+  }
+
+  pub(crate) fn read_caller_owned_regular_file_bounded(
+    path: &Path,
+    expected_owner_sid: Option<&str>,
+    policy: super::PinnedAccessPolicy,
     max_bytes: u64,
     label: &str,
   ) -> Result<Vec<u8>, String> {
@@ -474,12 +661,125 @@ pub(super) mod windows_pinned {
       ));
     }
 
+    use windows::Win32::Storage::FileSystem::FILE_GENERIC_READ;
+    const READ_CONTROL_FLAG: u32 = 0x0002_0000;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const READ_ATTRS_AND_CONTROL: u32 = 0x0002_0080;
+    let verify_acl = expected_owner_sid.is_some() || policy != super::PinnedAccessPolicy::Standard;
+    if verify_acl {
+      let dir_handle = OpenOptions::new()
+        .access_mode(READ_ATTRS_AND_CONTROL)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(parent)
+        .map_err(|e| format!("cannot open {label} parent '{}': {e}", parent.display()))?;
+      crate::comms::ipc_server::verify_windows_handle_owner_and_dacl_for_expected(
+        windows::Win32::Foundation::HANDLE(dir_handle.as_raw_handle()),
+        expected_owner_sid,
+      )
+      .map_err(|e| {
+        format!(
+          "unsafe {label} parent ownership/ACL '{}': {e}",
+          parent.display()
+        )
+      })?;
+    }
+
+    let access = if verify_acl {
+      FILE_GENERIC_READ.0 | READ_CONTROL_FLAG
+    } else {
+      FILE_GENERIC_READ.0
+    };
     let file = OpenOptions::new()
-      .read(true)
+      .access_mode(access)
       .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
       .open(path)
       .map_err(|e| format!("cannot open {label} '{}': {e}", path.display()))?;
     verify_handle_final_path(&file, path, label)?;
+    if verify_acl {
+      crate::comms::ipc_server::verify_windows_handle_owner_and_dacl_for_expected(
+        windows::Win32::Foundation::HANDLE(file.as_raw_handle()),
+        expected_owner_sid,
+      )
+      .map_err(|e| format!("refusing {label} '{}': {e}", path.display()))?;
+    }
+
+    let meta = file
+      .metadata()
+      .map_err(|e| format!("cannot stat {label} '{}': {e}", path.display()))?;
+    if meta.len() > max_bytes {
+      return Err(format!(
+        "{label} '{}' exceeds maximum size ({max_bytes} bytes)",
+        path.display()
+      ));
+    }
+
+    let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    file
+      .take(max_bytes + 1)
+      .read_to_end(&mut buf)
+      .map_err(|e| format!("failed reading {label} '{}': {e}", path.display()))?;
+    if buf.len() as u64 > max_bytes {
+      return Err(format!(
+        "{label} '{}' grew past maximum size ({max_bytes} bytes)",
+        path.display()
+      ));
+    }
+    Ok(buf)
+  }
+
+  pub(crate) fn consume_pinned_private_file(
+    path: &Path,
+    expected_owner_sid: Option<&str>,
+    max_bytes: u64,
+    label: &str,
+  ) -> Result<Vec<u8>, String> {
+    validate_absolute_path_syntax(path, label)?;
+    let Some(parent) = path.parent() else {
+      return Err(format!(
+        "{label} has no parent directory: {}",
+        path.display()
+      ));
+    };
+    if !PrivilegeEscalation::verify_non_reparse_directory_chain(parent) {
+      return Err(format!(
+        "{label} refuses symlink/reparse ancestor: {}",
+        path.display()
+      ));
+    }
+
+    use windows::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_READ};
+    const READ_CONTROL_FLAG: u32 = 0x0002_0000;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const READ_ATTRS_AND_CONTROL: u32 = 0x0002_0080;
+    let dir_handle = OpenOptions::new()
+      .access_mode(READ_ATTRS_AND_CONTROL)
+      .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+      .open(parent)
+      .map_err(|e| format!("cannot open {label} parent '{}': {e}", parent.display()))?;
+    crate::comms::ipc_server::verify_windows_handle_owner_and_dacl_for_expected(
+      windows::Win32::Foundation::HANDLE(dir_handle.as_raw_handle()),
+      expected_owner_sid,
+    )
+    .map_err(|e| {
+      format!(
+        "unsafe {label} parent ownership/ACL '{}': {e}",
+        parent.display()
+      )
+    })?;
+
+    let file = OpenOptions::new()
+      .access_mode(FILE_GENERIC_READ.0 | READ_CONTROL_FLAG | DELETE.0)
+      .share_mode(0)
+      .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+      .open(path)
+      .map_err(|e| format!("cannot open {label} '{}': {e}", path.display()))?;
+    verify_handle_final_path(&file, path, label)?;
+    crate::comms::ipc_server::verify_windows_handle_owner_and_dacl_for_expected(
+      windows::Win32::Foundation::HANDLE(file.as_raw_handle()),
+      expected_owner_sid,
+    )
+    .map_err(|e| format!("refusing {label} '{}': {e}", path.display()))?;
+    mark_handle_delete_on_close(&file, label)?;
 
     let meta = file
       .metadata()
@@ -535,7 +835,7 @@ pub(super) mod windows_pinned {
 
     if let Err(err) = verify_handle_final_path(&file, path, label) {
       // Unlink strictly via the already-open handle (zero path re-resolution).
-      mark_handle_delete_on_close(&file);
+      let _ = mark_handle_delete_on_close(&file, label);
       return Err(err);
     }
 
@@ -692,9 +992,19 @@ pub(super) mod windows_pinned {
         )
       })?;
     verify_dir_handle_final_path(&parent_dir, parent, "result output")?;
-    let owner_sid = read_handle_owner_sid(windows::Win32::Foundation::HANDLE(
+    let raw_owner_sid = read_handle_owner_sid(windows::Win32::Foundation::HANDLE(
       parent_dir.as_raw_handle(),
     ))?;
+    // Elevated Windows Administrators create directories with `TokenOwner`
+    // set to `BUILTIN\Administrators` (`S-1-5-32-544`) while `TokenUser`
+    // (used by `canonical_caller_id_current()` and private DACL ACEs) is the
+    // real user SID (`S-1-5-21-...`). Standard non-admin users cannot create
+    // objects owned by `S-1-5-32-544` or `S-1-5-18`.
+    let owner_sid = if raw_owner_sid == "S-1-5-32-544" || raw_owner_sid == "S-1-5-18" {
+      PrivilegeEscalation::current_user_sid().unwrap_or(raw_owner_sid)
+    } else {
+      raw_owner_sid
+    };
 
     if std::fs::symlink_metadata(path).is_ok() {
       return Err(format!(
@@ -726,7 +1036,7 @@ pub(super) fn read_regular_file_bounded(
   }
 }
 
-pub(super) fn write_new_file_strict(path: &Path, bytes: &[u8], label: &str) -> Result<(), String> {
+pub(crate) fn write_new_file_strict(path: &Path, bytes: &[u8], label: &str) -> Result<(), String> {
   #[cfg(unix)]
   {
     unix_pinned::write_new_file_strict(path, bytes, label)
@@ -739,5 +1049,70 @@ pub(super) fn write_new_file_strict(path: &Path, bytes: &[u8], label: &str) -> R
   {
     let _ = (path, bytes, label);
     Err("platform does not support pinned file writes".into())
+  }
+}
+
+pub(crate) fn consume_pinned_private_file(
+  path: &Path,
+  #[cfg(unix)] expected_owner_uid: Option<libc::uid_t>,
+  #[cfg(windows)] expected_owner_sid: Option<&str>,
+  max_bytes: u64,
+  label: &str,
+) -> Result<Vec<u8>, String> {
+  #[cfg(unix)]
+  {
+    unix_pinned::consume_pinned_private_file(path, expected_owner_uid, max_bytes, label)
+  }
+  #[cfg(windows)]
+  {
+    windows_pinned::consume_pinned_private_file(path, expected_owner_sid, max_bytes, label)
+  }
+  #[cfg(not(any(unix, windows)))]
+  {
+    let _ = (path, max_bytes, label);
+    Err("platform does not support pinned private file consumption".into())
+  }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PinnedAccessPolicy {
+  Standard,
+  NoGroupWorldWrite,
+  #[allow(dead_code)]
+  Private0600,
+}
+
+pub(crate) fn read_caller_owned_regular_file_bounded(
+  path: &Path,
+  #[cfg(unix)] expected_owner_uid: Option<libc::uid_t>,
+  #[cfg(windows)] expected_owner_sid: Option<&str>,
+  policy: PinnedAccessPolicy,
+  max_bytes: u64,
+  label: &str,
+) -> Result<Vec<u8>, String> {
+  #[cfg(unix)]
+  {
+    unix_pinned::read_caller_owned_regular_file_bounded(
+      path,
+      expected_owner_uid,
+      policy,
+      max_bytes,
+      label,
+    )
+  }
+  #[cfg(windows)]
+  {
+    windows_pinned::read_caller_owned_regular_file_bounded(
+      path,
+      expected_owner_sid,
+      policy,
+      max_bytes,
+      label,
+    )
+  }
+  #[cfg(not(any(unix, windows)))]
+  {
+    let _ = (path, policy, max_bytes, label);
+    Err("platform does not support pinned file reads".into())
   }
 }

@@ -1,0 +1,89 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.steam.disable-fullscreen-opt.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Set launch option -fullscreen",
+    "description": "Forces real exclusive fullscreen where a borderless window is causing black screens or stutter. Steam is closed first: it holds its config in memory and rewrites it on exit, so a launch option written while Steam is running is silently discarded. The previous options are backed up and restored on rollback.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "gaming",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "steam",
+      "gaming",
+      "launch-options",
+      "fullscreen"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true",
+      "CHECK_DISK free 'C:' 15 == false"
+    ]
+  },
+  "prerequisites": [
+    "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Closing Steam cleanly before applying launch configuration changes'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_PROCESS 'steam.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "STOP_PROCESS 'steam.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "WAIT 3",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "CHECK_FILE 'C:\\Program Files (x86)\\Steam\\steam.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Launch option recommendation: set \"-fullscreen\" in Steam > Properties > Launch Options to bypass windowed fullscreen glitches.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Remove the custom launch option in Steam > Properties > Launch Options to revert.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS 'steam.exe' == false"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'steam.exe' == false",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

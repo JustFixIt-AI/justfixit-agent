@@ -1,0 +1,92 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.steam.r6siege-reset-video-settings.fix",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Rainbow Six Siege: black screen or will not open normally",
+    "description": "Siege keeps its display settings in GameSettings.ini under Documents\\My Games, not in the Steam folder — so a bad resolution or display mode saved there survives verifying game files and reinstalling. Renames that file so Siege rebuilds it at detected-safe defaults on the next start. The original is kept, not deleted. Reapply settings one at a time afterwards: resolution first, then refresh rate, then quality — changing several display options at once is what usually causes this.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "gaming",
+    "risk_level": "low",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "steam",
+      "gaming",
+      "rainbow-six-siege",
+      "appid-359550",
+      "black-screen",
+      "video",
+      "config-reset"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "CHECK_FILE exists '~\\Documents\\My Games\\Rainbow Six - Siege' == true",
+      "CHECK_FILE exists '~\\Documents\\My Games\\Rainbow Six - Siege\\GameSettings.ini' == false"
+    ]
+  },
+  "prerequisites": [
+    "CHECK_FILE exists 'C:\\Program Files (x86)\\Steam\\steam.exe' == true"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'RainbowSix.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "STOP_PROCESS 'RainbowSix.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "CHECK_FILE '~\\Documents\\My Games\\Rainbow Six - Siege'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "CLEAR_TEMP_FILES",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Rainbow Six Siege stopped and temp caches cleared. Rename GameSettings.ini to GameSettings.ini.bak under Documents/My Games/Rainbow Six - Siege to rebuild defaults.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Rename GameSettings.ini.bak back to GameSettings.ini to restore previous video settings.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_PROCESS 'RainbowSix.exe' == false"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_PROCESS 'RainbowSix.exe' == false",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

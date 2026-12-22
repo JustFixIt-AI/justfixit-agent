@@ -253,11 +253,21 @@
     if (outcome === "llm_fallback") return "No certified fix found — AI fallback suggested";
     return outcome ?? "Completed";
   }
+
+  const activeProposal = $derived(aiProposal ?? previewResult);
+  const backupRecommendation = $derived(activeProposal?.backup_recommendation ?? null);
+  const malwareRisk = $derived(backupRecommendation?.malware_risk === true);
 </script>
 
 {#snippet backupScopePicker()}
   <fieldset class="df-backup-scope" data-testid="discover-fix-backup-scope">
     <legend class="df-backup-legend">Backup option before fixing</legend>
+    {#if malwareRisk}
+      <div class="df-backup-malware-notice" data-testid="discover-fix-malware-backup-notice">
+        <strong>Malware-safe default:</strong>
+        {backupRecommendation?.reason ?? "We recommend skipping a whole-machine backup so suspected malware or adware is not saved into your restore points."}
+      </div>
+    {/if}
     <div class="df-backup-options">
       {#each BACKUP_SCOPE_OPTIONS as option (option.value)}
         <label class="df-backup-option" class:selected={selectedBackupScope === option.value}>
@@ -270,12 +280,26 @@
             onchange={() => (selectedBackupScope = option.value)}
           />
           <span class="df-backup-body">
-            <span class="df-backup-label">{option.label}</span>
+            <span class="df-backup-label">
+              {option.label}
+              {#if backupRecommendation?.recommended_scope === option.value}
+                <span class="df-backup-rec-pill" data-testid="discover-fix-backup-recommended">Recommended</span>
+              {/if}
+            </span>
             <span class="df-backup-desc">{option.description}</span>
           </span>
         </label>
       {/each}
     </div>
+    {#if malwareRisk && selectedBackupScope !== "skip_malware_safe"}
+      <p class="df-backup-override-warning" data-testid="discover-fix-malware-override-warning">
+        {#if selectedBackupScope === "full_machine"}
+          Warning: creating a whole-machine restore point while malware or adware is present may preserve the infection inside your system backups.
+        {:else}
+          Warning: backing up affected files during a malware or adware cleanup may copy suspected threats into your local undo folder on disk.
+        {/if}
+      </p>
+    {/if}
   </fieldset>
 {/snippet}
 
@@ -725,5 +749,36 @@
     font-size: 11px;
     color: rgba(255, 255, 255, 0.5);
     line-height: 1.4;
+  }
+  .df-backup-malware-notice {
+    font-size: 11px;
+    color: #fbd38d;
+    background: rgba(237, 137, 54, 0.14);
+    border: 1px solid rgba(237, 137, 54, 0.35);
+    border-radius: 8px;
+    padding: 8px 10px;
+    margin: 6px 0;
+    line-height: 1.45;
+  }
+  .df-backup-rec-pill {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    color: #68d391;
+    background: rgba(72, 187, 120, 0.18);
+    border: 1px solid rgba(72, 187, 120, 0.35);
+  }
+  .df-backup-override-warning {
+    font-size: 11px;
+    color: #feb2b2;
+    background: rgba(245, 101, 101, 0.14);
+    border: 1px solid rgba(245, 101, 101, 0.35);
+    border-radius: 8px;
+    padding: 8px 10px;
+    margin: 8px 0 0;
+    line-height: 1.45;
   }
 </style>

@@ -245,6 +245,7 @@ mod tests {
           category: "performance".to_string(),
           fix_package_id: None,
           evidence: vec!["/usr/bin/kernel_task".to_string()],
+          local_details: Vec::new(),
         },
         Issue {
           id: "issue-2".to_string(),
@@ -254,6 +255,7 @@ mod tests {
           category: "malware".to_string(),
           fix_package_id: Some("FIX-MAL-001".to_string()),
           evidence: vec!["/Library/LaunchAgents/com.vsearch.daemon.plist".to_string()],
+          local_details: Vec::new(),
         },
         Issue {
           id: "issue-3".to_string(),
@@ -263,6 +265,7 @@ mod tests {
           category: "browser".to_string(),
           fix_package_id: None,
           evidence: vec![],
+          local_details: Vec::new(),
         },
       ],
       checks_run: vec![

@@ -63,7 +63,8 @@
       if (!painted) {
         Sentry.captureMessage(`blank page after startup transition: ${target}`, "error");
         clearLastPage();
-        if (page !== "dashboard") page = "dashboard";
+        const fallback = kidmode.isKidMode ? "minecraft" : "dashboard";
+        if (page !== fallback) page = fallback;
       }
     }, 1500);
   }
@@ -72,16 +73,35 @@
     "bootstrap"
   );
 
-  const TRAY_SCAN_BLOCKED_PAGES = new Set(["bootstrap", "onboarding", "signin", "age-gate"]);
+  const TRAY_SCAN_BLOCKED_PAGES = new Set([
+    "bootstrap",
+    "onboarding",
+    "signin",
+    "age-gate",
+    "parent-dashboard",
+  ]);
 
   onMount(() => {
     const minTimer = setTimeout(() => { minTimePassed = true; }, MIN_STARTUP_MS);
-    consent.init();
-    auth.init();
-    kidmode.init();
-    permissions.load();
+    // COPPA zero-egress startup: hydrate Kid Mode from Rust FIRST and skip
+    // `auth.init()` / `consent.init()` / `permissions.load()` when Kid Mode is active.
+    void (async () => {
+      await kidmode.init();
+      if (kidmode.isKidMode) {
+        auth.skipForKidMode();
+        consent.loading = false;
+        permissions.loading = false;
+        bootstrap.markReadyForKidMode();
+      } else {
+        void consent.init();
+        void auth.init();
+        void permissions.load();
+      }
+    })();
     const onWindowFocus = () => {
-      permissions.load();
+      if (!kidmode.isKidMode) {
+        permissions.load();
+      }
     };
     window.addEventListener("focus", onWindowFocus);
     lastPageRestored = readLastPage();
@@ -94,6 +114,8 @@
     let unlistenTrayScan: (() => void) | null = null;
     listen("tray:scan-now", () => {
       if (
+        !kidmode.isKidMode &&
+        !kidmode.isParentMode &&
         !TRAY_SCAN_BLOCKED_PAGES.has(page) &&
         diagnosis.state !== "executing" &&
         diagnosis.state !== "diagnosing"
@@ -144,12 +166,18 @@
       page === "bootstrap" &&
       !transitioning &&
       !consent.loading &&
-      !auth.loading
+      !auth.loading &&
+      !kidmode.loading
     ) {
       transitioning = true;
       setTimeout(() => { fadeOut = true; }, 200);
       setTimeout(() => {
-        if (consent.isFirstRun || consent.needsReConsent) {
+        // COPPA / Kid Mode isolation:
+        // Check `kidmode.isKidMode` FIRST so restarting in Kid Mode routes
+        // under-16 children straight to Minecraft Helper (never to SignIn).
+        if (kidmode.isKidMode) {
+          page = "minecraft";
+        } else if (consent.isFirstRun || consent.needsReConsent) {
           page = "onboarding";
         } else if (!auth.isAuthenticated && !auth.skipped) {
           page = "signin";
@@ -188,6 +216,10 @@
   }
 
   function goToDashboard() {
+    if (kidmode.isKidMode) {
+      page = "minecraft";
+      return;
+    }
     page = "dashboard";
   }
 
@@ -228,6 +260,7 @@
       localStorage.setItem("justfixit:ageGateSeen", "true");
     } catch { /* silent */ }
     if (kidmode.isKidMode) {
+      auth.skipForKidMode();
       page = "minecraft";
     } else if (!auth.isAuthenticated && !auth.skipped && !auth.loading) {
       page = "signin";
@@ -237,6 +270,10 @@
   }
 
   function onOnboardingComplete() {
+    if (kidmode.isKidMode) {
+      page = "minecraft";
+      return;
+    }
     if (kidmode.state === "unknown" || kidmode.state === "off") {
       const seen = localStorage.getItem("justfixit:ageGateSeen");
       if (!seen) {
@@ -246,6 +283,17 @@
     }
     if (!auth.isAuthenticated && !auth.skipped && !auth.loading) {
       page = "signin";
+    } else {
+      page = "dashboard";
+    }
+  }
+
+  async function handleParentDashboardBack() {
+    if (kidmode.isParentMode) {
+      await kidmode.lockParentMode();
+    }
+    if (kidmode.isKidMode) {
+      page = "minecraft";
     } else {
       page = "dashboard";
     }
@@ -284,11 +332,14 @@
     </div>
   {:else if page === "parent-dashboard"}
     <div class="page-layer fade-in" data-testid="page-parent-dashboard">
-      <ParentDashboard onBack={goToSettings} />
+      <ParentDashboard onBack={handleParentDashboardBack} />
     </div>
   {:else if page === "minecraft"}
     <div class="page-layer fade-in" data-testid="page-minecraft">
-      <Minecraft onBack={goToDashboard} />
+      <Minecraft
+        onBack={kidmode.isKidMode ? undefined : goToDashboard}
+        onParentDashboard={kidmode.isKidMode ? goToParentDashboard : undefined}
+      />
     </div>
   {:else if page === "discover-fix"}
     <div class="page-layer fade-in" data-testid="page-discover-fix">

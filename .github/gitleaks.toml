@@ -1,11 +1,10 @@
-# Reviewed secret-scanning detection policy (matches upstream scripts/oss-export/gitleaks.toml).
-# Built-in rules remain enabled; line-pinned synthetic test-fixture exceptions live in
-# .github/gitleaks-ignore.
+# Reviewed publication detection policy. Source and ambient scanner settings must
+# not replace these built-in rules. Exceptions live in the hash-bound ignore list.
 [extend]
 useDefault = true
 
-# File SHA-256 hashes in EXPORT_MANIFEST.json can resemble high-entropy tokens.
-# Only the root export manifest is excluded here.
+# Hash values can resemble secrets. Only this root inventory file is excluded;
+# export.py validates its full schema and separately scans all non-digest metadata.
 [[allowlists]]
-description = "Root export manifest SHA-256 file digests"
+description = "Root manifest digests; metadata is scanned separately on stdin"
 paths = ['''^(\./)?EXPORT_MANIFEST\.json$''']

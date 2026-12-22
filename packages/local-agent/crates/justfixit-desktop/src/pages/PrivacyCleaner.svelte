@@ -30,6 +30,13 @@
     counts_by_category: Record<string, number>;
     oldest_expiry: string | null;
   };
+  type VaultEntryMeta = {
+    token: string;
+    category: string;
+    size_bytes: number;
+    quarantined_at: string;
+    expires_at: string;
+  };
 
   const CATEGORY_LABELS: Record<string, string> = {
     browser_history: "Browsing history",
@@ -61,6 +68,8 @@
   let enabledCategories = $state<Record<string, boolean>>({});
   let executionResult = $state<ExecutionResult | null>(null);
   let vaultSummary = $state<VaultSummary | null>(null);
+  let vaultEntries = $state<VaultEntryMeta[]>([]);
+  let restoringTokens = $state<Record<string, boolean>>({});
   let restoreNotice = $state<string | null>(null);
 
   function formatBytes(bytes: number): string {
@@ -69,11 +78,30 @@
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
+  function formatVaultTimestamp(iso: string): string {
+    try {
+      return new Date(iso).toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } catch {
+      return iso;
+    }
+  }
+
   async function refreshVaultSummary() {
     try {
       vaultSummary = await invoke<VaultSummary>("privacy_cleaner_vault_summary");
     } catch {
       vaultSummary = null;
+    }
+    try {
+      const entries = await invoke<VaultEntryMeta[]>("privacy_cleaner_list_vault_entries");
+      vaultEntries = Array.isArray(entries) ? entries : [];
+    } catch {
+      vaultEntries = [];
     }
   }
 
@@ -133,7 +161,11 @@
   }
 
   async function restoreToken(token: string) {
+    // Double-click / concurrent in-flight lock
+    if (restoringTokens[token]) return;
+    restoringTokens = { ...restoringTokens, [token]: true };
     restoreNotice = null;
+    errorMsg = null;
     try {
       await invoke<boolean>("privacy_cleaner_restore", { token });
       if (executionResult) {
@@ -142,12 +174,39 @@
           vault_tokens: executionResult.vault_tokens.filter((t) => t !== token),
         };
       }
+      vaultEntries = vaultEntries.filter((entry) => entry.token !== token);
       restoreNotice = "Restored quarantined item back to its original folder.";
       await refreshVaultSummary();
     } catch (e) {
       errorMsg = typeof e === "string" ? e : String(e);
+    } finally {
+      const next = { ...restoringTokens };
+      delete next[token];
+      restoringTokens = next;
     }
   }
+
+  // Persisted tokens merged with any session-only tokens not yet returned by
+  // `privacy_cleaner_list_vault_entries` (e.g., if a test mocks only execute).
+  const persistedVaultItems = $derived.by(() => {
+    const seen = new Set<string>();
+    const items: Array<{ token: string; category?: string; size_bytes?: number; quarantined_at?: string }> = [];
+    for (const entry of vaultEntries) {
+      if (!seen.has(entry.token)) {
+        seen.add(entry.token);
+        items.push(entry);
+      }
+    }
+    if (executionResult) {
+      for (const tok of executionResult.vault_tokens) {
+        if (!seen.has(tok)) {
+          seen.add(tok);
+          items.push({ token: tok });
+        }
+      }
+    }
+    return items;
+  });
 
   const populatedEntries = $derived(
     proposal
@@ -261,7 +320,14 @@
           {#each executionResult.vault_tokens as tok, i}
             <div class="pc-row">
               <code>{tok.slice(0, 12)}…</code>
-              <button data-testid={`privacy-restore-${i}`} onclick={() => restoreToken(tok)} class="pc-secondary">Restore</button>
+              <button
+                data-testid={`privacy-restore-${i}`}
+                onclick={() => restoreToken(tok)}
+                disabled={Boolean(restoringTokens[tok])}
+                class="pc-secondary"
+              >
+                {restoringTokens[tok] ? "Restoring..." : "Restore"}
+              </button>
             </div>
           {/each}
         </div>
@@ -274,17 +340,35 @@
     </div>
   {/if}
 
-  {#if vaultSummary && vaultSummary.total_items > 0}
+  {#if (vaultSummary && vaultSummary.total_items > 0) || persistedVaultItems.length > 0}
     <div class="pc-card pc-vault-box" data-testid="privacy-vault-summary">
       <h3 class="pc-heading-sm">Encrypted Quarantine Vault (30-day retention)</h3>
-      <p class="pc-meta">{vaultSummary.total_items} item(s) currently stored encrypted.</p>
-      {#if (phase === "choose" || phase === "propose") && executionResult && executionResult.vault_tokens.length > 0}
-        <div class="pc-vault-list">
-          <p class="pc-meta">Session quarantined items (restore by token):</p>
-          {#each executionResult.vault_tokens as tok, i}
+      <p class="pc-meta">
+        {vaultSummary?.total_items ?? persistedVaultItems.length} item(s) currently stored encrypted.
+      </p>
+      {#if phase !== "done" && persistedVaultItems.length > 0}
+        <div class="pc-vault-list" data-testid="privacy-vault-entries">
+          <p class="pc-meta">Persisted quarantined items (counts &amp; opaque tokens only — zero file names):</p>
+          {#each persistedVaultItems as item, i (item.token)}
             <div class="pc-row">
-              <code>{tok.slice(0, 12)}…</code>
-              <button data-testid={`privacy-restore-${i}`} onclick={() => restoreToken(tok)} class="pc-secondary">Restore</button>
+              <div class="pc-vault-item-meta">
+                <code>{item.token.slice(0, 12)}…</code>
+                {#if item.category}
+                  <span class="pc-count">
+                    {CATEGORY_LABELS[item.category] ?? item.category}
+                    {#if typeof item.size_bytes === "number"} · {formatBytes(item.size_bytes)}{/if}
+                    {#if item.quarantined_at} · {formatVaultTimestamp(item.quarantined_at)}{/if}
+                  </span>
+                {/if}
+              </div>
+              <button
+                data-testid={`privacy-vault-restore-${i}`}
+                onclick={() => restoreToken(item.token)}
+                disabled={Boolean(restoringTokens[item.token])}
+                class="pc-secondary"
+              >
+                {restoringTokens[item.token] ? "Restoring..." : "Restore"}
+              </button>
             </div>
           {/each}
         </div>

@@ -1,4 +1,4 @@
-//! Validate all non-Minecraft `.jfx` fixtures under `fixtures/structured/`
+//! Validate all `.jfx` fixtures under `fixtures/structured/`
 //! pass `load_from_bytes` and `preflight` on EVERY declared target platform
 //! (`WindowsTranslator`, `MacosTranslator`, `LinuxTranslator`) — never silently
 //! skipping load errors or non-host platforms.
@@ -13,13 +13,6 @@ use justfixit_jfx::platform::{
 use justfixit_jfx::{load_from_bytes, preflight::preflight};
 use std::fs;
 use std::path::Path;
-
-/// Explicit allowlist of legacy Minecraft-engine DSL packs executed by the
-/// dedicated native Minecraft runtime rather than the standard JFX 1.0 schema.
-fn is_legacy_minecraft_dsl_pack(rel: &str) -> bool {
-  rel.starts_with("experimental/com.minecraft/")
-    || rel.starts_with("community/io.justfixit.gaming/minecraft-")
-}
 
 #[test]
 fn all_existing_fixtures_pass_preflight() {
@@ -39,7 +32,6 @@ fn all_existing_fixtures_pass_preflight() {
   let linux_translator = LinuxTranslator;
 
   let mut total = 0usize;
-  let mut skipped_minecraft = 0usize;
   let mut failed: Vec<(String, Vec<String>)> = Vec::new();
 
   let mut entries: Vec<_> = walkdir::WalkDir::new(&fixtures_dir)
@@ -56,11 +48,6 @@ fn all_existing_fixtures_pass_preflight() {
       .unwrap_or_else(|_| entry.path())
       .to_string_lossy()
       .replace('\\', "/");
-
-    if is_legacy_minecraft_dsl_pack(&rel) {
-      skipped_minecraft += 1;
-      continue;
-    }
 
     let bytes = fs::read(entry.path()).expect("read fixture");
     let pkg = match load_from_bytes(&bytes) {
@@ -130,10 +117,8 @@ fn all_existing_fixtures_pass_preflight() {
   }
 
   assert!(
-    total >= 135,
-    "expected >= 135 non-Minecraft structured fixtures to be preflighted, got {total}"
+    total >= 133,
+    "expected >= 133 structured fixtures to be preflighted, got {total}"
   );
-  eprintln!(
-    "{total} non-Minecraft fixtures passed cross-platform preflight ({skipped_minecraft} Minecraft DSL packs skipped)"
-  );
+  eprintln!("{total} structured fixtures passed cross-platform preflight");
 }

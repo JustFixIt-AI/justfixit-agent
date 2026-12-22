@@ -55,6 +55,9 @@ pub struct RepairLoopConfig {
   /// active `.jfxsig.gz` signature packs. When `None`, resolves
   /// keys from [`crate::cache::resolve_all_trusted_jfx_keys`].
   pub signature_pack_trusted_keys: Option<Vec<String>>,
+  /// Local user opt-in consent metadata read from `<base_dir>/settings.json`
+  /// required when `dry_run == false` for Tier-1 autonomous fixes.
+  pub background_consent: Option<crate::agent::executor::LocalBackgroundConsentState>,
 }
 
 impl Default for RepairLoopConfig {
@@ -71,6 +74,7 @@ impl Default for RepairLoopConfig {
       kill_switch_base_dir: None,
       signature_pack_ring: crate::cache::RolloutRing::Production,
       signature_pack_trusted_keys: None,
+      background_consent: None,
     }
   }
 }

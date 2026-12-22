@@ -194,7 +194,12 @@
       {:else if !permissions.loading && permissions.platform === "macos" && !permissions.fullDiskAccess}
         <div class="priv-notice" data-testid="problem-card-fda-notice">
           <span>Full Disk Access isn't granted yet — recommended so macOS backups and repairs don't hit permission errors.</span>
-          <button type="button" class="priv-link-btn" onclick={() => permissions.openPane("full_disk_access")}>Open Settings</button>
+          <button
+            type="button"
+            data-testid="problem-card-open-fda-settings"
+            class="priv-link-btn"
+            onclick={() => permissions.openPane("full_disk_access")}
+          >Open Settings</button>
         </div>
       {/if}
 

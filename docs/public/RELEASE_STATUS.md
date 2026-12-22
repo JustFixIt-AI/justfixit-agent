@@ -23,7 +23,7 @@ Legal FAQ are published at [legal.justfixit.ai](https://legal.justfixit.ai).
 ## How changes are checked
 
 - **Public CI (active):** fork-safe GitHub Actions workflows run with zero
-  secrets on pull requests and `main` pushes, checking DCO sign-off,
+  secrets on pull requests and `main` pushes, checking
   `cargo test -p justfixit-jfx --locked`,
   `cargo test -p justfixit-agent --locked --lib --no-default-features`,
   Clippy (`-D warnings`), and desktop frontend typecheck/test/build. See

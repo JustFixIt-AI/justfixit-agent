@@ -26,6 +26,18 @@ pub const MAX_READ_TIMEOUT_SECS: u64 = 60;
 pub const MAX_EXEC_TIMEOUT_SECS: u64 = 60 * 60;
 pub const MAX_SHUTDOWN_DRAIN_SECS: u64 = 60;
 
+/// Maximum lifetime (seconds) permitted for a single-use [`ElevatedConsentProof`].
+pub const MAX_ELEVATED_CONSENT_TTL_SECS: i64 = 120;
+
+/// Maximum forward clock skew (seconds) permitted on `issued_at_unix`.
+pub const MAX_ELEVATED_CONSENT_CLOCK_SKEW_SECS: i64 = 15;
+
+/// Maximum byte size accepted when reading a caller-owned consent grant receipt file.
+pub const MAX_CONSENT_GRANT_FILE_BYTES: u64 = 16 * 1024;
+
+/// Bounded capacity of the helper-side single-use nonce replay LRU cache.
+pub const HELPER_REPLAY_CACHE_CAPACITY: usize = 1024;
+
 /// Validated operational limits and timeouts for the privileged helper server
 /// and client.
 ///
@@ -142,6 +154,220 @@ impl HelperRuntimeLimits {
   }
 }
 
+/// Consent provenance carried inside [`ElevatedConsentProof`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ElevatedConsentMode {
+  /// Interactive user approval tied to a fix proposal and SHA-384 consent token digest.
+  InteractiveUserConsent {
+    proposal_id: String,
+    consent_token_sha384: String,
+  },
+  /// Autonomous Tier-1 background auto-fix tied to local user opt-in settings metadata.
+  BackgroundTier1 {
+    policy_version: String,
+    consent_at: String,
+  },
+}
+
+/// Single-use, short-lived, caller- and package-bound consent proof required
+/// for every Phase 1A (`--execute-signed-package`) and Phase 1B (`helper_ipc`)
+/// elevated execution.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ElevatedConsentProof {
+  /// Single-use 128-bit CSPRNG hex or UUID v4 nonce.
+  pub consent_id: String,
+  /// Issuance timestamp (Unix epoch seconds).
+  pub issued_at_unix: i64,
+  /// Expiration timestamp (Unix epoch seconds); bounded to `<= issued_at_unix + 120s`.
+  pub expires_at_unix: i64,
+  /// OS-verified caller identity (`uid:<u32>` on Unix, `sid:<SID>` on Windows).
+  pub caller_id: String,
+  /// Verified target JFX package identifier.
+  pub package_id: String,
+  /// Verified RFC 8785 JCS `sha256:<64-lowercase-hex>` content hash.
+  pub expected_content_hash: String,
+  /// Canonical `SystemBatch` 1-based step indices (`None` for pure-system packages).
+  #[serde(default)]
+  pub step_indices: Option<Vec<usize>>,
+  /// Bound backup scope policy.
+  pub backup_scope: crate::agent::snapshot::BackupScope,
+  /// Interactive or background Tier-1 consent provenance.
+  pub mode: ElevatedConsentMode,
+}
+
+impl ElevatedConsentProof {
+  /// Generate a fresh 128-bit CSPRNG hex nonce (32 lowercase hex characters).
+  pub fn generate_consent_nonce() -> String {
+    use rand::RngCore;
+    use std::fmt::Write as _;
+
+    let mut bytes = [0u8; 16];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+      let _ = write!(out, "{b:02x}");
+    }
+    out
+  }
+
+  /// Compute the lowercase hex SHA-384 digest (96 hex chars) of an interactive consent token.
+  pub fn sha384_hex(token: &str) -> String {
+    use sha2::{Digest, Sha384};
+    use std::fmt::Write as _;
+
+    let digest = Sha384::digest(token.as_bytes());
+    let mut out = String::with_capacity(96);
+    for b in digest {
+      let _ = write!(out, "{b:02x}");
+    }
+    out
+  }
+
+  /// Return `true` iff `nonce` is a non-nil 128-bit hex or UUID string free of
+  /// path separators, traversal sequences, or control characters.
+  pub fn is_valid_consent_nonce(nonce: &str) -> bool {
+    if nonce.len() < 32
+      || nonce.len() > 36
+      || !nonce.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+    {
+      return false;
+    }
+    uuid::Uuid::parse_str(nonce).is_ok_and(|u| !u.is_nil())
+  }
+
+  /// Return `true` iff `raw` is a 96-character lowercase hex SHA-384 digest.
+  pub fn is_valid_sha384_hex(raw: &str) -> bool {
+    raw.len() == 96
+      && raw
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+  }
+
+  /// Mint a short-lived interactive elevated consent proof bound to `caller_id`,
+  /// `package_id`, `expected_content_hash`, `step_indices`, `backup_scope`,
+  /// `proposal_id`, and `consent_token_sha384`.
+  #[allow(clippy::too_many_arguments)]
+  pub fn mint_interactive(
+    caller_id: String,
+    package_id: String,
+    expected_content_hash: String,
+    step_indices: Option<Vec<usize>>,
+    backup_scope: crate::agent::snapshot::BackupScope,
+    proposal_id: String,
+    consent_token_sha384: String,
+  ) -> Self {
+    let now = chrono::Utc::now().timestamp();
+    Self {
+      consent_id: Self::generate_consent_nonce(),
+      issued_at_unix: now,
+      expires_at_unix: now.saturating_add(MAX_ELEVATED_CONSENT_TTL_SECS),
+      caller_id,
+      package_id,
+      expected_content_hash,
+      step_indices,
+      backup_scope,
+      mode: ElevatedConsentMode::InteractiveUserConsent {
+        proposal_id,
+        consent_token_sha384,
+      },
+    }
+  }
+
+  /// Mint a short-lived background Tier-1 elevated consent proof bound to
+  /// local user opt-in settings metadata.
+  pub fn mint_background_tier1(
+    caller_id: String,
+    package_id: String,
+    expected_content_hash: String,
+    step_indices: Option<Vec<usize>>,
+    backup_scope: crate::agent::snapshot::BackupScope,
+    policy_version: String,
+    consent_at: String,
+  ) -> Self {
+    let now = chrono::Utc::now().timestamp();
+    Self {
+      consent_id: Self::generate_consent_nonce(),
+      issued_at_unix: now,
+      expires_at_unix: now.saturating_add(MAX_ELEVATED_CONSENT_TTL_SECS),
+      caller_id,
+      package_id,
+      expected_content_hash,
+      step_indices,
+      backup_scope,
+      mode: ElevatedConsentMode::BackgroundTier1 {
+        policy_version,
+        consent_at,
+      },
+    }
+  }
+
+  /// Validate structural invariants, nonce syntax, short TTL, clock-skew
+  /// bounds, and expiration against `now_unix`.
+  pub fn validate_envelope(&self, now_unix: i64) -> Result<(), String> {
+    if !Self::is_valid_consent_nonce(&self.consent_id) {
+      return Err("invalid or missing consent_id nonce in ElevatedConsentProof".into());
+    }
+    if self.issued_at_unix <= 0 || self.expires_at_unix <= self.issued_at_unix {
+      return Err("invalid consent proof timestamps".into());
+    }
+    let ttl = self.expires_at_unix.saturating_sub(self.issued_at_unix);
+    if ttl > MAX_ELEVATED_CONSENT_TTL_SECS {
+      return Err(format!(
+        "consent proof TTL ({ttl}s) exceeds maximum allowed ({MAX_ELEVATED_CONSENT_TTL_SECS}s)"
+      ));
+    }
+    if self.issued_at_unix > now_unix.saturating_add(MAX_ELEVATED_CONSENT_CLOCK_SKEW_SECS) {
+      return Err("consent proof issued_at_unix exceeds allowed clock skew".into());
+    }
+    if now_unix > self.expires_at_unix {
+      return Err("consent proof has expired".into());
+    }
+    if self.caller_id.trim().is_empty() || self.caller_id.chars().any(char::is_control) {
+      return Err("consent proof caller_id is empty or invalid".into());
+    }
+    if self.package_id.trim().is_empty() || self.package_id.chars().any(char::is_control) {
+      return Err("consent proof package_id is empty or invalid".into());
+    }
+    if !crate::fix::privilege::PrivilegeEscalation::is_valid_sha256_content_hash(
+      &self.expected_content_hash,
+    ) {
+      return Err("consent proof expected_content_hash is malformed".into());
+    }
+    match &self.mode {
+      ElevatedConsentMode::InteractiveUserConsent {
+        proposal_id,
+        consent_token_sha384,
+      } => {
+        if proposal_id.trim().is_empty()
+          || proposal_id.len() > 256
+          || proposal_id.chars().any(char::is_control)
+        {
+          return Err("consent proof proposal_id is empty or invalid".into());
+        }
+        if !Self::is_valid_sha384_hex(consent_token_sha384) {
+          return Err("consent proof consent_token_sha384 must be 96 lowercase hex chars".into());
+        }
+      }
+      ElevatedConsentMode::BackgroundTier1 {
+        policy_version,
+        consent_at,
+      } => {
+        if policy_version.trim().is_empty()
+          || policy_version.len() > 128
+          || policy_version.chars().any(char::is_control)
+        {
+          return Err("consent proof policy_version is empty or invalid".into());
+        }
+        if chrono::DateTime::parse_from_rfc3339(consent_at.trim()).is_err() {
+          return Err("consent proof consent_at must be valid RFC-3339".into());
+        }
+      }
+    }
+    Ok(())
+  }
+}
+
 /// Requests accepted by the signed-package-only privileged helper.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -165,6 +391,8 @@ pub enum HelperRequest {
     /// by older callers (which falls back to `FullMachine`).
     #[serde(default)]
     backup_scope: Option<crate::agent::snapshot::BackupScope>,
+    /// Mandatory single-use, caller- and package-bound consent proof.
+    consent_proof: Box<ElevatedConsentProof>,
   },
   /// Roll back a previously recorded helper-owned undo handle.
   ///
@@ -205,11 +433,15 @@ pub enum HelperResponse {
     version: String,
     elevated: bool,
     platform: String,
-    /// `true` on+ helpers that honor `backup_scope`. Legacy helpers
+    /// `true` on helpers that honor `backup_scope`. Legacy helpers
     /// omit this field, which deserializes to `false` so clients never
     /// downgrade `skip_malware_safe`/`targeted_files` to a legacy helper.
     #[serde(default)]
     supports_backup_scope: bool,
+    /// `true` on helpers that enforce mandatory [`ElevatedConsentProof`] binding
+    /// and single-use replay protection.
+    #[serde(default)]
+    requires_consent_proof: bool,
   },
   /// Signed JFX execution completed; payload carries the resulting outcome.
   Executed { outcome: ExecutionOutcome },
@@ -502,29 +734,41 @@ mod tests {
   }
 
   #[test]
-  fn legacy_health_response_defaults_supports_backup_scope_to_false_and_rejects_bad_scope() {
+  fn legacy_health_response_defaults_capabilities_to_false_and_rejects_bad_scope_or_missing_proof()
+  {
     let legacy_json =
       r#"{"status":"health","version":"0.1.5","elevated":true,"platform":"windows"}"#;
     let parsed: HelperResponse = serde_json::from_str(legacy_json).expect("legacy health parses");
     match parsed {
       HelperResponse::Health {
         supports_backup_scope,
+        requires_consent_proof,
         ..
-      } => assert!(
-        !supports_backup_scope,
-        "legacy helper omitting supports_backup_scope must deserialize as false"
-      ),
+      } => {
+        assert!(
+          !supports_backup_scope,
+          "legacy helper omitting supports_backup_scope must deserialize as false"
+        );
+        assert!(
+          !requires_consent_proof,
+          "legacy helper omitting requires_consent_proof must deserialize as false"
+        );
+      }
       other => panic!("expected Health, got {other:?}"),
     }
 
-    let modern_json = r#"{"status":"health","version":"0.1.5","elevated":true,"platform":"windows","supports_backup_scope":true}"#;
+    let modern_json = r#"{"status":"health","version":"0.1.5","elevated":true,"platform":"windows","supports_backup_scope":true,"requires_consent_proof":true}"#;
     let parsed_modern: HelperResponse =
       serde_json::from_str(modern_json).expect("modern health parses");
     match parsed_modern {
       HelperResponse::Health {
         supports_backup_scope,
+        requires_consent_proof,
         ..
-      } => assert!(supports_backup_scope),
+      } => {
+        assert!(supports_backup_scope);
+        assert!(requires_consent_proof);
+      }
       other => panic!("expected Health, got {other:?}"),
     }
 
@@ -532,6 +776,13 @@ mod tests {
     assert!(
       serde_json::from_str::<HelperRequest>(bad_req).is_err(),
       "unknown backup_scope must fail deserialization fail-closed"
+    );
+
+    let missing_proof_req =
+      r#"{"op":"execute_signed_package","package_json":"{}","expected_content_hash":"sha256:00"}"#;
+    assert!(
+      serde_json::from_str::<HelperRequest>(missing_proof_req).is_err(),
+      "ExecuteSignedPackage without consent_proof must fail deserialization fail-closed"
     );
   }
 }

@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use log::warn;
 use serde_json::Value;
+use tauri::Emitter;
 use tokio::sync::{watch, Mutex};
 
 use crate::bootstrap::{BootstrapManager, BootstrapStatus};
@@ -25,13 +26,38 @@ pub struct BootstrapState {
 
 async fn ensure_agent(state: &AgentState) -> Result<(), String> {
   let mut proc = state.process.lock().await;
-  if !proc.is_running().await {
+  if proc.is_running().await {
+    let (desired_kid, desired_local) = proc.desired_modes();
+    if proc.needs_mode_restart(desired_kid, desired_local) {
+      state.ipc.disconnect().await;
+      proc.restart().await?;
+      state.ipc.connect().await.map_err(|e| format!("{e}"))?;
+    } else if !state.ipc.is_connected().await {
+      state.ipc.connect().await.map_err(|e| format!("{e}"))?;
+    }
+  } else {
     proc.start().await?;
-    state.ipc.connect().await.map_err(|e| format!("{e}"))?;
-  } else if !state.ipc.is_connected().await {
     state.ipc.connect().await.map_err(|e| format!("{e}"))?;
   }
   Ok(())
+}
+
+/// Pure helper deciding which token (if any) may be pushed to `justfixit-agent`
+/// after `get_stored_token_internal` resolves.
+///
+/// Re-checks BOTH `auth_state.current_session_epoch() == start_epoch` AND
+/// `!is_local_only_now` right before `set_auth_token` so a concurrent sign-out
+/// or `local_only=true` toggle can never resurrect a token inside the agent.
+fn resolve_agent_sync_token(
+  fetched: Option<String>,
+  auth_state: &crate::auth::AuthState,
+  start_epoch: u64,
+  is_local_only_now: bool,
+) -> Option<String> {
+  if is_local_only_now || auth_state.current_session_epoch() != start_epoch {
+    return None;
+  }
+  fetched.filter(|t| !t.trim().is_empty())
 }
 
 /// Forward the signed-in user's Firebase ID token strictly Rust-to-Rust over
@@ -42,23 +68,39 @@ async fn ensure_agent(state: &AgentState) -> Result<(), String> {
 /// Ignores `-32601` (method not found) on older agent binaries. When the user
 /// is signed out (`token: None`), fails closed if clearing the agent's cached
 /// token fails so a stale token cannot be reused across sessions.
-pub(crate) async fn sync_auth_token_to_agent(state: &AgentState) -> Result<(), String> {
-  sync_auth_token_to_agent_with_local_only(state, crate::settings::is_local_only_active()).await
+pub(crate) async fn sync_auth_token_to_agent(
+  state: &AgentState,
+  auth_state: &crate::auth::AuthState,
+) -> Result<(), String> {
+  sync_auth_token_to_agent_with_local_only(
+    state,
+    auth_state,
+    crate::settings::is_local_only_active(),
+  )
+  .await
 }
 
 pub(crate) async fn sync_auth_token_to_agent_with_local_only(
   state: &AgentState,
+  auth_state: &crate::auth::AuthState,
   local_only: bool,
 ) -> Result<(), String> {
-  let token = if local_only {
+  let start_epoch = auth_state.current_session_epoch();
+  let fetched = if local_only {
     log::info!("[ipc] local-only mode enabled — skipping cloud auth token sync to agent");
     None
   } else {
-    match crate::auth::get_stored_token_internal().await {
+    match crate::auth::get_stored_token_internal(auth_state).await {
       Ok(Some(t)) if !t.id_token.trim().is_empty() => Some(t.id_token),
       _ => None,
     }
   };
+  let token = resolve_agent_sync_token(
+    fetched,
+    auth_state,
+    start_epoch,
+    local_only || crate::settings::is_local_only_active(),
+  );
   let is_clearing = token.is_none();
   let payload = serde_json::json!({ "token": token });
   if let Err(e) = state.ipc.call("set_auth_token", Some(payload)).await {
@@ -198,6 +240,7 @@ pub async fn get_manifest(state: tauri::State<'_, BootstrapState>) -> Result<Man
 #[tauri::command]
 pub async fn propose_fix(
   state: tauri::State<'_, AgentState>,
+  auth_state: tauri::State<'_, crate::auth::AuthState>,
   problem_id: String,
   title: String,
   description: String,
@@ -206,7 +249,7 @@ pub async fn propose_fix(
   fix_package_id: Option<String>,
 ) -> Result<Value, String> {
   ensure_agent(&state).await?;
-  sync_auth_token_to_agent(&state).await?;
+  sync_auth_token_to_agent(&state, &auth_state).await?;
   let issue = IssueParams {
     problem_id,
     title,
@@ -383,19 +426,100 @@ pub async fn minecraft_detect_instances(
     .map_err(|e| format!("{e}"))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MinecraftScanMode {
+  /// Full scan returning all fixable and diagnostic Minecraft issues.
+  Full,
+  /// Crash, Java, memory, config, and world issues (excludes mod-only issues).
+  Problems,
+  /// Mod conflicts, missing dependencies, loader, mixin, and version issues.
+  Mods,
+}
+
+fn is_minecraft_mod_problem(problem: &Value) -> bool {
+  let category = problem
+    .get("category")
+    .and_then(|v| v.as_str())
+    .unwrap_or_default()
+    .to_ascii_lowercase();
+  if matches!(
+    category.as_str(),
+    "loader_mismatch"
+      | "missing_dependency"
+      | "mod_conflict"
+      | "mixin_conflict"
+      | "version_incompatibility"
+      | "duplicate_mods"
+      | "mods"
+  ) {
+    return true;
+  }
+  problem
+    .get("affected_mods")
+    .and_then(|v| v.as_array())
+    .is_some_and(|arr| !arr.is_empty())
+}
+
+fn filter_minecraft_scan_response(mut resp: Value, mode: MinecraftScanMode) -> Value {
+  let mode_str = match mode {
+    MinecraftScanMode::Full => "full",
+    MinecraftScanMode::Problems => "problems",
+    MinecraftScanMode::Mods => "mods",
+  };
+  let target = if resp.get("result").and_then(|v| v.as_object()).is_some() {
+    resp.get_mut("result")
+  } else {
+    Some(&mut resp)
+  };
+  if let Some(obj) = target.and_then(|v| v.as_object_mut()) {
+    if let Some(problems) = obj.get_mut("problems").and_then(|v| v.as_array_mut()) {
+      match mode {
+        MinecraftScanMode::Full => {}
+        MinecraftScanMode::Problems => {
+          problems.retain(|p| !is_minecraft_mod_problem(p));
+        }
+        MinecraftScanMode::Mods => {
+          problems.retain(is_minecraft_mod_problem);
+        }
+      }
+      let total = problems.len();
+      obj.insert("issues_total".to_string(), Value::from(total));
+    }
+    obj.insert("scan_mode".to_string(), Value::String(mode_str.to_string()));
+  }
+  resp
+}
+
+fn build_minecraft_apply_fix_params(
+  consent_token: &str,
+  problem_id: &str,
+) -> Result<Value, String> {
+  let trimmed_id = problem_id.trim();
+  if trimmed_id.is_empty() {
+    return Err("problem_id is required to apply a Minecraft fix".to_string());
+  }
+  let trimmed_token = consent_token.trim();
+  if trimmed_token.is_empty() {
+    return Err("consent_token is required to apply a Minecraft fix".to_string());
+  }
+  Ok(serde_json::json!({
+    "consent_token": trimmed_token,
+    "problem_id": trimmed_id,
+  }))
+}
+
 #[tauri::command]
 pub async fn minecraft_scan(state: tauri::State<'_, AgentState>) -> Result<Value, String> {
   ensure_agent(&state).await?;
-  // RC audit P0-1 (scanner-side). The generic agent scanner has no
-  // ScanCategory::Minecraft arm; the previous "scan" IPC call fell through
-  // to ScanCategory::All. The new "minecraft_scan_issues" IPC delegates
-  // to MinecraftDiagnostics::diagnose and returns issues in the UI's
-  // expected problem-list shape.
-  state
+  let resp = state
     .ipc
     .call("minecraft_scan_issues", None)
     .await
-    .map_err(|e| format!("{e}"))
+    .map_err(|e| format!("{e}"))?;
+  Ok(filter_minecraft_scan_response(
+    resp,
+    MinecraftScanMode::Full,
+  ))
 }
 
 #[tauri::command]
@@ -403,24 +527,29 @@ pub async fn minecraft_check_problems(
   state: tauri::State<'_, AgentState>,
 ) -> Result<Value, String> {
   ensure_agent(&state).await?;
-  state
+  let resp = state
     .ipc
     .call("minecraft_scan_issues", None)
     .await
-    .map_err(|e| format!("{e}"))
+    .map_err(|e| format!("{e}"))?;
+  Ok(filter_minecraft_scan_response(
+    resp,
+    MinecraftScanMode::Problems,
+  ))
 }
 
 #[tauri::command]
 pub async fn minecraft_check_mods(state: tauri::State<'_, AgentState>) -> Result<Value, String> {
   ensure_agent(&state).await?;
-  // The full minecraft scan covers mod issues (LoaderMismatch, MissingDep,
-  // VersionIncompatibility, ModConflict); no separate "mods-only" path
-  // needed for RC. The UI filters / labels appropriately on its side.
-  state
+  let resp = state
     .ipc
     .call("minecraft_scan_issues", None)
     .await
-    .map_err(|e| format!("{e}"))
+    .map_err(|e| format!("{e}"))?;
+  Ok(filter_minecraft_scan_response(
+    resp,
+    MinecraftScanMode::Mods,
+  ))
 }
 
 // SEC-CRIT-1: generate_minecraft_consent_token is removed. The Tauri command
@@ -433,14 +562,13 @@ pub async fn minecraft_check_mods(state: tauri::State<'_, AgentState>) -> Result
 #[tauri::command]
 pub async fn minecraft_fix(
   state: tauri::State<'_, AgentState>,
-  // problem_id is kept in the UI contract for backward-compat with existing
-  // Minecraft.svelte "Fix It" buttons — the new safe path runs a fresh
-  // diagnose of the whole instance and fixes everything it finds, so the
-  // specific problem_id is informational only. RC audit P0-1.
   problem_id: String,
 ) -> Result<Value, String> {
+  let trimmed_problem_id = problem_id.trim();
+  if trimmed_problem_id.is_empty() {
+    return Err("problem_id is required to apply a Minecraft fix".to_string());
+  }
   ensure_agent(&state).await?;
-  let _ = problem_id; // logged for traceability via the IPC method's tracing spans
 
   // SEC-CRIT-1: two-step consent gate.
   //
@@ -448,10 +576,10 @@ pub async fn minecraft_fix(
   // token server-side and store it in AI_CONSENT_TOKENS. The token is
   // returned here and never generated locally (no clock fallback possible).
   //
-  // Step 2: pass the returned token to `minecraft_apply_fix`. The handler
-  // looks up + CONSUMES the STORED token and compares it (constant-time)
-  // against the caller-supplied value. Because expected comes from server
-  // state, a forged or replayed token is always refused.
+  // Step 2: pass the returned token AND the consented `problem_id` to
+  // `minecraft_apply_fix`. The agent consumes
+  // the token, verifies `problem_id` exists in the fresh diagnosis (failing
+  // closed if unknown), and repairs ONLY that consented issue.
   let mint_resp = state
     .ipc
     .call("request_minecraft_consent", None)
@@ -464,21 +592,11 @@ pub async fn minecraft_fix(
     .ok_or_else(|| "agent returned no consent_token from request_minecraft_consent".to_string())?
     .to_string();
 
-  // Route through the safe handler (commit 67a46019 + 29-05-PLAN.md):
-  //  - kill-switch check + server-side consent-token gate (SEC-CRIT-1, T-29-13, T-29-14)
-  //  - resolves Minecraft instance (auto-detect first if not provided)
-  //  - re-scans via MinecraftDiagnostics
-  //  - creates mandatory pre-flight APFS snapshot (abort on failure, T-29-15)
-  //  - applies JFX packages with Ed25519 signature verification (P0-2)
-  //    and per-op privilege escalation (P0-3)
-  //  - auto-rolls back snapshot on fix failure (T-29-15)
-  //  - returns RepairOutcome + snapshot id + rolled_back flag
+  let params = build_minecraft_apply_fix_params(&consent_token, trimmed_problem_id)?;
+
   state
     .ipc
-    .call(
-      "minecraft_apply_fix",
-      Some(serde_json::json!({ "consent_token": consent_token })),
-    )
+    .call("minecraft_apply_fix", Some(params))
     .await
     .map_err(|e| format!("{e}"))
 }
@@ -552,6 +670,7 @@ fn build_discover_and_fix_params(
 #[tauri::command]
 pub async fn discover_and_fix(
   state: tauri::State<'_, AgentState>,
+  auth_state: tauri::State<'_, crate::auth::AuthState>,
   problem_id: String,
   symptoms: Vec<String>,
   platform: Option<String>,
@@ -562,7 +681,7 @@ pub async fn discover_and_fix(
   fix_package_id: Option<String>,
 ) -> Result<Value, String> {
   ensure_agent(&state).await?;
-  sync_auth_token_to_agent(&state).await?;
+  sync_auth_token_to_agent(&state, &auth_state).await?;
 
   // Step 1: mint a server-side consent token keyed to this problem_id.
   let mint_resp = state
@@ -680,6 +799,71 @@ pub async fn refresh_catalog() -> Result<String, String> {
   }
 }
 
+/// Real stage-progress event payload emitted on `"fix:progress"` during
+/// `approve_and_execute_fix`. Never fabricates step counts before the agent
+/// completes or reports granular progress.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct FixProgressPayload {
+  pub problem_id: String,
+  pub stage: &'static str,
+  pub label: String,
+  pub step_current: Option<usize>,
+  pub step_total: Option<usize>,
+}
+
+impl FixProgressPayload {
+  pub(crate) fn running(problem_id: &str) -> Self {
+    Self {
+      problem_id: problem_id.to_string(),
+      stage: "running",
+      label: "Applying approved fix and verifying...".to_string(),
+      step_current: None,
+      step_total: None,
+    }
+  }
+
+  pub(crate) fn from_execution_response(problem_id: &str, response: &Value) -> Self {
+    let body = response
+      .get("result")
+      .filter(|v| v.is_object())
+      .unwrap_or(response);
+    let success = body
+      .get("success")
+      .and_then(Value::as_bool)
+      .unwrap_or(false);
+    let step_current = body
+      .get("steps_completed")
+      .and_then(Value::as_u64)
+      .and_then(|n| usize::try_from(n).ok());
+    let step_total = body
+      .get("steps_total")
+      .and_then(Value::as_u64)
+      .and_then(|n| usize::try_from(n).ok())
+      .filter(|&n| n > 0);
+    Self {
+      problem_id: problem_id.to_string(),
+      stage: if success { "completed" } else { "failed" },
+      label: if success {
+        "Fix execution completed.".to_string()
+      } else {
+        "Fix execution did not complete.".to_string()
+      },
+      step_current: step_total.and_then(|total| step_current.map(|cur| cur.min(total))),
+      step_total,
+    }
+  }
+
+  pub(crate) fn failed(problem_id: &str) -> Self {
+    Self {
+      problem_id: problem_id.to_string(),
+      stage: "failed",
+      label: "Fix execution failed.".to_string(),
+      step_current: None,
+      step_total: None,
+    }
+  }
+}
+
 /// Execute an approved AI-generated fix after user consent.
 ///
 /// Takes the problem ID, a consent token (generated when the user clicks
@@ -689,6 +873,7 @@ pub async fn refresh_catalog() -> Result<String, String> {
 /// for security/malware cleanups).
 #[tauri::command]
 pub async fn approve_and_execute_fix(
+  app: tauri::AppHandle,
   state: tauri::State<'_, AgentState>,
   problem_id: String,
   consent_token: String,
@@ -701,24 +886,36 @@ pub async fn approve_and_execute_fix(
 ) -> Result<Value, String> {
   ensure_agent(&state).await?;
   let issue = IssueParams {
-    problem_id,
+    problem_id: problem_id.clone(),
     title,
     description,
     category,
     evidence,
     fix_package_id,
   };
-  state
+  // Best-effort real lifecycle milestone; execution proceeds even if no UI listener is attached.
+  let _ = app.emit("fix:progress", FixProgressPayload::running(&problem_id));
+  match state
     .ipc
     .call(
       "approve_and_execute_fix",
       Some(issue.approve(&consent_token, backup_scope.as_deref())),
     )
     .await
-    .map_err(|e| {
+  {
+    Ok(val) => {
+      let _ = app.emit(
+        "fix:progress",
+        FixProgressPayload::from_execution_response(&problem_id, &val),
+      );
+      Ok(val)
+    }
+    Err(e) => {
+      let _ = app.emit("fix:progress", FixProgressPayload::failed(&problem_id));
       warn!("[ipc] approve_and_execute_fix failed: {e}");
-      format!("{e}")
-    })
+      Err(format!("{e}"))
+    }
+  }
 }
 
 #[cfg(test)]
@@ -932,7 +1129,8 @@ mod tests {
     };
     state.ipc.connect().await.expect("connect fake agent");
 
-    sync_auth_token_to_agent_with_local_only(&state, true)
+    let auth_state = crate::auth::AuthState::new();
+    sync_auth_token_to_agent_with_local_only(&state, &auth_state, true)
       .await
       .expect("clearing token in local_only mode must succeed");
 
@@ -945,6 +1143,123 @@ mod tests {
       calls[0].1
     );
 
+    // Pure race guard: stale epoch or newly activated local_only MUST drop the
+    // fetched token before pushing to `set_auth_token`.
+    let e0 = auth_state.current_session_epoch();
+    assert_eq!(
+      resolve_agent_sync_token(Some("tok-live".to_string()), &auth_state, e0, false),
+      Some("tok-live".to_string())
+    );
+    assert_eq!(
+      resolve_agent_sync_token(Some("tok-live".to_string()), &auth_state, e0, true),
+      None,
+      "local_only becoming active must drop fetched token before set_auth_token"
+    );
+    auth_state.bump_session_epoch();
+    assert_eq!(
+      resolve_agent_sync_token(Some("tok-live".to_string()), &auth_state, e0, false),
+      None,
+      "sign-out epoch bump must drop fetched token before set_auth_token"
+    );
+
     server.abort();
+  }
+
+  #[test]
+  fn minecraft_scan_modes_differentiate_problems_mods_and_full_and_require_problem_id() {
+    let raw = serde_json::json!({
+      "problems": [
+        { "id": "minecraft-out_of_memory-0", "category": "out_of_memory", "affected_mods": [] },
+        { "id": "minecraft-missing_dependency-1", "category": "missing_dependency", "affected_mods": ["sodium"] },
+        { "id": "minecraft-java_version-2", "category": "java_version", "affected_mods": [] },
+        { "id": "minecraft-mod_conflict-3", "category": "mod_conflict", "affected_mods": ["iris", "optifine"] }
+      ],
+      "issues_total": 4
+    });
+
+    let full = filter_minecraft_scan_response(raw.clone(), MinecraftScanMode::Full);
+    assert_eq!(full["scan_mode"], "full");
+    assert_eq!(full["problems"].as_array().unwrap().len(), 4);
+
+    let problems_only = filter_minecraft_scan_response(raw.clone(), MinecraftScanMode::Problems);
+    assert_eq!(problems_only["scan_mode"], "problems");
+    assert_eq!(problems_only["issues_total"], 2);
+    let prob_ids: Vec<&str> = problems_only["problems"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|p| p["id"].as_str().unwrap())
+      .collect();
+    assert_eq!(
+      prob_ids,
+      vec!["minecraft-out_of_memory-0", "minecraft-java_version-2"]
+    );
+
+    let mods_only = filter_minecraft_scan_response(raw, MinecraftScanMode::Mods);
+    assert_eq!(mods_only["scan_mode"], "mods");
+    assert_eq!(mods_only["issues_total"], 2);
+    let mod_ids: Vec<&str> = mods_only["problems"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|p| p["id"].as_str().unwrap())
+      .collect();
+    assert_eq!(
+      mod_ids,
+      vec!["minecraft-missing_dependency-1", "minecraft-mod_conflict-3"]
+    );
+
+    assert!(
+      build_minecraft_apply_fix_params("tok-1", "").is_err(),
+      "empty problem_id must fail closed"
+    );
+    assert!(
+      build_minecraft_apply_fix_params("tok-1", "   ").is_err(),
+      "whitespace problem_id must fail closed"
+    );
+    let params = build_minecraft_apply_fix_params("tok-1", "minecraft-out_of_memory-0")
+      .expect("valid params must serialize");
+    assert_eq!(params["consent_token"], "tok-1");
+    assert_eq!(params["problem_id"], "minecraft-out_of_memory-0");
+  }
+
+  #[test]
+  fn fix_progress_payload_never_fabricates_in_flight_steps() {
+    let running = FixProgressPayload::running("p-1");
+    assert_eq!(running.problem_id, "p-1");
+    assert_eq!(running.stage, "running");
+    assert_eq!(running.step_current, None);
+    assert_eq!(running.step_total, None);
+
+    let done = FixProgressPayload::from_execution_response(
+      "p-1",
+      &serde_json::json!({
+        "success": true,
+        "steps_completed": 2,
+        "steps_total": 2,
+      }),
+    );
+    assert_eq!(done.stage, "completed");
+    assert_eq!(done.step_current, Some(2));
+    assert_eq!(done.step_total, Some(2));
+
+    let wrapped_fail = FixProgressPayload::from_execution_response(
+      "p-2",
+      &serde_json::json!({
+        "result": {
+          "success": false,
+          "steps_completed": 1,
+          "steps_total": 3,
+        }
+      }),
+    );
+    assert_eq!(wrapped_fail.stage, "failed");
+    assert_eq!(wrapped_fail.step_current, Some(1));
+    assert_eq!(wrapped_fail.step_total, Some(3));
+
+    let failed = FixProgressPayload::failed("p-3");
+    assert_eq!(failed.stage, "failed");
+    assert_eq!(failed.step_current, None);
+    assert_eq!(failed.step_total, None);
   }
 }

@@ -28,7 +28,8 @@ What was verified on which platform is recorded in
   workspace MSRV is unverified).
 - **Node.js & pnpm (for `justfixit-desktop` only):** **Node 22–26** and
   standalone **`pnpm` 10** (`npm install -g pnpm@10`). Corepack was removed in
-  Node 25+; standalone `pnpm` honors `packageManager` automatically.
+  Node 25+. The desktop `package.json` does not pin a `packageManager`, so
+  install pnpm 10 yourself (public CI uses `pnpm@10.34.5`).
 - **Native libraries:** C/C++ compiler, CMake, `protoc`, `libclang` (plus
   OpenSSL 3 headers on macOS when building with `local-ml` / `llama.cpp`,
   WebKitGTK 4.1 on Linux, or WebView2 on Windows).
@@ -121,8 +122,10 @@ cargo run -p justfixit-jfx --bin jfx-validate --locked -- \
 
 ## 4. Build and test the unsigned desktop app
 
+From `packages/local-agent` (where step 2 left you):
+
 ```sh
-cd packages/local-agent/crates/justfixit-desktop
+cd crates/justfixit-desktop
 pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm test

@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { kidmode } from "$lib/stores/kidmode.svelte";
 
-  let { onBack }: { onBack: () => void } = $props();
+  let { onBack, onParentDashboard }: { onBack?: () => void; onParentDashboard?: () => void } = $props();
 
   type McState = "home" | "scanning" | "results" | "fixing" | "done" | "error";
 
@@ -19,6 +20,17 @@
   let undoing = $state(false);
   let undone = $state(false);
   let undoError = $state("");
+  let resultsHeading = $state("Here's what we found");
+
+  // Monotonic async guard: prevents stale scan,
+  // fix, or undo completions from mutating UI state after reset/navigation.
+  let requestSeq = 0;
+  let disposed = false;
+
+  onDestroy(() => {
+    disposed = true;
+    requestSeq += 1;
+  });
 
   // The shell bounds every agent call (0.1.3); a timeout comes back as an
   // error whose text starts with "timed out". Say so plainly instead of
@@ -32,75 +44,127 @@
   onMount(async () => {
     try {
       const resp = await invoke("minecraft_detect_instances");
+      if (disposed) return;
       const data = resp as any;
       instances = data?.result ?? data ?? [];
     } catch {
-      instances = [];
+      if (!disposed) {
+        instances = [];
+      }
     }
   });
 
+  function handleHeaderBack() {
+    // COPPA isolation: never dump a Kid Mode
+    // child onto the full Dashboard.
+    if (kidmode.isKidMode) return;
+    requestSeq += 1;
+    onBack?.();
+  }
+
   async function handleFixMinecraft() {
+    const seq = ++requestSeq;
     state = "scanning";
-    scanProgress = "Looking at your Minecraft...";
+    resultsHeading = "Full Minecraft scan — choose an issue to fix";
+    scanProgress = "Scanning your entire Minecraft installation...";
     try {
       const resp = await invoke("minecraft_scan") as any;
+      if (disposed || seq !== requestSeq) return;
       const result = resp?.result ?? resp;
-      problems = result?.problems ?? [];
+      const rawProblems = result?.problems ?? [];
+      kidmode.recordKidActivity(
+        rawProblems.length > 0
+          ? `Minecraft full scan (${rawProblems.length} issue${rawProblems.length === 1 ? "" : "s"} found)`
+          : "Minecraft full scan (no issues found)",
+        true,
+      );
+      problems = rawProblems;
       if (problems.length === 0) {
         problems = [{ id: "healthy", title: "Your Minecraft looks great!", description: "We checked everything and it all looks good.", severity: 0, category: "ok" }];
       }
       state = "results";
     } catch (e) {
+      if (disposed || seq !== requestSeq) return;
+      kidmode.recordKidActivity("Minecraft full scan", false);
       errorMsg = isTimeout(e) ? SCAN_TIMEOUT_MSG : "We had trouble checking your Minecraft. Try closing Minecraft and trying again.";
       state = "error";
     }
   }
 
   async function handleCheckProblems() {
+    const seq = ++requestSeq;
     state = "scanning";
-    scanProgress = "Checking for problems...";
+    resultsHeading = "Crash, Java & memory checks";
+    scanProgress = "Checking crashes, Java, and memory settings...";
     try {
       const resp = await invoke("minecraft_check_problems") as any;
+      if (disposed || seq !== requestSeq) return;
       const result = resp?.result ?? resp;
-      problems = result?.problems ?? [];
+      const rawProblems = result?.problems ?? [];
+      kidmode.recordKidActivity(
+        rawProblems.length > 0
+          ? `Minecraft problem check (${rawProblems.length} issue${rawProblems.length === 1 ? "" : "s"} found)`
+          : "Minecraft problem check (no issues found)",
+        true,
+      );
+      problems = rawProblems;
       if (problems.length === 0) {
-        problems = [{ id: "healthy", title: "No problems found!", description: "Everything looks good. Your game should run fine.", severity: 0, category: "ok" }];
+        problems = [{ id: "healthy", title: "No crash or Java problems found!", description: "Everything looks good. Your game should run fine.", severity: 0, category: "ok" }];
       }
       state = "results";
     } catch (e) {
+      if (disposed || seq !== requestSeq) return;
+      kidmode.recordKidActivity("Minecraft problem check", false);
       errorMsg = isTimeout(e) ? SCAN_TIMEOUT_MSG : "Something went wrong while checking. Try again in a minute.";
       state = "error";
     }
   }
 
   async function handleUpdateMods() {
+    const seq = ++requestSeq;
     state = "scanning";
-    scanProgress = "Checking your mods...";
+    resultsHeading = "Mod & loader compatibility checks";
+    scanProgress = "Checking your mods and dependencies...";
     try {
       const resp = await invoke("minecraft_check_mods") as any;
+      if (disposed || seq !== requestSeq) return;
       const result = resp?.result ?? resp;
-      problems = result?.problems ?? [];
+      const rawProblems = result?.problems ?? [];
+      kidmode.recordKidActivity(
+        rawProblems.length > 0
+          ? `Minecraft mod check (${rawProblems.length} mod issue${rawProblems.length === 1 ? "" : "s"} found)`
+          : "Minecraft mod check (all mods compatible)",
+        true,
+      );
+      problems = rawProblems;
       if (problems.length === 0) {
-        problems = [{ id: "mods-ok", title: "All your mods are up to date!", description: "Nothing to update right now.", severity: 0, category: "ok" }];
+        problems = [{ id: "mods-ok", title: "All your mods look compatible!", description: "No mod conflicts or missing dependencies detected right now.", severity: 0, category: "ok" }];
       }
       state = "results";
     } catch (e) {
+      if (disposed || seq !== requestSeq) return;
+      kidmode.recordKidActivity("Minecraft mod check", false);
       errorMsg = isTimeout(e) ? SCAN_TIMEOUT_MSG : "We couldn't check your mods right now. Make sure Minecraft isn't running.";
       state = "error";
     }
   }
 
-  async function handleFixProblem(problemId: string) {
+  async function handleFixProblem(problemId: string, problemTitle?: string) {
+    const seq = ++requestSeq;
     state = "fixing";
-    fixProgress = "Fixing the problem...";
+    fixProgress = "Fixing the selected problem...";
     lastSnapshotName = null;
     lastChangedPaths = [];
     undone = false;
     undoError = "";
+    const activityLabel = problemTitle
+      ? `Minecraft fix: ${friendlyProblem(problemTitle)}`
+      : "Minecraft fix";
     try {
       // The Tauri `minecraft_fix` command generates a session-scoped consent
-      // token internally (T-29-13) — the frontend does not supply it.
+      // token internally (T-29-13) and scopes the repair strictly to `problemId`.
       const resp = await invoke("minecraft_fix", { problemId }) as any;
+      if (disposed || seq !== requestSeq) return;
       const result = resp?.result ?? resp ?? {};
       const status = typeof result?.status === "string" ? result.status : "";
       lastSnapshotName = typeof result?.snapshot_name === "string" && result.snapshot_name.trim()
@@ -109,30 +173,38 @@
       lastChangedPaths = Array.isArray(result?.changed_paths) ? result.changed_paths : [];
 
       if (status === "success") {
+        kidmode.recordKidActivity(activityLabel, true);
         fixProgress = "All done!";
         doneTitle = "All fixed!";
         doneSub = "Try launching Minecraft again. It should work now.";
         state = "done";
       } else if (status === "no_issues") {
+        kidmode.recordKidActivity(activityLabel, true);
         doneTitle = "No issues to fix";
         doneSub = "We checked your Minecraft installation and found nothing broken.";
         state = "done";
       } else if (status === "rolled_back") {
+        kidmode.recordKidActivity(activityLabel, false);
         lastSnapshotName = null;
         lastChangedPaths = [];
         errorMsg = "The fix didn't finish, so we automatically restored your Minecraft backup. Nothing was changed.";
         state = "error";
       } else if (status === "partial_failure") {
+        kidmode.recordKidActivity(activityLabel, false);
         errorMsg = "Only part of the fix succeeded. You can undo the changes to restore your backup.";
         state = "error";
       } else if (status === "nothing_fixed") {
+        kidmode.recordKidActivity(activityLabel, false);
         errorMsg = "We found issues but couldn't repair them automatically. Nothing was changed.";
         state = "error";
       } else {
+        kidmode.recordKidActivity(activityLabel, false);
         errorMsg = "We couldn't confirm that the fix succeeded. Check History or undo if needed.";
         state = "error";
       }
     } catch (e) {
+      if (disposed || seq !== requestSeq) return;
+      kidmode.recordKidActivity(activityLabel, false);
       errorMsg = isTimeout(e)
         ? "The fix is taking longer than expected and may still finish. Check History before trying again."
         : "We couldn't fix that one. Don't worry, nothing was changed.";
@@ -142,6 +214,7 @@
 
   async function handleUndo() {
     if (!lastSnapshotName || undoing) return;
+    const seq = ++requestSeq;
     undoing = true;
     undoError = "";
     try {
@@ -149,6 +222,7 @@
         snapshotName: lastSnapshotName,
         changedPaths: lastChangedPaths,
       }) as any;
+      if (disposed || seq !== requestSeq) return;
       const result = resp?.result ?? resp ?? {};
       if (result?.success) {
         undone = true;
@@ -156,13 +230,17 @@
         undoError = typeof result?.message === "string" ? result.message : "Could not restore backup.";
       }
     } catch (e) {
+      if (disposed || seq !== requestSeq) return;
       undoError = String((e as any)?.message ?? e);
     } finally {
-      undoing = false;
+      if (!disposed && seq === requestSeq) {
+        undoing = false;
+      }
     }
   }
 
   function reset() {
+    requestSeq += 1;
     state = "home";
     problems = [];
     errorMsg = "";
@@ -211,16 +289,23 @@
 
   <!-- Header -->
   <div class="mc-header">
-    <button data-testid="minecraft-go-back" onclick={onBack} class="mc-back" aria-label="Go back">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M19 12H5M12 19l-7-7 7-7"/>
-      </svg>
-    </button>
+    {#if !kidmode.isKidMode && onBack}
+      <button data-testid="minecraft-go-back" onclick={handleHeaderBack} class="mc-back" aria-label="Go back">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M19 12H5M12 19l-7-7 7-7"/>
+        </svg>
+      </button>
+    {/if}
     <div class="mc-title">
       <span class="mc-icon">&#9874;</span>
       Minecraft Helper
     </div>
     <div class="mc-spacer"></div>
+    {#if kidmode.isKidMode && onParentDashboard}
+      <button data-testid="minecraft-parent-controls" onclick={onParentDashboard} class="mc-parent-btn">
+        Parent Controls
+      </button>
+    {/if}
   </div>
 
   {#if state === "home"}
@@ -246,7 +331,7 @@
           </div>
           <div class="mc-btn-text">
             <span class="mc-btn-label">Fix My Minecraft</span>
-            <span class="mc-btn-desc">Scan and fix everything automatically</span>
+            <span class="mc-btn-desc">Run a full scan and choose which issues to repair</span>
           </div>
         </button>
 
@@ -258,7 +343,7 @@
           </div>
           <div class="mc-btn-text">
             <span class="mc-btn-label">Check for Problems</span>
-            <span class="mc-btn-desc">See what might be wrong before fixing</span>
+            <span class="mc-btn-desc">Check crashes, Java version, and memory settings</span>
           </div>
         </button>
 
@@ -270,7 +355,7 @@
           </div>
           <div class="mc-btn-text">
             <span class="mc-btn-label">Update Mods</span>
-            <span class="mc-btn-desc">Check if your mods need updating</span>
+            <span class="mc-btn-desc">Check mod conflicts, loaders, and missing dependencies</span>
           </div>
         </button>
       </div>
@@ -290,9 +375,9 @@
 
   {:else if state === "results"}
     <div class="mc-results">
-      <h2 class="mc-results-title">Here's what we found</h2>
+      <h2 class="mc-results-title">{resultsHeading}</h2>
       <div class="mc-problem-list">
-        {#each problems as problem}
+        {#each problems as problem (problem.id)}
           <div class="mc-problem-card">
             <div class="mc-problem-indicator" style="background: {severityColor(problem.severity)}"></div>
             <div class="mc-problem-info">
@@ -300,7 +385,11 @@
               <span class="mc-problem-desc">{problem.description}</span>
             </div>
             {#if problem.category !== "ok" && problem.severity > 0}
-              <button data-testid="minecraft-fix-it" onclick={() => handleFixProblem(problem.id)} class="mc-fix-btn">
+              <button
+                data-testid={`minecraft-fix-it-${problem.id}`}
+                onclick={() => handleFixProblem(problem.id, problem.title)}
+                class="mc-fix-btn"
+              >
                 Fix It
               </button>
             {/if}
@@ -415,6 +504,20 @@
     font-size: 22px;
   }
   .mc-spacer { flex: 1; }
+  .mc-parent-btn {
+    padding: 6px 12px;
+    border: 1px solid rgba(255,255,255,0.2);
+    border-radius: 8px;
+    background: rgba(255,255,255,0.08);
+    color: rgba(255,255,255,0.85);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .mc-parent-btn:hover {
+    background: rgba(255,255,255,0.16);
+    color: white;
+  }
 
   .mc-content {
     position: relative;

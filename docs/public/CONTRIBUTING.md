@@ -67,7 +67,10 @@ contributors:
    - Rust (`justfixit-agent`): `cargo fmt --all -- --check`, crate-scoped
      `cargo clippy -p <crate> --all-targets -- -D warnings` (use
      `--no-default-features` for `justfixit-agent` when `local-ml` prerequisites
-     are not installed), and `cargo test -p <crate> --locked`.
+     are not installed), and `cargo test -p <crate> --locked`. For
+     `justfixit-agent` add `--lib` (unit tests only): its integration tests
+     under `tests/` can touch real files and services, so read one before
+     running it.
    - TypeScript/Node (`justfixit-jfx`, `justfixit-mcp`, `justfixit-cloud-ce`):
      `pnpm install --frozen-lockfile`, `pnpm build`, and `pnpm test` (no paid AI
      account is required for contribution tests).

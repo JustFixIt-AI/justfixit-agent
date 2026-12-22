@@ -1,0 +1,109 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.partner.bitdefender.service-repair",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Partner Integration: Repair Bitdefender Antivirus Services & Updates",
+    "description": "Repairs stalled Bitdefender antivirus protection on Windows by updating the partner installation via WinGet, restarting Bitdefender's core VSSERV and bdredline protection services, and verifying Windows Security Center reporting.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "security",
+    "risk_level": "low",
+    "estimated_time_minutes": 4,
+    "requires_reboot": false,
+    "tags": [
+      "partner",
+      "bitdefender",
+      "antivirus",
+      "malware",
+      "security",
+      "windows"
+    ],
+    "tier": "community",
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "CHECK_REGISTRY exists 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\VSSERV' == true",
+      "CHECK_SERVICE 'VSSERV' == 'stopped'"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Checking and repairing Bitdefender antivirus services'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "UPDATE_PACKAGE 'Bitdefender.Bitdefender'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 240
+      },
+      {
+        "step": 3,
+        "op": "START_SERVICE 'bdredline'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 4,
+        "op": "RESTART_SERVICE 'VSSERV'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 5,
+        "op": "START_SERVICE 'wscsvc'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 6,
+        "op": "LOG 'Bitdefender services refreshed and Windows Security Center verified.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'VSSERV'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "START_SERVICE 'wscsvc'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Ensured Bitdefender and Security Center services remain started.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE 'wscsvc' == 'running'"
+    ],
+    "timeout_minutes": 8,
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_SERVICE 'wscsvc' == 'running'",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

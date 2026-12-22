@@ -65,18 +65,161 @@ pub enum ExecutorError {
 // Execution gates (FIX-H / SEC-CRIT-2 / W1)
 // ---------------------------------------------------------------------------
 
+/// Local user opt-in consent state read from `<base_dir>/settings.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalBackgroundConsentState {
+  pub enabled: bool,
+  pub consent_at: String,
+  pub policy_version: String,
+}
+
+/// Mandatory elevated consent binding verified inside [`ConsentGate::ElevatedBinding`]
+/// before any elevated package execution begins.
+#[derive(Debug, Clone)]
+pub struct ElevatedConsentBinding {
+  pub proof: crate::agent::helper_ipc::ElevatedConsentProof,
+  pub expected_caller_id: String,
+  pub expected_package_id: String,
+  pub expected_content_hash: String,
+  pub expected_step_indices: Option<Vec<usize>>,
+  pub expected_backup_scope: snapshot::BackupScope,
+  pub is_tier1_auto_package: bool,
+  pub local_auto_fix_opt_in: Option<LocalBackgroundConsentState>,
+  pub now_unix: i64,
+}
+
+impl ElevatedConsentBinding {
+  /// Verify the elevated consent proof against expected caller, package,
+  /// content hash, step slice, backup scope, TTL, and mode-specific policy,
+  /// returning a specific diagnostic reason on failure.
+  pub fn verify_detailed(&self) -> Result<(), String> {
+    use subtle::ConstantTimeEq;
+
+    self.proof.validate_envelope(self.now_unix)?;
+
+    if self.expected_caller_id.trim().is_empty()
+      || !bool::from(
+        self
+          .proof
+          .caller_id
+          .as_bytes()
+          .ct_eq(self.expected_caller_id.as_bytes()),
+      )
+    {
+      return Err(format!(
+        "consent_proof caller_id '{}' does not match OS-verified caller '{}'",
+        self.proof.caller_id, self.expected_caller_id
+      ));
+    }
+
+    if self.expected_package_id.trim().is_empty()
+      || !bool::from(
+        self
+          .proof
+          .package_id
+          .as_bytes()
+          .ct_eq(self.expected_package_id.as_bytes()),
+      )
+    {
+      return Err(format!(
+        "consent_proof package_id '{}' does not match verified package '{}'",
+        self.proof.package_id, self.expected_package_id
+      ));
+    }
+
+    if !PrivilegeEscalation::is_valid_sha256_content_hash(&self.expected_content_hash)
+      || !bool::from(
+        self
+          .proof
+          .expected_content_hash
+          .as_bytes()
+          .ct_eq(self.expected_content_hash.as_bytes()),
+      )
+    {
+      return Err(
+        "consent_proof expected_content_hash does not match verified package hash".into(),
+      );
+    }
+
+    if self.proof.step_indices != self.expected_step_indices {
+      return Err("consent_proof step_indices does not match requested step slice".into());
+    }
+
+    if self.proof.backup_scope != self.expected_backup_scope {
+      return Err(format!(
+        "consent_proof backup_scope '{}' does not match resolved scope '{}'",
+        self.proof.backup_scope, self.expected_backup_scope
+      ));
+    }
+
+    if let crate::agent::helper_ipc::ElevatedConsentMode::BackgroundTier1 {
+      policy_version,
+      consent_at,
+    } = &self.proof.mode
+    {
+      if !self.is_tier1_auto_package {
+        return Err(format!(
+          "refusing BackgroundTier1 elevated execution: package '{}' is not Tier-1 Auto low-risk non-destructive",
+          self.expected_package_id
+        ));
+      }
+      let Some(ref local) = self.local_auto_fix_opt_in else {
+        return Err(
+          "refusing BackgroundTier1 elevated execution: local background_auto_fix_enabled setting is missing or disabled"
+            .into(),
+        );
+      };
+      if !local.enabled
+        || local.policy_version.trim().is_empty()
+        || chrono::DateTime::parse_from_rfc3339(local.consent_at.trim()).is_err()
+      {
+        return Err(
+          "refusing BackgroundTier1 elevated execution: local background_auto_fix_enabled opt-in is not validly consented"
+            .into(),
+        );
+      }
+      if !bool::from(
+        local
+          .policy_version
+          .trim()
+          .as_bytes()
+          .ct_eq(policy_version.trim().as_bytes()),
+      ) || !bool::from(
+        local
+          .consent_at
+          .trim()
+          .as_bytes()
+          .ct_eq(consent_at.trim().as_bytes()),
+      ) {
+        return Err(
+          "refusing BackgroundTier1 elevated execution: proof metadata does not match local settings.json consent"
+            .into(),
+        );
+      }
+    }
+
+    Ok(())
+  }
+}
+
 /// Consent requirement carried into the canonical executor.
 ///
-/// `Token { expected, provided }` is verified with a constant-time comparison
-/// (`subtle::ConstantTimeEq`) BEFORE any execution, replacing the ad-hoc
-/// presence checks that the legacy/AI paths used.
+/// Every execution path must supply an explicit consent variant; there is no
+/// bypass variant.
 #[derive(Debug, Clone)]
 pub enum ConsentGate {
-  /// Caller is responsible for consent (e.g. dev CLI, autonomous loop with
-  /// its own policy). No token check is performed here.
-  NotRequired,
   /// A consent token must match `expected` exactly (constant-time).
   Token { expected: String, provided: String },
+  /// Autonomous background Tier-1 execution bound to local opt-in consent metadata.
+  BackgroundTier1 {
+    policy_version: String,
+    consent_at: String,
+  },
+  /// Elevated execution consent bound to a verified [`ElevatedConsentProof`],
+  /// caller identity, package hash, step slice, and backup scope.
+  ElevatedBinding(Box<ElevatedConsentBinding>),
+  /// Read-only dry-run preview (`dry_run == true` only; fails closed if `dry_run == false`).
+  DryRunPreview,
 }
 
 impl ConsentGate {
@@ -85,10 +228,14 @@ impl ConsentGate {
     ConsentGate::Token { expected, provided }
   }
 
-  /// Validate consent. Returns `Err(ConsentInvalid)` on mismatch/empty token.
-  fn verify(&self) -> Result<(), ExecutorError> {
+  /// Build an elevated consent binding gate.
+  pub fn elevated_binding(binding: ElevatedConsentBinding) -> Self {
+    ConsentGate::ElevatedBinding(Box::new(binding))
+  }
+
+  /// Validate consent for execution (`dry_run == false` rejects [`Self::DryRunPreview`]).
+  fn verify_for_execution(&self, dry_run: bool) -> Result<(), ExecutorError> {
     match self {
-      ConsentGate::NotRequired => Ok(()),
       ConsentGate::Token { expected, provided } => {
         use subtle::ConstantTimeEq;
         // Reject empty tokens up front (ct_eq of two empties would be "equal").
@@ -97,6 +244,27 @@ impl ConsentGate {
         }
         let ok: bool = provided.as_bytes().ct_eq(expected.as_bytes()).into();
         if ok {
+          Ok(())
+        } else {
+          Err(ExecutorError::ConsentInvalid)
+        }
+      }
+      ConsentGate::BackgroundTier1 {
+        policy_version,
+        consent_at,
+      } => {
+        if policy_version.trim().is_empty()
+          || chrono::DateTime::parse_from_rfc3339(consent_at.trim()).is_err()
+        {
+          return Err(ExecutorError::ConsentInvalid);
+        }
+        Ok(())
+      }
+      ConsentGate::ElevatedBinding(binding) => binding
+        .verify_detailed()
+        .map_err(|_| ExecutorError::ConsentInvalid),
+      ConsentGate::DryRunPreview => {
+        if dry_run {
           Ok(())
         } else {
           Err(ExecutorError::ConsentInvalid)
@@ -125,6 +293,9 @@ pub struct ExecutionGates {
   /// One or more `<base_dir>/cache` directories whose `kill_switch.json` must
   /// be checked fail-closed (supports multi-profile checks in privileged helpers).
   catalog_kill_switch_dirs: Vec<std::path::PathBuf>,
+  /// Captured fail-closed error when self-hosted catalog configuration is
+  /// malformed or rejected at gate construction time.
+  catalog_config_error: Option<String>,
   enforce_auto_fix_halt: bool,
   consent: ConsentGate,
   /// Explicit caller-requested backup scope (`None` means unset so package-aware
@@ -147,6 +318,7 @@ impl ExecutionGates {
     Self {
       kill_switch,
       catalog_kill_switch_dirs: Vec::new(),
+      catalog_config_error: None,
       enforce_auto_fix_halt: false,
       consent,
       backup_scope: None,
@@ -155,19 +327,25 @@ impl ExecutionGates {
     }
   }
 
-  /// No gates — used by the backward-compatible `execute_package` wrapper and
-  /// by callers (dev CLI, tests) that enforce consent/halt elsewhere. The
-  /// kill switch, when present, is still always checked.
+  /// Dev/test-only gate set carrying a synthetic test consent token. Compiled out
+  /// of production release builds so no ungated path exists in release binaries.
+  #[cfg(any(test, feature = "dev"))]
   pub fn none() -> Self {
     Self {
       kill_switch: None,
       catalog_kill_switch_dirs: Vec::new(),
+      catalog_config_error: None,
       enforce_auto_fix_halt: false,
-      consent: ConsentGate::NotRequired,
+      consent: ConsentGate::token("dev-test-consent".into(), "dev-test-consent".into()),
       backup_scope: None,
       backup_home_override: None,
       undo_base_dir_override: None,
     }
+  }
+
+  /// Return the active [`ConsentGate`] configured on this gate set.
+  pub fn consent(&self) -> &ConsentGate {
+    &self.consent
   }
 
   /// Override the home directory used for `.justfixit-backups` sessions (used
@@ -236,21 +414,53 @@ impl ExecutionGates {
     }
   }
 
-  /// Enforce the signed remote catalog kill switch (`<base_dir>/cache/kill_switch.json`)
+  /// Enforce the signed remote catalog kill switch (`<effective_base_dir>/cache/kill_switch.json`)
   /// for autonomous/background auto-fixes: fails closed when `halt_all_auto_fixes == true`,
-  /// when the target package is revoked, or when `kill_switch.json` is corrupt/unreadable.
+  /// when the target package is revoked, when `kill_switch.json` is corrupt/unreadable, or
+  /// when self-hosted catalog configuration is invalid.
   pub fn with_catalog_auto_fix_halt(mut self, base_dir: std::path::PathBuf) -> Self {
-    self.push_catalog_kill_switch_dir(base_dir.join("cache"));
+    match crate::cache::resolve_effective_catalog_base_dir(&base_dir) {
+      Ok(effective_dir) => self.push_catalog_kill_switch_dir(effective_dir.join("cache")),
+      Err(e) => {
+        if self.catalog_config_error.is_none() {
+          self.catalog_config_error = Some(e);
+        }
+      }
+    }
     self.enforce_auto_fix_halt = true;
     self
   }
 
-  /// Enforce remote catalog package revocation checks (`<base_dir>/cache/kill_switch.json`)
+  /// Enforce remote catalog package revocation checks (`<effective_base_dir>/cache/kill_switch.json`)
   /// for user-consented interactive or privileged package executions (fails closed if
-  /// revoked or if `kill_switch.json` is corrupt/unreadable). May be called multiple
-  /// times (e.g. caller profile + process home in privileged helpers).
+  /// revoked, if `kill_switch.json` is corrupt/unreadable, or if self-hosted catalog
+  /// configuration is invalid). May be called multiple times (e.g. caller profile +
+  /// process home in privileged helpers).
   pub fn with_catalog_revocation_check(mut self, base_dir: std::path::PathBuf) -> Self {
-    self.push_catalog_kill_switch_dir(base_dir.join("cache"));
+    match crate::cache::resolve_effective_catalog_base_dir(&base_dir) {
+      Ok(effective_dir) => self.push_catalog_kill_switch_dir(effective_dir.join("cache")),
+      Err(e) => {
+        if self.catalog_config_error.is_none() {
+          self.catalog_config_error = Some(e);
+        }
+      }
+    }
+    self
+  }
+
+  /// Enforce remote catalog kill-switch / revocation checks for an explicit
+  /// self-hosted catalog pin (or `None` for official) without reading process env.
+  pub fn with_catalog_kill_switch_for(
+    mut self,
+    base_dir: &std::path::Path,
+    self_hosted: Option<&justfixit_jfx::SelfHostedCatalogConfig>,
+    enforce_auto_fix_halt: bool,
+  ) -> Self {
+    let effective_dir = crate::cache::resolve_effective_catalog_base_dir_for(base_dir, self_hosted);
+    self.push_catalog_kill_switch_dir(effective_dir.join("cache"));
+    if enforce_auto_fix_halt {
+      self.enforce_auto_fix_halt = true;
+    }
     self
   }
 
@@ -261,13 +471,22 @@ impl ExecutionGates {
     self
   }
 
-  fn check_internal(&self, package: Option<(&str, &str)>) -> Result<(), ExecutorError> {
+  fn check_internal(
+    &self,
+    package: Option<(&str, &str)>,
+    dry_run: bool,
+  ) -> Result<(), ExecutorError> {
     // 1. Local on-disk kill switch — emergency halt takes precedence over everything.
     if let Some(ks) = &self.kill_switch {
       if ks.is_active() {
         let reason = ks.reason().unwrap_or_else(|| "engaged".to_string());
         return Err(ExecutorError::KillSwitchEngaged(reason));
       }
+    }
+    if let Some(ref cfg_err) = self.catalog_config_error {
+      return Err(ExecutorError::KillSwitchEngaged(format!(
+        "invalid self-hosted catalog configuration; refusing execution: {cfg_err}"
+      )));
     }
     // 2. Remote signed catalog kill switch (ADR-018 Phase 2, fail-closed, single read per dir).
     if self.enforce_auto_fix_halt || package.is_some() {
@@ -295,25 +514,31 @@ impl ExecutionGates {
         }
       }
     }
-    // 3. Consent (constant-time).
-    self.consent.verify()?;
+    // 3. Consent (constant-time / elevated binding / background Tier-1).
+    self.consent.verify_for_execution(dry_run)?;
     Ok(())
   }
 
-  /// Check all non-package-specific gates. Returns `Err` if the local kill switch
-  /// is engaged, the remote catalog `halt_all_auto_fixes` kill switch is active
-  /// (or unreadable) on an auto-fix gate, or the consent token does not pass.
+  /// Check all non-package-specific gates for real execution.
   pub fn check(&self) -> Result<(), ExecutorError> {
-    self.check_internal(None)
+    self.check_internal(None, false)
   }
 
   /// Check all gates PLUS remote catalog package revocation for `(package_id, version)`
   /// in a single pass per `kill_switch.json`.
-  ///
-  /// Fails closed if `kill_switch.json` is corrupt, symlinked, or unreadable, or
-  /// if the package/version matches a signed revocation entry.
   pub fn check_package(&self, package_id: &str, version: &str) -> Result<(), ExecutorError> {
-    self.check_internal(Some((package_id, version)))
+    self.check_internal(Some((package_id, version)), false)
+  }
+
+  /// Check all gates PLUS remote catalog package revocation while honoring `dry_run`
+  /// for [`ConsentGate::DryRunPreview`].
+  pub fn check_package_for_mode(
+    &self,
+    package_id: &str,
+    version: &str,
+    dry_run: bool,
+  ) -> Result<(), ExecutorError> {
+    self.check_internal(Some((package_id, version)), dry_run)
   }
 }
 
@@ -399,6 +624,9 @@ pub fn detect_backup_status_safe() -> BackupStatus {
 /// When `dry_run` is true, verifies signature and prerequisites, then logs
 /// each step as "DRY-RUN: Would execute ..." without creating snapshots
 /// or running any actions.
+/// Dev/test-only wrapper using [`ExecutionGates::none()`]. Compiled out of
+/// production release builds.
+#[cfg(any(test, feature = "dev"))]
 pub async fn execute_package(
   package: &JfxPackage,
   public_key_bytes: &[u8; 32],
@@ -449,7 +677,7 @@ pub async fn execute_package_gated(
   );
 
   // 0. Safety gates — local + remote catalog kill switch + consent, BEFORE anything else.
-  gates.check_package(&package.name, &package.version)?;
+  gates.check_package_for_mode(&package.name, &package.version, dry_run)?;
   debug!("safety gates passed (kill switch + remote revocation + consent)");
 
   // 1. Verify signature

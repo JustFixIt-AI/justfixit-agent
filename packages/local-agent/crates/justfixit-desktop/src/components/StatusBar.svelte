@@ -15,7 +15,7 @@
     `Health: ${health.score}%`
   );
   const lastChecked = $derived(
-    health.loading || health.connecting ? "" :
+    health.loading || health.connecting || !!health.error ? "" :
     "Just now"
   );
 </script>

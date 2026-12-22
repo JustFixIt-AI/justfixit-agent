@@ -21,23 +21,10 @@ pub(crate) struct OtelConfig {
   service_name: String,
 }
 
-/// Returns `true` for truthy boolean environment values (`1`, `true`, `yes`, `on`).
-pub fn is_local_only_flag_truthy(raw: Option<&str>) -> bool {
-  raw.is_some_and(|v| {
-    matches!(
-      v.trim().to_ascii_lowercase().as_str(),
-      "1" | "true" | "yes" | "on"
-    )
-  })
-}
-
-/// Returns `true` when `settings_json` parses as JSON containing `"local_only": true`.
-pub fn settings_json_has_local_only(settings_json: Option<&str>) -> bool {
-  settings_json
-    .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-    .and_then(|v| v.get("local_only").and_then(serde_json::Value::as_bool))
-    == Some(true)
-}
+/// Re-export unified `local_only` helpers from `crate::privacy`.
+pub use crate::privacy::{
+  is_local_only_active, is_local_only_flag_truthy, settings_json_has_local_only,
+};
 
 /// Evaluate fail-closed opt-in telemetry policy from env vars and raw
 /// `settings.json` text (matches desktop `telemetry.rs`):
@@ -92,14 +79,21 @@ pub fn evaluate_telemetry_opt_in(
 }
 
 /// Check whether outbound telemetry is enabled (matches desktop `telemetry.rs`
-/// fail-closed opt-in policy, and zero-egress `local_only` mode).
+/// fail-closed opt-in policy, zero-egress `local_only` mode, and Kid Mode).
 pub fn is_telemetry_enabled() -> bool {
+  if crate::privacy::is_local_only_active() {
+    return false;
+  }
+  let kid_mode_env = std::env::var("JUSTFIXIT_KID_MODE").ok();
+  if is_local_only_flag_truthy(kid_mode_env.as_deref()) {
+    return false;
+  }
   let jfx_env = std::env::var("JUSTFIXIT_TELEMETRY").ok();
   let dnt_env = std::env::var("DO_NOT_TRACK").ok();
   let local_only_env = std::env::var("JUSTFIXIT_LOCAL_ONLY").ok();
   let settings_json = dirs::home_dir()
     .map(|h| h.join(".justfixit").join("settings.json"))
-    .and_then(|p| std::fs::read_to_string(p).ok());
+    .and_then(|p| crate::privacy::read_settings_bounded_no_follow(&p));
   evaluate_telemetry_opt_in_with_local_only(
     jfx_env.as_deref(),
     dnt_env.as_deref(),

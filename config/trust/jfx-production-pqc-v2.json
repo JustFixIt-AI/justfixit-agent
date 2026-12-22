@@ -1,0 +1,14 @@
+{
+  "_comment": "Staging/placeholder schema for compiled-in v2 hybrid PQC (ML-DSA-87 + ECDSA P-384 / SHA-384) trust anchors across all 7 isolated signing roles. Populate with live Cloud KMS public keys during the Stage 3A key provisioning ceremony.",
+  "schema_version": 2,
+  "status": "staging_placeholder",
+  "roles": {
+    "fix-packages-platform": [],
+    "fix-packages-vendor": [],
+    "catalog-manifest": [],
+    "agent-release": [],
+    "remote-config": [],
+    "security-policy": [],
+    "revocations": []
+  }
+}

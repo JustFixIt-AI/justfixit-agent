@@ -1,0 +1,124 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.recovery.windows-photos-app.repair",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Where Did My Pictures Go? Repair Windows Photos App & Thumbnail Index",
+    "description": "Fixes Windows Photos showing blank gray squares, missing recent pictures, or crashing on open: closes hung Photos processes, rebuilds the corrupted thumbnail database, resets the Microsoft Store app cache (wsreset), and restarts Windows Search indexing (WSearch) so your Pictures library refreshes cleanly.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "software-repair",
+    "risk_level": "low",
+    "estimated_time_minutes": 3,
+    "requires_reboot": false,
+    "tags": [
+      "missing-pictures",
+      "photos",
+      "thumbnails",
+      "windows-photos",
+      "search-index",
+      "windows"
+    ],
+    "tier": "community",
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ANY",
+    "detection_rules": [
+      "CHECK_SERVICE 'WSearch' == 'stopped'",
+      "CHECK_SERVICE 'AppXSvc' == 'stopped'"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Closing hung Windows Photos processes and rebuilding thumbnail & search indexes'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "KILL_PROCESS 'Microsoft.Photos.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "KILL_PROCESS 'PhotosApp.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "KILL_PROCESS 'Photos.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 5,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 6,
+        "op": "CLEAR_THUMBNAIL_CACHE",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 7,
+        "op": "RUN_SYSTEM_TOOL 'wsreset'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 8,
+        "op": "ENABLE_SERVICE 'WSearch'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 9,
+        "op": "RESTART_SERVICE 'WSearch'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 45
+      },
+      {
+        "step": 10,
+        "op": "LOG 'Photos thumbnail cache and Windows Search index refreshed without touching any photo files.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "START_SERVICE 'WSearch'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Thumbnail and Store caches regenerate automatically; your photo files were never modified.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_SERVICE 'WSearch' == 'running'",
+      "CHECK_SERVICE 'AppXSvc' == 'running'"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_SERVICE 'WSearch' == 'running'",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

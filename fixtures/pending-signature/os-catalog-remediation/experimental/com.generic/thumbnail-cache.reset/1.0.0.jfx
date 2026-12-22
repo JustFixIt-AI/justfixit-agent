@@ -1,0 +1,97 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.generic.thumbnail-cache.reset",
+  "version": "1.0.0",
+  "metadata": {
+    "name": "Fix Blank or Corrupt File Thumbnails",
+    "description": "Clears the Windows File Explorer thumbnail cache so Windows cleanly regenerates image, photo, and video previews. Fixes blank white icons, stuck or mismatched photo thumbnails, and sluggish folder browsing.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "performance",
+    "risk_level": "low",
+    "estimated_time_minutes": 1,
+    "requires_reboot": false,
+    "tags": [
+      "thumbnails",
+      "explorer",
+      "icons",
+      "blank-icons",
+      "cache",
+      "photos"
+    ],
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "CHECK_FILE exists '~\\AppData\\Local\\Microsoft\\Windows\\Explorer' == true",
+      "CHECK_DISK free 'C:' 10 == false"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Clearing Windows File Explorer thumbnail cache'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "steps": [
+      {
+        "step": 1,
+        "op": "CLEAR_THUMBNAIL_CACHE",
+        "on_fail": "ROLLBACK",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 2,
+        "op": "WAIT 1",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "LOG 'Thumbnail cache cleared successfully'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "post_flight": [
+      {
+        "step": 1,
+        "op": "VERIFY CHECK_FILE exists '~\\AppData\\Local\\Microsoft\\Windows\\Explorer' == true ON_FAIL LOG_WARNING",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Windows will automatically rebuild fresh thumbnails as you browse folders.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Rollback complete - Windows rebuilds thumbnail cache files automatically on demand'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_FILE exists '~\\AppData\\Local\\Microsoft\\Windows\\Explorer' == true"
+    ],
+    "timeout_minutes": 2,
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_FILE exists '~\\AppData\\Local\\Microsoft\\Windows\\Explorer' == true",
+        "on_fail": "ABORT"
+      }
+    ]
+  }
+}

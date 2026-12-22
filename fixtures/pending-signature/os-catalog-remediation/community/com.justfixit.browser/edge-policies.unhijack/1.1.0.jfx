@@ -1,0 +1,145 @@
+{
+  "jfx_version": "1.0",
+  "package_id": "com.justfixit.browser.edge-policies.unhijack",
+  "version": "1.1.0",
+  "metadata": {
+    "name": "Remove Rogue Microsoft Edge Homepage & Search Hijack Policies",
+    "description": "Removes multi-vector HKCU Microsoft Edge browser-hijack policies (requiring both forced HomepageLocation and forced DefaultSearchProviderSearchURL), records existing values in the diagnostic log beforehand, clears stale Edge caches, and verifies policy removal.",
+    "author": "justfixit.ai",
+    "platform": [
+      "windows"
+    ],
+    "category": "security",
+    "risk_level": "medium",
+    "estimated_time_minutes": 2,
+    "requires_reboot": false,
+    "tags": [
+      "edge",
+      "hijack",
+      "adware",
+      "pup",
+      "homepage",
+      "security",
+      "windows"
+    ],
+    "tier": "community",
+    "license": "CC-BY-SA-4.0"
+  },
+  "diagnostics": {
+    "applies_when": "ALL",
+    "detection_rules": [
+      "CHECK_REGISTRY exists 'HKCU\\Software\\Policies\\Microsoft\\Edge\\HomepageLocation' == true",
+      "CHECK_REGISTRY exists 'HKCU\\Software\\Policies\\Microsoft\\Edge\\DefaultSearchProviderSearchURL' == true"
+    ]
+  },
+  "prerequisites": [
+    "GET_OS_VERSION in ['windows-10', 'windows-11']"
+  ],
+  "execution": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "LOG 'Removing rogue user-level Microsoft Edge hijack policies'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "KILL_PROCESS 'msedge.exe'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 3,
+        "op": "WAIT 2",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 4,
+        "op": "DELETE_REGISTRY 'HKCU\\Software\\Policies\\Microsoft\\Edge\\HomepageLocation'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 5,
+        "op": "DELETE_REGISTRY 'HKCU\\Software\\Policies\\Microsoft\\Edge\\RestoreOnStartup'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 6,
+        "op": "DELETE_REGISTRY 'HKCU\\Software\\Policies\\Microsoft\\Edge\\DefaultSearchProviderSearchURL'",
+        "on_fail": "CONTINUE",
+        "timeout_seconds": 15
+      },
+      {
+        "step": 7,
+        "op": "CLEAR_BROWSER_CACHE 'edge'",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 60
+      },
+      {
+        "step": 8,
+        "op": "LOG 'Cleared rogue Edge hijack policies and browser cache.'",
+        "on_fail": "CONTINUE"
+      }
+    ],
+    "pre_flight": [
+      {
+        "step": 1,
+        "op": "LOG 'Pre-flight: recording existing HKCU Edge policy values before removal'",
+        "on_fail": "CONTINUE"
+      },
+      {
+        "step": 2,
+        "op": "READ_REGISTRY 'HKCU\\Software\\Policies\\Microsoft\\Edge\\HomepageLocation'",
+        "on_fail": "LOG_WARNING",
+        "capture": "prior_edge_homepage"
+      },
+      {
+        "step": 3,
+        "op": "READ_REGISTRY 'HKCU\\Software\\Policies\\Microsoft\\Edge\\RestoreOnStartup'",
+        "on_fail": "LOG_WARNING",
+        "capture": "prior_edge_restore"
+      },
+      {
+        "step": 4,
+        "op": "READ_REGISTRY 'HKCU\\Software\\Policies\\Microsoft\\Edge\\DefaultSearchProviderSearchURL'",
+        "on_fail": "LOG_WARNING",
+        "capture": "prior_edge_search_url"
+      }
+    ]
+  },
+  "rollback": {
+    "steps": [
+      {
+        "step": 1,
+        "op": "FLUSH_DNS",
+        "on_fail": "LOG_WARNING",
+        "timeout_seconds": 30
+      },
+      {
+        "step": 2,
+        "op": "LOG 'Removed rogue HKCU Edge hijack policies. Corporate policies reapply automatically on managed devices.'",
+        "on_fail": "CONTINUE"
+      }
+    ]
+  },
+  "verification": {
+    "success_criteria": [
+      "CHECK_REGISTRY exists 'HKCU\\Software\\Policies\\Microsoft\\Edge\\HomepageLocation' == false",
+      "CHECK_REGISTRY exists 'HKCU\\Software\\Policies\\Microsoft\\Edge\\DefaultSearchProviderSearchURL' == false"
+    ],
+    "verification_steps": [
+      {
+        "step": 1,
+        "op": "CHECK_REGISTRY exists 'HKCU\\Software\\Policies\\Microsoft\\Edge\\HomepageLocation' == false",
+        "on_fail": "ABORT"
+      },
+      {
+        "step": 2,
+        "op": "CHECK_REGISTRY exists 'HKCU\\Software\\Policies\\Microsoft\\Edge\\DefaultSearchProviderSearchURL' == false",
+        "on_fail": "ABORT"
+      }
+    ],
+    "timeout_minutes": 5
+  }
+}

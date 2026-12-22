@@ -42,7 +42,7 @@
         ${Break}
       ${EndIf}
       Sleep 1000
-    ${Loop}
+    ${Next}
   ${EndIf}
 !macroend
 

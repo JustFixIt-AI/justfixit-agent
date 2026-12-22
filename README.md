@@ -1,17 +1,52 @@
-# JustFixIt local agent and desktop app (`justfixit-agent`)
+<div align="center">
 
-The part of JustFixIt that runs on the user's computer: a Rust engine that
-finds what is broken, picks a signed fix, asks the user, backs up, applies the
-fix, checks the result and rolls back if needed — plus the Tauri 2 desktop
-app (Svelte 5 UI) that people actually click.
+<img src="packages/local-agent/crates/justfixit-desktop/src/assets/mascot.png" alt="JustFixIt mascot" width="96" />
 
-> **Status: canonical open-source repository (Developer & Security Preview).**
-> `JustFixIt-AI/justfixit-agent` is the canonical public repository for the
-> JustFixIt local agent, Rust JFX runtime, and Tauri 2 desktop app, developed
-> openly with public pull requests, commit history, and GitHub-hosted release
-> builds. See [docs/public/RELEASE_STATUS.md](docs/public/RELEASE_STATUS.md),
+<h1>JustFixIt Local Agent &amp; Desktop App (<code>justfixit-agent</code>)</h1>
+
+<p><strong>Local-first Rust repair engine, pure-Rust native OS actions, snapshot/rollback engine, and Tauri 2 desktop app.</strong></p>
+
+<p>
+  <a href="https://github.com/JustFixIt-AI/justfixit-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/JustFixIt-AI/justfixit-agent/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status" /></a>
+  <a href="https://github.com/JustFixIt-AI/justfixit-agent/releases/tag/v0.3.1-beta"><img src="https://img.shields.io/badge/beta-v0.3.1--beta-0ea5e9?style=flat-square" alt="Beta installers v0.3.1-beta" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/code-Apache%202.0-22c55e?style=flat-square" alt="Apache 2.0 License" /></a>
+  <a href="LICENSE-CC-BY-SA-4.0"><img src="https://img.shields.io/badge/catalog-CC%20BY--SA%204.0-f59e0b?style=flat-square" alt="CC BY-SA 4.0 Catalog" /></a>
+  <a href="CODE_SIGNING_POLICY.md"><img src="https://img.shields.io/badge/provenance-SLSA%20%2F%20Sigstore-8b5cf6?style=flat-square" alt="SLSA Provenance" /></a>
+  <img src="https://img.shields.io/badge/OS-Windows%20%7C%20macOS%20%7C%20Linux-0f172a?style=flat-square" alt="Windows, macOS, Linux" />
+</p>
+
+<p>
+  <a href="#how-to-download-and-use"><strong>Downloads</strong></a> &bull;
+  <a href="#quick-start"><strong>Quick Start</strong></a> &bull;
+  <a href="#build-and-test"><strong>Build &amp; Test</strong></a> &bull;
+  <a href="#writing-and-submitting-a-jfx-fix"><strong>Submit a Fix</strong></a> &bull;
+  <a href="CODE_SIGNING_POLICY.md"><strong>Code Signing</strong></a> &bull;
+  <a href="https://justfixit.ai/support"><strong>Support (Ad-Free)</strong></a>
+</p>
+
+</div>
+
+> **Status: canonical open-source repository (`v0.3.1-beta` installers live).**
+> `JustFixIt-AI/justfixit-agent` is developed openly with public pull requests,
+> cross-platform GitHub Actions CI, and GitHub-hosted release builds with
+> Sigstore SLSA provenance. **Windows code signing:** free code signing on
+> Windows provided by [SignPath.io](https://about.signpath.io), certificate by
+> [SignPath Foundation](https://signpath.org) (onboarding in progress —
+> `v0.3.1-beta` binaries are unsigned previews). See
+> [docs/public/RELEASE_STATUS.md](docs/public/RELEASE_STATUS.md),
 > [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md),
 > [GOVERNANCE.md](GOVERNANCE.md), and [MAINTAINERS.md](MAINTAINERS.md).
+
+> **Download `v0.3.1-beta` directly:**
+> [Windows NSIS (`-setup.exe`)](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.1-beta/JustFixIt_0.3.1-beta_x64-setup.exe) ·
+> [Windows CLI](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.1-beta/justfixit-agent-windows-x86_64.exe) ·
+> [macOS DMG (arm64)](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.1-beta/JustFixIt_0.3.1-beta_aarch64.dmg) ·
+> [macOS Helper `.pkg`](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.1-beta/JustFixIt-Helper-0.3.1-beta.pkg) ·
+> [Linux `.deb`](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.1-beta/JustFixIt_0.3.1-beta_amd64.deb) ·
+> [Linux `.AppImage`](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.1-beta/JustFixIt_0.3.1-beta_amd64.AppImage) ·
+> [All releases](https://github.com/JustFixIt-AI/justfixit-agent/releases)
+>
+> Verify provenance: `gh attestation verify <artifact> --repo JustFixIt-AI/justfixit-agent`
 
 > **This software changes your system when it runs a fix.** Building and
 > running tests is safe; running the agent's fix paths, some integration

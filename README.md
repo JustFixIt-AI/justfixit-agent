@@ -2,7 +2,7 @@
 
 <img src="packages/local-agent/crates/justfixit-desktop/src/assets/mascot.png" alt="JustFixIt mascot" width="96" />
 
-<h1>JustFixIt Local Agent &amp; Desktop App (<code>justfixit-agent</code>)</h1>
+<h1 id="justfixit-local-agent-and-desktop-app-justfixit-agent">JustFixIt Local Agent &amp; Desktop App (<code>justfixit-agent</code>)</h1>
 
 <p><strong>Local-first Rust repair engine, pure-Rust native OS actions, snapshot/rollback engine, and Tauri 2 desktop app.</strong></p>
 

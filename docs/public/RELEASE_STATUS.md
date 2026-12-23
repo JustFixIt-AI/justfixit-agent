@@ -20,7 +20,7 @@ Legal FAQ are published at [legal.justfixit.ai](https://legal.justfixit.ai).
   debug and release builds.
 - **Release & signing pipeline:**
   - `.github/workflows/release.yml` builds Windows (`.exe` / `.msi` / standalone
-    agent), macOS (`.dmg` / `.app.tar.gz` / helper `.pkg` / standalone agent),
+    agent), macOS (`.dmg` / `.app.tar.gz` / standalone agent; helper `.pkg` is built for dry runs only),
     and Linux (`.deb` / `.AppImage` / standalone agent) exclusively on
     GitHub-hosted runners with `SHA256SUMS.txt` and SLSA provenance
     (`actions/attest-build-provenance`).
@@ -29,7 +29,7 @@ Legal FAQ are published at [legal.justfixit.ai](https://legal.justfixit.ai).
     see [CODE_SIGNING_POLICY.md](../../CODE_SIGNING_POLICY.md) and
     [RELEASE_SIGNING.md](RELEASE_SIGNING.md). macOS app, DMG and standalone
     agent are signed with Apple Developer ID and notarized on the same tags
-    and the helper `.pkg` is signed with Developer ID Installer. Pre-signing releases (such as earlier previews) are
+    (the helper `.pkg` is withheld until its postinstall is redesigned). Pre-signing releases (such as earlier previews) are
     unsigned.
 - **General Availability gates (pending):**
   - A published, signed Windows release (signing pipeline merged, first signed

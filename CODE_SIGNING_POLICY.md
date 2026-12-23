@@ -22,9 +22,8 @@ Executables embedded inside the installers are not yet individually signed
 Official macOS releases are signed with an Apple **Developer ID Application**
 certificate (publisher: JustFixIt.AI LLC) using the hardened runtime, then
 notarized by Apple and stapled. This covers the app, the DMG and the standalone
-agent binary. The privileged helper installer (`.pkg`) is signed with an Apple
-**Developer ID Installer** certificate, notarized and stapled, and is rebuilt from
-the signed agent so the root-level helper it installs is the signed binary. Linux artifacts are not code-signed; verify
+agent binary. The privileged helper installer (`.pkg`) is not published until its
+postinstall is redesigned to avoid copying from an admin-writable location. Linux artifacts are not code-signed; verify
 them with `SHA256SUMS.txt` and GitHub Artifact Attestations.
 
 Maintainer details, configuration and troubleshooting:
@@ -42,9 +41,8 @@ Maintainer details, configuration and troubleshooting:
   public repository by [`.github/workflows/release.yml`](.github/workflows/release.yml):
   - Windows NSIS installer (`*-setup.exe`), MSI installer (`*.msi`), and
     standalone agent binary (`justfixit-agent-windows-x86_64.exe`)
-  - macOS disk image (`*.dmg`), updater bundle (`*.app.tar.gz`), privileged
-    helper installer (`*.pkg`), and standalone agent binary
-    (`justfixit-agent-macos-arm64`)
+  - macOS disk image (`*.dmg`), updater bundle (`*.app.tar.gz`), and
+    standalone agent binary (`justfixit-agent-macos-arm64`)
   - Linux packages (`*.deb`, `*.AppImage`) and standalone agent binary
     (`justfixit-agent-linux-x86_64`)
 

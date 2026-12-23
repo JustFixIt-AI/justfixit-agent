@@ -31,7 +31,7 @@ project, and what to check when something breaks. User-facing policy lives in
 | --- | --- | --- |
 | Windows (`.exe`, `.msi`) | Microsoft **Artifact Signing** (formerly Trusted Signing), certificate profile `justfixit-public-trust`, RFC 3161 timestamp | Active on `v*.*.*` tags |
 | macOS (`.app`, `.dmg`, standalone agent) | Apple Developer ID Application, hardened runtime, notarized and stapled | Active on `v*.*.*` tags |
-| macOS helper installer (`.pkg`) | Apple Developer ID Installer, notarized and stapled; rebuilt from the signed agent | Active on `v*.*.*` tags |
+| macOS helper installer (`.pkg`) | Not published: needs a postinstall redesign before it can ship (see below) | Withheld |
 | Linux | No code signing; verify `SHA256SUMS.txt` and GitHub artifact attestations | Active |
 
 Every release also publishes `SHA256SUMS.txt` and SLSA build provenance.
@@ -94,12 +94,12 @@ notarization must return status `Accepted`. Verification pins the signing team
 authority, stapling and Gatekeeper. The keychain and key files are deleted at the
 end. Dry-run dispatches skip `sign-macos`.
 
-The privileged helper `.pkg` is rebuilt inside `sign-macos` from the already-signed
-agent (`scripts/build-macos-helper-pkg.sh --binary ... --notarize`, which only
-packages and compiles nothing), signed with the Developer ID Installer
-certificate, notarized, stapled, then expanded and checked: the helper binary
-inside must satisfy the same team requirement and carry the hardened runtime.
-The unsigned `.pkg` from `build-macos` is never published.
+The privileged helper `.pkg` is **not published**. Its postinstall copies the helper
+from `/Applications` (admin-writable) into root-owned locations, so a local user
+could swap the binary between install steps. It will ship only after the payload
+installs directly to `/Library/PrivilegedHelperTools` and `/Library/LaunchDaemons`.
+A Developer ID Installer certificate already exists for when it does
+(`APPLE_INSTALLER_*` in the `release` environment, valid until 2028-01-22).
 
 Both signing jobs first check out the tagged commit and refuse to sign unless it
 is reachable from `main`.
@@ -108,8 +108,8 @@ Note: the signed DMG is a plain image (app plus an Applications link), not the
 Tauri-styled layout, because it is rebuilt from the signed app.
 
 Environment secrets: `APPLE_CERTIFICATE` (base64 `.p12`),
-`APPLE_CERTIFICATE_PASSWORD`, `APPLE_INSTALLER_CERTIFICATE` (base64 `.p12`),
-`APPLE_INSTALLER_CERTIFICATE_PASSWORD`, `APPLE_API_KEY` (the App Store Connect `.p8`).
+`APPLE_CERTIFICATE_PASSWORD`, `APPLE_API_KEY` (the App Store Connect `.p8`). Also
+provisioned for later: `APPLE_INSTALLER_CERTIFICATE` and its password.
 Environment variables: `APPLE_SIGNING_IDENTITY`, `APPLE_INSTALLER_IDENTITY`, `APPLE_API_KEY_ID`,
 `APPLE_API_ISSUER`, `APPLE_TEAM_ID`. The source copies live in the maintainer's
 secret manager, not in this repository.

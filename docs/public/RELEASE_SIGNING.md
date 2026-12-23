@@ -13,8 +13,9 @@ project, and what to check when something breaks. User-facing policy lives in
   ([@IAmScottCarlson](https://github.com/IAmScottCarlson)), the lead maintainer.
   He is the only required reviewer on the protected `release` environment, so no
   signing request runs without his approval.
-- **Project owner:** JustFixIt is a project of **Savy Advisors LLC**, operated
-  by the lead maintainer above.
+- **Project owner:** **Savy Advisors LLC** owns JustFixIt, operated by the lead
+  maintainer above. **JustFixIt.AI LLC** is a separate legal entity connected to
+  the project.
 - **Publisher names you will see:** Windows shows **Savy Advisors LLC** (the
   organization Microsoft verified for the signing certificate). macOS shows
   **JustFixIt.AI LLC** (Apple Developer ID team `WNHVSGPY9Q`). The product name
@@ -80,13 +81,20 @@ signatures valid after the certificate expires.
 
 ## macOS signing flow
 
-`build-macos-signed` runs only for `v*.*.*` tags in the `release` environment:
-it imports the Developer ID Application certificate into a temporary keychain,
-signs the standalone agent (hardened runtime, timestamp), builds the app and DMG
-with Tauri (which signs and notarizes the app), then signs, notarizes and staples
-the DMG, notarizes the agent binary, and verifies everything with `codesign`,
-`stapler validate` and `spctl`. The temporary keychain and key files are deleted
-at the end of the job. Dry-run dispatches use the unsigned `build-macos` job.
+`build-macos` builds the app, DMG and agent **unsigned, with no secrets**.
+`sign-macos` then runs only for `v*.*.*` tags in the `release` environment and
+runs **no project build code** (no cargo, pnpm or build scripts), so build-time
+code never sees the signing material. It imports the Developer ID Application
+certificate into a temporary keychain (non-extractable key), signs the app and
+the standalone agent (hardened runtime, timestamp), notarizes and staples the
+app, builds, signs, notarizes and staples the DMG, and notarizes the agent. Every
+notarization must return status `Accepted`. Verification pins the signing team
+(`WNHVSGPY9Q`) with a `codesign` requirement and checks the hardened-runtime flag,
+authority, stapling and Gatekeeper. The keychain and key files are deleted at the
+end. Dry-run dispatches skip `sign-macos`.
+
+Note: the signed DMG is a plain image (app plus an Applications link), not the
+Tauri-styled layout, because it is rebuilt from the signed app.
 
 Environment secrets: `APPLE_CERTIFICATE` (base64 `.p12`),
 `APPLE_CERTIFICATE_PASSWORD`, `APPLE_API_KEY` (the App Store Connect `.p8`).

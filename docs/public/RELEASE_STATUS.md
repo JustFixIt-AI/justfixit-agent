@@ -27,9 +27,9 @@ Legal FAQ are published at [legal.justfixit.ai](https://legal.justfixit.ai).
   - Windows installers and binaries are Authenticode-signed on `v*.*.*` tag
     releases through Microsoft Artifact Signing (publisher: Savy Advisors LLC);
     see [CODE_SIGNING_POLICY.md](../../CODE_SIGNING_POLICY.md) and
-    [RELEASE_SIGNING.md](RELEASE_SIGNING.md). macOS signing/notarization
-    activates when Apple Developer ID secrets are configured in the protected
-    `release` environment. Pre-signing releases (such as earlier previews) are
+    [RELEASE_SIGNING.md](RELEASE_SIGNING.md). macOS app, DMG and standalone
+    agent are signed with Apple Developer ID and notarized on the same tags
+    (the helper `.pkg` is not yet signed). Pre-signing releases (such as earlier previews) are
     unsigned.
 - **General Availability gates (pending):**
   - A published, signed Windows release (signing pipeline merged, first signed

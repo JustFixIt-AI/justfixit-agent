@@ -13,11 +13,14 @@ project, and what to check when something breaks. User-facing policy lives in
   ([@IAmScottCarlson](https://github.com/IAmScottCarlson)), the lead maintainer.
   He is the only required reviewer on the protected `release` environment, so no
   signing request runs without his approval.
-- **Windows publisher name:** Windows shows **Savy Advisors LLC** as the
-  publisher of signed installers. That is the organization whose identity
-  Microsoft verified for the signing certificate; it is operated by the same
-  maintainer. The product name (JustFixIt) and the signing publisher name are
-  intentionally different, so do not treat the mismatch as tampering.
+- **Project owner:** **Savy Advisors LLC** owns JustFixIt, operated by the lead
+  maintainer above. **JustFixIt.AI LLC** is a separate legal entity connected to
+  the project.
+- **Publisher names you will see:** Windows shows **Savy Advisors LLC** (the
+  organization Microsoft verified for the signing certificate). macOS shows
+  **JustFixIt.AI LLC** (Apple Developer ID team `WNHVSGPY9Q`). The product name
+  and the publisher names intentionally differ, so do not treat a mismatch as
+  tampering.
 - **Contact:** security reports to `security@justfixit.ai` (see
   [SECURITY.md](../../SECURITY.md)); legal and privacy at
   [legal.justfixit.ai](https://legal.justfixit.ai).
@@ -27,7 +30,8 @@ project, and what to check when something breaks. User-facing policy lives in
 | Platform | Mechanism | Status |
 | --- | --- | --- |
 | Windows (`.exe`, `.msi`) | Microsoft **Artifact Signing** (formerly Trusted Signing), certificate profile `justfixit-public-trust`, RFC 3161 timestamp | Active on `v*.*.*` tags |
-| macOS (`.dmg`, `.pkg`, app) | Apple Developer ID, notarized | Activates when Apple secrets are added to the `release` environment |
+| macOS (`.app`, `.dmg`, standalone agent) | Apple Developer ID Application, hardened runtime, notarized and stapled | Active on `v*.*.*` tags |
+| macOS helper installer (`.pkg`) | Not published: needs a postinstall redesign before it can ship (see below) | Withheld |
 | Linux | No code signing; verify `SHA256SUMS.txt` and GitHub artifact attestations | Active |
 
 Every release also publishes `SHA256SUMS.txt` and SLSA build provenance.
@@ -76,6 +80,47 @@ signatures valid after the certificate expires.
 - The org Actions allowlist must include `azure/login@*` and
   `azure/artifact-signing-action@*` (all actions are pinned by commit SHA).
 
+## macOS signing flow
+
+`build-macos` builds the app, DMG and agent **unsigned, with no secrets**.
+`sign-macos` then runs only for `v*.*.*` tags in the `release` environment and
+runs **no project build code** (no cargo, pnpm or build scripts), so build-time
+code never sees the signing material. It imports the Developer ID Application
+certificate into a temporary keychain (non-extractable key), signs the app and
+the standalone agent (hardened runtime, timestamp), notarizes and staples the
+app, builds, signs, notarizes and staples the DMG, and notarizes the agent. Every
+notarization must return status `Accepted`. Verification pins the signing team
+(`WNHVSGPY9Q`) with a `codesign` requirement and checks the hardened-runtime flag,
+authority, stapling and Gatekeeper. The keychain and key files are deleted at the
+end. Dry-run dispatches skip `sign-macos`.
+
+The privileged helper `.pkg` is **not published**. Its postinstall copies the helper
+from `/Applications` (admin-writable) into root-owned locations, so a local user
+could swap the binary between install steps. It will ship only after the payload
+installs directly to `/Library/PrivilegedHelperTools` and `/Library/LaunchDaemons`.
+A Developer ID Installer certificate already exists for when it does
+(`APPLE_INSTALLER_*` in the `release` environment, valid until 2028-01-22).
+
+Both signing jobs first check out the tagged commit and refuse to sign unless it
+is reachable from `main`.
+
+Note: the signed DMG is a plain image (app plus an Applications link), not the
+Tauri-styled layout, because it is rebuilt from the signed app.
+
+Environment secrets: `APPLE_CERTIFICATE` (base64 `.p12`),
+`APPLE_CERTIFICATE_PASSWORD`, `APPLE_API_KEY` (the App Store Connect `.p8`). Also
+provisioned for later: `APPLE_INSTALLER_CERTIFICATE` and its password.
+Environment variables: `APPLE_SIGNING_IDENTITY`, `APPLE_INSTALLER_IDENTITY`, `APPLE_API_KEY_ID`,
+`APPLE_API_ISSUER`, `APPLE_TEAM_ID`. The source copies live in the maintainer's
+secret manager, not in this repository.
+
+Verify a download:
+
+```bash
+spctl --assess --type open --context context:primary-signature --verbose=4 JustFixIt.dmg
+xcrun stapler validate JustFixIt.dmg
+```
+
 ## Verify a downloaded Windows build
 
 ```powershell
@@ -85,6 +130,13 @@ Get-AuthenticodeSignature .\JustFixIt-setup.exe | Format-List Status, SignerCert
 Expect `Status: Valid` and a signer subject containing `O=Savy Advisors LLC`.
 You can also check provenance with
 `gh attestation verify <artifact> --repo JustFixIt-AI/justfixit-agent`.
+
+## Certificate lifetimes
+
+- Developer ID Application (JustFixIt.AI LLC): valid until 2031-07-31.
+- Developer ID Installer (JustFixIt.AI LLC): valid until **2028-01-22**; renew it
+  before then and update `APPLE_INSTALLER_CERTIFICATE` and its password.
+- Windows certificates are short-lived and issued per run (no renewal needed).
 
 ## Troubleshooting
 

@@ -11,17 +11,20 @@ agent `.exe` are Authenticode-signed with **Microsoft Artifact
 Signing** (formerly Azure Trusted Signing) using a publicly trusted certificate
 profile. The publisher shown by Windows is **Savy Advisors LLC**, the
 organization whose identity Microsoft verified; it is operated by the project's
-lead maintainer (see [MAINTAINERS.md](MAINTAINERS.md)). Certificates are
+lead maintainer (see [MAINTAINERS.md](MAINTAINERS.md)); JustFixIt is owned by
+Savy Advisors LLC. Certificates are
 short-lived and issued per signing run, and every signature carries an RFC 3161
 timestamp.
 
 Executables embedded inside the installers are not yet individually signed
 (tracked as a follow-up); the installer signature covers the package as a whole.
 
-Official macOS releases are signed with Apple Developer ID and notarized via
-Apple's notary service when signing credentials are configured in the protected
-`release` environment. Linux artifacts are not code-signed; verify them with
-`SHA256SUMS.txt` and GitHub Artifact Attestations.
+Official macOS releases are signed with an Apple **Developer ID Application**
+certificate (publisher: JustFixIt.AI LLC) using the hardened runtime, then
+notarized by Apple and stapled. This covers the app, the DMG and the standalone
+agent binary. The privileged helper installer (`.pkg`) is not published until its
+postinstall is redesigned to avoid copying from an admin-writable location. Linux artifacts are not code-signed; verify
+them with `SHA256SUMS.txt` and GitHub Artifact Attestations.
 
 Maintainer details, configuration and troubleshooting:
 [docs/public/RELEASE_SIGNING.md](docs/public/RELEASE_SIGNING.md).
@@ -38,9 +41,8 @@ Maintainer details, configuration and troubleshooting:
   public repository by [`.github/workflows/release.yml`](.github/workflows/release.yml):
   - Windows NSIS installer (`*-setup.exe`), MSI installer (`*.msi`), and
     standalone agent binary (`justfixit-agent-windows-x86_64.exe`)
-  - macOS disk image (`*.dmg`), updater bundle (`*.app.tar.gz`), privileged
-    helper installer (`*.pkg`), and standalone agent binary
-    (`justfixit-agent-macos-arm64`)
+  - macOS disk image (`*.dmg`), updater bundle (`*.app.tar.gz`), and
+    standalone agent binary (`justfixit-agent-macos-arm64`)
   - Linux packages (`*.deb`, `*.AppImage`) and standalone agent binary
     (`justfixit-agent-linux-x86_64`)
 

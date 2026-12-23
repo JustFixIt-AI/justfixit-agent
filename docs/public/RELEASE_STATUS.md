@@ -20,16 +20,16 @@ Legal FAQ are published at [legal.justfixit.ai](https://legal.justfixit.ai).
   debug and release builds.
 - **Release & signing pipeline:**
   - `.github/workflows/release.yml` builds Windows (`.exe` / `.msi` / standalone
-    agent), macOS (`.dmg` / `.app.tar.gz` / helper `.pkg` / standalone agent),
+    agent), macOS (`.dmg` / `.app.tar.gz` / standalone agent; helper `.pkg` is built for dry runs only),
     and Linux (`.deb` / `.AppImage` / standalone agent) exclusively on
     GitHub-hosted runners with `SHA256SUMS.txt` and SLSA provenance
     (`actions/attest-build-provenance`).
   - Windows installers and binaries are Authenticode-signed on `v*.*.*` tag
     releases through Microsoft Artifact Signing (publisher: Savy Advisors LLC);
     see [CODE_SIGNING_POLICY.md](../../CODE_SIGNING_POLICY.md) and
-    [RELEASE_SIGNING.md](RELEASE_SIGNING.md). macOS signing/notarization
-    activates when Apple Developer ID secrets are configured in the protected
-    `release` environment. Pre-signing releases (such as earlier previews) are
+    [RELEASE_SIGNING.md](RELEASE_SIGNING.md). macOS app, DMG and standalone
+    agent are signed with Apple Developer ID and notarized on the same tags
+    (the helper `.pkg` is withheld until its postinstall is redesigned). Pre-signing releases (such as earlier previews) are
     unsigned.
 - **General Availability gates (pending):**
   - A published, signed Windows release (signing pipeline merged, first signed

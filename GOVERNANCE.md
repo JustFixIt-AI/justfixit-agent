@@ -20,10 +20,11 @@
 ## Organization
 
 The project lives in the [`JustFixIt-AI`](https://github.com/JustFixIt-AI)
-GitHub organization and is operated by its lead maintainer, Scott Carlson (see
-[MAINTAINERS.md](MAINTAINERS.md)). Windows releases are signed under the
-publisher name **Savy Advisors LLC**, the organization verified by Microsoft for
-the code-signing certificate.
+GitHub organization. JustFixIt is owned by **Savy Advisors LLC**, operated by
+its lead maintainer, Scott Carlson (see [MAINTAINERS.md](MAINTAINERS.md)).
+Windows releases are signed under the publisher name Savy Advisors LLC and macOS
+releases under JustFixIt.AI LLC, a separate legal entity connected to the project (see
+[docs/public/RELEASE_SIGNING.md](docs/public/RELEASE_SIGNING.md)).
 
 ## Release Process
 

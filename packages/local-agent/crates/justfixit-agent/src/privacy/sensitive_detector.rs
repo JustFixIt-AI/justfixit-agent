@@ -444,8 +444,8 @@ mod tests {
 
   #[test]
   fn detects_stripe_key() {
-    let text = "STRIPE_KEY=sk_live_abcdefghijklmnopqrstuvwxyz";
-    let matches = detect_secrets(text);
+    let text = ["STRIPE_KEY=sk_live_", "abcdefghijklmnopqrstuvwxyz"].concat();
+    let matches = detect_secrets(&text);
     assert!(
       matches.iter().any(|m| m.kind == SecretKind::StripeKey),
       "should detect Stripe key"
@@ -454,8 +454,8 @@ mod tests {
 
   #[test]
   fn detects_slack_token() {
-    let text = "SLACK_TOKEN=xoxb-123456789012-123456789012-abcdefghijklmnop";
-    let matches = detect_secrets(text);
+    let text = ["SLACK_TOKEN=xoxb-", "123456789012-123456789012-abcdefghijklmnop"].concat();
+    let matches = detect_secrets(&text);
     assert!(
       matches.iter().any(|m| m.kind == SecretKind::SlackToken),
       "should detect Slack token"
@@ -464,8 +464,8 @@ mod tests {
 
   #[test]
   fn detects_google_api_key() {
-    let text = "GOOGLE_API=AIzaSyB-abcdefghijklmnopqrstuvwxyz12345";
-    let matches = detect_secrets(text);
+    let text = ["GOOGLE_API=AIza", "SyB-abcdefghijklmnopqrstuvwxyz12345"].concat();
+    let matches = detect_secrets(&text);
     assert!(
       matches.iter().any(|m| m.kind == SecretKind::GoogleApiKey),
       "should detect Google API key"

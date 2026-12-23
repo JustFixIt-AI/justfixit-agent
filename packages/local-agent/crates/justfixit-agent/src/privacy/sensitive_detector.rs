@@ -454,7 +454,11 @@ mod tests {
 
   #[test]
   fn detects_slack_token() {
-    let text = ["SLACK_TOKEN=xoxb-", "123456789012-123456789012-abcdefghijklmnop"].concat();
+    let text = [
+      "SLACK_TOKEN=xoxb-",
+      "123456789012-123456789012-abcdefghijklmnop",
+    ]
+    .concat();
     let matches = detect_secrets(&text);
     assert!(
       matches.iter().any(|m| m.kind == SecretKind::SlackToken),

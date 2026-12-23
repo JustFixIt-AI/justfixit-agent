@@ -1,9 +1,60 @@
 # JustFixIt local agent and desktop app (`justfixit-agent`)
 
-The part of JustFixIt that runs on the user's computer: a Rust engine that
-finds what is broken, picks a signed fix, asks the user, backs up, applies the
-fix, checks the result and rolls back if needed — plus the Tauri 2 desktop
-app (Svelte 5 UI) that people actually click.
+> *I think we all want to live in the world where you just go to your computer
+> and say or type "just fix it" and it figures out the problem and does exactly
+> that: fixes it.*
+
+If you are the computer fixer in your family, you have wanted this since you
+got paid in pizza. You know the call. It comes at nine at night: "the internet
+is broken," "the printer says offline," "my screen is sideways," "it says I
+have a virus." You remote in, search for the same error you fixed in March,
+click through the same dialogs, and hope the fix you half-remember is not the
+one that makes things worse. Nobody has ever thanked you for the second hour.
+
+Then AI arrived and promised the world you wanted. What it actually does, too
+often, is invent a PowerShell or Bash command on the spot and ask you to paste
+it, as administrator, into the machine of someone you love. Anyone who has
+fixed computers for family knows how that goes: a bad evening turns into a bad
+month. We wanted the other version. One where the fix was already known,
+already checked, signed by someone accountable, and where you could see
+exactly what it would do before you said yes, and take it back if it did not
+work.
+
+I have been in IT for thirty years, and enterprise software taught me a few
+things. There is always a cloud, and there is always a license. Packages are
+always signed. And underneath all of it there is a lot of PowerShell. Those
+habits exist for a reason: when you are responsible for other people's
+machines, you want to know who made a change, that it has not been tampered
+with, and how to undo it.
+
+Now there is AI, and some people are scared of it, with good reason. Handing a
+model the keys to your computer means trusting something that can make things
+up. So JustFixIt combines the best of both worlds: the brain of AI to work out
+what is wrong, and a library of pre-scanned, validated, signed fixes to put it
+right, written by the community and, where vendors take part, by the vendors
+themselves. When you ask it to just fix it, you are not at risk of an AI
+inventing something on your machine. A fix that was already vetted just
+happens. If nothing certified matches your problem, the AI may suggest a plan,
+but nothing runs without your explicit say-so.
+
+That is what JustFixIt is trying to be, and this repository is the part that
+runs on the computer itself. Today it is a button, not a voice, and it is a
+beta, but the idea is the one above.
+
+## The short version
+
+Your computer breaks. Instead of asking an AI to invent risky PowerShell or
+Bash commands, JustFixIt scans your machine locally, matches a
+cryptographically signed JFX 1.0 fix package first, and previews the exact
+steps for your explicit consent. It backs up first where your OS supports it,
+runs a fixed set of checked operations (never free-form shell; the few system
+tools a package may call come from an allowlist), re-scans to verify, and
+tries to roll back if verification fails. Rollback is best-effort and still
+being proven on every OS (see [Status and known gaps](#status-and-known-gaps)).
+
+It is the Rust engine that finds what is broken, picks a signed fix, asks the
+user, backs up, applies the fix, checks the result and rolls back if needed,
+plus the Tauri 2 desktop app (Svelte 5 UI) that people actually click.
 
 > **Status: canonical open-source repository (Developer & Security Preview).**
 > `JustFixIt-AI/justfixit-agent` is the canonical public repository for the
@@ -13,6 +64,11 @@ app (Svelte 5 UI) that people actually click.
 > [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md),
 > [GOVERNANCE.md](GOVERNANCE.md), and [MAINTAINERS.md](MAINTAINERS.md).
 
+> **Beta note:** a signed beta installer (v0.3.2-beta, Windows and macOS) is on
+> [GitHub Releases](https://github.com/JustFixIt-AI/justfixit-agent/releases).
+> Known issue: on Windows that build's background agent does not connect yet, so
+> fixes cannot run from it. A fix is in progress and not yet released.
+
 > **This software changes your system when it runs a fix.** Building and
 > running tests is safe; running the agent's fix paths, some integration
 > tests, or the desktop app's "Fix It" buttons is not. Use a disposable
@@ -20,6 +76,7 @@ app (Svelte 5 UI) that people actually click.
 
 ## Contents
 
+- [The short version](#the-short-version)
 - [What JustFixIt is](#what-justfixit-is)
 - [How to download and use](#how-to-download-and-use)
 - [How you can help](#how-you-can-help)
@@ -108,7 +165,7 @@ refuses to cache or run any package it cannot verify.
 
 | Path | Best for | Steps |
 | --- | --- | --- |
-| **Prebuilt Desktop Installer** *(coming at launch)* | End users on Windows 10/11 & macOS | Download signed `.msi`/`.exe` or `.dmg` from [GitHub Releases](https://github.com/JustFixIt-AI/justfixit-agent/releases), verify SHA-256 + signature, and run your first safe scan + preview. See [docs/public/INSTALL.md](docs/public/INSTALL.md). |
+| **Prebuilt Desktop Installer** *(beta)* | End users on Windows 10/11 & macOS | Download signed `.msi`/`.exe` or `.dmg` from [GitHub Releases](https://github.com/JustFixIt-AI/justfixit-agent/releases), verify SHA-256 + signature, and run your first safe scan + preview. See [docs/public/INSTALL.md](docs/public/INSTALL.md). |
 | **Build from Source Today** | Developers, security reviewers, fork maintainers | Clone this repo, install OS prerequisites ([Requirements per OS](#requirements-per-os)), and build/test `justfixit-jfx`, `justfixit-agent`, and the unsigned Tauri 2 desktop app. |
 | **Self-Hosted Full Stack** | Homelab / BYO-Cloud / offline fleets | Pair `justfixit-agent` with [`JustFixIt-AI/justfixit-cloud-ce`](https://github.com/JustFixIt-AI/justfixit-cloud-ce) (Docker Compose + local Ollama + BYO Ed25519 catalog). |
 
@@ -130,6 +187,9 @@ cargo test -p justfixit-jfx --locked
 1. **Submit JFX fix packages** for Windows and macOS issues via pull requests
    to [`JustFixIt-AI/justfixit-jfx`](https://github.com/JustFixIt-AI/justfixit-jfx)
    (see [Writing and submitting a JFX fix](#writing-and-submitting-a-jfx-fix)).
+   Submit an unsigned package and check it with `--dry-run`; a maintainer
+   reviews and signs it, and publishing to the live catalog is still a manual
+   step today.
 2. **Test on real Windows 10/11 & macOS hardware** (in a VM for live repairs)
    and file reproducible **GitHub Issues**.
 3. **Expand pure-Rust native actions and OS scanners** in `crates/justfixit-agent`.
@@ -169,6 +229,13 @@ Excluded from the workspace (build separately): `crates/justfixit-minecraft-wasm
 ## Status and known gaps
 
 From the code and [RELEASE_STATUS](docs/public/RELEASE_STATUS.md):
+
+- **What the live catalog holds today:** 320 signed packages, of which 133 are
+  general OS fixes that run through the normal JFX engine and 187 are
+  Minecraft packs. The Minecraft fix path runs its own built-in packs; the
+  catalog's Minecraft packs are searchable but not yet executed.
+- **Windows beta:** the v0.3.2-beta Windows agent does not connect yet. A fix
+  is in progress and not yet released.
 
 - **Verified builds:** on macOS arm64 the agent builds and its library tests
   pass, the `justfixit-jfx` tests pass and an unsigned desktop debug build

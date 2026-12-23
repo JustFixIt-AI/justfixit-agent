@@ -34,7 +34,32 @@ project, and what to check when something breaks. User-facing policy lives in
 | macOS helper installer (`.pkg`) | Not published: needs a postinstall redesign before it can ship (see below) | Withheld |
 | Linux | No code signing; verify `SHA256SUMS.txt` and GitHub artifact attestations | Active |
 
-Every release also publishes `SHA256SUMS.txt` and SLSA build provenance.
+Every release also publishes `SHA256SUMS.txt`, SLSA build provenance, and
+Tauri v2 auto-updater metadata (`latest.json` plus minisign `.sig` files for
+the post-notarization macOS `.app.tar.gz` and post-Authenticode Windows
+`-setup.exe`).
+
+## Desktop auto-updater signing flow (Tauri minisign)
+
+Installed desktop apps poll `https://updates.justfixit.ai/latest.json`, which
+proxies the newest GitHub Release containing a valid `latest.json` (falling back
+to R2 if unreachable). The updater key (`TAURI_SIGNING_PRIVATE_KEY` in the
+protected `release` environment, optional `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`)
+is **distinct** from the Apple `.p12` and Azure Authenticode certificates:
+
+1. `sign-macos` signs `JustFixIt-<version>-macos-arm64.app.tar.gz` **after**
+   Developer ID signing, notarization, and stapling succeed.
+2. `sign-windows` signs `JustFixIt_<version>_x64-setup.exe` **after** Azure
+   Artifact Signing and Authenticode verification succeed.
+3. Both signing jobs use the zero-dependency Node.js script
+   `.github/scripts/tauri-updater-sign.mjs`, preserving the invariant that no
+   project build code (`cargo`, `pnpm`, `npm`) runs inside `sign-*`. Each
+   signature is immediately self-verified against `plugins.updater.pubkey` in
+   `tauri.conf.json`.
+4. `package-and-attest` runs `.github/scripts/generate-latest-json.mjs` to
+   verify both platform signatures again and emit `latest.json` pointing to the
+   GitHub Release asset URLs, before generating `SHA256SUMS.txt`, attesting
+   provenance, and publishing the release.
 
 ## Windows signing flow
 

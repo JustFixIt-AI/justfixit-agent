@@ -1,7 +1,7 @@
 {
   "name": "justfixit-desktop",
   "private": true,
-  "version": "0.1.5",
+  "version": "0.3.3-beta",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {

@@ -1,6 +1,6 @@
 {
   "productName": "JustFixIt",
-  "version": "0.1.5",
+  "version": "0.3.3-beta",
   "identifier": "ai.justfixit.desktop",
   "build": {
     "frontendDist": "../dist",

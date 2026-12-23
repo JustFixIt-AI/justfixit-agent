@@ -1,6 +1,6 @@
 [package]
 name = "justfixit-agent"
-version = "0.1.5"
+version = "0.3.3-beta"
 edition = "2024"
 description = "justfixit.AI Reference Local Agent — system diagnostics, health monitoring, and JFX package execution"
 license = "Apache-2.0"

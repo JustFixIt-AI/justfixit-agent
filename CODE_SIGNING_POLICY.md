@@ -11,7 +11,7 @@ agent `.exe` are Authenticode-signed with **Microsoft Artifact
 Signing** (formerly Azure Trusted Signing) using a publicly trusted certificate
 profile. The publisher shown by Windows is **Savy Advisors LLC**, the
 organization whose identity Microsoft verified; it is operated by the project's
-lead maintainer (see [MAINTAINERS.md](MAINTAINERS.md)); JustFixIt is a project of
+lead maintainer (see [MAINTAINERS.md](MAINTAINERS.md)); JustFixIt is owned by
 Savy Advisors LLC. Certificates are
 short-lived and issued per signing run, and every signature carries an RFC 3161
 timestamp.

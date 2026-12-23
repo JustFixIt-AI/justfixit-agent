@@ -12,7 +12,8 @@ stewarding releases, and approving code-signing requests for
 
 - **GitHub organization:** [`JustFixIt-AI`](https://github.com/JustFixIt-AI),
   home of the canonical public repositories.
-- **Project owner:** JustFixIt is a project of Savy Advisors LLC.
+- **Project owner:** Savy Advisors LLC owns JustFixIt. JustFixIt.AI LLC is a
+  separate legal entity connected to the project.
 - **Operated by:** Scott Carlson, lead maintainer and sole release approver.
 - **Signing publishers:** Windows: Savy Advisors LLC (verified organization
   identity). macOS: JustFixIt.AI LLC (Apple Developer ID). See [docs/public/RELEASE_SIGNING.md](docs/public/RELEASE_SIGNING.md).

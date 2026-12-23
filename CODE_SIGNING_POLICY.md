@@ -11,17 +11,20 @@ agent `.exe` are Authenticode-signed with **Microsoft Artifact
 Signing** (formerly Azure Trusted Signing) using a publicly trusted certificate
 profile. The publisher shown by Windows is **Savy Advisors LLC**, the
 organization whose identity Microsoft verified; it is operated by the project's
-lead maintainer (see [MAINTAINERS.md](MAINTAINERS.md)). Certificates are
+lead maintainer (see [MAINTAINERS.md](MAINTAINERS.md)); JustFixIt is a project of
+Savy Advisors LLC. Certificates are
 short-lived and issued per signing run, and every signature carries an RFC 3161
 timestamp.
 
 Executables embedded inside the installers are not yet individually signed
 (tracked as a follow-up); the installer signature covers the package as a whole.
 
-Official macOS releases are signed with Apple Developer ID and notarized via
-Apple's notary service when signing credentials are configured in the protected
-`release` environment. Linux artifacts are not code-signed; verify them with
-`SHA256SUMS.txt` and GitHub Artifact Attestations.
+Official macOS releases are signed with an Apple **Developer ID Application**
+certificate (publisher: JustFixIt.AI LLC) using the hardened runtime, then
+notarized by Apple and stapled. This covers the app, the DMG and the standalone
+agent binary. The privileged helper `.pkg` is not yet signed because it needs a
+Developer ID Installer certificate. Linux artifacts are not code-signed; verify
+them with `SHA256SUMS.txt` and GitHub Artifact Attestations.
 
 Maintainer details, configuration and troubleshooting:
 [docs/public/RELEASE_SIGNING.md](docs/public/RELEASE_SIGNING.md).

@@ -6,13 +6,17 @@ are built, verified, and code-signed.
 
 ## Code Signing Program
 
-Official Windows releases are Authenticode-signed with **Microsoft Artifact
+Official Windows release installers (`.exe` setup, `.msi`) and the standalone
+agent `.exe` are Authenticode-signed with **Microsoft Artifact
 Signing** (formerly Azure Trusted Signing) using a publicly trusted certificate
 profile. The publisher shown by Windows is **Savy Advisors LLC**, the
 organization whose identity Microsoft verified; it is operated by the project's
 lead maintainer (see [MAINTAINERS.md](MAINTAINERS.md)). Certificates are
 short-lived and issued per signing run, and every signature carries an RFC 3161
 timestamp.
+
+Executables embedded inside the installers are not yet individually signed
+(tracked as a follow-up); the installer signature covers the package as a whole.
 
 Official macOS releases are signed with Apple Developer ID and notarized via
 Apple's notary service when signing credentials are configured in the protected

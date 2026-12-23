@@ -46,9 +46,15 @@ Every release also publishes `SHA256SUMS.txt` and SLSA build provenance.
    4. a verification step fails the job unless every file is `Valid`, has a
       timestamp, and is signed by `O=Savy Advisors LLC`;
    5. uploads `windows-signed`.
-3. `package-and-attest` publishes `windows-signed` on tag releases. A tag
-   release **never** falls back to unsigned Windows files. Manual dispatch
-   builds skip signing and publish clearly marked unsigned artifacts.
+3. `package-and-attest` publishes `windows-signed`. Any run that publishes a
+   release requires signed Windows files and fails otherwise. Dry-run
+   dispatches (`publish_release: false`) skip signing and publish nothing.
+
+**Current limitation:** signing happens after the build, so the outer installers
+and the standalone agent `.exe` are signed, but executables embedded inside the
+NSIS/MSI packages (the desktop app and bundled agent) are not individually
+signed. Closing this needs Tauri's `bundle.windows.signCommand` with an Azure
+login inside the build job; it is a tracked follow-up.
 
 Certificates are short-lived (about 3 days) and issued automatically per
 signing run. Never pin a certificate thumbprint. The timestamp keeps older

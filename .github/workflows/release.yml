@@ -312,14 +312,15 @@ jobs:
 
   package-and-attest:
     needs: [resolve-version, build-windows, sign-windows, build-macos, build-linux]
-    # Tag releases require signed Windows artifacts; dry-run dispatches skip signing.
+    # Publishing requires signed Windows artifacts. Signing is skipped only for
+    # dry runs (publish != 'true'), so nothing unsigned can ever be published.
     if: >-
       ${{ !cancelled()
       && needs.build-windows.result == 'success'
       && needs.build-macos.result == 'success'
       && needs.build-linux.result == 'success'
       && (needs.sign-windows.result == 'success'
-          || (needs.sign-windows.result == 'skipped' && !startsWith(github.ref, 'refs/tags/v'))) }}
+          || (needs.sign-windows.result == 'skipped' && needs.resolve-version.outputs.publish != 'true')) }}
     permissions:
       contents: write
       id-token: write
@@ -362,11 +363,11 @@ jobs:
           WIN_SIGNED: ${{ needs.sign-windows.result == 'success' }}
         run: |
           set -euo pipefail
-          if [ "$WIN_SIGNED" = "true" ]; then
-            SIGN_NOTE="Windows installers and binaries are Authenticode-signed (publisher: Savy Advisors LLC)."
-          else
-            SIGN_NOTE="Windows artifacts in this release are UNSIGNED (dispatch build)."
+          if [ "$WIN_SIGNED" != "true" ]; then
+            echo "ERROR: refusing to publish a release without signed Windows artifacts" >&2
+            exit 1
           fi
+          SIGN_NOTE="The Windows installers (\`.exe\` setup, \`.msi\`) and the standalone Windows agent \`.exe\` are Authenticode-signed (publisher: Savy Advisors LLC). Executables embedded inside the installers are not yet individually signed."
           NOTES_FILE="$(mktemp)"
           trap 'rm -f "$NOTES_FILE"' EXIT
           cat > "$NOTES_FILE" <<EOF
@@ -382,6 +383,7 @@ jobs:
           EOF
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" release-dist/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --notes-file "$NOTES_FILE" --repo "$GITHUB_REPOSITORY"
           else
             EXTRA=()
             if [ "$PRERELEASE" = "true" ]; then

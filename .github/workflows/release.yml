@@ -380,9 +380,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # The privileged helper .pkg needs a Developer ID *Installer* certificate that
-          # is not provisioned yet; it is carried over from build-macos unsigned.
-          cp unsigned/*.pkg signed/
+          # The privileged helper .pkg is deliberately NOT published on signed releases: it
+          # installs a root-level helper and needs a Developer ID *Installer* certificate
+          # (not provisioned yet). Re-add it only when it is rebuilt from the signed agent.
           ls -lh signed
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -511,7 +511,7 @@ jobs:
             echo "ERROR: refusing to publish a release without signed Windows and macOS artifacts" >&2
             exit 1
           fi
-          SIGN_NOTE="The macOS app and DMG are signed with Developer ID (JustFixIt.AI LLC) and notarized by Apple; the privileged helper \`.pkg\` is not yet signed. The Windows installers (\`.exe\` setup, \`.msi\`) and the standalone Windows agent \`.exe\` are Authenticode-signed (publisher: Savy Advisors LLC). Executables embedded inside the installers are not yet individually signed."
+          SIGN_NOTE="The macOS app and DMG are signed with Developer ID (JustFixIt.AI LLC) and notarized by Apple; the privileged helper \`.pkg\` is not included until it can be signed with a Developer ID Installer certificate. The Windows installers (\`.exe\` setup, \`.msi\`) and the standalone Windows agent \`.exe\` are Authenticode-signed (publisher: Savy Advisors LLC). Executables embedded inside the installers are not yet individually signed."
           NOTES_FILE="$(mktemp)"
           trap 'rm -f "$NOTES_FILE"' EXIT
           cat > "$NOTES_FILE" <<EOF

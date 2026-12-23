@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://github.com/JustFixIt-AI/justfixit-agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/JustFixIt-AI/justfixit-agent/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status" /></a>
-  <a href="https://github.com/JustFixIt-AI/justfixit-agent/releases/tag/v0.3.1-beta"><img src="https://img.shields.io/badge/beta-v0.3.1--beta-0ea5e9?style=flat-square" alt="Beta installers v0.3.1-beta" /></a>
+  <a href="https://github.com/JustFixIt-AI/justfixit-agent/releases/tag/v0.3.2-beta"><img src="https://img.shields.io/badge/beta-v0.3.2--beta-0ea5e9?style=flat-square" alt="Beta installers v0.3.2-beta" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/code-Apache%202.0-22c55e?style=flat-square" alt="Apache 2.0 License" /></a>
   <a href="LICENSE-CC-BY-SA-4.0"><img src="https://img.shields.io/badge/catalog-CC%20BY--SA%204.0-f59e0b?style=flat-square" alt="CC BY-SA 4.0 Catalog" /></a>
   <a href="CODE_SIGNING_POLICY.md"><img src="https://img.shields.io/badge/provenance-SLSA%20%2F%20Sigstore-8b5cf6?style=flat-square" alt="SLSA Provenance" /></a>
@@ -26,24 +26,28 @@
 
 </div>
 
-> **Status: canonical open-source repository (`v0.3.1-beta` installers live).**
+> **Status: canonical open-source repository (`v0.3.2-beta` signed installers live).**
 > `JustFixIt-AI/justfixit-agent` is developed openly with public pull requests,
 > cross-platform GitHub Actions CI, and GitHub-hosted release builds with
-> Sigstore SLSA provenance. **Windows code signing:** free code signing on
-> Windows provided by [SignPath.io](https://about.signpath.io), certificate by
-> [SignPath Foundation](https://signpath.org) (onboarding in progress —
-> `v0.3.1-beta` binaries are unsigned previews). See
+> Sigstore SLSA provenance. **Code signing:** official macOS builds (app, DMG,
+> CLI) are signed with Apple Developer ID (**JustFixIt.AI LLC**) and
+> notarized/stapled by Apple; official Windows installers and the standalone CLI
+> are Authenticode-signed via **Microsoft Artifact Signing** (publisher:
+> **Savy Advisors LLC**, RFC 3161 timestamped; embedded installer executables
+> are covered by the installer signature and tracked as a follow-up). Linux
+> packages are not OS-code-signed — verify with `SHA256SUMS.txt` and SLSA
+> provenance. See
 > [docs/public/RELEASE_STATUS.md](docs/public/RELEASE_STATUS.md),
 > [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md),
 > [GOVERNANCE.md](GOVERNANCE.md), and [MAINTAINERS.md](MAINTAINERS.md).
 
-> **Download `v0.3.1-beta` directly:**
-> [Windows NSIS (`-setup.exe`)](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.1-beta/JustFixIt_0.3.1-beta_x64-setup.exe) ·
-> [Windows CLI](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.1-beta/justfixit-agent-windows-x86_64.exe) ·
-> [macOS DMG (arm64)](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.1-beta/JustFixIt_0.3.1-beta_aarch64.dmg) ·
-> [macOS Helper `.pkg`](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.1-beta/JustFixIt-Helper-0.3.1-beta.pkg) ·
-> [Linux `.deb`](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.1-beta/JustFixIt_0.3.1-beta_amd64.deb) ·
-> [Linux `.AppImage`](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.1-beta/JustFixIt_0.3.1-beta_amd64.AppImage) ·
+> **Download `v0.3.2-beta` directly:**
+> [Windows NSIS (`-setup.exe`)](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.2-beta/JustFixIt_0.3.2-beta_x64-setup.exe) ·
+> [Windows CLI](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.2-beta/justfixit-agent-windows-x86_64.exe) ·
+> [macOS DMG (arm64)](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.2-beta/JustFixIt_0.3.2-beta_aarch64.dmg) ·
+> [macOS CLI (arm64)](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.2-beta/justfixit-agent-macos-arm64) ·
+> [Linux `.deb`](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.2-beta/JustFixIt_0.3.2-beta_amd64.deb) ·
+> [Linux `.AppImage`](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.2-beta/JustFixIt_0.3.2-beta_amd64.AppImage) ·
 > [All releases](https://github.com/JustFixIt-AI/justfixit-agent/releases)
 >
 > Verify provenance: `gh attestation verify <artifact> --repo JustFixIt-AI/justfixit-agent`
@@ -712,9 +716,11 @@ supplying its own token); **encryption, running-app and backup detection**;
 a **snapshot** or file backup; and an append-only **audit log**. After
 execution it watches health and **rolls back** if the score drops.
 
-No official installer is published from this repository yet. When official
-builds ship, the macOS builds will be signed and notarized, and the Windows
-builds Authenticode-signed, by the maintainers only. Local builds are unsigned.
+Official `v0.3.2-beta` macOS builds (app, DMG, CLI) are signed with Apple
+Developer ID (JustFixIt.AI LLC) and notarized/stapled by Apple; official
+Windows installers and the standalone CLI are Authenticode-signed via Microsoft
+Artifact Signing (publisher: Savy Advisors LLC). Local builds are unsigned.
+See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
 
 ## Contributing
 

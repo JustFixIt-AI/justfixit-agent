@@ -131,31 +131,61 @@ jobs:
           path: dist-windows/*
           if-no-files-found: error
 
-  # SignPath Foundation signing job template (activate after onboarding approval
-  # and adding `signpath/github-action-submit-signing-request@*` to the org
-  # Actions allowlist):
-  # sign-windows-signpath:
-  #   needs: [resolve-version, build-windows]
-  #   if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
-  #   environment: release
-  #   runs-on: ubuntu-latest
-  #   timeout-minutes: 30
-  #   steps:
-  #     - name: Submit signing request to SignPath Foundation
-  #       uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
-  #       with:
-  #         api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-  #         organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-  #         project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-  #         signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-  #         github-artifact-id: ${{ needs.build-windows.outputs.artifact-id }}
-  #         wait-for-completion: true
-  #         output-artifact-directory: dist-windows-signed
-  #     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-  #       with:
-  #         name: windows-signed
-  #         path: dist-windows-signed/*
-  #         if-no-files-found: error
+  sign-windows:
+    # Windows Authenticode via Microsoft Artifact Signing (publisher: Savy Advisors LLC).
+    # Runs only for protected v*.*.* tags: the `release` environment requires
+    # maintainer approval and its OIDC federated credential is bound to
+    # repo:JustFixIt-AI/justfixit-agent:environment:release. See docs/public/RELEASE_SIGNING.md.
+    needs: [resolve-version, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    environment: release
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-unsigned
+          path: dist-windows
+      # The OIDC assertion used by azure/login expires after ~5 minutes, so log in
+      # immediately before signing and never earlier in the job.
+      - name: Azure login (OIDC, no stored secret)
+        uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign Windows artifacts
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: JustFixItAILLC
+          certificate-profile-name: justfixit-public-trust
+          files-folder: ${{ github.workspace }}\dist-windows
+          files-folder-filter: exe,msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Verify Authenticode signatures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = Get-ChildItem dist-windows -File | Where-Object { $_.Extension -in '.exe', '.msi' }
+          if (-not $files) { throw 'No Windows artifacts found to verify' }
+          foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature $f.FullName
+            Write-Host "$($f.Name): $($sig.Status) | $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne 'Valid') { throw "$($f.Name) signature is $($sig.Status)" }
+            if ($null -eq $sig.TimeStamperCertificate) { throw "$($f.Name) has no RFC3161 timestamp" }
+            if ($sig.SignerCertificate.Subject -notlike '*O=Savy Advisors LLC*') { throw "$($f.Name) unexpected signer" }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-signed
+          path: dist-windows/*
+          if-no-files-found: error
 
   build-macos:
     needs: resolve-version
@@ -281,8 +311,15 @@ jobs:
           if-no-files-found: error
 
   package-and-attest:
-    needs: [resolve-version, build-windows, build-macos, build-linux]
-    if: needs.build-windows.result == 'success' && needs.build-macos.result == 'success' && needs.build-linux.result == 'success'
+    needs: [resolve-version, build-windows, sign-windows, build-macos, build-linux]
+    # Tag releases require signed Windows artifacts; dry-run dispatches skip signing.
+    if: >-
+      ${{ !cancelled()
+      && needs.build-windows.result == 'success'
+      && needs.build-macos.result == 'success'
+      && needs.build-linux.result == 'success'
+      && (needs.sign-windows.result == 'success'
+          || (needs.sign-windows.result == 'skipped' && !startsWith(github.ref, 'refs/tags/v'))) }}
     permissions:
       contents: write
       id-token: write
@@ -290,10 +327,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Download Windows artifacts
+      - name: Download Windows artifacts (signed on tag releases, unsigned on dry runs)
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows-unsigned
+          name: ${{ needs.sign-windows.result == 'success' && 'windows-signed' || 'windows-unsigned' }}
           path: release-dist
       - name: Download macOS artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -322,14 +359,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve-version.outputs.tag }}
           PRERELEASE: ${{ needs.resolve-version.outputs.prerelease }}
+          WIN_SIGNED: ${{ needs.sign-windows.result == 'success' }}
         run: |
           set -euo pipefail
+          if [ "$WIN_SIGNED" = "true" ]; then
+            SIGN_NOTE="Windows installers and binaries are Authenticode-signed (publisher: Savy Advisors LLC)."
+          else
+            SIGN_NOTE="Windows artifacts in this release are UNSIGNED (dispatch build)."
+          fi
           NOTES_FILE="$(mktemp)"
           trap 'rm -f "$NOTES_FILE"' EXIT
           cat > "$NOTES_FILE" <<EOF
           Release artifacts built on ephemeral GitHub-hosted runners (\`windows-latest\`, \`macos-latest\`, \`ubuntu-latest\`) from \`${GITHUB_SHA}\`.
 
-          See [\`CODE_SIGNING_POLICY.md\`](https://github.com/${GITHUB_REPOSITORY}/blob/main/CODE_SIGNING_POLICY.md) and [\`docs/public/RELEASE_STATUS.md\`](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/public/RELEASE_STATUS.md) for current code-signing status.
+          ${SIGN_NOTE} See [\`CODE_SIGNING_POLICY.md\`](https://github.com/${GITHUB_REPOSITORY}/blob/main/CODE_SIGNING_POLICY.md) and [\`docs/public/RELEASE_STATUS.md\`](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/public/RELEASE_STATUS.md) for current code-signing status.
 
           Verify checksums and GitHub Artifact Attestations:
           \`\`\`bash

@@ -24,13 +24,17 @@ Legal FAQ are published at [legal.justfixit.ai](https://legal.justfixit.ai).
     and Linux (`.deb` / `.AppImage` / standalone agent) exclusively on
     GitHub-hosted runners with `SHA256SUMS.txt` and SLSA provenance
     (`actions/attest-build-provenance`).
-  - Free Windows code signing is planned via the SignPath Foundation open-source
-    program (see [CODE_SIGNING_POLICY.md](../../CODE_SIGNING_POLICY.md)); macOS
-    signing/notarization activates automatically when Apple Developer ID
-    secrets are configured in the protected `release` environment.
+  - Windows installers and binaries are Authenticode-signed on `v*.*.*` tag
+    releases through Microsoft Artifact Signing (publisher: Savy Advisors LLC);
+    see [CODE_SIGNING_POLICY.md](../../CODE_SIGNING_POLICY.md) and
+    [RELEASE_SIGNING.md](RELEASE_SIGNING.md). macOS signing/notarization
+    activates when Apple Developer ID secrets are configured in the protected
+    `release` environment. Pre-signing releases (such as earlier previews) are
+    unsigned.
 - **General Availability gates (pending):**
-  - Signed Windows (SignPath Foundation) and signed/notarized macOS (Apple
-    Developer ID) desktop installers
+  - A published, signed Windows release (signing pipeline merged, first signed
+    tag pending) and signed/notarized macOS (Apple Developer ID) desktop
+    installers
   - Hosted verified local `Phi-4` / `Phi-4-mini` GGUF model artifacts
   - Live Windows 11 Chaos VM and destructive Apply + Undo hardware QA
 

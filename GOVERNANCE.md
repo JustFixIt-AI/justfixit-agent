@@ -17,6 +17,14 @@
    verification, trust anchors, command allowlists, denied-path enforcement,
    elevated execution, or release workflows require explicit maintainer review.
 
+## Organization
+
+The project lives in the [`JustFixIt-AI`](https://github.com/JustFixIt-AI)
+GitHub organization and is operated by its lead maintainer, Scott Carlson (see
+[MAINTAINERS.md](MAINTAINERS.md)). Windows releases are signed under the
+publisher name **Savy Advisors LLC**, the organization verified by Microsoft for
+the code-signing certificate.
+
 ## Release Process
 
 1. Releases are cut from reviewed commits on `main` via protected `v*` tags.
@@ -25,7 +33,8 @@
    `SHA256SUMS.txt`, and attaches SLSA provenance via
    `actions/attest-build-provenance`.
 3. Code signing for official releases follows
-   [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
+   [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md); operational details are in
+   [docs/public/RELEASE_SIGNING.md](docs/public/RELEASE_SIGNING.md).
 4. Legacy releases with known security defects are removed or clearly
    superseded; security advisories are published through GitHub Security
    Advisories and [SECURITY.md](SECURITY.md).

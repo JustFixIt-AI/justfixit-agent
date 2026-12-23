@@ -165,9 +165,35 @@ refuses to cache or run any package it cannot verify.
 
 | Path | Best for | Steps |
 | --- | --- | --- |
-| **Prebuilt Desktop Installer** *(beta)* | End users on Windows 10/11 & macOS | Download signed `.msi`/`.exe` or `.dmg` from [GitHub Releases](https://github.com/JustFixIt-AI/justfixit-agent/releases), verify SHA-256 + signature, and run your first safe scan + preview. See [docs/public/INSTALL.md](docs/public/INSTALL.md). |
+| **Prebuilt Desktop Installer** *(beta)* | End users on Windows 10/11 & macOS | Download the signed `-setup.exe` (Windows) or `.dmg` (macOS) from [GitHub Releases](https://github.com/JustFixIt-AI/justfixit-agent/releases), verify SHA-256 + signature, and run your first safe scan + preview. See [docs/public/INSTALL.md](docs/public/INSTALL.md). |
 | **Build from Source Today** | Developers, security reviewers, fork maintainers | Clone this repo, install OS prerequisites ([Requirements per OS](#requirements-per-os)), and build/test `justfixit-jfx`, `justfixit-agent`, and the unsigned Tauri 2 desktop app. |
 | **Self-Hosted Full Stack** | Homelab / BYO-Cloud / offline fleets | Pair `justfixit-agent` with [`JustFixIt-AI/justfixit-cloud-ce`](https://github.com/JustFixIt-AI/justfixit-cloud-ce) (Docker Compose + local Ollama + BYO Ed25519 catalog). |
+
+**Download `v0.3.2-beta` directly:**
+[Windows installer (`-setup.exe`)](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.2-beta/JustFixIt_0.3.2-beta_x64-setup.exe) ·
+[macOS DMG (arm64)](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.2-beta/JustFixIt_0.3.2-beta_aarch64.dmg) ·
+[Linux `.deb`](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.2-beta/JustFixIt_0.3.2-beta_amd64.deb) ·
+[Linux `.AppImage`](https://github.com/JustFixIt-AI/justfixit-agent/releases/download/v0.3.2-beta/JustFixIt_0.3.2-beta_amd64.AppImage) ·
+[All releases](https://github.com/JustFixIt-AI/justfixit-agent/releases)
+
+**Verify before you run anything.** Download `SHA256SUMS.txt` from the same
+release into the same folder as the installer, then check the SHA-256 digest:
+
+```bash
+# macOS
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+# Linux
+sha256sum -c SHA256SUMS.txt --ignore-missing
+```
+
+```powershell
+# Windows (PowerShell): compare with the matching line in SHA256SUMS.txt
+Get-FileHash .\JustFixIt_0.3.2-beta_x64-setup.exe -Algorithm SHA256
+```
+
+Only run the installer if the digest matches. Then check provenance with
+`gh attestation verify <file> --repo JustFixIt-AI/justfixit-agent`
+(see [docs/public/RELEASE_SIGNING.md](docs/public/RELEASE_SIGNING.md)).
 
 Safe offline test from source (zero changes to your machine):
 
@@ -744,9 +770,12 @@ supplying its own token); **encryption, running-app and backup detection**;
 a **snapshot** or file backup; and an append-only **audit log**. After
 execution it watches health and **rolls back** if the score drops.
 
-No official installer is published from this repository yet. When official
-builds ship, the macOS builds will be signed and notarized, and the Windows
-builds Authenticode-signed, by the maintainers only. Local builds are unsigned.
+Official `v0.3.2-beta` macOS builds (app, DMG, CLI) are signed with Apple
+Developer ID (JustFixIt.AI LLC) and notarized/stapled by Apple; official
+Windows installers and the standalone CLI are Authenticode-signed via Microsoft
+Artifact Signing (publisher: Savy Advisors LLC). Linux packages are not
+OS-code-signed; verify them with `SHA256SUMS.txt`. Local builds are unsigned.
+See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
 
 ## Contributing
 

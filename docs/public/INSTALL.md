@@ -4,7 +4,7 @@
 
 | Goal | Recommended path |
 | --- | --- |
-| **Use a prebuilt desktop installer** *(pending GA)* | Signed/notarized macOS (`.dmg`/`.pkg`) and Windows (`.msi`/`.exe`) installers will be published on [JustFixIt-AI/justfixit-agent Releases](https://github.com/JustFixIt-AI/justfixit-agent/releases) at General Availability (see [Prebuilt installer verification](#1-prebuilt-desktop-installer-once-published)). The current source preview tag on `justfixit-jfx`, `justfixit-mcp`, and `justfixit-cloud-ce` is `v0.2.0-preview`. |
+| **Use a prebuilt desktop installer** *(beta)* | Signed/notarized macOS (`.dmg`) and Windows (`-setup.exe`) beta installers are published on [JustFixIt-AI/justfixit-agent Releases](https://github.com/JustFixIt-AI/justfixit-agent/releases) (see [Prebuilt installer verification](#1-prebuilt-desktop-installer-once-published)). The current source preview tag on `justfixit-jfx`, `justfixit-mcp`, and `justfixit-cloud-ce` is `v0.2.0-preview`. |
 | **Build & run the Rust agent and desktop app from source today** | Follow [Path 2: Build the client from source](#2-build-the-client-and-rust-agent-from-source-today) and [SETUP.md](SETUP.md). |
 | **Run the 5-minute local full stack (Cloud CE + Ollama + MCP)** | Follow [Path 3: Local self-hosted stack](#3-run-the-5-minute-local-stack-cloud-ce-ollama-and-mcp) and [SELF_HOSTING.md](SELF_HOSTING.md). |
 | **Author, generate, and `--dry-run` preview JFX packages** | Follow [DEVELOP_JFX.md](DEVELOP_JFX.md) and [USER_GUIDE.md](USER_GUIDE.md) (100% offline, zero machine changes). |
@@ -25,10 +25,10 @@ npm or PyPI; do not rely on an unverified `npm install -g` command.
 When signed GitHub Releases are live on `JustFixIt-AI/justfixit-agent`:
 
 1. Open [JustFixIt-AI/justfixit-agent Releases](https://github.com/JustFixIt-AI/justfixit-agent/releases) and confirm the repository owner (`JustFixIt-AI`) and release tag.
-2. Download the installer matching your OS and CPU architecture (`windows-x64` `.msi`/`.exe`, `macos-arm64` / `macos-x64` `.dmg`, or Linux package) plus `SHA256SUMS.txt`.
+2. Download the installer matching your OS and CPU architecture (Windows `JustFixIt_<version>_x64-setup.exe`, macOS `JustFixIt_<version>_aarch64.dmg`, or Linux `.deb`/`.AppImage`) plus `SHA256SUMS.txt`.
 3. Verify the downloaded artifact's SHA-256 checksum **and** platform code signature:
-   - **macOS:** `shasum -a 256 -c SHA256SUMS.txt` and `spctl --assess --type open --context context:primary-signature -vv JustFixIt.dmg`
-   - **Windows (PowerShell):** `Get-FileHash .\JustFixIt-Setup.msi -Algorithm SHA256` and `Get-AuthenticodeSignature .\JustFixIt-Setup.msi`
+   - **macOS:** `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` and `spctl --assess --type open --context context:primary-signature -vv JustFixIt.dmg`
+   - **Windows (PowerShell):** `Get-FileHash .\JustFixIt_<version>_x64-setup.exe -Algorithm SHA256` and `Get-AuthenticodeSignature .\JustFixIt_<version>_x64-setup.exe`
 4. Launch the app and run a read-only system scan first. Review every step in the fix preview before clicking **Approve & Fix**.
 
 ## 2. Build the client and Rust agent from source today

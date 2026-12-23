@@ -440,6 +440,33 @@ jobs:
       - name: Install desktop UI dependencies
         working-directory: packages/local-agent/crates/justfixit-desktop
         run: pnpm install --frozen-lockfile
+      - name: Pre-seed pinned, checksum-verified AppImage tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Tauri's bundler otherwise downloads these at build time (the appimage
+          # plugin from an unpinned "continuous" release). Tauri skips its own
+          # download when the cache files exist.
+          # AppRun: tauri-apps/binary-releases apprun-old
+          # linuxdeploy: tauri-apps/binary-releases linuxdeploy-07333c6
+          # linuxdeploy-plugin-appimage: release 1-alpha-20250213-1
+          CACHE="$HOME/.cache/tauri"
+          fetch() {
+            local url="$1" sha="$2" dest="$3"
+            mkdir -p "$(dirname "$dest")"
+            curl -fsSL --retry 3 -o "$dest" "$url"
+            echo "$sha  $dest" | sha256sum -c -
+            chmod +x "$dest"
+          }
+          fetch "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64" \
+            f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f \
+            "$CACHE/AppRun-x86_64"
+          fetch "https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-x86_64.AppImage" \
+            36a2d7e274d12e1050d0e9ecfe11d339ed54720b2bec464c286d53f8b07f5c62 \
+            "$CACHE/linuxdeploy-07333c6-x86_64/linuxdeploy-07333c6-x86_64.AppImage"
+          fetch "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage" \
+            992d502a248e14ab185448ddf6f6e7d25558cb84d4623c354c3af350c25fccb3 \
+            "$CACHE/linuxdeploy-plugin-appimage-x86_64/linuxdeploy-plugin-appimage.AppImage"
       - name: Build Tauri Linux bundles (.deb & .AppImage)
         working-directory: packages/local-agent/crates/justfixit-desktop
         shell: bash

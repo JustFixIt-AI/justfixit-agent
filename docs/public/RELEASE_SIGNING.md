@@ -30,7 +30,7 @@ project, and what to check when something breaks. User-facing policy lives in
 | Platform | Mechanism | Status |
 | --- | --- | --- |
 | Windows (`.exe`, `.msi`) | Microsoft **Artifact Signing** (formerly Trusted Signing), certificate profile `justfixit-public-trust`, RFC 3161 timestamp | Active on `v*.*.*` tags |
-| macOS (`.app`, `.dmg`, standalone agent) | Apple Developer ID Application, hardened runtime, notarized and stapled | Active on `v*.*.*` tags. The helper `.pkg` is unsigned until a Developer ID Installer certificate exists |
+| macOS (`.app`, `.dmg`, standalone agent) | Apple Developer ID Application, hardened runtime, notarized and stapled | Active on `v*.*.*` tags. The helper `.pkg` is not published until it can be signed with a Developer ID Installer certificate |
 | Linux | No code signing; verify `SHA256SUMS.txt` and GitHub artifact attestations | Active |
 
 Every release also publishes `SHA256SUMS.txt` and SLSA build provenance.

@@ -145,6 +145,17 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the tagged commit to be on main
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "${GITHUB_SHA}" origin/main \
+            || { echo "ERROR: ${GITHUB_SHA} is not reachable from main; refusing to sign" >&2; exit 1; }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-unsigned
@@ -271,6 +282,19 @@ jobs:
     env:
       TEAM_ID: WNHVSGPY9Q
     steps:
+      # Read-only checkout of the tagged commit, used only for the packaging script,
+      # LaunchDaemon plist and postinstall script. No project code is built or run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the tagged commit to be on main
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "${GITHUB_SHA}" origin/main \
+            || { echo "ERROR: ${GITHUB_SHA} is not reachable from main; refusing to sign" >&2; exit 1; }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-artifacts
@@ -281,6 +305,9 @@ jobs:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          APPLE_INSTALLER_CERTIFICATE: ${{ secrets.APPLE_INSTALLER_CERTIFICATE }}
+          APPLE_INSTALLER_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERTIFICATE_PASSWORD }}
+          APPLE_INSTALLER_IDENTITY: ${{ vars.APPLE_INSTALLER_IDENTITY }}
         run: |
           set -euo pipefail
           KC_PATH="${RUNNER_TEMP}/justfixit-release.keychain-db"
@@ -293,10 +320,15 @@ jobs:
           printf '%s' "${APPLE_CERTIFICATE}" | base64 --decode > "${RUNNER_TEMP}/developer-id.p12"
           security import "${RUNNER_TEMP}/developer-id.p12" -k "${KC_PATH}" -P "${APPLE_CERTIFICATE_PASSWORD}" -x -T /usr/bin/codesign
           rm -f "${RUNNER_TEMP}/developer-id.p12"
+          printf '%s' "${APPLE_INSTALLER_CERTIFICATE}" | base64 --decode > "${RUNNER_TEMP}/developer-id-installer.p12"
+          security import "${RUNNER_TEMP}/developer-id-installer.p12" -k "${KC_PATH}" -P "${APPLE_INSTALLER_CERTIFICATE_PASSWORD}" -x -T /usr/bin/codesign -T /usr/bin/productbuild -T /usr/bin/pkgbuild
+          rm -f "${RUNNER_TEMP}/developer-id-installer.p12"
           security set-key-partition-list -S apple-tool:,apple: -s -k "${KC_PASSWORD}" "${KC_PATH}" >/dev/null
           security list-keychains -d user -s "${KC_PATH}" login.keychain-db
           IDENTITIES="$(security find-identity -v -p codesigning "${KC_PATH}")"
           grep -qF "${APPLE_SIGNING_IDENTITY}" <<<"${IDENTITIES}" || { echo "ERROR: expected identity not found in keychain" >&2; exit 1; }
+          INSTALLER_IDENTITIES="$(security find-identity -v "${KC_PATH}")"
+          grep -qF "${APPLE_INSTALLER_IDENTITY}" <<<"${INSTALLER_IDENTITIES}" || { echo "ERROR: expected installer identity not found in keychain" >&2; exit 1; }
       - name: Sign the app and the standalone agent (hardened runtime, timestamped)
         shell: bash
         env:
@@ -376,14 +408,41 @@ jobs:
           xcrun stapler validate "${DMG}"
           spctl --assess --type execute --verbose=4 "${APP}"
           spctl --assess --type open --context context:primary-signature --verbose=4 "${DMG}"
-      - name: Stage signed macOS artifacts
+      - name: Build, sign and notarize the privileged helper .pkg from the signed agent
         shell: bash
+        env:
+          MACOS_INSTALLER_SIGN_IDENTITY: ${{ vars.APPLE_INSTALLER_IDENTITY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY }}
+          JFX_NOTARY_KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
+          JFX_NOTARY_ISSUER: ${{ vars.APPLE_API_ISSUER }}
+          RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
         run: |
           set -euo pipefail
-          # The privileged helper .pkg is deliberately NOT published on signed releases: it
-          # installs a root-level helper and needs a Developer ID *Installer* certificate
-          # (not provisioned yet). Re-add it only when it is rebuilt from the signed agent.
-          ls -lh signed
+          umask 077
+          KEY="${RUNNER_TEMP}/AuthKey.p8"
+          trap 'rm -f "${KEY}"' EXIT
+          printf '%s\n' "${APPLE_API_KEY_P8}" > "${KEY}"
+          export JFX_NOTARY_KEY_PATH="${KEY}"
+          PKG="signed/JustFixIt-Helper-${RELEASE_VERSION}.pkg"
+          # --binary packages the already-signed agent: nothing is compiled here.
+          ./scripts/build-macos-helper-pkg.sh \
+            --binary signed/justfixit-agent-macos-arm64 \
+            --version "${RELEASE_VERSION}" \
+            --output "${PKG}" \
+            --notarize
+          SIG="$(pkgutil --check-signature "${PKG}")"
+          grep -qF "Developer ID Installer: JustFixIt.AI LLC (${TEAM_ID})" <<<"${SIG}" || { echo "ERROR: unexpected .pkg signer" >&2; echo "${SIG}" >&2; exit 1; }
+          xcrun stapler validate "${PKG}"
+          # The helper binary inside the pkg must be the signed, hardened agent for our team.
+          pkgutil --expand-full "${PKG}" pkg-expanded
+          REQ="anchor apple generic and certificate leaf[subject.OU] = \"${TEAM_ID}\""
+          FOUND=0
+          while IFS= read -r f; do
+            FOUND=1
+            codesign --verify --strict --verbose=2 -R="${REQ}" "$f"
+            grep -q 'flags=.*runtime' <<<"$(codesign -dv --verbose=4 "$f" 2>&1)" || { echo "ERROR: hardened runtime missing on $f" >&2; exit 1; }
+          done < <(find pkg-expanded -type f -name 'justfixit-agent*' -o -type f -name 'ai.justfixit.helper')
+          [ "${FOUND}" = "1" ] || { echo "ERROR: no helper binary found inside the expanded pkg" >&2; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-signed
@@ -394,7 +453,7 @@ jobs:
         shell: bash
         run: |
           security delete-keychain "${KC_PATH:-${RUNNER_TEMP}/justfixit-release.keychain-db}" 2>/dev/null || true
-          rm -f "${RUNNER_TEMP}/AuthKey.p8" "${RUNNER_TEMP}/developer-id.p12" "${RUNNER_TEMP}/app.zip" "${RUNNER_TEMP}/agent.zip"
+          rm -f "${RUNNER_TEMP}/AuthKey.p8" "${RUNNER_TEMP}/developer-id.p12" "${RUNNER_TEMP}/developer-id-installer.p12" "${RUNNER_TEMP}/app.zip" "${RUNNER_TEMP}/agent.zip"
 
   build-linux:
     needs: resolve-version
@@ -511,7 +570,7 @@ jobs:
             echo "ERROR: refusing to publish a release without signed Windows and macOS artifacts" >&2
             exit 1
           fi
-          SIGN_NOTE="The macOS app and DMG are signed with Developer ID (JustFixIt.AI LLC) and notarized by Apple; the privileged helper \`.pkg\` is not included until it can be signed with a Developer ID Installer certificate. The Windows installers (\`.exe\` setup, \`.msi\`) and the standalone Windows agent \`.exe\` are Authenticode-signed (publisher: Savy Advisors LLC). Executables embedded inside the installers are not yet individually signed."
+          SIGN_NOTE="The macOS app and DMG are signed with Developer ID (JustFixIt.AI LLC) and notarized by Apple; the privileged helper \`.pkg\` is signed with Developer ID Installer and notarized. The Windows installers (\`.exe\` setup, \`.msi\`) and the standalone Windows agent \`.exe\` are Authenticode-signed (publisher: Savy Advisors LLC). Executables embedded inside the installers are not yet individually signed."
           NOTES_FILE="$(mktemp)"
           trap 'rm -f "$NOTES_FILE"' EXIT
           cat > "$NOTES_FILE" <<EOF

@@ -803,27 +803,27 @@ pub async fn delete_snapshot(platform_id: &str) -> Result<(), PlatformError> {
 /// Format: PID\tStatus\tLabel
 fn parse_launchctl_output(output: &str) -> Vec<ServiceInfo> {
   output
-        .lines()
-        .skip(1) // skip header
-        .filter_map(|line| {
-            let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() >= 3 {
-                let pid = parts[0].trim();
-                let label = parts[2].trim().to_string();
-                let status = if pid == "-" {
-                    ServiceStatus::Stopped
-                } else {
-                    ServiceStatus::Running
-                };
-                Some(ServiceInfo {
-                    name: label,
-                    status,
-                })
-            } else {
-                None
-            }
+    .lines()
+    .skip(1) // skip header
+    .filter_map(|line| {
+      let parts: Vec<&str> = line.split('\t').collect();
+      if parts.len() >= 3 {
+        let pid = parts[0].trim();
+        let label = parts[2].trim().to_string();
+        let status = if pid == "-" {
+          ServiceStatus::Stopped
+        } else {
+          ServiceStatus::Running
+        };
+        Some(ServiceInfo {
+          name: label,
+          status,
         })
-        .collect()
+      } else {
+        None
+      }
+    })
+    .collect()
 }
 
 /// Parse tmutil output to extract the snapshot date identifier.

@@ -173,16 +173,16 @@ fn collect_blocking() -> SystemState {
   };
 
   let processes: Vec<ProcessInfo> = sys
-        .processes()
-        .iter()
-        .take(200) // cap to avoid huge payloads
-        .map(|(pid, proc_info)| ProcessInfo {
-            pid: pid.as_u32(),
-            name: proc_info.name().to_string_lossy().to_string(),
-            cpu_usage: proc_info.cpu_usage(),
-            memory_bytes: proc_info.memory(),
-        })
-        .collect();
+    .processes()
+    .iter()
+    .take(200) // cap to avoid huge payloads
+    .map(|(pid, proc_info)| ProcessInfo {
+      pid: pid.as_u32(),
+      name: proc_info.name().to_string_lossy().to_string(),
+      cpu_usage: proc_info.cpu_usage(),
+      memory_bytes: proc_info.memory(),
+    })
+    .collect();
 
   // Platform-specific service enumeration is stubbed here; platform modules
   // will provide real implementations.

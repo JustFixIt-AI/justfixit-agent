@@ -283,42 +283,38 @@ fn parse_csv_line(line: &str) -> Vec<String> {
 /// Parse `ps -eo pid,comm` output into `RunningApp` entries.
 pub fn parse_ps_output(output: &str) -> Vec<RunningApp> {
   output
-        .lines()
-        .skip(1) // skip header
-        .filter_map(|line| {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            let mut parts = trimmed.splitn(2, char::is_whitespace);
-            let pid_str = parts.next()?.trim();
-            let comm = parts.next()?.trim();
+    .lines()
+    .skip(1) // skip header
+    .filter_map(|line| {
+      let trimmed = line.trim();
+      if trimmed.is_empty() {
+        return None;
+      }
+      let mut parts = trimmed.splitn(2, char::is_whitespace);
+      let pid_str = parts.next()?.trim();
+      let comm = parts.next()?.trim();
 
-            let pid: u32 = pid_str.parse().ok()?;
+      let pid: u32 = pid_str.parse().ok()?;
 
-            // Extract the binary name from the full path
-            let name = comm
-                .rsplit('/')
-                .next()
-                .unwrap_or(comm)
-                .to_string();
+      // Extract the binary name from the full path
+      let name = comm.rsplit('/').next().unwrap_or(comm).to_string();
 
-            if name.is_empty() {
-                return None;
-            }
+      if name.is_empty() {
+        return None;
+      }
 
-            let category = categorize_app(&name);
-            let has_unsaved_work = category == AppCategory::Document
-                || category == AppCategory::Development;
+      let category = categorize_app(&name);
+      let has_unsaved_work =
+        category == AppCategory::Document || category == AppCategory::Development;
 
-            Some(RunningApp {
-                name,
-                pid,
-                has_unsaved_work,
-                category,
-            })
-        })
-        .collect()
+      Some(RunningApp {
+        name,
+        pid,
+        has_unsaved_work,
+        category,
+      })
+    })
+    .collect()
 }
 
 /// Categorize an application by name.

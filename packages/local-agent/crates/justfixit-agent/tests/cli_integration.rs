@@ -228,13 +228,13 @@ fn no_args_starts_daemon_briefly() {
   let fake_home = tempfile::tempdir().expect("create isolated fake home for daemon test");
   let bin = env!("CARGO_BIN_EXE_justfixit-agent");
   let child = Command::new(bin)
-        .env("HOME", fake_home.path())
-        .env("USERPROFILE", fake_home.path())
-        .env("RUST_LOG", "error") // suppress noisy startup logs
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("failed to start agent");
+    .env("HOME", fake_home.path())
+    .env("USERPROFILE", fake_home.path())
+    .env("RUST_LOG", "error") // suppress noisy startup logs
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::piped())
+    .spawn()
+    .expect("failed to start agent");
 
   // Let it run for 500ms then kill it
   std::thread::sleep(std::time::Duration::from_millis(500));

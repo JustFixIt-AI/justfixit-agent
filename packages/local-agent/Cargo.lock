@@ -5057,7 +5057,7 @@ dependencies = [
 
 [[package]]
 name = "justfixit-agent"
-version = "0.1.5"
+version = "0.3.3-beta"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -5128,7 +5128,7 @@ dependencies = [
 
 [[package]]
 name = "justfixit-desktop"
-version = "0.1.5"
+version = "0.3.3-beta"
 dependencies = [
  "argon2",
  "base64 0.22.1",

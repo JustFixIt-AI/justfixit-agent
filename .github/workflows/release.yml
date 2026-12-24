@@ -9,7 +9,7 @@ on:
       version:
         description: 'Release version override (without leading v)'
         required: false
-        default: '0.3.1-beta'
+        default: '0.3.3-beta'
         type: string
       publish_release:
         description: 'Publish GitHub Release from dispatch'
@@ -37,6 +37,9 @@ jobs:
     steps:
       - id: meta
         shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
         run: |
           set -euo pipefail
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
@@ -44,10 +47,10 @@ jobs:
             VER="${TAG#v}"
             PUBLISH="true"
           else
-            VER="${{ inputs.version }}"
+            VER="${INPUT_VERSION}"
             VER="${VER#v}"
             TAG="v${VER}"
-            PUBLISH="${{ inputs.publish_release }}"
+            PUBLISH="${INPUT_PUBLISH}"
           fi
           if ! [[ "${VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z._-]+)?$ ]]; then
             echo "ERROR: Invalid release version '${VER}'" >&2
@@ -192,6 +195,22 @@ jobs:
             if ($null -eq $sig.TimeStamperCertificate) { throw "$($f.Name) has no RFC3161 timestamp" }
             if ($sig.SignerCertificate.Subject -notlike '*O=Savy Advisors LLC*') { throw "$($f.Name) unexpected signer" }
           }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Sign Windows updater installer (Tauri minisign)
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          INSTALLER="dist-windows/JustFixIt_${RELEASE_VERSION}_x64-setup.exe"
+          test -f "${INSTALLER}" || { echo "ERROR: expected NSIS installer ${INSTALLER} not found" >&2; exit 1; }
+          node .github/scripts/tauri-updater-sign.mjs sign \
+            --file "${INSTALLER}" \
+            --pubkey-from packages/local-agent/crates/justfixit-desktop/src-tauri/tauri.conf.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-signed
@@ -377,7 +396,7 @@ jobs:
           xcrun stapler staple "${DMG}"
           ditto -c -k --keepParent signed/justfixit-agent-macos-arm64 "${RUNNER_TEMP}/agent.zip"
           notarize "${RUNNER_TEMP}/agent.zip"
-          tar -czf "signed/JustFixIt-${RELEASE_VERSION}-macos-arm64.app.tar.gz" -C work JustFixIt.app
+          COPYFILE_DISABLE=1 tar -czf "signed/JustFixIt-${RELEASE_VERSION}-macos-arm64.app.tar.gz" -C work JustFixIt.app
       - name: Verify signatures, team, hardened runtime, notarization and Gatekeeper
         shell: bash
         env:
@@ -400,6 +419,22 @@ jobs:
           xcrun stapler validate "${DMG}"
           spctl --assess --type execute --verbose=4 "${APP}"
           spctl --assess --type open --context context:primary-signature --verbose=4 "${DMG}"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Sign macOS updater archive (Tauri minisign)
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="signed/JustFixIt-${RELEASE_VERSION}-macos-arm64.app.tar.gz"
+          test -f "${ARCHIVE}" || { echo "ERROR: expected macOS updater archive ${ARCHIVE} not found" >&2; exit 1; }
+          node .github/scripts/tauri-updater-sign.mjs sign \
+            --file "${ARCHIVE}" \
+            --pubkey-from packages/local-agent/crates/justfixit-desktop/src-tauri/tauri.conf.json
       # The privileged helper .pkg is deliberately NOT published: its postinstall copies the
       # helper from /Applications (admin-writable) into root-owned locations, which is a
       # local privilege-escalation risk even when signed. Re-add it only after the package
@@ -518,6 +553,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
       - name: Download Windows artifacts (signed on tag releases, unsigned on dry runs)
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -533,6 +574,21 @@ jobs:
         with:
           name: linux-artifacts
           path: release-dist
+      - name: Generate and verify Tauri updater latest.json
+        if: needs.sign-windows.result == 'success' && needs.sign-macos.result == 'success'
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+          RELEASE_TAG: ${{ needs.resolve-version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          node .github/scripts/generate-latest-json.mjs \
+            --version "${RELEASE_VERSION}" \
+            --tag "${RELEASE_TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --dist-dir release-dist \
+            --pubkey-from packages/local-agent/crates/justfixit-desktop/src-tauri/tauri.conf.json \
+            --out release-dist/latest.json
       - name: Generate SHA256SUMS.txt
         shell: bash
         run: |
@@ -556,6 +612,10 @@ jobs:
           set -euo pipefail
           if [ "$WIN_SIGNED" != "true" ] || [ "$MAC_SIGNED" != "true" ]; then
             echo "ERROR: refusing to publish a release without signed Windows and macOS artifacts" >&2
+            exit 1
+          fi
+          if [ ! -s release-dist/latest.json ]; then
+            echo "ERROR: release-dist/latest.json is missing or empty; refusing to publish" >&2
             exit 1
           fi
           SIGN_NOTE="The macOS app and DMG are signed with Developer ID (JustFixIt.AI LLC) and notarized by Apple; the privileged helper \`.pkg\` is not published in this release. The Windows installers (\`.exe\` setup, \`.msi\`) and the standalone Windows agent \`.exe\` are Authenticode-signed (publisher: Savy Advisors LLC). Executables embedded inside the installers are not yet individually signed."

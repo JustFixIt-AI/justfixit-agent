@@ -1377,11 +1377,10 @@ fn validate_condition_expression(
       let stat_only = is_stat_only_check(&parsed.operation);
       let hits_denied = if stat_only {
         security.operation_references_sensitive_stat(op_part)
-      } else if is_filesystem_path_op(&parsed.operation) {
-        security.operation_references_denied_path(op_part)
-          || security.operation_references_denied_read(op_part)
       } else {
-        false
+        is_filesystem_path_op(&parsed.operation)
+          && (security.operation_references_denied_path(op_part)
+            || security.operation_references_denied_read(op_part))
       };
       if hits_denied {
         errors.push(ValidationError {

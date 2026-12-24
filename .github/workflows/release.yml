@@ -587,6 +587,10 @@ jobs:
             echo "ERROR: refusing to publish a release without signed Windows and macOS artifacts" >&2
             exit 1
           fi
+          if [ ! -s release-dist/latest.json ]; then
+            echo "ERROR: release-dist/latest.json is missing or empty; refusing to publish" >&2
+            exit 1
+          fi
           SIGN_NOTE="The macOS app and DMG are signed with Developer ID (JustFixIt.AI LLC) and notarized by Apple; the privileged helper \`.pkg\` is not published in this release. The Windows installers (\`.exe\` setup, \`.msi\`) and the standalone Windows agent \`.exe\` are Authenticode-signed (publisher: Savy Advisors LLC). Executables embedded inside the installers are not yet individually signed."
           NOTES_FILE="$(mktemp)"
           trap 'rm -f "$NOTES_FILE"' EXIT

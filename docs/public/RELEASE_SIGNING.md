@@ -176,3 +176,7 @@ You can also check provenance with
   To test, push a pre-release tag such as `v0.3.2-beta`.
 - **Fork builds are unsigned by design.** Forks have no secrets or environment
   access; they build unsigned binaries with the same workflow.
+
+### Verifier strictness
+
+`tauri-updater-sign.mjs verify` and `generate-latest-json.mjs` accept only prehashed (`ED`) minisign signatures, which is what the signer produces; legacy non-prehashed (`Ed`) signatures are rejected unless a caller opts in with `allowLegacy`. `sign` writes the `.sig` only after the signature verifies against the pubkey in `tauri.conf.json`. Secret-key scrypt parameters above 1 GiB of memory or 2^40 ops are rejected before any work is done. The publish step refuses to run without a non-empty `release-dist/latest.json`.

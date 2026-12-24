@@ -12,7 +12,7 @@ import { pathToFileURL } from "node:url";
 import { readPubkeyFromTauriConfig, verifyMinisignSignature } from "./tauri-updater-sign.mjs";
 
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z._-]+)?$/;
-const REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const REPO_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*\/[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
 
 export function expectedArtifacts(version) {
   if (!SEMVER_RE.test(version)) {

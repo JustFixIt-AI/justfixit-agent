@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, randomBytes, scryptSync } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { generateKeyPairSync, randomBytes, scryptSync, sign } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -243,5 +245,102 @@ describe("generateLatestJson", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+const SIGN_CLI = fileURLToPath(new URL("./tauri-updater-sign.mjs", import.meta.url));
+
+function withTmp(fn) {
+  const dir = mkdtempSync(join(tmpdir(), "jfi-updater-extra-"));
+  return Promise.resolve(fn(dir)).finally(() => rmSync(dir, { recursive: true, force: true }));
+}
+
+function runCli(args, env = {}) {
+  return spawnSync(process.execPath, [SIGN_CLI, ...args], { env: { PATH: process.env.PATH, ...env }, encoding: "utf8" });
+}
+
+describe("secret-key scrypt bounds", () => {
+  it("rejects memlimit/opslimit outside the accepted bounds before running scrypt", () => {
+    const kp = makeTestKeypair({ encrypted: true });
+    const lines = Buffer.from(kp.secretKey, "base64").toString("utf8").split("\n");
+    const mutate = (offset, value) => {
+      const box = Buffer.from(lines[1], "base64");
+      box.writeBigUInt64LE(value, offset);
+      return Buffer.from(`${lines[0]}\n${box.toString("base64")}\n`, "utf8").toString("base64");
+    };
+    assert.throws(() => parseMinisignSecretKey(mutate(46, 1n << 40n), ""), /outside the accepted bounds/);
+    assert.throws(() => parseMinisignSecretKey(mutate(38, 1n << 63n), ""), /outside the accepted bounds/);
+    assert.throws(() => parseMinisignSecretKey(mutate(38, 0n), ""), /outside the accepted bounds/);
+  });
+});
+
+describe("legacy non-prehashed Ed signatures", () => {
+  it("are rejected by default and accepted only with allowLegacy", async () => {
+    await withTmp(async (dir) => {
+      const kp = makeTestKeypair({ encrypted: false });
+      const parsed = parseMinisignSecretKey(kp.secretKey, "");
+      const file = join(dir, "a.bin");
+      writeFileSync(file, "payload");
+      const sig = sign(null, readFileSync(file), parsed.privateKey);
+      const comment = "timestamp:1\tfile:a.bin";
+      const global = sign(null, Buffer.concat([sig, Buffer.from(comment)]), parsed.privateKey);
+      const sigBox = Buffer.concat([Buffer.from("Ed"), parsed.keyId, sig]);
+      const text = `untrusted comment: x\n${sigBox.toString("base64")}\ntrusted comment: ${comment}\n${global.toString("base64")}\n`;
+      const legacy = Buffer.from(text).toString("base64");
+      await assert.rejects(() => verifyMinisignSignature(file, legacy, kp.publicKey), /only prehashed ED is accepted/);
+      const ok = await verifyMinisignSignature(file, legacy, kp.publicKey, undefined, { allowLegacy: true });
+      assert.equal(ok.algorithm, "Ed");
+    });
+  });
+});
+
+describe("sign/verify command line", () => {
+  it("signs, verifies, writes no .sig when verification fails, and refuses an empty key", async () => {
+    await withTmp(async (dir) => {
+      const kp = makeTestKeypair({ encrypted: true });
+      const other = makeTestKeypair({ encrypted: false, keyId: Buffer.from("9988776655443322", "hex") });
+      const file = join(dir, "JustFixIt_0.3.3-beta_x64-setup.exe");
+      writeFileSync(file, "installer");
+      const conf = join(dir, "tauri.conf.json");
+      const wrongConf = join(dir, "wrong.conf.json");
+      writeFileSync(conf, JSON.stringify({ plugins: { updater: { pubkey: kp.publicKey } } }));
+      writeFileSync(wrongConf, JSON.stringify({ plugins: { updater: { pubkey: other.publicKey } } }));
+
+      const bad = runCli(["sign", "--file", file, "--pubkey-from", wrongConf], { TAURI_SIGNING_PRIVATE_KEY: kp.secretKey });
+      assert.notEqual(bad.status, 0);
+      assert.equal(existsSync(`${file}.sig`), false, "no .sig may exist after a failed self-verification");
+
+      const empty = runCli(["sign", "--file", file, "--pubkey-from", conf], { TAURI_SIGNING_PRIVATE_KEY: "" });
+      assert.notEqual(empty.status, 0);
+      assert.match(empty.stderr, /TAURI_SIGNING_PRIVATE_KEY is required/);
+
+      const good = runCli(["sign", "--file", file, "--pubkey-from", conf], { TAURI_SIGNING_PRIVATE_KEY: kp.secretKey });
+      assert.equal(good.status, 0, good.stderr);
+      assert.equal(runCli(["verify", "--file", file, "--sig", `${file}.sig`, "--pubkey-from", conf]).status, 0);
+      writeFileSync(file, "tampered");
+      assert.notEqual(runCli(["verify", "--file", file, "--sig", `${file}.sig`, "--pubkey-from", conf]).status, 0);
+    });
+  });
+});
+
+describe("generateLatestJson input checks", () => {
+  it("rejects a tag mismatch, dot-segment repo slugs, a missing artifact and an empty signature", async () => {
+    await withTmp(async (dir) => {
+      const kp = makeTestKeypair({ encrypted: true });
+      const version = "0.3.3-beta";
+      const base = { version, tag: `v${version}`, repo: "JustFixIt-AI/justfixit-agent", distDir: dir, pubkey: kp.publicKey };
+      await assert.rejects(() => generateLatestJson({ ...base, tag: "v9.9.9" }), /must match version/);
+      for (const repo of ["../justfixit-agent", "JustFixIt-AI/..", "./x/y", "a/b/c"]) {
+        await assert.rejects(() => generateLatestJson({ ...base, repo }), /Invalid repository slug/);
+      }
+      await assert.rejects(() => generateLatestJson(base), /Missing required artifact/);
+      const mac = join(dir, `JustFixIt-${version}-macos-arm64.app.tar.gz`);
+      const win = join(dir, `JustFixIt_${version}_x64-setup.exe`);
+      writeFileSync(mac, "m");
+      writeFileSync(win, "w");
+      writeFileSync(`${mac}.sig`, "   \n");
+      writeFileSync(`${win}.sig`, (await signFileMinisign(win, kp.secretKey, "")) + "\n");
+      await assert.rejects(() => generateLatestJson(base), /Empty signature file/);
+    });
   });
 });

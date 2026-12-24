@@ -189,6 +189,9 @@ export function parseMinisignPublicKey(input) {
   };
 }
 
+const MAX_SCRYPT_MEMLIMIT = 1n << 30n;
+const MAX_SCRYPT_OPSLIMIT = 1n << 40n;
+
 export function parseMinisignSecretKey(input, password = "") {
   const text = unwrapOuterBase64Text(input, "Minisign secret key");
   const lines = text.split(/\r?\n/);
@@ -219,8 +222,13 @@ export function parseMinisignSecretKey(input, password = "") {
       throw new Error(`Encrypted minisign secret key must be 158 bytes (got ${box.length})`);
     }
     const salt = box.subarray(6, 38);
-    const opslimit = Number(box.readBigUInt64LE(38));
-    const memlimit = Number(box.readBigUInt64LE(46));
+    const opslimitBig = box.readBigUInt64LE(38);
+    const memlimitBig = box.readBigUInt64LE(46);
+    if (opslimitBig === 0n || opslimitBig > MAX_SCRYPT_OPSLIMIT || memlimitBig > MAX_SCRYPT_MEMLIMIT) {
+      throw new Error("Minisign secret key scrypt limits are outside the accepted bounds");
+    }
+    const opslimit = Number(opslimitBig);
+    const memlimit = Number(memlimitBig);
     const encrypted = box.subarray(54);
     const r = 8;
     const p = 1;
@@ -311,7 +319,7 @@ export async function signFileMinisign(filePath, secretKeyInput, password = "", 
   return Buffer.from(sigText, "utf8").toString("base64");
 }
 
-export async function verifyMinisignSignature(filePath, sigInput, pubkeyInput, expectedBasename) {
+export async function verifyMinisignSignature(filePath, sigInput, pubkeyInput, expectedBasename, { allowLegacy = false } = {}) {
   const pub = parseMinisignPublicKey(pubkeyInput);
   const sigText = unwrapOuterBase64Text(sigInput, "Minisign signature");
   const lines = sigText.split(/\r?\n/);
@@ -323,8 +331,8 @@ export async function verifyMinisignSignature(filePath, sigInput, pubkeyInput, e
     throw new Error(`Invalid minisign signature box length: ${sigBox.length} (expected 74)`);
   }
   const algorithm = sigBox.subarray(0, 2).toString("ascii");
-  if (algorithm !== "ED" && algorithm !== "Ed") {
-    throw new Error(`Unsupported minisign signature algorithm: ${JSON.stringify(algorithm)}`);
+  if (algorithm !== "ED" && !(allowLegacy && algorithm === "Ed")) {
+    throw new Error(`Unsupported minisign signature algorithm: ${JSON.stringify(algorithm)} (only prehashed ED is accepted)`);
   }
   const keyId = sigBox.subarray(2, 10);
   if (!timingSafeEqual(keyId, pub.keyId)) {
@@ -353,7 +361,7 @@ export async function verifyMinisignSignature(filePath, sigInput, pubkeyInput, e
     throw new Error(`Invalid minisign global signature length: ${globalSignature.length} (expected 64)`);
   }
 
-  const payload = algorithm === "ED" ? await blake2b512File(filePath) : readFileSync(filePath);
+  const payload = algorithm === "ED" ? await blake2b512File(filePath) : readFileSync(filePath); // legacy Ed only with allowLegacy
   if (!verify(null, payload, pub.publicKey, signature)) {
     throw new Error("Minisign payload signature verification failed");
   }
@@ -402,8 +410,8 @@ async function main() {
     }
     const pubkey = readPubkeyFromTauriConfig(pubkeyFrom);
     const sigBase64 = await signFileMinisign(filePath, secretKey, password);
-    writeFileSync(outPath, sigBase64 + "\n", "utf8");
     const verified = await verifyMinisignSignature(filePath, sigBase64, pubkey, basename(filePath));
+    writeFileSync(outPath, sigBase64 + "\n", "utf8");
     console.log(`Signed and verified ${verified.fileName} (key ${verified.keyIdHex}, alg ${verified.algorithm}) -> ${outPath}`);
     return;
   }

@@ -156,31 +156,18 @@ fn is_process_running(_name_substr: &str) -> bool {
 
 /// Check if the OneDrive sync daemon is running.
 pub fn is_onedrive_running() -> bool {
-  if cfg!(target_os = "windows") || cfg!(target_os = "macos") {
-    is_process_running("OneDrive")
-  } else {
-    false
-  }
+  (cfg!(target_os = "windows") || cfg!(target_os = "macos")) && is_process_running("OneDrive")
 }
 
 /// Check if the iCloud Drive sync daemon is running (macOS "bird" process).
 pub fn is_icloud_running() -> bool {
-  if cfg!(target_os = "macos") {
-    is_process_running("bird")
-  } else {
-    false
-  }
+  cfg!(target_os = "macos") && is_process_running("bird")
 }
 
 /// Check if the Google Drive sync daemon is running.
 pub fn is_google_drive_running() -> bool {
-  if cfg!(target_os = "windows") {
-    is_process_running("GoogleDriveFS")
-  } else if cfg!(target_os = "macos") {
-    is_process_running("Google Drive")
-  } else {
-    false
-  }
+  (cfg!(target_os = "windows") && is_process_running("GoogleDriveFS"))
+    || (cfg!(target_os = "macos") && is_process_running("Google Drive"))
 }
 
 // ---------------------------------------------------------------------------

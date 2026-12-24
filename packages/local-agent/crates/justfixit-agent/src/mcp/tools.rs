@@ -834,15 +834,13 @@ impl ExecuteFixTool {
 
     let offline_local_mode = if state.is_local_only() {
       true
-    } else if state.api_url.is_none() {
-      if params.local_cache_only == Some(true) {
-        true
-      } else {
-        state.require_api_url().map_err(ToolError::Api)?;
-        unreachable!("require_api_url returns Err when api_url is None");
-      }
-    } else {
+    } else if state.api_url.is_some() {
       false
+    } else if params.local_cache_only == Some(true) {
+      true
+    } else {
+      state.require_api_url().map_err(ToolError::Api)?;
+      unreachable!("require_api_url returns Err when api_url is None");
     };
 
     if !offline_local_mode

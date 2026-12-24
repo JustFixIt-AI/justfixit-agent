@@ -230,7 +230,7 @@ public trust anchor:
 
 | Crate | Kind | Purpose |
 | --- | --- | --- |
-| `justfixit-agent` | bin + lib, v0.1.5 | The engine: scanner, 3-stage diagnostic routing, safety pipeline, consent, snapshots/backups, JFX execution, rollback, catalog cache and sync, local models, privacy egress filter, JSON-RPC IPC server, native MCP server (`--mcp-stdio`), logging/telemetry. |
+| `justfixit-agent` | bin + lib, v0.3.3-beta (latest release: v0.3.2-beta) | The engine: scanner, 3-stage diagnostic routing, safety pipeline, consent, snapshots/backups, JFX execution, rollback, catalog cache and sync, local models, privacy egress filter, JSON-RPC IPC server, native MCP server (`--mcp-stdio`), logging/telemetry. |
 | `justfixit-desktop/src-tauri` | bin, Tauri 2 | Desktop shell: bootstrap (downloads and verifies the agent and catalog), starts the agent, IPC bridge, sign-in, settings, tray, updater, remote config. |
 | `justfixit-desktop` (frontend) | Svelte 5 + Tailwind 4 + Vite | UI pages: onboarding, dashboard, diagnosis, discover-fix, Minecraft, settings, sign-in, licenses, parent dashboard, age gate. |
 | `justfixit-jfx` | lib + bin (`jfx-validate`) | Native JFX runtime & CLI validator: parse, validate, canonical hash, trust-anchor resolution, signature gate, preflight, dry-run, platform translation, interpreter, denied paths. |

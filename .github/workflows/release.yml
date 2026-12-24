@@ -527,6 +527,42 @@ jobs:
           find packages/local-agent/target/release/bundle/deb -maxdepth 2 -name '*.deb' -exec cp {} dist-linux/ \; || true
           find packages/local-agent/target/release/bundle/appimage -maxdepth 2 -name 'JustFixIt*.AppImage' -exec cp {} dist-linux/ \; || true
           ls -lh dist-linux
+      - name: Verify staged Linux artifact allowlist
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob dotglob
+          has_agent=0
+          has_deb=0
+          has_appimage=0
+          unexpected=0
+          for path in dist-linux/*; do
+            name="$(basename "$path")"
+            if [ ! -f "$path" ] || [ -L "$path" ]; then
+              echo "ERROR: non-regular file or symlink in dist-linux/: $name" >&2
+              unexpected=1
+              continue
+            fi
+            if [ "$name" = "justfixit-agent-linux-x86_64" ]; then
+              has_agent=1
+            elif [ "$name" = "JustFixIt_${RELEASE_VERSION}_amd64.deb" ] || [ "$name" = "JustFixIt_${RELEASE_VERSION}_x86_64.deb" ]; then
+              has_deb=1
+            elif [ "$name" = "JustFixIt_${RELEASE_VERSION}_amd64.AppImage" ] || [ "$name" = "JustFixIt_${RELEASE_VERSION}_x86_64.AppImage" ]; then
+              has_appimage=1
+            else
+              echo "ERROR: unexpected file in dist-linux/: $name" >&2
+              unexpected=1
+            fi
+          done
+          if [ "$unexpected" -ne 0 ]; then
+            exit 1
+          fi
+          if [ "$has_agent" -ne 1 ] || [ "$has_deb" -ne 1 ] || [ "$has_appimage" -ne 1 ]; then
+            echo "ERROR: missing expected Linux artifact (agent=$has_agent deb=$has_deb appimage=$has_appimage)" >&2
+            exit 1
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-artifacts
@@ -618,7 +654,7 @@ jobs:
             echo "ERROR: release-dist/latest.json is missing or empty; refusing to publish" >&2
             exit 1
           fi
-          SIGN_NOTE="The macOS app and DMG are signed with Developer ID (JustFixIt.AI LLC) and notarized by Apple; the privileged helper \`.pkg\` is not published in this release. The Windows installers (\`.exe\` setup, \`.msi\`) and the standalone Windows agent \`.exe\` are Authenticode-signed (publisher: Savy Advisors LLC). Executables embedded inside the installers are not yet individually signed."
+          SIGN_NOTE="The macOS app and DMG are signed with Developer ID (JustFixIt.AI LLC) and notarized by Apple; the privileged helper \`.pkg\` is not published in this release. The Windows installer (\`-setup.exe\`) and the standalone Windows agent \`.exe\` are Authenticode-signed (publisher: Savy Advisors LLC). Executables embedded inside the installers are not yet individually signed."
           NOTES_FILE="$(mktemp)"
           trap 'rm -f "$NOTES_FILE"' EXIT
           cat > "$NOTES_FILE" <<EOF

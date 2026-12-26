@@ -4778,21 +4778,18 @@ async fn handle_get_model_status(id: serde_json::Value) -> JsonRpcResponse {
   let ollama = crate::llm::ollama::OllamaProvider::from_config();
   let ollama_running = ollama.is_available().await;
 
-  let ollama_available = if ollama_running {
-    if let Ok(models) = ollama.list_models().await {
-      ollama_tag
-        .as_ref()
-        .map(|tag| {
+  let ollama_available = ollama_running
+    && ollama
+      .list_models()
+      .await
+      .ok()
+      .and_then(|models| {
+        ollama_tag.as_ref().map(|tag| {
           let base = tag.split(':').next().unwrap_or(tag);
           models.iter().any(|(name, _)| name.starts_with(base))
         })
-        .unwrap_or(false)
-    } else {
-      false
-    }
-  } else {
-    false
-  };
+      })
+      .unwrap_or(false);
 
   let (available, model_name, size_mb, backend) = if cfg!(feature = "local-ml")
     && let Some((gguf_name, gguf_mb)) = gguf_installed
@@ -6058,13 +6055,10 @@ fn read_fix_history_from_path(path: &std::path::Path, limit: usize) -> Vec<serde
 
   // If the file exceeds our cap, seek near the tail, read raw bytes (never
   // failing on a mid-codepoint UTF-8 split), and discard the truncated leading line.
-  let sought = if fmeta.len() > MAX_HISTORY_READ_BYTES {
-    file
+  let sought = fmeta.len() > MAX_HISTORY_READ_BYTES
+    && file
       .seek(SeekFrom::End(-(MAX_HISTORY_READ_BYTES as i64)))
-      .is_ok()
-  } else {
-    false
-  };
+      .is_ok();
   let mut raw = Vec::new();
   if file
     .take(MAX_HISTORY_READ_BYTES)

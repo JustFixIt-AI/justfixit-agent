@@ -1468,8 +1468,8 @@ pub async fn try_execute_split_transactions(
   let allow_helper_ipc = !any_system_destructive_or_tier3;
 
   let helper = crate::agent::helper_ipc::HelperClient::system();
-  let helper_ready = if allow_helper_ipc {
-    match &helper {
+  let helper_ready = allow_helper_ipc
+    && match &helper {
       Some(h) => match h.probe_capabilities().await {
         Some((true, true)) => true,
         Some((false, true))
@@ -1490,10 +1490,7 @@ pub async fn try_execute_split_transactions(
         None => false,
       },
       None => false,
-    }
-  } else {
-    false
-  };
+    };
 
   #[cfg(any(windows, target_os = "macos"))]
   let can_one_shot = std::env::current_exe()

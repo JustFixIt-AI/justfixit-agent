@@ -308,6 +308,7 @@ preview, or local cryptographic test passed.
 
 ## Source references
 
+- [Use your AI to generate, validate & submit JFX packages (`BYO_LLM_FIX_DRAFTING.md`)](BYO_LLM_FIX_DRAFTING.md)
 - [Package validator (`validator.ts`)](https://github.com/JustFixIt-AI/justfixit-jfx/blob/main/packages/jfx-lang/src/validator.ts)
 - [Preview CLI (`cli.ts`)](https://github.com/JustFixIt-AI/justfixit-jfx/blob/main/packages/jfx-lang/src/cli.ts) and [dry-run implementation (`dry-run.ts`)](https://github.com/JustFixIt-AI/justfixit-jfx/blob/main/packages/jfx-lang/src/dry-run.ts)
 - [Shared signature helpers (`signature-contract.ts`)](https://github.com/JustFixIt-AI/justfixit-jfx/blob/main/packages/jfx-lang/src/signature-contract.ts)

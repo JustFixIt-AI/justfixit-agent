@@ -49,7 +49,7 @@ contributors:
 | Contribution | Include in the patch |
 | --- | --- |
 | Bug fix | Minimal reproducer, regression test that fails without the fix, relevant tests/build/lint, the affected `CHANGELOG.md` (where present), and affected docs |
-| JFX package | [Authoring workflow](DEVELOP_JFX.md), 52-op typed vocabulary (zero shell/`RUN_COMMAND`), explicit `metadata.license` ([CATALOG_LICENSE_POLICY.md](CATALOG_LICENSE_POLICY.md)), applicability/risk/recovery design, dry-run preview, and provenance; signing remains a maintainer gate |
+| JFX package | [Authoring workflow](DEVELOP_JFX.md) & [AI authoring guide](BYO_LLM_FIX_DRAFTING.md), 52-op typed vocabulary (zero shell/`RUN_COMMAND`), explicit `metadata.license` ([CATALOG_LICENSE_POLICY.md](CATALOG_LICENSE_POLICY.md)), applicability/risk/recovery design, dry-run preview, and provenance; signing remains a maintainer gate |
 | Agent/MCP/SDK adapter | Versioned request/response contract, auth/origin/error handling, signature/consent/restore invariants, and deterministic unit/protocol tests |
 | AI provider | Explicit endpoint/model/credential ownership, streaming/timeouts/cancellation/usage behavior, payer/egress policy, and no-paid-account tests |
 | Documentation | Commands checked against a clean source revision/toolchain, links/examples that run, and explicit implemented/unverified labels |

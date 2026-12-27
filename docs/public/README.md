@@ -2,15 +2,17 @@
 
 Status: **Public Preview is live** on [github.com/JustFixIt-AI](https://github.com/JustFixIt-AI)
 (`justfixit-agent`, `justfixit-jfx`, `justfixit-mcp`, `justfixit-cloud-ce`, and `.github`),
-with the `v0.2.0-preview` tag current on `justfixit-jfx`, `justfixit-mcp`,
-and `justfixit-cloud-ce`, plus fork-safe public CI active.
-**Do not use the older `v0.1.0` tags:** they have unsafe defaults (a JFX CLI that
+with `v0.3.0-preview` (`justfixit-jfx`, `justfixit-mcp`, `justfixit-cloud-ce`) and
+`v0.3.2-beta` (`justfixit-agent`) current, plus fork-safe public CI active.
+**Do not use historical `v0.1.0` snapshots:** they had unsafe defaults (a JFX CLI that
 executes by default without signature checks, an unauthenticated MCP HTTP transport,
 and a Cloud CE server that does not verify its catalog). Details are in
 [Release status](RELEASE_STATUS.md).
-Signed/notarized desktop installers (`justfixit-agent` `.dmg`/`.pkg`/`.msi`/`.exe`),
-hosted local GGUF weights, and live Windows Chaos/Apply-Undo hardware QA remain pending
-before General Availability. See [Source setup](SETUP.md#supported-build-machines) and
+Signed beta installers (`v0.3.2-beta`: `justfixit-agent` `.dmg`/`.exe`/`.deb`/`.AppImage`)
+are live on GitHub Releases (known Windows `v0.3.2-beta` background-agent issue noted
+in [Installation](INSTALL.md#1-prebuilt-desktop-installer-beta)), while full General
+Availability installer sign-off, hosted local GGUF weights, and live Windows
+Chaos/Apply-Undo hardware QA remain pending. See [Source setup](SETUP.md#supported-build-machines) and
 [Release status](RELEASE_STATUS.md#what-the-build-guide-was-verified-on).
 
 | I want to… | Start here |
@@ -23,8 +25,16 @@ before General Availability. See [Source setup](SETUP.md#supported-build-machine
 | Understand launch requirements and who pays | [Running and costs](RUNNING_AND_COSTS.md) |
 | See which keys I might need (none to build) | [Keys and credentials](#keys-and-credentials-you-may-need-to-create) |
 | Report a bug or contribute code/docs/fixes | [Contributing](CONTRIBUTING.md) |
+| Ask questions, share ideas, or join community chat | [GitHub Discussions](https://github.com/orgs/JustFixIt-AI/discussions) |
 | See release status, CI and what's verified | [Release status](RELEASE_STATUS.md) |
 | Read Terms of Service, Privacy Policy & Legal FAQ | [legal.justfixit.ai](https://legal.justfixit.ai) |
+| Browse all volunteer, operator & business OSS guides | [OSS Ecosystem Guides](OSS_ECOSYSTEM_GUIDES.md) |
+| Run a volunteer signed read-only catalog mirror (OSS-1) | [Volunteer Mirror](VOLUNTEER_MIRROR.md) |
+| Use your AI (CLI, coding agents, MCP, or batch tools) to draft & validate JFX fixes (OSS-2) | [AI JFX Authoring Guide](BYO_LLM_FIX_DRAFTING.md) |
+| Run a small-business / team private repair hub (OSS-3) | [Small Business Hub](SMALL_BUSINESS.md) |
+| Publish or opt into community catalog taps (OSS-4) | [Community Taps](COMMUNITY_TAPS.md) |
+| Monitor catalogs for equivocation/rollback/drift (OSS-5) | [Transparency Witness](TRANSPARENCY_WITNESS.md) |
+| Help build ephemeral sandbox PR test runners (OSS-6 RFC) | [Sandbox PR Runners Roadmap](SANDBOX_PR_RUNNERS_ROADMAP.md) |
 
 ## Release status
 
@@ -33,9 +43,10 @@ source builds, unit/integration tests, and read-only JFX `--dry-run` previews.
 Validation, local signatures, and preview output are not certification or
 permission to repair.
 
-Remaining General Availability gates are signed/notarized desktop
-installers (`.dmg`/`.pkg` and Windows `.msi`/`.exe`), hosted verified local GGUF
-model artifacts, and live Windows 11 Chaos VM / Apply-Undo hardware QA.
+Signed beta desktop installers (`v0.3.2-beta`: `.dmg`, Windows `.exe`, Linux `.deb`/`.AppImage`)
+are published on `JustFixIt-AI/justfixit-agent` Releases; full General Availability
+installer/QA sign-off, hosted verified local GGUF model artifacts, and live Windows 11
+Chaos VM / Apply-Undo hardware QA remain pending.
 
 ## Open-source capabilities
 
